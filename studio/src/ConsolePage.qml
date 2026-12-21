@@ -53,11 +53,11 @@ Item {
                         anchors.fill: parent; anchors.margins: 10; spacing: 6
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("LIVE AUTOBRANE-SERVE LOGS (/v1/logs)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                            Text { text: qsTr("Server logs  ·  /v1/logs"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
                             Rectangle {
                                 height: 22; width: 66; radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: qsTr("REFRESH"); font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                Text { anchors.centerIn: parent; text: qsTr("Refresh"); font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.pollLogs() }
                             }
                         }
@@ -70,7 +70,7 @@ Item {
                                 delegate: Text {
                                     width: parent ? parent.width : 300
                                     text: modelData
-                                    font.family: "monospace"; font.pixelSize: 9
+                                    font.family: "monospace"; font.pixelSize: 11
                                     color: engine.logs.length > 0 ? theme.textPrimary : theme.textMuted
                                     wrapMode: Text.WrapAnywhere
                                 }
@@ -87,7 +87,7 @@ Item {
 
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: 10; spacing: 8
-                        Text { text: qsTr("HERMES SWITCH-WATCHER & LEGACY PORT ALIASES"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
+                        Text { text: qsTr("Hermes watcher & port aliases"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
                         Rectangle {
                             Layout.fillWidth: true; Layout.preferredHeight: 46; radius: 4
@@ -98,13 +98,13 @@ Item {
                                     text: engine.lastWatcherEvent.target
                                           ? qsTr("Last Hermes Event: %1 (%2) · %3").arg(engine.lastWatcherEvent.target).arg(engine.lastWatcherEvent.reason || "").arg(engine.lastWatcherEvent.ok ? "OK" : "ERR")
                                           : qsTr("Hermes Watcher: monitoring ~/.hermes for model swaps")
-                                    font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
                                 }
                                 Text {
                                     text: engine.lastSwap.target
                                           ? qsTr("Last VRAM Swap: %1 in %2 ms (%3)").arg(engine.lastSwap.target).arg(Math.round(engine.lastSwap.duration_ms || 0)).arg(engine.lastSwap.reason || "")
                                           : qsTr("Master Endpoint: %1").arg(engine.apiBaseUrl)
-                                    font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                    font.pixelSize: 12; color: theme.textMuted
                                 }
                             }
                         }
@@ -119,11 +119,11 @@ Item {
                                 color: root.cellCol; border.width: 1; border.color: modelData.loaded ? "#22C55E" : root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
-                                    Text { text: ":" + modelData.legacy_port; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.secondaryCol; Layout.preferredWidth: 44 }
-                                    Text { text: modelData.display_name || modelData.id; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    Text { text: ":" + modelData.legacy_port; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.secondaryCol; Layout.preferredWidth: 44 }
+                                    Text { text: modelData.display_name || modelData.id; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
                                     Text {
-                                        text: modelData.loaded ? qsTr("LOADED") : (modelData.files_present ? qsTr("READY") : qsTr("UNPACKED"))
-                                        font.family: "monospace"; font.pixelSize: 8; font.bold: modelData.loaded
+                                        text: modelData.loaded ? qsTr("Loaded") : (modelData.files_present ? qsTr("Ready") : qsTr("Unpacked"))
+                                        font.family: "monospace"; font.pixelSize: 10; font.bold: modelData.loaded
                                         color: modelData.loaded ? "#86EFAC" : theme.textMuted
                                     }
                                 }
@@ -149,11 +149,11 @@ Item {
                         anchors.fill: parent; anchors.margins: 10; spacing: 8
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("W_U LEXOTOMY LOGIT BIAS EDITOR (%1)").arg(root.displayName); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                            Text { text: qsTr("Lexotomy  ·  %1 logit bias").arg(root.displayName); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
                             Rectangle {
                                 height: 24; width: 88; radius: 3; color: root.accentCol
-                                Text { anchors.centerIn: parent; text: qsTr("APPLY BIAS"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.accentFgCol }
+                                Text { anchors.centerIn: parent; text: qsTr("Apply bias"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: {
@@ -168,7 +168,7 @@ Item {
                             }
                             Rectangle {
                                 height: 24; width: 58; radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: qsTr("CLEAR"); font.family: "monospace"; font.pixelSize: 9; color: "#F87171" }
+                                Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 11; color: "#F87171" }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: { lexModel.clear(); engine.applyLexotomy(root.modelId, [], []) }
@@ -181,22 +181,22 @@ Item {
                             Rectangle {
                                 Layout.preferredWidth: 96; Layout.preferredHeight: 28; radius: 4
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                TextInput { id: lexTokId; anchors.fill: parent; anchors.margins: 5; text: "151645"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
+                                TextInput { id: lexTokId; anchors.fill: parent; anchors.margins: 5; text: "151645"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 4
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                TextInput { id: lexLbl; anchors.fill: parent; anchors.margins: 5; text: "Token note"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
+                                TextInput { id: lexLbl; anchors.fill: parent; anchors.margins: 5; text: "Token note"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
                                 Layout.preferredWidth: 74; Layout.preferredHeight: 28; radius: 4
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                TextInput { id: lexBias; anchors.fill: parent; anchors.margins: 5; text: "-6.0"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
+                                TextInput { id: lexBias; anchors.fill: parent; anchors.margins: 5; text: "-6.0"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
                                 Layout.preferredWidth: 52; Layout.preferredHeight: 28; radius: 4
                                 color: root.secondaryCol
-                                Text { anchors.centerIn: parent; text: "+ ADD"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#070912" }
+                                Text { anchors.centerIn: parent; text: "+ Add"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#070912" }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: lexModel.append({ tokenId: parseInt(lexTokId.text) || 0, label: lexLbl.text, bias: parseFloat(lexBias.text) || 0.0 })
@@ -213,11 +213,11 @@ Item {
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
-                                    Text { text: "#" + model.tokenId; font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol; Layout.preferredWidth: 68 }
-                                    Text { text: model.label; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
-                                    Text { text: (model.bias >= 0 ? "+" : "") + model.bias.toFixed(1); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: model.bias < 0 ? "#F87171" : "#86EFAC" }
+                                    Text { text: "#" + model.tokenId; font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol; Layout.preferredWidth: 68 }
+                                    Text { text: model.label; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    Text { text: (model.bias >= 0 ? "+" : "") + model.bias.toFixed(1); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: model.bias < 0 ? "#F87171" : "#86EFAC" }
                                     Text {
-                                        text: "×"; font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
+                                        text: "×"; font.pixelSize: 12; color: theme.textMuted
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: lexModel.remove(index) }
                                     }
                                 }
@@ -236,12 +236,12 @@ Item {
                         anchors.fill: parent; anchors.margins: 10; spacing: 6
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
-                            Text { text: qsTr("RAW PROBE CONSOLE"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
+                            Text { text: qsTr("Raw probe"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
                             Text {
                                 visible: root.rawStatusCode > 0
                                 text: "HTTP " + root.rawStatusCode
-                                font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                font.family: "monospace"; font.pixelSize: 11; font.bold: true
                                 color: root.rawStatusCode >= 200 && root.rawStatusCode < 300 ? "#86EFAC" : "#F87171"
                             }
                         }
@@ -251,11 +251,11 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 4
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                TextInput { id: probePath; anchors.fill: parent; anchors.margins: 6; text: "/status"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
+                                TextInput { id: probePath; anchors.fill: parent; anchors.margins: 6; text: "/status"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
                                 Layout.preferredWidth: 68; Layout.preferredHeight: 30; radius: 4; color: root.accentCol
-                                Text { anchors.centerIn: parent; text: qsTr("SEND"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentFgCol }
+                                Text { anchors.centerIn: parent; text: qsTr("Send"); font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: root.accentFgCol }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.sendRawProbe(probeMethod.currentText, probePath.text, probeBody.text) }
                             }
                         }
@@ -263,7 +263,7 @@ Item {
                             visible: probeMethod.currentText === "POST"
                             Layout.fillWidth: true; Layout.preferredHeight: 50; radius: 4
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
-                            TextInput { id: probeBody; anchors.fill: parent; anchors.margins: 6; text: "{\"model\": \"" + root.modelId + "\"}"; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary; selectByMouse: true }
+                            TextInput { id: probeBody; anchors.fill: parent; anchors.margins: 6; text: "{\"model\": \"" + root.modelId + "\"}"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; selectByMouse: true }
                         }
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true; radius: 4
@@ -273,7 +273,7 @@ Item {
                                 TextArea {
                                     readOnly: true; wrapMode: TextArea.Wrap
                                     text: root.rawResponse.length > 0 ? root.rawResponse : qsTr("Send any GET/POST probe to %1").arg(engine.apiBaseUrl)
-                                    font.family: "monospace"; font.pixelSize: 9
+                                    font.family: "monospace"; font.pixelSize: 11
                                     color: root.rawResponse.length > 0 ? theme.textPrimary : theme.textMuted
                                     background: null
                                 }

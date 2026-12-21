@@ -461,9 +461,48 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         return false;
     }
 
+    // XBRN v2 stores the two alignment matrices directly after the consensus
+    // vectors, before the per-model projections. Match the server summary
+    // format so a file opened offline never inherits another bundle's scores.
+    const auto members = meta.value(QStringLiteral("members")).toArray();
+    const auto remaining = f.bytesAvailable();
+    if (members.size() != M || (M && M > remaining / (2 * sizeof(float)) / M)) {
+        m_statusText = tr("Invalid Xenobrane member count or truncated alignment matrices");
+        emit bundleChanged();
+        return false;
+    }
+    const auto cells = static_cast<std::size_t>(M) * M;
+    std::vector<float> mnn(cells), cka(cells);
+    if (cells && (!readFloats(mnn) || !readFloats(cka))) {
+        m_statusText = tr("Could not read Xenobrane alignment matrices");
+        emit bundleChanged();
+        return false;
+    }
+    QStringList displayNames;
+    for (const auto &member : members) {
+        const auto entry = member.toObject();
+        const auto id = entry.value(QStringLiteral("model_id")).toString();
+        displayNames.append(entry.value(QStringLiteral("display_name")).toString(id));
+    }
+    const auto asList = [](const std::vector<float> &scores) {
+        QVariantList result;
+        result.reserve(scores.size());
+        for (float score : scores)
+            result.append(score);
+        return result;
+    };
+
     m_bundlePath = path;
     m_bundleId = meta.value(QStringLiteral("bundle_id")).toString(QFileInfo(path).baseName());
     m_bundleName = meta.value(QStringLiteral("name")).toString(m_bundleId);
+    m_bundleSummary = {
+        {QStringLiteral("bundle_id"), m_bundleId},
+        {QStringLiteral("name"), m_bundleName},
+        {QStringLiteral("concept_count"), C},
+        {QStringLiteral("member_names"), displayNames},
+        {QStringLiteral("mnn25_matrix"), asList(mnn)},
+        {QStringLiteral("cka_matrix"), asList(cka)}
+    };
     m_famTag = QStringLiteral("XBRN-v2 · %1C · %2M").arg(C).arg(M);
     m_kDim = static_cast<int>(K);
     m_uXeno = std::move(uXeno);
@@ -2593,7 +2632,7 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                                               : ((lIdx >= 0 && lIdx < labels.size()) ? labels[lIdx]
                                                                                      : QStringLiteral("D%1").arg(lIdx));
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
-            const QRectF r(sx - tw - 4.0, sy - 8.0, tw, 16.0);
+            const QRectF r(std::max(4.0, sx - tw - 4.0), sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
             const QColor col = isActive ? QColor(QStringLiteral("#FDE047"))
                                         : (isUp ? QColor(QStringLiteral("#38BDF8"))

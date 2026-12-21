@@ -30,6 +30,7 @@ class XenobraneStudioItem : public QQuickPaintedItem {
     Q_PROPERTY(QString bundlePath READ bundlePath WRITE setBundlePath NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleId READ bundleId NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleName READ bundleName NOTIFY bundleChanged)
+    Q_PROPERTY(QVariantMap bundleSummary READ bundleSummary NOTIFY bundleChanged)
     Q_PROPERTY(QString famTag READ famTag NOTIFY bundleChanged)
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY bundleChanged)
     Q_PROPERTY(int numTaps READ numTaps NOTIFY flightChanged)
@@ -98,6 +99,7 @@ public:
 
     QString bundleId() const { return m_bundleId; }
     QString bundleName() const { return m_bundleName; }
+    QVariantMap bundleSummary() const { return m_bundleSummary; }
     QString famTag() const { return m_famTag; }
     int conceptCount() const { return static_cast<int>(m_concepts.size()); }
     int numTaps() const;
@@ -374,6 +376,7 @@ private:
     QString m_bundleName = QStringLiteral("Canonical Concept Atlas (Preview)");
     QString m_famTag = QStringLiteral("XBRN-v2 · Shared Consensus");
     bool m_bundleLoaded = false;
+    QVariantMap m_bundleSummary;
     QString m_statusText =
         QStringLiteral("Shared Xenobrane Cortical Stack · Hover spikes, drag 3D orbs, or port pins to models");
 

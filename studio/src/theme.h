@@ -62,8 +62,8 @@ public:
     QString tabAccent() const;
     QString tabSecondary() const;
     QString tabAccentForeground() const;
-    QString textPrimary() const { return QStringLiteral("#EEF2FF"); }
-    QString textMuted() const { return QStringLiteral("#8E9BB8"); }
+    QString textPrimary() const { return QStringLiteral("#EDF1F8"); }
+    QString textMuted() const { return QStringLiteral("#A2AEC0"); }
     QVariantList tabs() const { return m_tabsList; }
 
     static QString readAccent(const QString &path);

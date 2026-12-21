@@ -8,7 +8,9 @@
 #include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QQuickStyle>
+#include <QScopeGuard>
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QTcpServer>
@@ -51,6 +53,19 @@ void captureQmlMessages(QtMsgType type, const QMessageLogContext &ctx, const QSt
     }
     if (g_prevHandler)
         g_prevHandler(type, ctx, msg);
+}
+
+// Repeater delegates have visual parents which can differ from their QObject parents.
+QQuickItem *visibleItem(QQuickItem *item, const QString &name) {
+    if (!item->isVisible())
+        return nullptr;
+    if (item->objectName() == name)
+        return item;
+    for (auto *child : item->childItems()) {
+        if (auto *match = visibleItem(child, name))
+            return match;
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -324,11 +339,13 @@ private slots:
                                         {QStringLiteral("fn"), QStringLiteral("Shannon Entropy")},
                                         {QStringLiteral("d"), 0}},
                         });
-            meta.insert(QStringLiteral("members"), QJsonArray{});
+            meta.insert(QStringLiteral("members"),
+                        QJsonArray{QJsonObject{{QStringLiteral("display_name"), QStringLiteral("First")}},
+                                   QJsonObject{{QStringLiteral("model_id"), QStringLiteral("second")}}});
             const QByteArray metaBytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
 
             f.write("XBRN", 4);
-            const std::uint32_t hdr[5] = {2u, 2u, 4u, 0u, static_cast<std::uint32_t>(metaBytes.size())};
+            const std::uint32_t hdr[5] = {2u, 2u, 4u, 2u, static_cast<std::uint32_t>(metaBytes.size())};
             f.write(reinterpret_cast<const char *>(hdr), sizeof(hdr));
             f.write(metaBytes);
             const float lon[2] = {-0.2f, 0.3f};
@@ -339,6 +356,8 @@ private slots:
             f.write(reinterpret_cast<const char *>(lat), sizeof(lat));
             f.write(reinterpret_cast<const char *>(can), sizeof(can));
             f.write(reinterpret_cast<const char *>(u), sizeof(u));
+            const float alignment[] = {1, .25f, .25f, 1, 1, .75f, .75f, 1};
+            f.write(reinterpret_cast<const char *>(alignment), sizeof(alignment));
         }
 
         XenobraneStudioItem xeno;
@@ -357,6 +376,14 @@ private slots:
         QCOMPARE(xeno.bundleLoaded(), true);
         QCOMPARE(xeno.bundleId(), QStringLiteral("mini_xeno"));
         QCOMPARE(xeno.conceptCount(), 2);
+        const auto summary = xeno.bundleSummary();
+        QCOMPARE(summary["member_names"].toStringList(), QStringList({"First", "second"}));
+        QCOMPARE(summary["mnn25_matrix"].toList().value(1).toDouble(), .25);
+        QCOMPARE(summary["cka_matrix"].toList().value(1).toDouble(), .75);
+        QFile bundle(bundlePath);
+        QVERIFY(bundle.resize(bundle.size() - sizeof(float)));
+        QVERIFY(!xeno.loadBundleFile(bundlePath));
+        QCOMPARE(xeno.bundleSummary(), summary);
 
         xeno.addPinForConcept(0, 1.4);
         xeno.addPinForConcept(1, -0.8);
@@ -675,11 +702,15 @@ private slots:
 
         g_qmlWarnings.clear();
         g_prevHandler = qInstallMessageHandler(captureQmlMessages);
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(g_prevHandler); });
 
         QTemporaryDir tempDir;
         Translator translator(tempDir.path() + QStringLiteral("/language"));
         Theme theme(tempDir.path());
         EngineClient engineClient;
+        // Isolate UI fixtures from any local inference server and live desktop tap collector.
+        engineClient.setTapSocketPath(tempDir.filePath(QStringLiteral("studio-test.sock")));
+        engineClient.setApiBaseUrl(QStringLiteral("http://127.0.0.1:1"));
         PortalFilePicker filePicker;
 
         // Seed realistic hardware-agnostic telemetry & armed pins for visual verification
@@ -785,7 +816,8 @@ private slots:
         win->show();
         QVERIFY(QTest::qWaitForWindowExposed(win, 3000));
 
-        const QString outDir = QStringLiteral("/tmp/autobrane_studio_verify");
+        const QString outDir = qEnvironmentVariable("AUTOBRANE_SCREENSHOT_DIR",
+                                                     QStringLiteral("/tmp/autobrane_studio_verify"));
         QDir().mkpath(outDir);
 
         auto grab = [&](const QString &name) {
@@ -795,16 +827,83 @@ private slots:
             QVERIFY(img.save(outDir + QStringLiteral("/") + name));
         };
 
+        auto find = [win](const QString &name) { return visibleItem(win->contentItem(), name); };
+        auto click = [&](const QString &name) {
+            auto *button = find(name);
+            QVERIFY2(button && button->isEnabled(), qPrintable("Missing or disabled: " + name));
+            const auto pos = button->mapToScene(button->boundingRect().center()).toPoint();
+            QVERIFY2(QRect(QPoint(), win->size()).contains(pos), qPrintable("Offscreen: " + name));
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, pos);
+            QCoreApplication::processEvents();
+        };
+
         // 1. Xenobrane Tab — Build & Atlas (Grand Matrix)
         theme.setActiveTab(0);
         grab(QStringLiteral("01_xenobrane_build_atlas.png"));
+        auto *atlas = find(QStringLiteral("atlasBuilder"));
+        auto *build = find(QStringLiteral("buildAtlas"));
+        QVERIFY(atlas && build && build->isEnabled());
+        click(QStringLiteral("metric_1"));
+        QVERIFY(atlas->property("useCka").toBool());
+        click(QStringLiteral("metric_0"));
+        QVERIFY(!atlas->property("useCka").toBool());
+        for (const auto &id : {"muse", "deepseek", "nemochonk"})
+            click(QStringLiteral("buildModel_") + id);
+        QCOMPARE(atlas->property("picked").toInt(), 1);
+        QVERIFY(!build->isEnabled());
+        for (const auto &id : {"nemochonk", "deepseek", "muse"})
+            click(QStringLiteral("buildModel_") + id);
+        QVERIFY(build->isEnabled());
+        win->resize(win->minimumSize());
+        grab(QStringLiteral("15_compact_atlas.png"));
+        auto *cell = find(QStringLiteral("alignmentCell_2"));
+        QVERIFY(cell && cell->width() >= 50 && cell->height() >= 28);
+        QVERIFY(build->mapToScene(build->boundingRect().bottomRight()).y() < win->height() - 36);
+        QJsonArray names, matrix;
+        for (int i = 1; i < 8; ++i)
+            names.append(theme.tabs().at(i).toMap().value("displayName").toString());
+        for (int i = 0; i < 49; ++i)
+            matrix.append(i % 8 == 0 ? 1.0 : .5);
+        engineClient.ingestBundlesJson(QJsonObject{{"bundles", QJsonArray{QJsonObject{
+            {"name", "Test bundle"}, {"bundle_id", "test"}, {"member_names", names},
+            {"mnn25_matrix", matrix}, {"cka_matrix", matrix}, {"concept_count", 1000}
+        }}}});
+        grab(QStringLiteral("22_seven_model_matrix.png"));
+        QCOMPARE(atlas->property("count").toInt(), 7);
+        QVERIFY(atlas->property("ready").toBool());
+        cell = find(QStringLiteral("alignmentCell_55"));
+        QVERIFY(cell && cell->width() >= 38 && cell->height() >= 20);
+        engineClient.ingestBundlesJson(QJsonObject{});
+        win->resize(1440, 920);
 
         // 2. Xenobrane Tab — Multi-Model Flight (Flat Cortical Stack default) & Sculpt + Port Pins
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 1));
         grab(QStringLiteral("02_xenobrane_multimodel_flight.png"));
+        auto *tools = find(QStringLiteral("flightTools"));
+        QVERIFY(tools && tools->property("showInspector").toBool());
+        click(QStringLiteral("toggleLegend"));
+        QVERIFY(tools->property("showLegend").toBool());
+        click(QStringLiteral("toggleLegend"));
+        click(QStringLiteral("toggleInspector"));
+        QVERIFY(!tools->property("showInspector").toBool());
+        QVERIFY(!find(QStringLiteral("adjustOptics")));
+        QTest::keyClick(win, Qt::Key_I, Qt::ControlModifier);
+        QTRY_VERIFY(tools->property("showInspector").toBool());
+        click(QStringLiteral("adjustOptics"));
+        win->resize(win->minimumSize());
+        grab(QStringLiteral("16_compact_flight.png"));
+        click(QStringLiteral("adjustOptics"));
+        win->resize(1440, 920);
         if (auto *xenoItem = win->findChild<XenobraneStudioItem *>()) {
             QCOMPARE(xenoItem->wrapGlobe(), false);
             QCOMPARE(xenoItem->autoSpin(), false);
+            click(QStringLiteral("toggleStack"));
+            QVERIFY(!xenoItem->fullStack());
+            click(QStringLiteral("toggleStack"));
+            QVERIFY(xenoItem->fullStack());
+            click(QStringLiteral("pinConcept_1"));
+            QCOMPARE(xenoItem->pins().size(), 1);
+            xenoItem->clearPins();
             xenoItem->addPinForConcept(12, 1.2);
             xenoItem->addPinForConcept(24, -0.9);
         }
@@ -854,6 +953,19 @@ private slots:
                                   Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 0));
         QTest::qWait(260);
         grab(QStringLiteral("04_qwen4_telemetry.png"));
+        auto *box = find(QStringLiteral("liveReasoningBox_qwen4"));
+        auto *reasoning = find(QStringLiteral("liveReasoning_qwen4"));
+        auto *answer = find(QStringLiteral("liveAnswer_qwen4"));
+        QVERIFY(box && reasoning && answer);
+        QVERIFY(reasoning->mapToItem(box, QPointF(0, reasoning->height())).y() <= box->height());
+        QVERIFY(answer->mapToItem(box, QPointF()).y() >= box->height());
+        click(QStringLiteral("toggleSettings_qwen4"));
+        click(QStringLiteral("toggleSetup_qwen4"));
+        grab(QStringLiteral("17_model_settings.png"));
+        QVERIFY(find(QStringLiteral("toggleSettings_qwen4"))->property("active").toBool());
+        QVERIFY(find(QStringLiteral("toggleSetup_qwen4"))->property("active").toBool());
+        click(QStringLiteral("toggleSetup_qwen4"));
+        click(QStringLiteral("toggleSettings_qwen4"));
 
         // Navigate directly to LENS LAB (index 3) via Main.qml's jumpToModelSubPage
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
@@ -929,6 +1041,13 @@ private slots:
                             {QStringLiteral("origin"), QStringLiteral("xenobrane:frontier_v1")}},
             });
         grab(QStringLiteral("07_qwen4_autobrane_ported_pins.png"));
+        win->resize(win->minimumSize());
+        grab(QStringLiteral("18_compact_autobrane.png"));
+        click(QStringLiteral("toggleInspector"));
+        QVERIFY(!find(QStringLiteral("adjustOptics")));
+        win->resize(1440, 920);
+        grab(QStringLiteral("19_autobrane_focus.png"));
+        click(QStringLiteral("toggleInspector"));
 
         // 4. Mistral NemoChonk (Crimson/Gold theme) + Braid Toroid (Links tab) + NVIDIA Cascade 3 (Volt Green)
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
@@ -940,6 +1059,12 @@ private slots:
                                   Q_ARG(QVariant, QStringLiteral("braid")), Q_ARG(QVariant, 7));
         QTest::qWait(260);
         grab(QStringLiteral("09_braid_links.png"));
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("braid")), Q_ARG(QVariant, 6));
+        grab(QStringLiteral("20_braid_selves.png"));
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("braid")), Q_ARG(QVariant, 5));
+        grab(QStringLiteral("21_console.png"));
 
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
                                   Q_ARG(QVariant, QStringLiteral("cascade")), Q_ARG(QVariant, 0));
@@ -1057,7 +1182,6 @@ private slots:
         win->setProperty("helpVisible", true);
         grab(QStringLiteral("11_shortcuts_overlay.png"));
 
-        qInstallMessageHandler(g_prevHandler);
         QVERIFY2(g_qmlWarnings.isEmpty(),
                  qPrintable(QStringLiteral("QML warnings detected:\n") + g_qmlWarnings.join('\n')));
     }

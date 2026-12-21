@@ -62,6 +62,8 @@ int main(int argc, char *argv[]) {
     engineClient.setApiBaseUrl(parser.value(apiOpt));
     if (qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST"))
         engineClient.startPolling(1800);
+    else
+        engineClient.setTapSocketPath({});  // Never claim the running studio's socket in previews.
 
     PortalFilePicker filePicker;
 

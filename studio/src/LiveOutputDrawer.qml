@@ -22,7 +22,7 @@ Rectangle {
     property bool showThinking: true
     property bool followOutput: true
 
-    readonly property int headerHeight: 28
+    readonly property int headerHeight: 36
     readonly property bool isStreaming: (engine.liveRunId > 0 && !engine.liveFinished) || engine.chatBusy
     readonly property string activeReasoning: engine.liveReasoning.length > 0 ? engine.liveReasoning : engine.chatReasoning
     readonly property string activeContent: engine.liveContent.length > 0 ? engine.liveContent : engine.chatContent
@@ -86,35 +86,12 @@ Rectangle {
         }
     }
 
-    component MiniPill: Rectangle {
-        id: mpRect
-        property string text: ""
-        property bool active: false
+    component MiniPill: StudioButton {
         property bool pillEnabled: true
         property color activeColor: root.accentCol
-        signal clicked()
-
-        height: 19
-        implicitWidth: pillLbl.implicitWidth + 10
-        radius: 3
-        opacity: pillEnabled ? 1.0 : 0.42
-        color: active ? Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.22) : root.cellCol
-        border.width: 1
-        border.color: active ? activeColor : root.borderCol
-
-        Text {
-            id: pillLbl
-            anchors.centerIn: parent
-            text: mpRect.text
-            font.family: "monospace"; font.pixelSize: 8; font.bold: mpRect.active
-            color: mpRect.active ? theme.textPrimary : theme.textMuted
-        }
-        MouseArea {
-            anchors.fill: parent
-            enabled: mpRect.pillEnabled
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: mpRect.clicked()
-        }
+        enabled: pillEnabled
+        accent: activeColor
+        compact: true
     }
 
     // Top resize hairline + drag handle
@@ -183,30 +160,30 @@ Rectangle {
                         }
                     }
                     Text {
-                        text: "LIVE OUTPUT"
-                        font.family: "monospace"; font.pixelSize: 9; font.bold: true; font.letterSpacing: 0.5
+                        text: qsTr("Live output")
+                        font.pixelSize: 13; font.weight: Font.DemiBold
                         color: theme.textPrimary
                     }
                     Rectangle {
-                        implicitWidth: stLbl.implicitWidth + 8; implicitHeight: 15; radius: 3
+                        implicitWidth: stLbl.implicitWidth + 8; implicitHeight: 20; radius: 3
                         color: Qt.rgba(root.statusColor.r, root.statusColor.g, root.statusColor.b, 0.16)
-                        border.width: 1; border.color: root.statusColor
+                        border.width: 0
                         Text {
                             id: stLbl; anchors.centerIn: parent
                             text: root.statusLabel
-                            font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: root.statusColor
+                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.statusColor
                         }
                     }
                     Rectangle {
-                        visible: engine.liveRunId > 0
-                        implicitWidth: runLbl.implicitWidth + 8; implicitHeight: 15; radius: 3
+                        visible: engine.liveRunId > 0 && (!root.expanded || root.width >= 1160)
+                        implicitWidth: runLbl.implicitWidth + 8; implicitHeight: 20; radius: 3
                         color: root.cellCol; border.width: 1; border.color: root.borderCol
                         Text {
                             id: runLbl; anchors.centerIn: parent
                             text: "#" + engine.liveRunId +
                                   (engine.liveModelKey.length > 0 ? (" · " + engine.liveModelKey) : "") +
                                   (engine.liveEndpoint.length > 0 ? (" · " + engine.liveEndpoint.replace("/v1/chat/completions", "/v1/chat")) : "")
-                            font.family: "monospace"; font.pixelSize: 8; color: theme.textPrimary
+                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
                         }
                     }
                 }
@@ -218,7 +195,7 @@ Rectangle {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left; anchors.right: parent.right
                         elide: Text.ElideRight
-                        font.family: "monospace"; font.pixelSize: 9
+                        font.family: "monospace"; font.pixelSize: 11
                         color: root.expanded ? theme.textMuted : (root.isStreaming ? theme.textPrimary : theme.textMuted)
                         text: root.expanded
                               ? (engine.livePromptPreview.length > 0 ? ("↳ " + engine.livePromptPreview) : "")
@@ -236,20 +213,20 @@ Rectangle {
                     text: engine.liveGeneratedTokens + " tok" +
                           (engine.liveDecodeTps > 0 ? (" · " + engine.liveDecodeTps.toFixed(1) + " t/s") : "") +
                           (engine.liveMeanPpl > 0 ? (" · ppl " + engine.liveMeanPpl.toFixed(2)) : "")
-                    font.family: "monospace"; font.pixelSize: 9
+                    font.family: "monospace"; font.pixelSize: 11
                     color: root.isStreaming ? root.accentCol : theme.textMuted
                 }
 
                 MiniPill {
                     visible: root.expanded
-                    text: "THINK"
+                    text: qsTr("Reasoning")
                     active: root.showThinking
                     activeColor: "#f59e0b"
                     onClicked: root.showThinking = !root.showThinking
                 }
                 MiniPill {
                     visible: root.expanded
-                    text: "FOLLOW"
+                    text: qsTr("Follow")
                     active: root.followOutput
                     onClicked: {
                         root.followOutput = !root.followOutput
@@ -258,16 +235,17 @@ Rectangle {
                 }
                 MiniPill {
                     visible: root.expanded && root.hasOutput
-                    text: "COPY"
+                    text: qsTr("Copy")
                     onClicked: engine.copyLiveOutput(root.showThinking)
                 }
                 MiniPill {
                     visible: root.expanded && root.hasOutput
-                    text: "CLR"
+                    text: qsTr("Clear")
                     onClicked: engine.clearLiveDisplay()
                 }
                 MiniPill {
-                    text: root.expanded ? "▾ O" : "▴ O"
+                    tip: qsTr("Toggle live output (O)")
+                    text: root.expanded ? "▾  O" : "▴  O"
                     active: root.expanded
                     onClicked: root.expanded = !root.expanded
                 }
@@ -311,7 +289,7 @@ Rectangle {
                         visible: !root.hasOutput
                         Layout.fillWidth: true; Layout.topMargin: 18
                         horizontalAlignment: Text.AlignHCenter
-                        font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                        font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                         wrapMode: Text.Wrap
                         text: engine.connected
                               ? qsTr("Listening on %1/v1/live — every /v1/chat/completions, /v1/messages & /v1/autobrane/branch_steer output streams here in real time.").arg(engine.apiBaseUrl)
@@ -322,7 +300,7 @@ Rectangle {
                     Rectangle {
                         visible: root.showThinking && root.activeReasoning.length > 0
                         Layout.fillWidth: true
-                        implicitHeight: thinkEdit.contentHeight + 24
+                        implicitHeight: thinkEdit.contentHeight + 32
                         radius: 4
                         color: root.cellCol
                         border.width: 1; border.color: root.borderCol
@@ -335,15 +313,15 @@ Rectangle {
                         Text {
                             anchors.left: parent.left; anchors.leftMargin: 9
                             anchors.top: parent.top; anchors.topMargin: 4
-                            text: "THINKING"
-                            font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: "#f59e0b"
+                            text: qsTr("Reasoning")
+                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#f59e0b"
                         }
                         TextEdit {
                             id: thinkEdit
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                             anchors.leftMargin: 9; anchors.rightMargin: 8; anchors.topMargin: 16
                             readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                            font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                             text: root.activeReasoning + (root.isStreaming && root.activeContent.length === 0 && root.cursorOn ? " ▍" : "")
                         }
                     }
@@ -353,7 +331,7 @@ Rectangle {
                         visible: root.activeContent.length > 0 || (root.isStreaming && (!root.showThinking || root.activeReasoning.length === 0))
                         Layout.fillWidth: true
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
-                        font.pixelSize: 12; color: theme.textPrimary
+                        font.pixelSize: 14; color: theme.textPrimary
                         text: root.activeContent + (root.isStreaming && root.cursorOn ? "▍" : "")
                     }
                 }

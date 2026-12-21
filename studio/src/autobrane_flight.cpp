@@ -4511,7 +4511,7 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                                            ? pk.tapLabels[lIdx]
                                            : QString("L%1").arg(lIdx));
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
-            const QRectF r(sx - tw - 4.0, sy - 8.0, tw, 16.0);
+            const QRectF r(std::max(4.0, sx - tw - 4.0), sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
             const QColor col = isActive ? QColor("#FDE047")
                                         : (isUp ? QColor("#38BDF8") : QColor("#FA7A6B"));

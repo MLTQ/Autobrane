@@ -68,35 +68,12 @@ Item {
         }
     }
 
-    component SpacePill: Rectangle {
-        id: pillRect
-        property string text: ""
-        property bool active: false
+    component SpacePill: StudioButton {
         property bool pillEnabled: true
         property color activeCol: root.accentCol
-        signal clicked()
-        height: 22
-        implicitWidth: pl.implicitWidth + 12
-        radius: 4
-        opacity: pillEnabled ? 1.0 : 0.42
-        color: active ? Qt.rgba(activeCol.r, activeCol.g, activeCol.b, 0.24) : root.cellCol
-        border.width: 1
-        border.color: active ? activeCol : root.borderCol
-        Text {
-            id: pl
-            anchors.centerIn: parent
-            text: pillRect.text
-            font.family: "monospace"
-            font.pixelSize: 9
-            font.bold: pillRect.active
-            color: pillRect.active ? theme.textPrimary : theme.textMuted
-        }
-        MouseArea {
-            anchors.fill: parent
-            enabled: pillRect.pillEnabled
-            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: pillRect.clicked()
-        }
+        enabled: pillEnabled
+        accent: activeCol
+        compact: true
     }
 
     // ── Full-Bleed 60 FPS 3D/2D Vocabulary Galaxy Viewport ───────────────────────────────────────
@@ -143,7 +120,7 @@ Item {
                     anchors.rightMargin: 6
                     verticalAlignment: Text.AlignVCenter
                     font.family: "monospace"
-                    font.pixelSize: 10
+                    font.pixelSize: 12
                     color: theme.textPrimary
                     selectionColor: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.4)
                     selectByMouse: true
@@ -158,14 +135,14 @@ Item {
                           ? ("Search " + Math.round(spaceView.tokenCount / 1000) + "K tokens...")
                           : "Search tokens..."
                     font.family: "monospace"
-                    font.pixelSize: 9
+                    font.pixelSize: 11
                     color: theme.textMuted
                     elide: Text.ElideRight
                 }
             }
 
             SpacePill {
-                text: "CLR"
+                text: qsTr("Clear")
                 visible: spaceSearchInput.text.length > 0 || spaceView.selectionText.length > 0
                 onClicked: {
                     spaceSearchInput.text = ""
@@ -176,39 +153,39 @@ Item {
             Rectangle { width: 1; height: 22; color: root.borderCol }
 
             SpacePill { text: "A3 3D";     active: spaceView.viewMode === "A3";  onClicked: spaceView.viewMode = "A3" }
-            SpacePill { text: "A3L LOCAL"; active: spaceView.viewMode === "A3L"; onClicked: spaceView.viewMode = "A3L" }
+            SpacePill { text: "A3L local"; active: spaceView.viewMode === "A3L"; onClicked: spaceView.viewMode = "A3L" }
             SpacePill { text: "A2 2D";     active: spaceView.viewMode === "A2";  onClicked: spaceView.viewMode = "A2" }
 
             Rectangle { width: 1; height: 22; color: root.borderCol }
 
-            SpacePill { text: "CAT";  active: spaceView.colorMode === "cat";  onClicked: spaceView.colorMode = "cat" }
-            SpacePill { text: "NORM"; active: spaceView.colorMode === "norm"; onClicked: spaceView.colorMode = "norm" }
+            SpacePill { text: qsTr("Category");  active: spaceView.colorMode === "cat";  onClicked: spaceView.colorMode = "cat" }
+            SpacePill { text: "Norm"; active: spaceView.colorMode === "norm"; onClicked: spaceView.colorMode = "norm" }
             SpacePill { text: "FID";  active: spaceView.colorMode === "fid";  onClicked: spaceView.colorMode = "fid" }
             SpacePill { text: "ISO";  active: spaceView.colorMode === "iso";  onClicked: spaceView.colorMode = "iso" }
 
             Rectangle { width: 1; height: 22; color: root.borderCol }
 
-            SpacePill { text: "REGIONS";   active: spaceView.showRegions;  onClicked: spaceView.showRegions = !spaceView.showRegions }
-            SpacePill { text: "TRACE";     active: spaceView.traceEnabled; onClicked: spaceView.traceEnabled = !spaceView.traceEnabled }
-            SpacePill { text: "ORBIT";     active: spaceView.autoOrbit;    onClicked: spaceView.autoOrbit = !spaceView.autoOrbit }
-            SpacePill { text: "FRAME";     visible: spaceView.traceLength > 0; onClicked: spaceView.frameTrace() }
-            SpacePill { text: "CLR TRACE"; visible: spaceView.traceLength > 0; onClicked: spaceView.clearTrace() }
-            SpacePill { text: "RESET";     onClicked: spaceView.resetCamera() }
-            SpacePill { text: "LEGEND";    active: root.legendOpen; onClicked: root.legendOpen = !root.legendOpen }
+            SpacePill { text: qsTr("Regions");   active: spaceView.showRegions;  onClicked: spaceView.showRegions = !spaceView.showRegions }
+            SpacePill { text: qsTr("Trace");     active: spaceView.traceEnabled; onClicked: spaceView.traceEnabled = !spaceView.traceEnabled }
+            SpacePill { text: qsTr("Orbit");     active: spaceView.autoOrbit;    onClicked: spaceView.autoOrbit = !spaceView.autoOrbit }
+            SpacePill { text: qsTr("Frame");     visible: spaceView.traceLength > 0; onClicked: spaceView.frameTrace() }
+            SpacePill { text: qsTr("Clear trace"); visible: spaceView.traceLength > 0; onClicked: spaceView.clearTrace() }
+            SpacePill { text: qsTr("Reset");     onClicked: spaceView.resetCamera() }
+            SpacePill { text: qsTr("Legend");    active: root.legendOpen; onClicked: root.legendOpen = !root.legendOpen }
 
             Rectangle { width: 1; height: 22; color: root.borderCol }
 
             SpacePill {
                 text: root.spaceBuildBusy
-                      ? ("BUILDING " + Math.round(root.spaceBuildProgress * 100) + "%")
-                      : (spaceView.loaded ? "REBUILD" : "BUILD SPACE")
+                      ? qsTr("Building %1%").arg(Math.round(root.spaceBuildProgress * 100))
+                      : (spaceView.loaded ? qsTr("Rebuild") : qsTr("Build space"))
                 active: root.spaceBuildBusy || !spaceView.loaded
                 activeCol: root.spaceBuildBusy ? "#f59e0b" : root.accentCol
                 pillEnabled: engine.connected && !root.spaceBuildBusy && root.filesPresent
                 onClicked: engine.startSpaceBuild(root.modelId)
             }
             SpacePill {
-                text: "OPEN"
+                text: qsTr("Open")
                 onClicked: filePicker.openFile(qsTr("Open Vocabulary Space Pack (.bin)"), "space_pack_" + root.modelId)
             }
         }
@@ -242,7 +219,7 @@ Item {
                     text: root.spaceBuildBusy
                           ? qsTr("BUILDING %1 VOCABULARY SPACE (NATIVE C++/CUDA)").arg(root.displayName.toUpperCase())
                           : qsTr("%1 VOCABULARY SPACE PACK").arg(root.displayName.toUpperCase())
-                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textPrimary
+                    font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: theme.textPrimary
                     Layout.fillWidth: true; elide: Text.ElideRight
                 }
             }
@@ -250,7 +227,7 @@ Item {
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                 text: root.spaceBuildBusy
                       ? (root.spaceBuildStage.length > 0 ? root.spaceBuildStage : qsTr("Computing PCA64 + Top-30 cosine kNN + UMAP 3D/2D manifold…"))
                       : (root.filesPresent
@@ -282,8 +259,8 @@ Item {
                     Text {
                         id: buildBtnTxt
                         anchors.centerIn: parent
-                        text: qsTr("BUILD SPACE PACK (NATIVE C++/CUDA)")
-                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                        text: qsTr("Build Space pack (C++/CUDA)")
+                        font.family: "monospace"; font.pixelSize: 12; font.bold: true
                         color: engine.connected ? root.accentFgCol : theme.textMuted
                     }
                     MouseArea {
@@ -299,8 +276,8 @@ Item {
                     Text {
                         id: openBtnTxt
                         anchors.centerIn: parent
-                        text: qsTr("OPEN .BIN")
-                        font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                        text: qsTr("Open .bin")
+                        font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -320,7 +297,7 @@ Item {
         anchors.right: parent.right
         anchors.topMargin: 8
         anchors.rightMargin: 8
-        width: 182
+        width: 212
         height: Math.min(parent.height - topBar.height - (playbackDock.visible ? 104 : 44), legList.contentHeight + 28)
         radius: 5
         color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.88)
@@ -335,13 +312,13 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
-                    text: "CATEGORIES (CLICK)"
-                    font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                    text: qsTr("Categories")
+                    font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
                 }
                 Item { Layout.fillWidth: true }
                 Text {
                     text: "×"
-                    font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                    font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.legendOpen = false }
                 }
             }
@@ -356,7 +333,7 @@ Item {
                 delegate: Rectangle {
                     required property var modelData
                     width: ListView.view.width
-                    height: 17
+                    height: 21
                     color: "transparent"
                     opacity: modelData.hidden ? 0.34 : 1.0
 
@@ -370,14 +347,14 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: modelData.name
-                            font.family: "monospace"; font.pixelSize: 9
+                            font.family: "monospace"; font.pixelSize: 11
                             font.strikeout: modelData.hidden
                             color: theme.textPrimary
                             elide: Text.ElideRight
                         }
                         Text {
                             text: modelData.count >= 1000 ? ((modelData.count / 1000.0).toFixed(1) + "k") : String(modelData.count)
-                            font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
+                            font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
                         }
                     }
                     MouseArea {
@@ -411,7 +388,7 @@ Item {
             Text {
                 Layout.fillWidth: true
                 text: spaceView.selectionText
-                font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
                 elide: Text.ElideRight
             }
             Text {
@@ -447,18 +424,18 @@ Item {
                 Layout.fillWidth: true
                 spacing: 5
                 SpacePill {
-                    text: spaceView.playing ? "❚❚ PAUSE" : "▶ PLAY 4D"
+                    text: spaceView.playing ? "Pause" : "▶ Play 4D"
                     active: spaceView.playing
                     onClicked: spaceView.togglePlay()
                 }
-                SpacePill { text: "STEP"; onClicked: spaceView.stepForward() }
-                SpacePill { text: "RESET"; visible: spaceView.playbackActive; onClicked: spaceView.resetPlayback() }
+                SpacePill { text: qsTr("Step"); onClicked: spaceView.stepForward() }
+                SpacePill { text: qsTr("Reset"); visible: spaceView.playbackActive; onClicked: spaceView.resetPlayback() }
                 SpacePill {
                     text: spaceView.playSpeed.toFixed(1) + "×"
                     onClicked: spaceView.playSpeed = (spaceView.playSpeed < 0.8 ? 1.0 : (spaceView.playSpeed < 1.5 ? 2.0 : 0.5))
                 }
                 SpacePill {
-                    text: "LABELS"
+                    text: qsTr("Labels")
                     active: spaceView.showTraceLabels
                     onClicked: spaceView.showTraceLabels = !spaceView.showTraceLabels
                 }
@@ -468,7 +445,7 @@ Item {
                           : (spaceView.traceLength + " live tokens"
                              + (root.tapSource && root.tapSource.tapLensActive ? " · D0→D3 branches active" : "")
                              + " · click chip to jump · drag=orbit · click cloud=30-NN star")
-                    font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                    font.pixelSize: 12; color: theme.textMuted
                     elide: Text.ElideRight; Layout.fillWidth: true
                 }
             }
@@ -497,7 +474,7 @@ Item {
                         id: tokChipTxt
                         anchors.centerIn: parent
                         text: modelData.tok
-                        font.family: "monospace"; font.pixelSize: 9; font.bold: isCur
+                        font.family: "monospace"; font.pixelSize: 11; font.bold: isCur
                         color: isCur ? "#140609" : theme.textPrimary
                     }
                     MouseArea {
@@ -528,13 +505,13 @@ Item {
                 text: root.spaceBuildBusy
                       ? ("Building space (" + Math.round(root.spaceBuildProgress * 100) + "%): " + root.spaceBuildStage)
                       : spaceView.statusText
-                font.family: "monospace"; font.pixelSize: 9
+                font.family: "monospace"; font.pixelSize: 11
                 color: root.spaceBuildBusy ? root.accentCol : theme.textMuted
                 elide: Text.ElideRight; Layout.fillWidth: true
             }
             Text {
-                text: "L-DRAG: ORBIT · R-DRAG: PAN · WHEEL: ZOOM · CLICK: 30-NN STAR · DBL-CLICK: RESET"
-                font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted; opacity: 0.72
+                text: qsTr("Drag to orbit  ·  Right-drag to pan  ·  Scroll to zoom  ·  Click for 30-NN  ·  Double-click to reset")
+                font.pixelSize: 11; color: theme.textMuted
             }
         }
     }
