@@ -1,6 +1,7 @@
 #undef NDEBUG
 #include "autobrane/backend.h"
 #include "autobrane/config.h"
+#include "autobrane/decision_api.h"
 #include "autobrane/hardware.h"
 #include "cache/tiered_expert_cache.h"
 #include "core/npz_io.h"
@@ -280,6 +281,93 @@ void test_tiered_expert_cache(const std::filesystem::path& tmp) {
   std::cout << "[PASS] tiered_expert_cache (L1/L2/L3 + TinyLFU + striped O_DIRECT)\n";
 }
 
+void test_decision_api_and_auto_think() {
+  using namespace autobrane::decision_api;
+  std::unordered_map<std::string, int32_t> vocab = {
+      {"Yes", 10}, {" Yes", 11}, {"yes", 12}, {" yes", 13}, {"YES", 14}, {" YES", 15},
+      {"No", 20},  {" No", 21},  {"no", 22},  {" no", 23},  {"NO", 24},  {" NO", 25},
+      {"A", 30},   {" A", 31},   {"B", 32},   {" B", 33},   {"C", 34},   {" C", 35},
+      {"D", 36},   {" D", 37},   {"E", 38},   {" E", 39},
+  };
+  auto enc = [&](const std::string& s) -> std::vector<int32_t> {
+    auto it = vocab.find(s);
+    if (it != vocab.end()) return {it->second};
+    return {1, 2};
+  };
+
+  nlohmann::json body = {
+      {"input", "All tests passed with 0 B VRAM leaked."},
+      {"debias", "pmi"},
+      {"return_logits", true},
+      {"questions",
+       {{{"id", "ship"}, {"type", "yes_no"}, {"prompt", "Ready to ship?"}},
+        {{"id", "action"},
+         {"type", "choice"},
+         {"prompt", "Pick action"},
+         {"choices", {"Merge", "Hold", "Revert"}}},
+        {{"id", "quality"},
+         {"type", "score"},
+         {"prompt", "Rate quality"},
+         {"levels",
+          {{{"label", "Bad"}, {"value", 0.0}},
+           {{"label", "OK"}, {"value", 0.5}},
+           {{"label", "Great"}, {"value", 1.0}}}}}}},
+  };
+  const auto parsed = parse_request(body, enc);
+  assert(parsed.questions.size() == 3);
+  assert(parsed.questions[0].option_token_ids[0].size() == 6);  // Yes + variants
+  assert(parsed.questions[1].option_token_ids.size() == 3);
+
+  std::vector<float> logits(64, -5.0f);
+  logits[10] = 6.0f;  // "Yes"
+  logits[11] = 5.0f;  // " Yes"
+  logits[20] = 1.0f;  // "No"
+  const auto raw0 = summarize_vocab_logits(logits.data(), 64, parsed.questions[0].option_token_ids);
+  std::vector<float> null0 = {2.0f, 1.5f};  // mild Yes prior
+  const auto j0 = build_question_result_json(parsed.questions[0], raw0, &null0, 1.0, true);
+  assert(j0["answer"].get<bool>() == true);
+  assert(j0["probability"].get<double>() > 0.90);
+  assert(j0["valid_mass"].get<double>() > 0.90);
+  assert(j0.contains("debiased_logits"));
+
+  // Rubric expected value
+  std::vector<float> logits2(64, -6.0f);
+  logits2[30] = 0.0f;  // A = 0.0
+  logits2[32] = 0.0f;  // B = 0.5
+  logits2[34] = 4.0f;  // C = 1.0
+  const auto raw2 = summarize_vocab_logits(logits2.data(), 64, parsed.questions[2].option_token_ids);
+  const auto j2 = build_question_result_json(parsed.questions[2], raw2, nullptr, 1.0, false);
+  assert(j2["expected_value"].get<double>() > 0.90);
+
+  // Continuous Auto-Think router
+  AutoThinkConfig srv_cfg;
+  srv_cfg.enabled = false;
+  AutoThinkConfig eff_cfg;
+  assert(resolve_auto_think_request(nlohmann::json{{"reasoning_effort", "auto"}}, srv_cfg, eff_cfg));
+  assert(!resolve_auto_think_request(nlohmann::json{{"enable_thinking", false}}, AutoThinkConfig{true}, eff_cfg));
+
+  const auto at_q = build_auto_think_question(enc, true);
+  std::vector<float> low_l(64, -6.0f);
+  low_l[30] = 8.0f;  // A = none (0.0)
+  const auto d_low = evaluate_auto_think(
+      at_q, summarize_vocab_logits(low_l.data(), 64, at_q.option_token_ids), nullptr, AutoThinkConfig{true}, 1.2);
+  assert(!d_low.enable_thinking && d_low.think_budget == 0 && d_low.tier == "none");
+
+  std::vector<float> mid_l(64, -6.0f);
+  mid_l[34] = 8.0f;  // C = moderate (0.50)
+  const auto d_mid = evaluate_auto_think(
+      at_q, summarize_vocab_logits(mid_l.data(), 64, at_q.option_token_ids), nullptr, AutoThinkConfig{true}, 1.5);
+  assert(d_mid.enable_thinking && d_mid.think_budget >= 128 && d_mid.think_budget <= 4096 && d_mid.tier == "medium");
+
+  std::vector<float> max_l(64, -6.0f);
+  max_l[38] = 8.0f;  // E = maximum (1.0)
+  const auto d_max = evaluate_auto_think(
+      at_q, summarize_vocab_logits(max_l.data(), 64, at_q.option_token_ids), nullptr, AutoThinkConfig{true}, 1.8);
+  assert(d_max.enable_thinking && d_max.think_budget == -1 && d_max.tier == "max");
+
+  std::cout << "[PASS] decision_api_and_auto_think (yes_no/choice/score + PMI + continuous budget)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -290,6 +378,7 @@ int main() {
   test_safetensors_and_npz(tmp);
   test_vram_coordinator_and_hermes(tmp);
   test_tiered_expert_cache(tmp);
+  test_decision_api_and_auto_think();
   std::filesystem::remove_all(tmp);
   std::cout << "ALL CORE & COORDINATOR TESTS PASSED\n";
   return 0;

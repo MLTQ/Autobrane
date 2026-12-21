@@ -1,6 +1,11 @@
 #include "engine_client.h"
 
 #include <QByteArray>
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -190,7 +195,16 @@ void EngineClient::pollStatus() {
         }
         m_connected = true;
         m_lastError.clear();
+        if (m_serverBusy) {
+            m_serverBusy = false;
+            emit serverControlChanged();
+        }
         ingestStatusJson(obj);
+        if (!m_pendingLoadAfterStart.isEmpty()) {
+            const QString target = m_pendingLoadAfterStart;
+            m_pendingLoadAfterStart.clear();
+            swapModel(target);
+        }
     });
 }
 
@@ -306,6 +320,36 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
                 m_backends.insert(it.key(), it.value().toObject().toVariantMap());
         }
     }
+    bool cfgChanged = false;
+    if (obj.contains(QStringLiteral("server_config")) &&
+        obj.value(QStringLiteral("server_config")).isObject()) {
+        const QJsonObject sc = obj.value(QStringLiteral("server_config")).toObject();
+        const bool al = sc.value(QStringLiteral("auto_load")).toBool(m_autoLoad);
+        const bool su = sc.value(QStringLiteral("start_unloaded")).toBool(m_startUnloaded);
+        if (al != m_autoLoad) { m_autoLoad = al; cfgChanged = true; }
+        if (su != m_startUnloaded) { m_startUnloaded = su; cfgChanged = true; }
+    }
+    if (obj.contains(QStringLiteral("auto_think")) &&
+        obj.value(QStringLiteral("auto_think")).isObject()) {
+        const QJsonObject at = obj.value(QStringLiteral("auto_think")).toObject();
+        const bool en = at.value(QStringLiteral("enabled")).toBool(m_autoThink);
+        const QVariantMap vm = at.toVariantMap();
+        if (en != m_autoThink || vm != m_autoThinkConfig) {
+            m_autoThink = en;
+            m_autoThinkConfig = vm;
+            cfgChanged = true;
+        }
+    }
+    if (obj.contains(QStringLiteral("last_auto_think")) &&
+        obj.value(QStringLiteral("last_auto_think")).isObject()) {
+        const QVariantMap lat = obj.value(QStringLiteral("last_auto_think")).toObject().toVariantMap();
+        if (lat != m_lastAutoThink) {
+            m_lastAutoThink = lat;
+            cfgChanged = true;
+        }
+    }
+    if (cfgChanged)
+        emit serverConfigChanged();
     emit statusChanged();
 }
 
@@ -537,6 +581,323 @@ void EngineClient::unloadAll() {
     });
 }
 
+void EngineClient::toggleModelLoaded(const QString &modelId) {
+    if (modelId.isEmpty())
+        return;
+    if (isModelLoaded(modelId)) {
+        unloadAll();
+    } else {
+        swapModel(modelId);
+    }
+}
+
+void EngineClient::setStartUnloaded(bool v) {
+    if (m_startUnloaded == v)
+        return;
+    m_startUnloaded = v;
+    emit serverConfigChanged();
+    if (m_connected) {
+        QJsonObject body{{QStringLiteral("start_unloaded"), m_startUnloaded}};
+        QNetworkReply *reply = m_net.post(makeJsonRequest(QStringLiteral("/v1/server/config")),
+                                          QJsonDocument(body).toJson(QJsonDocument::Compact));
+        connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    }
+}
+
+void EngineClient::setAutoLoad(bool v) {
+    if (m_autoLoad == v)
+        return;
+    m_autoLoad = v;
+    emit serverConfigChanged();
+    if (!m_connected)
+        return;
+    QJsonObject body{{QStringLiteral("auto_load"), m_autoLoad}};
+    QNetworkReply *reply = m_net.post(makeJsonRequest(QStringLiteral("/v1/server/config")),
+                                      QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() == QNetworkReply::NoError) {
+            emit toast(m_autoLoad ? tr("API Auto-Load ON (loads model on demand)")
+                                  : tr("API Auto-Load OFF (returns 503 while unloaded)"),
+                       false);
+            pollStatus();
+        }
+    });
+}
+
+void EngineClient::setAutoThink(bool v) {
+    if (m_autoThink == v)
+        return;
+    m_autoThink = v;
+    emit serverConfigChanged();
+    if (!m_connected)
+        return;
+    QJsonObject body{{QStringLiteral("enabled"), m_autoThink}};
+    QNetworkReply *reply = m_net.post(makeJsonRequest(QStringLiteral("/v1/auto_think")),
+                                      QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
+            m_autoThinkConfig = doc.object().toVariantMap();
+            emit serverConfigChanged();
+            emit toast(m_autoThink
+                           ? tr("Decision Auto-Think ON (0-token budget router active)")
+                           : tr("Decision Auto-Think OFF"),
+                       false);
+        }
+    });
+}
+
+bool EngineClient::hasSystemdUserUnit() const {
+    const QString unitPath = QDir::homePath() + QStringLiteral("/.config/systemd/user/autobrane-serve.service");
+    return QFileInfo::exists(unitPath);
+}
+
+QString EngineClient::findServeBinary() const {
+    const QStringList candidates = {
+        QDir::homePath() + QStringLiteral("/.local/bin/autobrane-serve"),
+        QCoreApplication::applicationDirPath() + QStringLiteral("/autobrane-serve"),
+        QCoreApplication::applicationDirPath() + QStringLiteral("/../../build/release/autobrane-serve"),
+        QStringLiteral("/usr/local/bin/autobrane-serve"),
+        QStringLiteral("/usr/bin/autobrane-serve"),
+    };
+    for (const QString &p : candidates) {
+        if (QFileInfo::exists(p) && QFileInfo(p).isExecutable())
+            return p;
+    }
+    return QStringLiteral("autobrane-serve");
+}
+
+void EngineClient::scheduleStartupPollBurst() {
+    for (int ms : {250, 650, 1200, 2000, 3200, 4800}) {
+        QTimer::singleShot(ms, this, [this] {
+            pollStatus();
+            pollHardware();
+        });
+    }
+    QTimer::singleShot(5500, this, [this] {
+        if (m_serverBusy) {
+            m_serverBusy = false;
+            emit serverControlChanged();
+        }
+    });
+}
+
+void EngineClient::startServer(const QString &optionalModelToLoad) {
+    if (m_serverBusy)
+        return;
+    const bool loadAfter = !m_startUnloaded && !optionalModelToLoad.isEmpty();
+    m_pendingLoadAfterStart = loadAfter ? optionalModelToLoad : QString();
+
+    if (m_connected) {
+        if (loadAfter)
+            swapModel(optionalModelToLoad);
+        else
+            emit toast(tr("Autobrane server is already online on %1").arg(m_apiBaseUrl), false);
+        return;
+    }
+
+    m_serverBusy = true;
+    emit serverControlChanged();
+
+    if (hasSystemdUserUnit()) {
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc, loadAfter](int code, QProcess::ExitStatus) {
+                    const QString stderrText = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                    proc->deleteLater();
+                    if (code != 0) {
+                        m_serverBusy = false;
+                        m_pendingLoadAfterStart.clear();
+                        emit serverControlChanged();
+                        emit toast(tr("Failed to start autobrane-serve: %1").arg(stderrText), true);
+                        return;
+                    }
+                    emit toast(loadAfter
+                                   ? tr("Starting Autobrane server & loading model…")
+                                   : tr("Autobrane server started unloaded (0 B GPU VRAM)"),
+                               false);
+                    scheduleStartupPollBurst();
+                });
+        proc->start(QStringLiteral("systemctl"),
+                    {QStringLiteral("--user"), QStringLiteral("start"),
+                     QStringLiteral("autobrane-serve.service")});
+    } else {
+        const QString bin = findServeBinary();
+        QStringList args;
+        args << QStringLiteral("--start-unloaded");
+        args << (m_autoLoad ? QStringLiteral("--auto-load") : QStringLiteral("--no-auto-load"));
+        args << (m_autoThink ? QStringLiteral("--auto-think") : QStringLiteral("--no-auto-think"));
+        const bool ok = QProcess::startDetached(bin, args);
+        if (!ok) {
+            m_serverBusy = false;
+            m_pendingLoadAfterStart.clear();
+            emit serverControlChanged();
+            emit toast(tr("Could not launch %1").arg(bin), true);
+            return;
+        }
+        emit toast(tr("Autobrane server started unloaded (0 B GPU VRAM)"), false);
+        scheduleStartupPollBurst();
+    }
+}
+
+void EngineClient::startServerUnloaded() {
+    if (m_connected) {
+        if (!m_activeModel.isEmpty()) {
+            unloadAll();
+        } else {
+            emit toast(tr("Server already online in unloaded standby (0 B GPU VRAM)"), false);
+        }
+        return;
+    }
+    m_startUnloaded = true;
+    emit serverConfigChanged();
+    startServer(QString());
+}
+
+void EngineClient::stopServer() {
+    if (m_serverBusy)
+        return;
+    m_serverBusy = true;
+    m_pendingLoadAfterStart.clear();
+    emit serverControlChanged();
+
+    if (hasSystemdUserUnit()) {
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc](int code, QProcess::ExitStatus) {
+                    const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                    proc->deleteLater();
+                    m_serverBusy = false;
+                    emit serverControlChanged();
+                    if (code != 0) {
+                        emit toast(tr("Stop server failed: %1").arg(err), true);
+                    } else {
+                        m_connected = false;
+                        m_activeModel.clear();
+                        emit statusChanged();
+                        emit toast(tr("Autobrane server stopped (0 B GPU VRAM)"), false);
+                    }
+                    QTimer::singleShot(400, this, &EngineClient::pollStatus);
+                });
+        proc->start(QStringLiteral("systemctl"),
+                    {QStringLiteral("--user"), QStringLiteral("stop"),
+                     QStringLiteral("autobrane-serve.service")});
+    } else {
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc](int, QProcess::ExitStatus) {
+                    proc->deleteLater();
+                    m_serverBusy = false;
+                    m_connected = false;
+                    m_activeModel.clear();
+                    emit serverControlChanged();
+                    emit statusChanged();
+                    emit toast(tr("Autobrane server stopped"), false);
+                });
+        proc->start(QStringLiteral("pkill"), {QStringLiteral("-TERM"), QStringLiteral("autobrane-serve")});
+    }
+}
+
+void EngineClient::restartServer(const QString &optionalModelToLoad) {
+    if (m_serverBusy)
+        return;
+    const bool loadAfter = !m_startUnloaded && !optionalModelToLoad.isEmpty();
+    m_pendingLoadAfterStart = loadAfter ? optionalModelToLoad : QString();
+    m_serverBusy = true;
+    emit serverControlChanged();
+
+    if (hasSystemdUserUnit()) {
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc](int code, QProcess::ExitStatus) {
+                    const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                    proc->deleteLater();
+                    if (code != 0) {
+                        m_serverBusy = false;
+                        m_pendingLoadAfterStart.clear();
+                        emit serverControlChanged();
+                        emit toast(tr("Restart failed: %1").arg(err), true);
+                        return;
+                    }
+                    emit toast(tr("Restarting Autobrane server (unloaded standby)…"), false);
+                    scheduleStartupPollBurst();
+                });
+        proc->start(QStringLiteral("systemctl"),
+                    {QStringLiteral("--user"), QStringLiteral("restart"),
+                     QStringLiteral("autobrane-serve.service")});
+    } else {
+        stopServer();
+        QTimer::singleShot(900, this, [this, optionalModelToLoad] { startServer(optionalModelToLoad); });
+    }
+}
+
+void EngineClient::toggleServer(const QString &activeModelId) {
+    if (m_connected)
+        stopServer();
+    else
+        startServer(m_startUnloaded ? QString() : activeModelId);
+}
+
+void EngineClient::copyToClipboard(const QString &text, const QString &label) {
+    if (QClipboard *cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+        emit toast(label.isEmpty() ? tr("Copied to clipboard") : tr("Copied %1").arg(label), false);
+    }
+}
+
+void EngineClient::clearDecisionResult() {
+    m_decisionResult.clear();
+    emit decisionChanged();
+}
+
+void EngineClient::runDecisionProbe(const QString &modelId, const QString &inputText,
+                                    const QVariantList &questions, const QString &debias,
+                                    double temperature, bool returnLogits) {
+    if (m_decisionBusy)
+        return;
+    m_decisionBusy = true;
+    emit decisionChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("input"), inputText);
+    body.insert(QStringLiteral("questions"), QJsonArray::fromVariantList(questions));
+    body.insert(QStringLiteral("debias"), debias);
+    body.insert(QStringLiteral("temperature"), std::max(0.05, temperature));
+    body.insert(QStringLiteral("return_logits"), returnLogits);
+    body.insert(QStringLiteral("reuse_prefix"), true);
+    body.insert(QStringLiteral("pool_variants"), true);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/decisions"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        m_decisionBusy = false;
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError ||
+            !obj.value(QStringLiteral("ok")).toBool(obj.contains(QStringLiteral("results")))) {
+            QString err = reply->errorString();
+            if (obj.contains(QStringLiteral("error"))) {
+                if (obj.value(QStringLiteral("error")).isObject())
+                    err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(err);
+                else
+                    err = obj.value(QStringLiteral("error")).toString(err);
+            }
+            emit toast(tr("Decision probe failed: %1").arg(err), true);
+            emit decisionChanged();
+            return;
+        }
+        m_decisionResult = obj.toVariantMap();
+        emit decisionChanged();
+        emit decisionReady(modelId, m_decisionResult);
+        pollStatus();
+    });
+}
+
 void EngineClient::startSetupPrepare(const QString &modelKey, const QString &hfRepoId,
                                      const QString &targetDir, bool downloadFromHf,
                                      bool buildNvfp4Pack, bool keepBf16Shards,
@@ -634,6 +995,17 @@ void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
             if (!doc.isObject())
                 continue;
             const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("auto_think")) &&
+                obj.value(QStringLiteral("auto_think")).isObject()) {
+                const QJsonObject at = obj.value(QStringLiteral("auto_think")).toObject();
+                m_lastAutoThink = at.toVariantMap();
+                const QString tier = at.value(QStringLiteral("tier")).toString();
+                const int bud = at.value(QStringLiteral("think_budget")).toInt(-1);
+                m_chatStats = tr("Auto-Think: %1 (%2 tok)")
+                                  .arg(tier, bud < 0 ? QStringLiteral("∞") : QString::number(bud));
+                emit serverConfigChanged();
+                emit chatChanged();
+            }
             if (obj.contains(QStringLiteral("error"))) {
                 m_chatStats = tr("Error: %1").arg(obj.value(QStringLiteral("error")).toString());
                 emit chatChanged();

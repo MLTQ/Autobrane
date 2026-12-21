@@ -1,5 +1,6 @@
 #include "qwen4_backend.h"
 
+#include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -478,6 +479,11 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     }
 
     qwunner::model::Sampling smp = build_sampling(params.sampling);
+    if (params.think_budget >= 0) {
+      smp.max_think_tokens = params.think_budget;
+    } else if (prompt.enable_thinking.has_value() && !(*prompt.enable_thinking)) {
+      smp.max_think_tokens = 0;
+    }
     std::vector<std::int32_t> stop_ids = params.stop_ids.empty() ? chat_->stop_ids() : params.stop_ids;
     const json tools_json = prompt.tools_json.empty() ? json() : json::parse(prompt.tools_json);
     qwunner::text::ChatOptions copt;
@@ -642,6 +648,106 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     }
     res.entropy = req.return_entropy ? ent : 0.0;
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    return chat_->tokenizer().encode(text, /*allow_special=*/false);
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    ActiveReqGuard req_guard(active_reqs_);
+    if (cancel.load(std::memory_order_acquire)) {
+      DecisionBatchRes r;
+      r.cancelled = true;
+      return r;
+    }
+
+    const auto& tok = chat_->tokenizer();
+    auto append_special = [&](std::vector<std::int32_t>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = tok.encode(s, /*allow_special=*/true);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+    auto append_data = [&](std::vector<std::int32_t>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = tok.encode(s, /*allow_special=*/false);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+
+    std::vector<std::int32_t> prefix_ids;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      json msgs = json::parse(req.messages_json);
+      bool has_sys = false;
+      for (const auto& m : msgs) {
+        if (m.is_object() && m.contains("role") && m["role"].is_string()) {
+          const std::string r = m["role"].get<std::string>();
+          if (r == "system" || r == "developer") has_sys = true;
+        }
+      }
+      if (!has_sys && !req.system_prompt.empty()) {
+        json with_sys = json::array();
+        with_sys.push_back(json{{"role", "system"}, {"content", req.system_prompt}});
+        for (const auto& m : msgs) with_sys.push_back(m);
+        msgs = std::move(with_sys);
+      }
+      qwunner::text::ChatOptions copt;
+      copt.enable_thinking = false;
+      prefix_ids = chat_->render(msgs, json(), copt);
+      const auto asst_tail =
+          tok.encode("<|im_start|>assistant\n<think>\n\n</think>\n\n", /*allow_special=*/true);
+      if (prefix_ids.size() >= asst_tail.size() &&
+          std::equal(asst_tail.begin(), asst_tail.end(),
+                     prefix_ids.end() - static_cast<std::ptrdiff_t>(asst_tail.size()))) {
+        prefix_ids.resize(prefix_ids.size() - asst_tail.size());
+      }
+      append_special(prefix_ids, "<|im_start|>user\n");
+    } else {
+      if (!req.system_prompt.empty()) {
+        append_special(prefix_ids, "<|im_start|>system\n");
+        append_data(prefix_ids, req.system_prompt);
+        append_special(prefix_ids, "<|im_end|>\n");
+      }
+      append_special(prefix_ids, "<|im_start|>user\n");
+      append_data(prefix_ids, std::string("Context:\n") +
+                                  (req.null_mode ? std::string(decision_api::kNullContextPlaceholder)
+                                                 : req.input_text) +
+                                  "\n\n");
+    }
+
+    std::vector<qwunner::model::DecisionQuestionTokens> qtoks;
+    qtoks.reserve(req.questions.size());
+    for (const auto& q : req.questions) {
+      qwunner::model::DecisionQuestionTokens qt;
+      append_data(qt.suffix_tokens, q.suffix_text);
+      append_special(qt.suffix_tokens, "<|im_end|>\n<|im_start|>assistant\n");
+      append_special(qt.suffix_tokens,
+                     req.enable_thinking ? "<think>\n" : "<think>\n\n</think>\n\n");
+      if (!req.answer_prefix.empty()) append_data(qt.suffix_tokens, req.answer_prefix);
+      qt.option_token_ids = q.option_token_ids;
+      qtoks.push_back(std::move(qt));
+    }
+
+    const auto batch = gen_->score_decision_batch(prefix_ids, qtoks, req.reuse_prefix);
+    DecisionBatchRes out;
+    out.prefix_tokens = batch.prefix_tokens;
+    out.reused_prefix_tokens = batch.reused_prefix_tokens;
+    out.prefix_ms = batch.prefix_ms;
+    out.questions_ms = batch.questions_ms;
+    out.questions.reserve(batch.questions.size());
+    for (std::size_t i = 0; i < batch.questions.size(); ++i) {
+      DecisionBatchItemResult item;
+      item.option_logits = batch.questions[i].option_logits;
+      item.full_logsumexp = batch.questions[i].full_logsumexp;
+      item.suffix_tokens =
+          (i < qtoks.size()) ? static_cast<int>(qtoks[i].suffix_tokens.size()) : 0;
+      out.questions.push_back(std::move(item));
+    }
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "autobrane/config.h"
+#include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "serve/hermes_watcher.h"
 #include "serve/live_hub.h"
@@ -42,6 +43,9 @@ class AutobraneServer {
   void register_routes(httplib::Server& svr, const std::string& pinned_model_key);
   std::string resolve_target_model(const httplib::Request& req, const nlohmann::json& body,
                                    const std::string& pinned_model_key) const;
+  bool is_auto_load_allowed(const nlohmann::json& body) const;
+  decision_api::AutoThinkConfig auto_think_config_snapshot() const;
+  nlohmann::json server_config_json() const;
 
   AutobraneConfig cfg_;
   HardwareInventory hw_;
@@ -51,6 +55,14 @@ class AutobraneServer {
   XenobraneService xeno_;
   SetupManager setup_;
   LiveOutputHub live_hub_;
+
+  mutable std::mutex srv_cfg_mu_;
+  std::atomic<bool> start_unloaded_{true};
+  std::atomic<bool> auto_load_{true};
+  decision_api::AutoThinkConfig auto_think_cfg_;
+  nlohmann::json last_auto_think_json_;
+  decision_api::PmiNullCache pmi_cache_;
+  std::atomic<std::uint64_t> decision_req_counter_{0};
 
   struct Listener {
     int port = 0;

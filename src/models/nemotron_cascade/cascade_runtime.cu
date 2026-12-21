@@ -1,5 +1,6 @@
 #include "models/nemotron_cascade/cascade_backend.h"
 
+#include "autobrane/decision_api.h"
 #include "cache/tiered_expert_cache.h"
 #include "core/cuda_check.h"
 #include "core/safetensors.h"
@@ -795,6 +796,146 @@ class NemotronCascadeBackend : public ModelBackend {
       }
     }
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    if (!loaded_ || !tok_.loaded()) return {};
+    return tok_.encode(text, /*allow_special=*/false);
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    if (!loaded_) throw std::runtime_error("Nemotron Cascade 3 is not loaded");
+    AB_CUDA_CHECK(cudaSetDevice(device_id_));
+
+    auto append_special = [&](std::vector<int32_t>& dst, const std::string& s) {
+      if (s.empty() || !tok_.loaded()) return;
+      const auto t = tok_.encode(s, /*allow_special=*/true);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+    auto append_data = [&](std::vector<int32_t>& dst, const std::string& s) {
+      if (s.empty() || !tok_.loaded()) return;
+      const auto t = tok_.encode(s, /*allow_special=*/false);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+
+    std::vector<int32_t> prefix_ids;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      const auto jmsgs = nlohmann::json::parse(req.messages_json);
+      bool has_sys = false;
+      for (const auto& jm : jmsgs) {
+        if (jm.is_object() && (jm.value("role", "") == "system" || jm.value("role", "") == "developer")) {
+          has_sys = true;
+          break;
+        }
+      }
+      if (!has_sys && !req.system_prompt.empty()) {
+        append_special(prefix_ids, "<|im_start|>system\n");
+        append_data(prefix_ids, req.system_prompt);
+        append_special(prefix_ids, "<|im_end|>\n");
+      }
+      for (const auto& jm : jmsgs) {
+        if (!jm.is_object()) continue;
+        const std::string role = jm.value("role", "user");
+        std::string content;
+        if (jm.contains("content") && jm["content"].is_string()) {
+          content = jm["content"].get<std::string>();
+        }
+        append_special(prefix_ids, "<|im_start|>" + role + "\n");
+        append_data(prefix_ids, content);
+        append_special(prefix_ids, "<|im_end|>\n");
+      }
+      append_special(prefix_ids, "<|im_start|>user\n");
+    } else {
+      if (!req.system_prompt.empty()) {
+        append_special(prefix_ids, "<|im_start|>system\n");
+        append_data(prefix_ids, req.system_prompt);
+        append_special(prefix_ids, "<|im_end|>\n");
+      }
+      append_special(prefix_ids, "<|im_start|>user\n");
+      append_data(prefix_ids, std::string("Context:\n") +
+                                  (req.null_mode ? std::string(decision_api::kNullContextPlaceholder)
+                                                 : req.input_text) +
+                                  "\n\n");
+    }
+    if (prefix_ids.empty()) prefix_ids.push_back(tok_.bos_id());
+
+    DecisionBatchRes out;
+    out.prefix_tokens = static_cast<int>(prefix_ids.size());
+    out.questions.reserve(req.questions.size());
+
+    // Prefill shared prefix ONCE and snapshot Mamba-2 recurrent states on host for O(1) rollback
+    const auto tp0 = std::chrono::steady_clock::now();
+    reset_states();
+    std::vector<float> logits(mcfg_.vocab_size);
+    forward_tokens(prefix_ids, 0, logits.data(), nullptr, nullptr, -1, nullptr, nullptr, false);
+    const int prefix_len = static_cast<int>(prefix_ids.size());
+
+    const int inter_dim = mcfg_.mamba_num_heads * mcfg_.mamba_head_dim;
+    const int conv_dim = inter_dim + 2 * mcfg_.n_groups * mcfg_.ssm_state_size;
+    const std::size_t ssm_bytes =
+        static_cast<std::size_t>(mcfg_.mamba_num_heads) * mcfg_.mamba_head_dim *
+        mcfg_.ssm_state_size * sizeof(float);
+    const std::size_t conv_bytes =
+        static_cast<std::size_t>(conv_dim) * mcfg_.conv_kernel * sizeof(float);
+
+    std::vector<std::vector<uint8_t>> snap_ssm;
+    std::vector<std::vector<uint8_t>> snap_conv;
+    if (req.questions.size() > 1 && num_mamba_ > 0) {
+      snap_ssm.resize(static_cast<std::size_t>(num_mamba_));
+      snap_conv.resize(static_cast<std::size_t>(num_mamba_));
+      for (int i = 0; i < num_mamba_; ++i) {
+        snap_ssm[i].resize(ssm_bytes);
+        snap_conv[i].resize(conv_bytes);
+        AB_CUDA_CHECK(cudaMemcpyAsync(snap_ssm[i].data(), d_ssm_states_[i], ssm_bytes,
+                                      cudaMemcpyDeviceToHost, stream_));
+        AB_CUDA_CHECK(cudaMemcpyAsync(snap_conv[i].data(), d_conv_states_[i], conv_bytes,
+                                      cudaMemcpyDeviceToHost, stream_));
+      }
+      AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
+    }
+    out.prefix_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
+
+    const auto tq0 = std::chrono::steady_clock::now();
+    for (std::size_t qi = 0; qi < req.questions.size(); ++qi) {
+      if (cancel.load(std::memory_order_acquire)) {
+        out.cancelled = true;
+        return out;
+      }
+      if (qi > 0 && !snap_ssm.empty()) {
+        for (int i = 0; i < num_mamba_; ++i) {
+          AB_CUDA_CHECK(cudaMemcpyAsync(d_ssm_states_[i], snap_ssm[i].data(), ssm_bytes,
+                                        cudaMemcpyHostToDevice, stream_));
+          AB_CUDA_CHECK(cudaMemcpyAsync(d_conv_states_[i], snap_conv[i].data(), conv_bytes,
+                                        cudaMemcpyHostToDevice, stream_));
+        }
+        seq_len_ = prefix_len;
+      }
+
+      const auto& q = req.questions[qi];
+      std::vector<int32_t> suf_ids;
+      append_data(suf_ids, q.suffix_text);
+      append_special(suf_ids, "<|im_end|>\n<|im_start|>assistant\n");
+      append_special(suf_ids, req.enable_thinking ? "<think>\n" : "<think>\n</think>\n");
+      if (!req.answer_prefix.empty()) append_data(suf_ids, req.answer_prefix);
+
+      if (!suf_ids.empty()) {
+        forward_tokens(suf_ids, prefix_len, logits.data(), nullptr, nullptr, -1, nullptr, nullptr,
+                       false);
+      }
+
+      const auto raw =
+          decision_api::summarize_vocab_logits(logits.data(), mcfg_.vocab_size, q.option_token_ids);
+      DecisionBatchItemResult item;
+      item.option_logits = raw.option_logits;
+      item.full_logsumexp = raw.full_logsumexp;
+      item.suffix_tokens = static_cast<int>(suf_ids.size());
+      out.questions.push_back(std::move(item));
+    }
+    out.questions_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tq0).count();
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

@@ -70,6 +70,31 @@ class ModelBackend {
                                  const TokenCallback& on_tokens,
                                  std::atomic<bool>& cancel) = 0;
   virtual DecisionResult eval_decisions(const DecisionRequest& req) = 0;
+  virtual std::vector<int32_t> encode_plain_text(const std::string& /*text*/) const { return {}; }
+  virtual DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                                std::atomic<bool>& /*cancel*/) {
+    DecisionBatchRes out;
+    out.questions.reserve(req.questions.size());
+    for (const auto& q : req.questions) {
+      DecisionRequest dr;
+      dr.prompt.raw_text = req.system_prompt + "\n\nContext:\n" +
+                           (req.null_mode ? std::string("N/A") : req.input_text) + "\n\n" +
+                           q.suffix_text + "\n" + req.answer_prefix;
+      dr.prompt.enable_thinking = req.enable_thinking;
+      for (const auto& tids : q.option_token_ids) {
+        DecisionChoice ch;
+        ch.token_ids = tids;
+        dr.choices.push_back(std::move(ch));
+      }
+      const auto r = eval_decisions(dr);
+      DecisionBatchItemResult item;
+      item.option_logits.reserve(r.logprobs.size());
+      for (double lp : r.logprobs) item.option_logits.push_back(static_cast<float>(lp));
+      item.full_logsumexp = 0.0f;  // eval_decisions returns normalized logprobs
+      out.questions.push_back(std::move(item));
+    }
+    return out;
+  }
   virtual double eval_nll(std::span<const int32_t> tokens) = 0;
 
   // Universal Mechinterp: Autobrane, Steering, SelfIE, Logit Lens, Jacobian Lens

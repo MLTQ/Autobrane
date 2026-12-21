@@ -9,6 +9,7 @@
 #include "text/tokenizer.h"
 
 // Autobrane core & mechinterp headers
+#include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -544,6 +545,88 @@ class MuseBackend final : public ModelBackend {
     }
     res.entropy = ent;
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    return tokenizer_->encode(text, /*add_bos=*/false, /*allow_special=*/false);
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+
+    std::vector<mask::text::ChatMessage> pfx_msgs;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      const auto jmsgs = json::parse(req.messages_json);
+      bool has_sys = false;
+      for (const auto& jm : jmsgs) {
+        if (!jm.is_object()) continue;
+        mask::text::ChatMessage cm;
+        cm.role = jm.value("role", "user");
+        if (cm.role == "system" || cm.role == "developer") has_sys = true;
+        if (jm.contains("content") && jm["content"].is_string()) {
+          cm.content = jm["content"].get<std::string>();
+        }
+        pfx_msgs.push_back(std::move(cm));
+      }
+      if (!has_sys && !req.system_prompt.empty()) {
+        pfx_msgs.insert(pfx_msgs.begin(), mask::text::ChatMessage{"system", req.system_prompt});
+      }
+      pfx_msgs.push_back(mask::text::ChatMessage{"user", ""});
+    } else {
+      if (!req.system_prompt.empty()) {
+        pfx_msgs.push_back(mask::text::ChatMessage{"system", req.system_prompt});
+      }
+      pfx_msgs.push_back(mask::text::ChatMessage{
+          "user",
+          std::string("Context:\n") +
+              (req.null_mode ? std::string(decision_api::kNullContextPlaceholder) : req.input_text) +
+              "\n\n"});
+    }
+    mask::text::ChatRenderOptions copts;
+    copts.reasoning_effort = "low";
+    copts.add_generation_prompt = false;
+    std::string pfx_str = mask::text::render_muse_chat_prompt(pfx_msgs, copts);
+    if (pfx_str.ends_with("<|eot|>")) pfx_str.resize(pfx_str.size() - 7);
+    const auto prefix_ids = tokenizer_->encode(pfx_str, /*add_bos=*/false, /*allow_special=*/true);
+
+    std::vector<mask::DecisionQuestionTokens> qtoks;
+    qtoks.reserve(req.questions.size());
+    for (const auto& q : req.questions) {
+      mask::DecisionQuestionTokens dt;
+      dt.suffix_tokens = tokenizer_->encode(q.suffix_text, /*add_bos=*/false, /*allow_special=*/false);
+      const auto tail = tokenizer_->encode(
+          "<|eot|><|start|>assistant to=user<|message|>", /*add_bos=*/false, /*allow_special=*/true);
+      dt.suffix_tokens.insert(dt.suffix_tokens.end(), tail.begin(), tail.end());
+      if (!req.answer_prefix.empty()) {
+        const auto ap = tokenizer_->encode(req.answer_prefix, /*add_bos=*/false, /*allow_special=*/false);
+        dt.suffix_tokens.insert(dt.suffix_tokens.end(), ap.begin(), ap.end());
+      }
+      dt.option_token_ids = q.option_token_ids;
+      qtoks.push_back(std::move(dt));
+    }
+
+    const auto batch = runtime_->eval_decisions(prefix_ids, qtoks, &cancel);
+    DecisionBatchRes out;
+    out.prefix_tokens = batch.prefix_tokens;
+    out.reused_prefix_tokens = batch.reused_prefix_tokens;
+    out.prefix_ms = batch.prefix_ms;
+    out.questions_ms = batch.questions_ms;
+    out.cancelled = batch.cancelled;
+    out.questions.reserve(batch.questions.size());
+    for (std::size_t i = 0; i < batch.questions.size(); ++i) {
+      DecisionBatchItemResult item;
+      item.option_logits = batch.questions[i].option_logits;
+      item.full_logsumexp = static_cast<float>(batch.questions[i].full_logsumexp);
+      item.suffix_tokens =
+          (i < qtoks.size()) ? static_cast<int>(qtoks[i].suffix_tokens.size()) : 0;
+      out.questions.push_back(std::move(item));
+    }
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

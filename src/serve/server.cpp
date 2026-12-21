@@ -156,11 +156,56 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       coord_(cfg_, hw_),
       hermes_(cfg_.hermes, coord_),
       xeno_(coord_, cfg_.xenobrane_dir, cfg_.probe_dir),
-      setup_(hw_) {
+      setup_(hw_),
+      start_unloaded_(cfg_.start_unloaded),
+      auto_load_(cfg_.auto_load) {
+  auto_think_cfg_.enabled = cfg_.auto_think;
   coord_.set_tap_streamer(&tap_streamer_);
 }
 
 AutobraneServer::~AutobraneServer() { stop(); }
+
+bool AutobraneServer::is_auto_load_allowed(const nlohmann::json& body) const {
+  if (body.is_object() && body.contains("load") && body["load"].is_boolean()) {
+    return body["load"].get<bool>();
+  }
+  return auto_load_.load(std::memory_order_acquire);
+}
+
+decision_api::AutoThinkConfig AutobraneServer::auto_think_config_snapshot() const {
+  std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+  return auto_think_cfg_;
+}
+
+nlohmann::json AutobraneServer::server_config_json() const {
+  const auto at_cfg = auto_think_config_snapshot();
+  json legacy_ports = json::object();
+  for (const auto& mc : cfg_.models) {
+    if (mc.legacy_port > 0) {
+      legacy_ports[mc.id] = {
+          {"port", mc.legacy_port},
+          {"url", "http://" + cfg_.host + ":" + std::to_string(mc.legacy_port) + "/v1"},
+          {"model_id", mc.model_id},
+      };
+    }
+  }
+  return {
+      {"host", cfg_.host},
+      {"port", cfg_.port},
+      {"master_url", "http://" + cfg_.host + ":" + std::to_string(cfg_.port)},
+      {"openai_base_url", "http://" + cfg_.host + ":" + std::to_string(cfg_.port) + "/v1"},
+      {"start_unloaded", start_unloaded_.load(std::memory_order_acquire)},
+      {"auto_load", auto_load_.load(std::memory_order_acquire)},
+      {"hermes_enabled", cfg_.hermes.enabled},
+      {"auto_think", decision_api::auto_think_config_to_json(at_cfg)},
+      {"legacy_ports", std::move(legacy_ports)},
+      {"routes",
+       json::array({"/v1/chat/completions", "/v1/messages", "/v1/decisions", "/v1/auto_think",
+                    "/v1/models", "/v1/load", "/v1/unload", "/unload-all", "/swap/<model>",
+                    "/v1/server/config", "/v1/live/snapshot", "/v1/lens/logit",
+                    "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*"})},
+  };
+}
 
 void AutobraneServer::push_log(const std::string& line) {
   std::lock_guard<std::mutex> lk(log_mu_);
@@ -270,9 +315,15 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         {"active_model", st.active_model},
         {"swapping", st.swapping},
         {"active_operation", st.active_operation},
+        {"server_config", server_config_json()},
+        {"auto_think", decision_api::auto_think_config_to_json(auto_think_config_snapshot())},
         {"hardware", hw_to_json(st.hardware)},
         {"backends", std::move(backends)},
     };
+    {
+      std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+      if (!last_auto_think_json_.is_null()) out["last_auto_think"] = last_auto_think_json_;
+    }
     if (st.last_swap) {
       out["last_swap"] = {{"target", st.last_swap->target},
                           {"reason", st.last_swap->reason},
@@ -312,6 +363,74 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     res.set_content(json({{"logs", std::move(arr)}}).dump(), "application/json");
   });
 
+  // ── Server API Configuration & Continuous Decision-Mode Auto-Think (/v1/server/config, /v1/auto_think) ──
+  svr.Get("/v1/server/config", [this](const httplib::Request&, httplib::Response& res) {
+    json out = server_config_json();
+    out["ok"] = true;
+    res.set_content(out.dump(), "application/json");
+  });
+
+  svr.Post("/v1/server/config", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      if (!body.is_object()) throw std::invalid_argument("request body must be a JSON object");
+      if (body.contains("auto_load") && body["auto_load"].is_boolean()) {
+        auto_load_.store(body["auto_load"].get<bool>(), std::memory_order_release);
+      }
+      if (body.contains("start_unloaded") && body["start_unloaded"].is_boolean()) {
+        start_unloaded_.store(body["start_unloaded"].get<bool>(), std::memory_order_release);
+      }
+      if (body.contains("auto_think")) {
+        std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+        if (body["auto_think"].is_boolean()) {
+          auto_think_cfg_.enabled = body["auto_think"].get<bool>();
+        } else if (body["auto_think"].is_object()) {
+          decision_api::apply_auto_think_config_patch(auto_think_cfg_, body["auto_think"]);
+        }
+      }
+      push_log("Server config updated: auto_load=" +
+               std::string(auto_load_.load() ? "true" : "false") +
+               " start_unloaded=" + std::string(start_unloaded_.load() ? "true" : "false") +
+               " auto_think=" +
+               std::string(auto_think_config_snapshot().enabled ? "true" : "false"));
+      json out = server_config_json();
+      out["ok"] = true;
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(),
+                      "application/json");
+    }
+  });
+
+  svr.Get("/v1/auto_think", [this](const httplib::Request&, httplib::Response& res) {
+    json out = decision_api::auto_think_config_to_json(auto_think_config_snapshot());
+    out["ok"] = true;
+    res.set_content(out.dump(), "application/json");
+  });
+
+  svr.Post("/v1/auto_think", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      decision_api::AutoThinkConfig snap;
+      {
+        std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+        decision_api::apply_auto_think_config_patch(auto_think_cfg_, body);
+        snap = auto_think_cfg_;
+      }
+      push_log("Auto-Think updated: enabled=" + std::string(snap.enabled ? "true" : "false") +
+               " budget=" + std::to_string(snap.min_budget) + ".." +
+               std::to_string(snap.max_budget) + " debias=" + snap.debias);
+      json out = decision_api::auto_think_config_to_json(snap);
+      out["ok"] = true;
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(),
+                      "application/json");
+    }
+  });
+
   // ── VRAM Swap / Load / Unload Lifecycle ──────────────────────────────────────────────────────
   svr.Post(R"(/swap/([A-Za-z0-9_.-]+))",
            [this](const httplib::Request& req, httplib::Response& res) {
@@ -349,12 +468,95 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  // Helper: execute 0-output-token Continuous Decision-Mode Auto-Think probe on a loaded backend
+  auto maybe_run_auto_think = [this](ModelBackend& b, const std::string& target, const json& body,
+                                     Prompt& prompt, GenerateParams& gp,
+                                     std::atomic<bool>& cancel) -> std::optional<decision_api::AutoThinkDecision> {
+    decision_api::AutoThinkConfig at_cfg;
+    if (!decision_api::resolve_auto_think_request(body, auto_think_config_snapshot(), at_cfg)) {
+      return std::nullopt;
+    }
+    try {
+      const auto t0 = std::chrono::steady_clock::now();
+      auto enc_plain = [&](const std::string& s) { return b.encode_plain_text(s); };
+      const auto q = decision_api::build_auto_think_question(enc_plain, /*pool_variants=*/true);
+
+      DecisionBatchReq dbreq;
+      dbreq.system_prompt = decision_api::kDefaultSystemPrompt;
+      if (body.contains("messages") && body["messages"].is_array() && !body["messages"].empty()) {
+        dbreq.messages_json = body["messages"].dump();
+      } else {
+        dbreq.input_text = prompt.raw_text;
+      }
+      dbreq.enable_thinking = false;
+      dbreq.reuse_prefix = true;
+      dbreq.questions.push_back(DecisionBatchQuestion{q.suffix_text, q.option_token_ids});
+
+      std::vector<float> null_logits;
+      const std::vector<float>* null_ptr = nullptr;
+      if (at_cfg.debias == "pmi") {
+        const std::string ckey = target + "|" + q.pmi_cache_key;
+        if (!pmi_cache_.lookup(ckey, null_logits)) {
+          DecisionBatchReq nreq = dbreq;
+          nreq.null_mode = true;
+          nreq.messages_json.clear();
+          const auto nres = b.score_decision_batch(nreq, cancel);
+          if (!nres.cancelled && !nres.questions.empty()) {
+            null_logits = nres.questions[0].option_logits;
+            pmi_cache_.store(ckey, null_logits);
+          }
+        }
+        if (!null_logits.empty()) null_ptr = &null_logits;
+      }
+
+      const auto bres = b.score_decision_batch(dbreq, cancel);
+      if (bres.cancelled || bres.questions.empty()) return std::nullopt;
+
+      const double dt_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      decision_api::RawQuestionScore raw;
+      raw.option_logits = bres.questions[0].option_logits;
+      raw.full_logsumexp = bres.questions[0].full_logsumexp;
+      auto dec = decision_api::evaluate_auto_think(q, raw, null_ptr, at_cfg, dt_ms);
+
+      prompt.enable_thinking = dec.enable_thinking;
+      gp.think_budget = dec.think_budget;
+      {
+        std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+        last_auto_think_json_ = decision_api::auto_think_to_json(dec);
+        last_auto_think_json_["model"] = target;
+      }
+      push_log("[auto-think] " + target + " tier=" + dec.tier +
+               " effort=" + std::to_string(dec.effort).substr(0, 4) +
+               " budget=" + std::to_string(dec.think_budget) +
+               " (" + std::to_string(static_cast<int>(std::llround(dec.decision_ms))) + "ms)");
+      return dec;
+    } catch (const std::exception& ex) {
+      spdlog::warn("[autobrane-serve] auto-think skipped on {}: {}", target, ex.what());
+      return std::nullopt;
+    }
+  };
+
   // ── OpenAI Chat Completions (/v1/chat/completions) ───────────────────────────────────────────
-  svr.Post("/v1/chat/completions", [this, pinned_model_key](const httplib::Request& req,
-                                                            httplib::Response& res) {
+  svr.Post("/v1/chat/completions", [this, pinned_model_key, maybe_run_auto_think](
+                                       const httplib::Request& req, httplib::Response& res) {
     try {
       const json body = json::parse(req.body);
       const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const bool allow_load = is_auto_load_allowed(body);
+      const bool unload_after = body.value("unload", false);
+      if (!allow_load && coord_.active_model_id() != target) {
+        res.status = 503;
+        res.set_content(
+            json({{"error",
+                   {{"message", "model '" + target +
+                                    "' is unloaded; POST /v1/load, click LOAD (L), or pass \"load\": true"},
+                    {"type", "server_error"}}}})
+                .dump(),
+            "application/json");
+        return;
+      }
+
       const bool stream = body.value("stream", false);
 
       Prompt prompt;
@@ -363,6 +565,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (body.contains("tools")) prompt.tools_json = body["tools"].dump();
       if (body.contains("enable_thinking") && body["enable_thinking"].is_boolean()) {
         prompt.enable_thinking = body["enable_thinking"].get<bool>();
+      }
+      if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
+        const std::string re = body["reasoning_effort"].get<std::string>();
+        if (decision_api::to_lower_ascii(re) != "auto") prompt.reasoning_effort = re;
       }
 
       GenerateParams gp;
@@ -380,8 +586,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           live_hub_.begin_run("/v1/chat/completions", model_id_str, prompt.raw_text, 0, target);
 
       if (!stream) {
+        std::optional<decision_api::AutoThinkDecision> at_dec;
         auto stats = coord_.with_model(target, "chat_completions",
                                        [&](ModelBackend& b, std::atomic<bool>& cancel) {
+                                         at_dec = maybe_run_auto_think(b, target, body, prompt, gp, cancel);
                                          int gen_n = 0;
                                          const auto t0 = std::chrono::steady_clock::now();
                                          return b.generate(
@@ -400,6 +608,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                              },
                                              cancel);
                                        });
+        if (unload_after) coord_.unload_all("post-request");
         live_hub_.finish_run(run_id, stats.decode_tps());
         json msg = {{"role", "assistant"}, {"content", stats.full_text}};
         if (!stats.full_reasoning.empty()) msg["reasoning_content"] = stats.full_reasoning;
@@ -413,15 +622,31 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                        {"total_tokens", stats.prompt_tokens + stats.generated_tokens}}},
             {"timings", {{"prefill_tps", stats.prefill_tps()}, {"decode_tps", stats.decode_tps()}}},
         };
+        if (at_dec.has_value()) {
+          resp["auto_think"] = decision_api::auto_think_to_json(*at_dec);
+        }
         res.set_content(resp.dump(), "application/json");
       } else {
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, target, model_id_str, prompt, gp, run_id](std::size_t, httplib::DataSink& sink) {
+            [this, target, model_id_str, body, prompt, gp, run_id, unload_after,
+             maybe_run_auto_think](std::size_t, httplib::DataSink& sink) mutable {
               try {
                 auto stats = coord_.with_model(
                     target, "chat_completions_stream",
                     [&](ModelBackend& b, std::atomic<bool>& cancel) {
+                      auto at_dec = maybe_run_auto_think(b, target, body, prompt, gp, cancel);
+                      if (at_dec.has_value()) {
+                        json at_chunk = {
+                            {"id", "chatcmpl-" + std::to_string(run_id)},
+                            {"object", "chat.completion.chunk"},
+                            {"model", model_id_str},
+                            {"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", nullptr}}})},
+                            {"auto_think", decision_api::auto_think_to_json(*at_dec)},
+                        };
+                        const std::string line = "data: " + at_chunk.dump() + "\n\n";
+                        sink.write(line.data(), line.size());
+                      }
                       int gen_n = 0;
                       const auto t0 = std::chrono::steady_clock::now();
                       return b.generate(
@@ -456,10 +681,12 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                           },
                           cancel);
                     });
+                if (unload_after) coord_.unload_all("post-request");
                 live_hub_.finish_run(run_id, stats.decode_tps());
                 const std::string done = "data: [DONE]\n\n";
                 sink.write(done.data(), done.size());
               } catch (const std::exception& ex) {
+                if (unload_after) coord_.unload_all("post-request-error");
                 const std::string err =
                     "data: " + json({{"error", ex.what()}}).dump() + "\n\n";
                 sink.write(err.data(), err.size());
@@ -475,11 +702,24 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   });
 
   // ── Anthropic Messages API (/v1/messages) ────────────────────────────────────────────────────
-  svr.Post("/v1/messages", [this, pinned_model_key](const httplib::Request& req,
-                                                    httplib::Response& res) {
+  svr.Post("/v1/messages", [this, pinned_model_key, maybe_run_auto_think](
+                               const httplib::Request& req, httplib::Response& res) {
     try {
       const json body = json::parse(req.body);
       const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const bool allow_load = is_auto_load_allowed(body);
+      const bool unload_after = body.value("unload", false);
+      if (!allow_load && coord_.active_model_id() != target) {
+        res.status = 503;
+        res.set_content(
+            json({{"error",
+                   {{"message", "model '" + target +
+                                    "' is unloaded; POST /v1/load, click LOAD (L), or pass \"load\": true"}}}})
+                .dump(),
+            "application/json");
+        return;
+      }
+
       Prompt prompt;
       prompt.raw_text = build_prompt_text_from_messages(body);
       if (body.contains("messages")) prompt.messages_json = body["messages"].dump();
@@ -491,8 +731,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const std::string model_id_str = prof ? prof->model_id : target;
       const int run_id =
           live_hub_.begin_run("/v1/messages", model_id_str, prompt.raw_text, 0, target);
+      std::optional<decision_api::AutoThinkDecision> at_dec;
       auto stats = coord_.with_model(target, "anthropic_messages",
                                      [&](ModelBackend& b, std::atomic<bool>& cancel) {
+                                       at_dec = maybe_run_auto_think(b, target, body, prompt, gp, cancel);
                                        int gen_n = 0;
                                        const auto t0 = std::chrono::steady_clock::now();
                                        return b.generate(
@@ -511,6 +753,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                            },
                                            cancel);
                                      });
+      if (unload_after) coord_.unload_all("post-request");
       live_hub_.finish_run(run_id, stats.decode_tps());
       json content = json::array();
       if (!stats.full_reasoning.empty()) {
@@ -526,6 +769,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"stop_reason", stats.finish_reason == "length" ? "max_tokens" : "end_turn"},
           {"usage", {{"input_tokens", stats.prompt_tokens}, {"output_tokens", stats.generated_tokens}}},
       };
+      if (at_dec.has_value()) {
+        out["auto_think"] = decision_api::auto_think_to_json(*at_dec);
+      }
       res.set_content(out.dump(), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
@@ -533,33 +779,177 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
-  // ── Calibrated Decisions (/v1/decisions) & Live Hub ──────────────────────────────────────────
+  // ── Zero-Output-Token Calibrated Decision API (/v1/decisions) & Live Hub ─────────────────────
   svr.Post("/v1/decisions", [this, pinned_model_key](const httplib::Request& req,
                                                      httplib::Response& res) {
     try {
       const json body = json::parse(req.body);
       const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const bool allow_load = is_auto_load_allowed(body);
+      const bool unload_after = body.value("unload", false);
+      if (!allow_load && coord_.active_model_id() != target) {
+        res.status = 503;
+        res.set_content(
+            json({{"ok", false},
+                  {"error",
+                   {{"message", "model '" + target +
+                                    "' is unloaded; POST /v1/load, click LOAD (L), or pass \"load\": true"}}}})
+                .dump(),
+            "application/json");
+        return;
+      }
+
+      // Full calibrated zero-output-token batch schema (`input`/`context`/`messages` + `questions[]`)
+      if (body.contains("questions") && body["questions"].is_array()) {
+        const std::uint64_t req_id = ++decision_req_counter_;
+        const auto t_total0 = std::chrono::steady_clock::now();
+        const auto* prof = cfg_.find_model(target);
+        const std::string model_id_str = prof ? prof->model_id : target;
+
+        decision_api::ParsedDecisionRequest dreq;
+        DecisionBatchRes batch_res;
+        std::vector<std::vector<float>> null_logits_vec;
+        double debias_ms = 0.0;
+        bool use_pmi = false;
+
+        try {
+          coord_.with_model(target, "decisions_batch", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+            auto enc_plain = [&](const std::string& s) { return b.encode_plain_text(s); };
+            dreq = decision_api::parse_request(body, enc_plain);
+            use_pmi = (dreq.debias == "pmi");
+
+            DecisionBatchReq dbreq;
+            dbreq.system_prompt = dreq.system_prompt;
+            dbreq.input_text = dreq.input_text;
+            if (dreq.has_messages) dbreq.messages_json = dreq.messages.dump();
+            dbreq.enable_thinking = dreq.enable_thinking;
+            dbreq.reuse_prefix = dreq.reuse_prefix;
+            dbreq.answer_prefix = dreq.answer_prefix;
+            dbreq.questions.reserve(dreq.questions.size());
+            for (const auto& q : dreq.questions) {
+              dbreq.questions.push_back(DecisionBatchQuestion{q.suffix_text, q.option_token_ids});
+            }
+
+            if (use_pmi) {
+              const auto td0 = std::chrono::steady_clock::now();
+              null_logits_vec.resize(dreq.questions.size());
+              std::vector<std::size_t> missing_idx;
+              DecisionBatchReq null_req = dbreq;
+              null_req.null_mode = true;
+              null_req.messages_json.clear();
+              null_req.questions.clear();
+              for (std::size_t i = 0; i < dreq.questions.size(); ++i) {
+                const std::string ckey = target + "|" + dreq.questions[i].pmi_cache_key;
+                if (!pmi_cache_.lookup(ckey, null_logits_vec[i])) {
+                  missing_idx.push_back(i);
+                  null_req.questions.push_back(dbreq.questions[i]);
+                }
+              }
+              if (!null_req.questions.empty()) {
+                const auto null_res = b.score_decision_batch(null_req, cancel);
+                if (null_res.cancelled) {
+                  batch_res.cancelled = true;
+                  return;
+                }
+                for (std::size_t m = 0; m < missing_idx.size() && m < null_res.questions.size(); ++m) {
+                  const std::size_t qi = missing_idx[m];
+                  null_logits_vec[qi] = null_res.questions[m].option_logits;
+                  pmi_cache_.store(target + "|" + dreq.questions[qi].pmi_cache_key,
+                                   null_logits_vec[qi]);
+                }
+              }
+              debias_ms =
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0)
+                      .count();
+            }
+
+            batch_res = b.score_decision_batch(dbreq, cancel);
+          });
+        } catch (...) {
+          if (unload_after) coord_.unload_all("post-request-error");
+          throw;
+        }
+        if (unload_after) coord_.unload_all("post-request");
+
+        if (batch_res.cancelled) {
+          res.status = 503;
+          res.set_content(json({{"ok", false}, {"error", {{"message", "decision scoring cancelled"}}}}).dump(),
+                          "application/json");
+          return;
+        }
+
+        const double total_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0)
+                .count();
+        json results_arr = json::array();
+        int total_q_toks = 0;
+        for (std::size_t i = 0; i < dreq.questions.size() && i < batch_res.questions.size(); ++i) {
+          decision_api::RawQuestionScore raw;
+          raw.option_logits = batch_res.questions[i].option_logits;
+          raw.full_logsumexp = batch_res.questions[i].full_logsumexp;
+          total_q_toks += batch_res.questions[i].suffix_tokens;
+          const std::vector<float>* null_ptr = use_pmi ? &null_logits_vec[i] : nullptr;
+          results_arr.push_back(decision_api::build_question_result_json(
+              dreq.questions[i], raw, null_ptr, dreq.temperature, dreq.return_logits));
+        }
+
+        push_log("[dec #" + std::to_string(req_id) + "] " + target + " questions=" +
+                 std::to_string(dreq.questions.size()) + " prefix=" +
+                 std::to_string(batch_res.prefix_tokens) + " tok, output_tokens=0, " +
+                 std::to_string(static_cast<int>(std::llround(total_ms))) + "ms");
+
+        json out = {
+            {"ok", true},
+            {"id", "dec-" + std::to_string(req_id)},
+            {"object", "decision.batch"},
+            {"created", static_cast<std::int64_t>(std::time(nullptr))},
+            {"model", model_id_str},
+            {"model_key", target},
+            {"debias", dreq.debias},
+            {"results", std::move(results_arr)},
+            {"usage",
+             {{"prefix_tokens", batch_res.prefix_tokens},
+              {"reused_prefix_tokens", batch_res.reused_prefix_tokens},
+              {"question_tokens", total_q_toks},
+              {"output_tokens", 0},
+              {"total_tokens", batch_res.prefix_tokens + total_q_toks}}},
+            {"timings",
+             {{"prefix_ms", batch_res.prefix_ms},
+              {"questions_ms", batch_res.questions_ms},
+              {"debias_ms", debias_ms},
+              {"total_ms", total_ms}}},
+        };
+        res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+        return;
+      }
+
+      // Backwards-compatible simple `{prompt/messages, choices}` schema
       DecisionRequest dr;
       dr.prompt.raw_text = build_prompt_text_from_messages(body);
       if (body.contains("choices") && body["choices"].is_array()) {
         for (const auto& c : body["choices"]) {
-          dr.choices.push_back(DecisionChoice{c.is_string() ? c.get<std::string>() : c.value("label", ""), {}});
+          dr.choices.push_back(
+              DecisionChoice{c.is_string() ? c.get<std::string>() : c.value("label", ""), {}});
         }
       }
       auto result = coord_.with_model(target, "decisions",
                                       [&](ModelBackend& b, std::atomic<bool>&) {
                                         return b.eval_decisions(dr);
                                       });
+      if (unload_after) coord_.unload_all("post-request");
       res.set_content(json({{"ok", true},
+                            {"model", target},
                             {"best_index", result.best_index},
                             {"logprobs", result.logprobs},
                             {"probs", result.probs},
-                            {"entropy", result.entropy}})
+                            {"entropy", result.entropy},
+                            {"usage", {{"output_tokens", 0}}}})
                           .dump(),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(),
+                      "application/json");
     }
   });
 
@@ -1112,6 +1502,14 @@ void AutobraneServer::start() {
       spawn_listener(mc.legacy_port, mc.id);
       push_log("Legacy compatibility listener :" + std::to_string(mc.legacy_port) + " -> " + mc.id);
     }
+  }
+
+  if (!cfg_.start_unloaded && !cfg_.startup_model.empty()) {
+    push_log("Startup preload requested for model '" + cfg_.startup_model + "'");
+    coord_.submit_intent(cfg_.startup_model, "startup");
+  } else {
+    push_log("Server ready in unloaded standby (0 B GPU VRAM) — auto_load=" +
+             std::string(auto_load_.load() ? "true" : "false"));
   }
 }
 

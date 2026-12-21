@@ -68,6 +68,10 @@ struct HermesWatchConfig {
 struct AutobraneConfig {
   std::string host = "127.0.0.1";
   int port = 8010;                  // Unified master API + admin port
+  bool start_unloaded = true;       // Boot HTTP API in 0 B VRAM standby
+  bool auto_load = true;            // Auto-load target model on incoming inference/decision API calls
+  bool auto_think = false;          // Default continuous 0-token decision Auto-Think router
+  std::string startup_model;        // Optional model key to pre-load on boot when !start_unloaded
   bool force_unload = true;
   double unload_settle_seconds = 0.2;
   double display_vram_guard_gb = 1.5;

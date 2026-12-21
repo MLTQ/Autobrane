@@ -64,11 +64,14 @@ Rectangle {
 
                 Repeater {
                     model: [
+                        { key: "Space", desc: qsTr("Start Server (Unloaded) or Stop autobrane-serve daemon") },
+                        { key: "L", desc: qsTr("Load or Unload active tab's model into VRAM") },
+                        { key: "R", desc: qsTr("Restart autobrane-serve daemon in unloaded standby") },
                         { key: "1", desc: qsTr("Switch to Xenobrane Multi-Model Studio") },
                         { key: "2 – 8", desc: qsTr("Switch directly to Model Tabs 1–7") },
                         { key: "Ctrl+R", desc: qsTr("Refresh server status, hardware, and bundles") },
                         { key: "?", desc: qsTr("Toggle this keyboard shortcut overlay") },
-                        { key: "Esc", desc: qsTr("Close active modal or overlay") },
+                        { key: "Esc", desc: qsTr("Close overlay or blur active text input") },
                         { key: "Q", desc: qsTr("Quit Autobrane Studio") },
                         { key: "Drag / Wheel", desc: qsTr("Orbit 3D brane & zoom in Autobrane / Xenobrane / Space") },
                         { key: "Click / Right-Click", desc: qsTr("Drop +β excitation or -β ablation pin on Xenobrane") }

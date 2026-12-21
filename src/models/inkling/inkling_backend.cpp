@@ -1,5 +1,6 @@
 #include "inkling_backend.h"
 
+#include "autobrane/decision_api.h"
 #include "core/cuda_check.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
@@ -367,6 +368,11 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     prepare_prompt_locked(prompt, prompt_ids, prefill_ids, prompt_images);
 
     ingine::model::Sampling smp = make_sampling(params.sampling);
+    if (params.think_budget >= 0) {
+      smp.max_think_tokens = params.think_budget;
+    } else if (prompt.enable_thinking.has_value() && !(*prompt.enable_thinking)) {
+      smp.max_think_tokens = 0;
+    }
     std::vector<int32_t> stop_ids = chat_fmt_->stop_ids();
     for (int32_t sid : params.stop_ids) {
       if (std::find(stop_ids.begin(), stop_ids.end(), sid) == stop_ids.end()) stop_ids.push_back(sid);
@@ -499,6 +505,89 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     }
     res.entropy = ent;
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    return chat_fmt_->tokenizer().encode(text, /*allow_special=*/false);
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    if (cancel.load(std::memory_order_acquire)) {
+      DecisionBatchRes r;
+      r.cancelled = true;
+      return r;
+    }
+
+    const auto& tok = chat_fmt_->tokenizer();
+    auto append_special = [&](std::vector<int32_t>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = tok.encode(s, /*allow_special=*/true);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+    auto append_data = [&](std::vector<int32_t>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = tok.encode(s, /*allow_special=*/false);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+
+    std::vector<int32_t> prefix_ids;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      auto msgs = nlohmann::ordered_json::parse(req.messages_json);
+      ingine::text::ChatOptions opts;
+      opts.enable_thinking = false;
+      const auto rendered = chat_fmt_->render(msgs, nullptr, opts);
+      prefix_ids = rendered.ids;
+      append_special(prefix_ids, "<|im_start|>user\n");
+    } else {
+      if (!req.system_prompt.empty()) {
+        append_special(prefix_ids, "<|im_start|>system\n");
+        append_data(prefix_ids, req.system_prompt);
+        append_special(prefix_ids, "<|im_end|>\n");
+      }
+      append_special(prefix_ids, "<|im_start|>user\n");
+      append_data(prefix_ids, std::string("Context:\n") +
+                                  (req.null_mode ? std::string(decision_api::kNullContextPlaceholder)
+                                                 : req.input_text) +
+                                  "\n\n");
+    }
+
+    std::vector<ingine::model::DecisionQuestionTokens> qtoks;
+    qtoks.reserve(req.questions.size());
+    for (const auto& q : req.questions) {
+      ingine::model::DecisionQuestionTokens qt;
+      append_data(qt.suffix_tokens, q.suffix_text);
+      append_special(qt.suffix_tokens, "<|im_end|>\n<|im_start|>assistant\n");
+      append_special(qt.suffix_tokens,
+                     req.enable_thinking ? "<think>\n" : "<think>\n\n</think>\n\n");
+      if (!req.answer_prefix.empty()) append_data(qt.suffix_tokens, req.answer_prefix);
+      qt.option_token_ids = q.option_token_ids;
+      qtoks.push_back(std::move(qt));
+    }
+
+    ingine::model::Prompt ip;
+    ip.ids = prefix_ids;
+    const auto batch = gen_->score_decision_batch(ip, qtoks, req.reuse_prefix);
+    DecisionBatchRes out;
+    out.prefix_tokens = batch.prefix_tokens;
+    out.reused_prefix_tokens = batch.reused_prefix_tokens;
+    out.prefix_ms = batch.prefix_ms;
+    out.questions_ms = batch.questions_ms;
+    out.questions.reserve(batch.questions.size());
+    for (std::size_t i = 0; i < batch.questions.size(); ++i) {
+      DecisionBatchItemResult item;
+      item.option_logits = batch.questions[i].option_logits;
+      item.full_logsumexp = batch.questions[i].full_logsumexp;
+      item.suffix_tokens =
+          (i < qtoks.size()) ? static_cast<int>(qtoks[i].suffix_tokens.size()) : 0;
+      out.questions.push_back(std::move(item));
+    }
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

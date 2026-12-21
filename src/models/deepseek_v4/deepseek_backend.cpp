@@ -1,5 +1,6 @@
 #include "deepseek_backend.h"
 
+#include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -619,6 +620,92 @@ class DeepSeekV4Backend final : public ModelBackend {
     }
     res.entropy = req.return_entropy ? ent : 0.0;
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    const auto ids = facade_.encode_plain(text);
+    return std::vector<int32_t>(ids.begin(), ids.end());
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    ActiveReqGuard req_guard(active_reqs_);
+    if (cancel.load(std::memory_order_acquire)) {
+      DecisionBatchRes r;
+      r.cancelled = true;
+      return r;
+    }
+
+    auto append_enc = [&](std::vector<int>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = facade_.encode_plain(s);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+    auto append_special = [&](std::vector<int>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = facade_.encode(s, /*add_bos=*/false);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+
+    std::vector<int> prefix_ids;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      auto rendered = facade_.render_chat_request(
+          req.messages_json, "", /*has_enable_thinking=*/true, /*enable_thinking=*/false, "");
+      prefix_ids = std::move(rendered.token_ids);
+      append_special(prefix_ids, "<｜User｜>");
+    } else {
+      prefix_ids.push_back(facade_.bos_id());
+      if (!req.system_prompt.empty()) append_enc(prefix_ids, req.system_prompt);
+      append_special(prefix_ids, "<｜User｜>");
+      append_enc(prefix_ids, std::string("Context:\n") +
+                                 (req.null_mode ? std::string(decision_api::kNullContextPlaceholder)
+                                                : req.input_text) +
+                                 "\n\n");
+    }
+
+    std::vector<whalord::FacadeDecisionQuestion> qtoks;
+    qtoks.reserve(req.questions.size());
+    for (const auto& q : req.questions) {
+      whalord::FacadeDecisionQuestion qt;
+      append_enc(qt.suffix_tokens, q.suffix_text);
+      append_special(qt.suffix_tokens, "<｜Assistant｜>");
+      if (req.enable_thinking) {
+        if (facade_.think_start_id() >= 0) qt.suffix_tokens.push_back(facade_.think_start_id());
+        append_enc(qt.suffix_tokens, "\n");
+      } else {
+        if (facade_.think_end_id() >= 0) qt.suffix_tokens.push_back(facade_.think_end_id());
+      }
+      if (!req.answer_prefix.empty()) append_enc(qt.suffix_tokens, req.answer_prefix);
+      qt.option_token_ids.reserve(q.option_token_ids.size());
+      for (const auto& ov : q.option_token_ids) {
+        qt.option_token_ids.emplace_back(ov.begin(), ov.end());
+      }
+      qtoks.push_back(std::move(qt));
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const int chunk_sz = std::clamp(profile_.prefill_chunk > 0 ? profile_.prefill_chunk : 512, 1, 512);
+    const auto batch = facade_.score_decision_batch(prefix_ids, qtoks, req.reuse_prefix, chunk_sz);
+    const double total_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+    DecisionBatchRes out;
+    out.prefix_tokens = static_cast<int>(prefix_ids.size());
+    out.questions_ms = total_ms;
+    out.questions.reserve(batch.size());
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+      DecisionBatchItemResult item;
+      item.option_logits = batch[i].option_logits;
+      item.full_logsumexp = batch[i].full_logsumexp;
+      item.suffix_tokens =
+          (i < qtoks.size()) ? static_cast<int>(qtoks[i].suffix_tokens.size()) : 0;
+      out.questions.push_back(std::move(item));
+    }
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

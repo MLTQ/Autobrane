@@ -6,6 +6,7 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QPointer>
+#include <QProcess>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
@@ -43,6 +44,16 @@ class EngineClient : public QObject {
 
     // Setup & NVFP4 packing
     Q_PROPERTY(QVariantList setupJobs READ setupJobs NOTIFY setupJobsChanged)
+
+    // Server API Lifecycle & Continuous Decision-Mode Auto-Think
+    Q_PROPERTY(bool serverBusy READ serverBusy NOTIFY serverControlChanged)
+    Q_PROPERTY(bool startUnloaded READ startUnloaded WRITE setStartUnloaded NOTIFY serverConfigChanged)
+    Q_PROPERTY(bool autoLoad READ autoLoad WRITE setAutoLoad NOTIFY serverConfigChanged)
+    Q_PROPERTY(bool autoThink READ autoThink WRITE setAutoThink NOTIFY serverConfigChanged)
+    Q_PROPERTY(QVariantMap autoThinkConfig READ autoThinkConfig NOTIFY serverConfigChanged)
+    Q_PROPERTY(QVariantMap lastAutoThink READ lastAutoThink NOTIFY serverConfigChanged)
+    Q_PROPERTY(bool decisionBusy READ decisionBusy NOTIFY decisionChanged)
+    Q_PROPERTY(QVariantMap decisionResult READ decisionResult NOTIFY decisionChanged)
 
     // Streaming Test-Inference
     Q_PROPERTY(bool chatBusy READ chatBusy NOTIFY chatChanged)
@@ -124,6 +135,18 @@ public:
 
     QVariantList setupJobs() const { return m_setupJobs; }
 
+    bool serverBusy() const { return m_serverBusy; }
+    bool startUnloaded() const { return m_startUnloaded; }
+    void setStartUnloaded(bool v);
+    bool autoLoad() const { return m_autoLoad; }
+    void setAutoLoad(bool v);
+    bool autoThink() const { return m_autoThink; }
+    void setAutoThink(bool v);
+    QVariantMap autoThinkConfig() const { return m_autoThinkConfig; }
+    QVariantMap lastAutoThink() const { return m_lastAutoThink; }
+    bool decisionBusy() const { return m_decisionBusy; }
+    QVariantMap decisionResult() const { return m_decisionResult; }
+
     bool chatBusy() const { return m_chatReply != nullptr; }
     QString chatModelId() const { return m_chatModelId; }
     QString chatReasoning() const { return m_chatReasoning; }
@@ -183,7 +206,23 @@ public:
 
     Q_INVOKABLE void loadModel(const QString &modelId);
     Q_INVOKABLE void swapModel(const QString &modelId);
+    Q_INVOKABLE void toggleModelLoaded(const QString &modelId);
     Q_INVOKABLE void unloadAll();
+
+    // Server Daemon Lifecycle (Start Unloaded / Stop / Restart) & Clipboard
+    Q_INVOKABLE void startServer(const QString &optionalModelToLoad = {});
+    Q_INVOKABLE void startServerUnloaded();
+    Q_INVOKABLE void stopServer();
+    Q_INVOKABLE void restartServer(const QString &optionalModelToLoad = {});
+    Q_INVOKABLE void toggleServer(const QString &activeModelId = {});
+    Q_INVOKABLE void copyToClipboard(const QString &text, const QString &label = {});
+
+    // Zero-Output-Token Calibrated Decision API (/v1/decisions)
+    Q_INVOKABLE void runDecisionProbe(const QString &modelId, const QString &inputText,
+                                      const QVariantList &questions,
+                                      const QString &debias = QStringLiteral("none"),
+                                      double temperature = 1.0, bool returnLogits = false);
+    Q_INVOKABLE void clearDecisionResult();
 
     // First-time setup & native NVFP4 pack
     Q_INVOKABLE void startSetupPrepare(const QString &modelKey, const QString &hfRepoId,
@@ -264,6 +303,10 @@ signals:
     void hardwareChanged();
     void logsChanged();
     void setupJobsChanged();
+    void serverControlChanged();
+    void serverConfigChanged();
+    void decisionChanged();
+    void decisionReady(const QString &modelId, const QVariantMap &result);
     void chatChanged();
     void liveSnapshotChanged();
     void chatStarted(const QString &modelId);
@@ -289,9 +332,22 @@ private:
     QNetworkRequest makeJsonRequest(const QString &path) const;
     void runAffectTripletStage(const QString &modelId, const QString &prompt,
                                const QVariantMap &vectorSpec, int maxTokens, int stageIdx);
+    bool hasSystemdUserUnit() const;
+    QString findServeBinary() const;
+    void scheduleStartupPollBurst();
 
     QNetworkAccessManager m_net;
     QTimer m_pollTimer;
+    QPointer<QProcess> m_localServeProc;
+    bool m_serverBusy = false;
+    bool m_startUnloaded = true;
+    bool m_autoLoad = true;
+    bool m_autoThink = false;
+    QString m_pendingLoadAfterStart;
+    QVariantMap m_autoThinkConfig;
+    QVariantMap m_lastAutoThink;
+    bool m_decisionBusy = false;
+    QVariantMap m_decisionResult;
     QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
     QString m_tapSocketPath = QStringLiteral("/tmp/autobrane-taps.sock");
 

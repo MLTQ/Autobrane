@@ -9,6 +9,7 @@
 #include "text/tokenizer.h"
 
 // Autobrane core & mechinterp headers
+#include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -405,7 +406,10 @@ class NemoChonkBackend final : public ModelBackend {
     if (prompt_ids.empty()) prompt_ids.push_back(tokenizer_->bos_id());
 
     lechaton::kernels::SamplingParams sp = to_lechaton_sampling(params.sampling, start_in_thinking);
-    if (prompt.enable_thinking.has_value() && !(*prompt.enable_thinking)) {
+    if (params.think_budget >= 0) {
+      sp.max_think_tokens = params.think_budget;
+      if (params.think_budget == 0) sp.start_in_thinking = false;
+    } else if (prompt.enable_thinking.has_value() && !(*prompt.enable_thinking)) {
       sp.max_think_tokens = 0;
       sp.start_in_thinking = false;
     }
@@ -587,6 +591,105 @@ class NemoChonkBackend final : public ModelBackend {
     }
     res.entropy = ent;
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    return tokenizer_->encode(text, /*add_bos=*/false, /*add_eos=*/false, /*allow_special=*/false);
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+
+    const auto& tok = *tokenizer_;
+    auto append_enc = [&](std::vector<std::int32_t>& dst, const std::string& s) {
+      if (s.empty()) return;
+      const auto t = tok.encode(s, /*add_bos=*/false, /*add_eos=*/false, /*allow_special=*/false);
+      dst.insert(dst.end(), t.begin(), t.end());
+    };
+
+    std::vector<std::int32_t> prefix_ids;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      const auto jmsgs = json::parse(req.messages_json);
+      std::vector<lechaton::text::ChatMessage> msgs;
+      bool has_sys = false;
+      for (const auto& jm : jmsgs) {
+        if (!jm.is_object()) continue;
+        lechaton::text::ChatMessage cm;
+        cm.role = jm.value("role", "user");
+        if (cm.role == "system" || cm.role == "developer") has_sys = true;
+        if (jm.contains("content") && jm["content"].is_string()) {
+          cm.content = jm["content"].get<std::string>();
+        } else if (jm.contains("content") && jm["content"].is_array()) {
+          for (const auto& part : jm["content"]) {
+            if (part.is_object() && part.value("type", "") == "text") {
+              cm.content += part.value("text", "");
+            }
+          }
+        }
+        msgs.push_back(std::move(cm));
+      }
+      if (!has_sys && !req.system_prompt.empty()) {
+        msgs.insert(msgs.begin(), {"system", req.system_prompt, "", "", "", {}});
+      }
+      lechaton::text::ChatFormatOptions cf;
+      cf.reasoning_effort = "";
+      prefix_ids = lechaton::text::format_mistral_v15_chat(tok, msgs, cf);
+      prefix_ids.push_back(tok.inst_start_id());
+    } else {
+      prefix_ids.push_back(tok.bos_id());
+      if (!req.system_prompt.empty()) {
+        prefix_ids.push_back(tok.sys_start_id());
+        append_enc(prefix_ids, req.system_prompt);
+        prefix_ids.push_back(tok.sys_end_id());
+      }
+      prefix_ids.push_back(tok.inst_start_id());
+      append_enc(prefix_ids, std::string("Context:\n") +
+                                 (req.null_mode ? std::string(decision_api::kNullContextPlaceholder)
+                                                : req.input_text) +
+                                 "\n\n");
+    }
+
+    std::vector<lechaton::DecisionQuestionTokens> qtoks;
+    qtoks.reserve(req.questions.size());
+    for (const auto& q : req.questions) {
+      lechaton::DecisionQuestionTokens qt;
+      append_enc(qt.suffix_tokens, q.suffix_text);
+      qt.suffix_tokens.push_back(tok.inst_end_id());
+      qt.suffix_tokens.push_back(tok.think_start_id());
+      if (req.enable_thinking) {
+        append_enc(qt.suffix_tokens, "\n");
+      } else {
+        qt.suffix_tokens.push_back(tok.think_end_id());
+      }
+      if (!req.answer_prefix.empty()) append_enc(qt.suffix_tokens, req.answer_prefix);
+      qt.option_token_ids = q.option_token_ids;
+      qtoks.push_back(std::move(qt));
+    }
+
+    auto on_prog = [&](int, int) -> bool { return !cancel.load(std::memory_order_acquire); };
+    const auto batch =
+        runtime_->score_decision_batch(prefix_ids, qtoks, req.reuse_prefix, on_prog);
+
+    DecisionBatchRes out;
+    out.prefix_tokens = batch.prefix_tokens;
+    out.reused_prefix_tokens = batch.reused_prefix_tokens;
+    out.prefix_ms = batch.prefix_ms;
+    out.questions_ms = batch.questions_ms;
+    out.cancelled = batch.cancelled;
+    out.questions.reserve(batch.questions.size());
+    for (const auto& qr : batch.questions) {
+      DecisionBatchItemResult item;
+      item.option_logits = qr.option_logits;
+      item.full_logsumexp = qr.full_logsumexp;
+      item.suffix_tokens = qr.suffix_tokens;
+      out.questions.push_back(std::move(item));
+    }
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

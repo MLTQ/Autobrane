@@ -38,6 +38,11 @@ ApplicationWindow {
     property string toastMessage: ""
     property bool toastIsError: false
 
+    readonly property string activeModelTabId:
+        (theme.activeTab > 0 && theme.activeTab < theme.tabs.length) ? theme.tabs[theme.activeTab].id : ""
+    readonly property bool textInputFocused:
+        win.activeFocusItem !== null && typeof win.activeFocusItem.selectByMouse === "boolean"
+
     // Jump directly to a specific model tab and optionally a sub-page index (e.g. 1 = AUTOBRANE)
     function jumpToModelSubPage(modelId, subPageIndex) {
         var idx = theme.indexForId(modelId)
@@ -81,19 +86,44 @@ ApplicationWindow {
         onTriggered: win.toastMessage = ""
     }
 
-    // Keyboard-first Omarchy shortcuts
-    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
-    Shortcut { sequence: "Escape"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = false }
-    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; onActivated: Qt.quit() }
+    // Keyboard-first Omarchy shortcuts (guarded when typing in text fields)
+    Shortcut {
+        sequence: "Space"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputFocused
+        onActivated: engine.toggleServer(win.activeModelTabId)
+    }
+    Shortcut {
+        sequence: "L"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputFocused && engine.connected && win.activeModelTabId.length > 0 && !engine.swapping
+        onActivated: engine.toggleModelLoaded(win.activeModelTabId)
+    }
+    Shortcut {
+        sequence: "R"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputFocused && !engine.serverBusy
+        onActivated: engine.restartServer(win.activeModelTabId)
+    }
+    Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: win.helpVisible = !win.helpVisible }
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.helpVisible) win.helpVisible = false
+            else if (win.contentItem) win.contentItem.forceActiveFocus()
+        }
+    }
+    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+R"; context: Qt.ApplicationShortcut; onActivated: engine.refreshAll() }
-    Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 0 }
-    Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 1 }
-    Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 2 }
-    Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 3 }
-    Shortcut { sequence: "5"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 4 }
-    Shortcut { sequence: "6"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 5 }
-    Shortcut { sequence: "7"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 6 }
-    Shortcut { sequence: "8"; context: Qt.ApplicationShortcut; onActivated: theme.activeTab = 7 }
+    Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 0 }
+    Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 1 }
+    Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 2 }
+    Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 3 }
+    Shortcut { sequence: "5"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 4 }
+    Shortcut { sequence: "6"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 5 }
+    Shortcut { sequence: "7"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 6 }
+    Shortcut { sequence: "8"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 7 }
 
     // Right-to-left languages mirror the window; Translator sets Qt.application.layoutDirection.
     Item {
@@ -275,12 +305,22 @@ ApplicationWindow {
                                 Rectangle {
                                     width: 7; height: 7; radius: 3.5
                                     anchors.verticalCenter: parent.verticalCenter
-                                    color: engine.connected ? (engine.swapping ? "#F59E0B" : "#22C55E") : "#EF4444"
+                                    color: engine.serverBusy || engine.swapping
+                                           ? "#F59E0B"
+                                           : (engine.connected
+                                              ? (engine.activeModel.length > 0 ? "#22C55E" : "#38BDF8")
+                                              : "#EF4444")
                                 }
                                 Text {
-                                    text: engine.connected
-                                          ? (engine.swapping ? qsTr("Swapping") : qsTr("Online"))
-                                          : qsTr("Offline")
+                                    text: engine.serverBusy
+                                          ? qsTr("Switching…")
+                                          : (engine.connected
+                                             ? (engine.swapping
+                                                ? qsTr("Swapping")
+                                                : (engine.activeModel.length > 0
+                                                   ? qsTr("API :8010 · %1").arg(engine.activeModel)
+                                                   : qsTr("API :8010 · Unloaded")))
+                                             : qsTr("Server Offline"))
                                     font.family: "monospace"
                                     font.pixelSize: 10
                                     font.bold: true
@@ -324,15 +364,53 @@ ApplicationWindow {
                         }
                     }
 
-                    // Unload All (0 B VRAM) quick action
+                    // Active-Model LOAD (L) / UNLOAD (L) quick action (visible on model tabs when server online)
                     Rectangle {
+                        id: loadBtn
+                        visible: engine.connected && win.activeModelTabId.length > 0
+                        readonly property bool tabLoaded: win.activeModelTabId.length > 0 && engine.isModelLoaded(win.activeModelTabId)
                         Layout.preferredHeight: 30
-                        Layout.preferredWidth: unloadLbl.implicitWidth + 16
+                        Layout.preferredWidth: loadBtnLbl.implicitWidth + 16
+                        radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                        color: engine.swapping
+                               ? Qt.rgba(0.96, 0.62, 0.04, 0.18)
+                               : (loadBtn.tabLoaded ? win.cellCol : Qt.rgba(0.13, 0.77, 0.37, 0.18))
+                        border.width: 1
+                        border.color: engine.swapping ? "#F59E0B" : (loadBtn.tabLoaded ? win.borderCol : "#22C55E")
+
+                        Text {
+                            id: loadBtnLbl
+                            anchors.centerIn: parent
+                            text: engine.swapping
+                                  ? qsTr("LOADING…")
+                                  : (loadBtn.tabLoaded ? qsTr("UNLOAD (L)") : qsTr("LOAD (L)"))
+                            font.family: "monospace"
+                            font.pixelSize: 10
+                            font.bold: true
+                            color: engine.swapping ? "#FDE68A" : (loadBtn.tabLoaded ? theme.textPrimary : "#86EFAC")
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: engine.swapping ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            enabled: !engine.swapping
+                            onClicked: engine.toggleModelLoaded(win.activeModelTabId)
+                        }
+                        HoverHandler { id: loadBtnHover }
+                        ToolTip.visible: loadBtnHover.hovered
+                        ToolTip.text: loadBtn.tabLoaded
+                                      ? qsTr("Unload active model to 0 B GPU VRAM (L)")
+                                      : qsTr("Load %1 into VRAM while keeping server running (L)").arg(win.activeModelTabId)
+                    }
+
+                    // Unload All (0 B VRAM) quick action (visible whenever a model holds VRAM or on Xenobrane tab)
+                    Rectangle {
+                        visible: engine.connected && (engine.activeModel.length > 0 || win.activeModelTabId.length === 0)
+                        Layout.preferredHeight: 30
+                        Layout.preferredWidth: unloadLbl.implicitWidth + 14
                         radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                         color: engine.activeModel.length > 0 ? Qt.rgba(0.94, 0.27, 0.27, 0.16) : win.cellCol
                         border.width: 1
                         border.color: engine.activeModel.length > 0 ? "#EF4444" : win.borderCol
-                        opacity: engine.connected ? 1.0 : 0.55
 
                         Text {
                             id: unloadLbl
@@ -346,12 +424,54 @@ ApplicationWindow {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            enabled: engine.connected
                             onClicked: engine.unloadAll()
                         }
                         ToolTip.visible: unloadHover.hovered
-                        ToolTip.text: qsTr("Unload active model and release all GPU VRAM")
+                        ToolTip.text: qsTr("Unload active model and keep API online at 0 B GPU VRAM")
                         HoverHandler { id: unloadHover }
+                    }
+
+                    // Start Server (Unloaded) / Stop Server (Space) master daemon button
+                    Rectangle {
+                        Layout.preferredHeight: 30
+                        Layout.preferredWidth: srvBtnLbl.implicitWidth + 18
+                        radius: Math.min(5, theme.radius > 0 ? theme.radius : 5)
+                        color: engine.serverBusy
+                               ? Qt.rgba(0.96, 0.62, 0.04, 0.20)
+                               : (engine.connected ? Qt.rgba(0.94, 0.27, 0.27, 0.14) : win.accentCol)
+                        border.width: 1
+                        border.color: engine.serverBusy
+                                      ? "#F59E0B"
+                                      : (engine.connected ? "#EF4444" : win.accentCol)
+
+                        Text {
+                            id: srvBtnLbl
+                            anchors.centerIn: parent
+                            text: engine.serverBusy
+                                  ? qsTr("WAIT…")
+                                  : (engine.connected
+                                     ? qsTr("STOP (Space)")
+                                     : (engine.startUnloaded ? qsTr("START UNLOADED") : qsTr("START (Space)")))
+                            font.family: "monospace"
+                            font.pixelSize: 10
+                            font.bold: true
+                            color: engine.serverBusy
+                                   ? "#FDE68A"
+                                   : (engine.connected ? "#FECACA" : win.accentFgCol)
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: engine.serverBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                            enabled: !engine.serverBusy
+                            onClicked: engine.toggleServer(win.activeModelTabId)
+                        }
+                        HoverHandler { id: srvBtnHover }
+                        ToolTip.visible: srvBtnHover.hovered
+                        ToolTip.text: engine.connected
+                                      ? qsTr("Stop autobrane-serve daemon and free all GPU VRAM (Space) · Press R to restart")
+                                      : (engine.startUnloaded
+                                         ? qsTr("Start autobrane-serve API (:8010 + legacy ports) with all models unloaded / 0 B VRAM (Space)")
+                                         : qsTr("Start autobrane-serve and load active tab model (Space)"))
                     }
 
                     // Keyboard Shortcuts (?) trigger

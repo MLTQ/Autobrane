@@ -174,6 +174,28 @@ private slots:
         client.ingestHardwareJson(hw2);
         QCOMPARE(client.hasSidecarGpu(), true);
         QCOMPARE(client.sidecarGpuName(), QStringLiteral("Sidecar Card Y"));
+
+        // Verify server_config (start_unloaded / auto_load) + auto_think ingestion
+        QCOMPARE(client.startUnloaded(), true);
+        QCOMPARE(client.autoLoad(), true);
+        QCOMPARE(client.autoThink(), false);
+        QJsonObject stObj;
+        stObj.insert(QStringLiteral("active_model"), QStringLiteral(""));
+        stObj.insert(QStringLiteral("server_config"),
+                     QJsonObject{{QStringLiteral("start_unloaded"), true},
+                                 {QStringLiteral("auto_load"), false}});
+        stObj.insert(QStringLiteral("auto_think"),
+                     QJsonObject{{QStringLiteral("enabled"), true},
+                                 {QStringLiteral("min_budget"), 128},
+                                 {QStringLiteral("max_budget"), 4096}});
+        stObj.insert(QStringLiteral("last_auto_think"),
+                     QJsonObject{{QStringLiteral("tier"), QStringLiteral("medium")},
+                                 {QStringLiteral("think_budget"), 724}});
+        client.ingestStatusJson(stObj);
+        QCOMPARE(client.startUnloaded(), true);
+        QCOMPARE(client.autoLoad(), false);
+        QCOMPARE(client.autoThink(), true);
+        QCOMPARE(client.lastAutoThink().value(QStringLiteral("tier")).toString(), QStringLiteral("medium"));
     }
 
     void logitAndJacobianCanvasesIngestPayloads() {

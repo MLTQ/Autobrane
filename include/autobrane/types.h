@@ -51,6 +51,7 @@ struct Prompt {
 
 struct GenerateParams {
   int max_new_tokens = 1024;
+  int think_budget = -1;  // -1 = unlimited, 0 = thinking disabled, >0 = continuous thinking token cap
   SamplingParams sampling;
   std::vector<int32_t> stop_ids;
   std::vector<std::string> stop_strings;
@@ -141,6 +142,38 @@ struct DecisionResult {
   std::vector<double> probs;
   int best_index = -1;
   double entropy = 0.0;
+};
+
+// Zero-output-token shared-prefix calibrated decision batch (full /v1/decisions & Auto-Think API)
+struct DecisionBatchQuestion {
+  std::string suffix_text;
+  std::vector<std::vector<int32_t>> option_token_ids;
+};
+
+struct DecisionBatchItemResult {
+  std::vector<float> option_logits;
+  float full_logsumexp = 0.0f;
+  int suffix_tokens = 0;
+};
+
+struct DecisionBatchReq {
+  std::string system_prompt;
+  std::string input_text;
+  std::string messages_json;
+  bool null_mode = false;
+  bool enable_thinking = false;
+  bool reuse_prefix = true;
+  std::string answer_prefix;
+  std::vector<DecisionBatchQuestion> questions;
+};
+
+struct DecisionBatchRes {
+  std::vector<DecisionBatchItemResult> questions;
+  int prefix_tokens = 0;
+  int reused_prefix_tokens = 0;
+  double prefix_ms = 0.0;
+  double questions_ms = 0.0;
+  bool cancelled = false;
 };
 
 }  // namespace autobrane

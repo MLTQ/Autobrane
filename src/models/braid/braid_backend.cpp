@@ -1,5 +1,6 @@
 #include "braid_backend.h"
 
+#include "autobrane/decision_api.h"
 #include "braid_engine.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
@@ -602,6 +603,98 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       if (req.return_entropy) res.entropy = ent;
     }
     return res;
+  }
+
+  std::vector<int32_t> encode_plain_text(const std::string& text) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    require_loaded_locked();
+    return engine_.tokenizer().encode(text);
+  }
+
+  DecisionBatchRes score_decision_batch(const DecisionBatchReq& req,
+                                        std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    require_loaded_locked();
+
+    const auto& mcfg = engine_.config();
+    const auto& tok = engine_.tokenizer();
+    const int K = mcfg.strandK;
+    const bool fronted = (K > 0);
+    const int B_in = fronted ? K : 1;
+    const int V = mcfg.vocabSize;
+
+    std::string prefix_text;
+    if (!req.null_mode && !req.messages_json.empty()) {
+      prefix_text = render_chatml_from_messages_json(req.messages_json);
+      const std::string asst_hdr = "<|im_start|>assistant\n";
+      if (prefix_text.size() >= asst_hdr.size() &&
+          prefix_text.compare(prefix_text.size() - asst_hdr.size(), asst_hdr.size(), asst_hdr) == 0) {
+        prefix_text.resize(prefix_text.size() - asst_hdr.size());
+      }
+      prefix_text += "<|im_start|>user\n";
+    } else {
+      if (!req.system_prompt.empty()) {
+        prefix_text += "<|im_start|>system\n" + req.system_prompt + "<|im_end|>\n";
+      }
+      prefix_text += "<|im_start|>user\nContext:\n" +
+                     (req.null_mode ? std::string(decision_api::kNullContextPlaceholder) : req.input_text) +
+                     "\n\n";
+    }
+    std::vector<int32_t> prefix_ids = tok.encodeWithSpecials(prefix_text);
+    if (prefix_ids.empty()) prefix_ids.push_back(tok.bosId());
+
+    DecisionBatchRes out;
+    out.prefix_tokens = static_cast<int>(prefix_ids.size());
+    out.questions.reserve(req.questions.size());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    braid::ForwardOptions fo;
+    fo.useStrands = fronted;
+    fo.mergeMid = fronted;
+    fo.useKvCache = false;
+
+    for (const auto& q : req.questions) {
+      if (cancel.load(std::memory_order_acquire)) {
+        out.cancelled = true;
+        return out;
+      }
+      std::vector<int32_t> suf_ids = tok.encode(q.suffix_text);
+      const auto tail = tok.encodeWithSpecials("<|im_end|>\n<|im_start|>assistant\n");
+      suf_ids.insert(suf_ids.end(), tail.begin(), tail.end());
+      if (!req.answer_prefix.empty()) {
+        const auto ap = tok.encode(req.answer_prefix);
+        suf_ids.insert(suf_ids.end(), ap.begin(), ap.end());
+      }
+
+      std::vector<int32_t> full_ids = prefix_ids;
+      full_ids.insert(full_ids.end(), suf_ids.begin(), suf_ids.end());
+      if (static_cast<int>(full_ids.size()) > mcfg.maxPos) {
+        full_ids.resize(static_cast<std::size_t>(mcfg.maxPos));
+      }
+
+      std::vector<int32_t> batch_ids;
+      batch_ids.reserve(static_cast<std::size_t>(B_in) * full_ids.size());
+      for (int r = 0; r < B_in; ++r) {
+        batch_ids.insert(batch_ids.end(), full_ids.begin(), full_ids.end());
+      }
+
+      engine_.clearKvCache();
+      braid::ForwardOutput fout;
+      std::string err;
+      if (!engine_.forward(batch_ids, B_in, static_cast<int>(full_ids.size()), {}, {}, fo, fout, &err)) {
+        throw std::runtime_error("Braid score_decision_batch failed: " + err);
+      }
+
+      const auto raw = decision_api::summarize_vocab_logits(fout.logitsLast.data(), V, q.option_token_ids);
+      DecisionBatchItemResult item;
+      item.option_logits = raw.option_logits;
+      item.full_logsumexp = raw.full_logsumexp;
+      item.suffix_tokens = static_cast<int>(suf_ids.size());
+      out.questions.push_back(std::move(item));
+    }
+    out.questions_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return out;
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {

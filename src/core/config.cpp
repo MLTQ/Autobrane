@@ -333,6 +333,10 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
   YAML::Node root = YAML::LoadFile(cfg_path.string());
   if (root["host"]) cfg.host = root["host"].as<std::string>(cfg.host);
   if (root["port"]) cfg.port = root["port"].as<int>(cfg.port);
+  if (root["start_unloaded"]) cfg.start_unloaded = root["start_unloaded"].as<bool>(cfg.start_unloaded);
+  if (root["auto_load"]) cfg.auto_load = root["auto_load"].as<bool>(cfg.auto_load);
+  if (root["auto_think"]) cfg.auto_think = root["auto_think"].as<bool>(cfg.auto_think);
+  if (root["startup_model"]) cfg.startup_model = root["startup_model"].as<std::string>(cfg.startup_model);
   if (root["force_unload"]) cfg.force_unload = root["force_unload"].as<bool>(cfg.force_unload);
   if (root["unload_settle_seconds"])
     cfg.unload_settle_seconds = root["unload_settle_seconds"].as<double>(cfg.unload_settle_seconds);
@@ -420,6 +424,12 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
   out << YAML::BeginMap;
   out << YAML::Key << "host" << YAML::Value << cfg.host;
   out << YAML::Key << "port" << YAML::Value << cfg.port;
+  out << YAML::Key << "start_unloaded" << YAML::Value << cfg.start_unloaded;
+  out << YAML::Key << "auto_load" << YAML::Value << cfg.auto_load;
+  out << YAML::Key << "auto_think" << YAML::Value << cfg.auto_think;
+  if (!cfg.startup_model.empty()) {
+    out << YAML::Key << "startup_model" << YAML::Value << cfg.startup_model;
+  }
   out << YAML::Key << "force_unload" << YAML::Value << cfg.force_unload;
   out << YAML::Key << "unload_settle_seconds" << YAML::Value << cfg.unload_settle_seconds;
   out << YAML::Key << "display_vram_guard_gb" << YAML::Value << cfg.display_vram_guard_gb;
