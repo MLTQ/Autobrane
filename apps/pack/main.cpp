@@ -1,40 +1,75 @@
 #include "autobrane/hardware.h"
+#include "interp/space_builder.h"
 #include "setup/hf_downloader.h"
 #include "setup/nvfp4_packer.h"
 
 #include <atomic>
+#include <iomanip>
 #include <iostream>
 #include <string>
 
 int main(int argc, char** argv) {
   std::string repo_id = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B";
   std::filesystem::path target_dir;
+  std::filesystem::path space_out;
+  bool build_space = false;
   bool download = true;
   bool pack_nvfp4 = true;
   int device_id = -1;
+  int umap_epochs = 120;
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--repo" && i + 1 < argc) repo_id = argv[++i];
     else if (a == "--dir" && i + 1 < argc) target_dir = argv[++i];
+    else if (a == "--build-space") build_space = true;
+    else if (a == "--out" && i + 1 < argc) space_out = argv[++i];
+    else if (a == "--epochs" && i + 1 < argc) umap_epochs = std::stoi(argv[++i]);
     else if (a == "--no-download") download = false;
     else if (a == "--no-pack") pack_nvfp4 = false;
     else if (a == "--device" && i + 1 < argc) device_id = std::stoi(argv[++i]);
     else if (a == "--help" || a == "-h") {
-      std::cout << "Usage: autobrane-pack --dir <out_dir> [--repo org/name] [--no-download] [--no-pack] [--device N]\n";
+      std::cout << "Usage:\n"
+                << "  autobrane-pack --dir <out_dir> [--repo org/name] [--no-download] [--no-pack] [--device N]\n"
+                << "  autobrane-pack --build-space --dir <model_dir> --out <space.bin> [--epochs 120] [--device N]\n";
       return 0;
     }
   }
 
   if (target_dir.empty()) {
-    std::cerr << "Error: --dir <out_dir> is required\n";
+    std::cerr << "Error: --dir <model_dir> is required\n";
     return 1;
   }
 
   try {
+    std::atomic<bool> cancel{false};
+
+    if (build_space) {
+      if (space_out.empty()) space_out = target_dir / "space.bin";
+      autobrane::SpaceBuildConfig sc;
+      sc.model_dir = target_dir;
+      sc.output_path = space_out;
+      sc.device_id = device_id;
+      sc.umap_epochs = umap_epochs;
+      std::cout << "[autobrane-pack] Building native SSPC v1 vocabulary space from " << target_dir
+                << " -> " << space_out << "\n";
+      const auto st = autobrane::build_space_pack(
+          sc,
+          [](double prog, const std::string& stage) {
+            std::cout << "\r  [" << std::setw(3) << static_cast<int>(prog * 100.0) << "%] " << stage
+                      << "            " << std::flush;
+          },
+          &cancel);
+      std::cout << "\n[autobrane-pack] Space pack ready: " << st.vocab_size << " tokens (H="
+                << st.hidden_dim << ", PCA=" << st.pca_dim << ", regions=" << st.num_regions
+                << ", " << (st.used_gpu ? "GPU" : "CPU") << ", " << std::fixed
+                << std::setprecision(1) << (st.elapsed_ms / 1000.0) << "s) -> " << st.output_path
+                << "\n";
+      return 0;
+    }
+
     const auto hw = autobrane::probe_hardware(device_id);
     const int dev = device_id >= 0 ? device_id : hw.primary_device;
-    std::atomic<bool> cancel{false};
 
     if (download) {
       std::cout << "[autobrane-pack] Downloading " << repo_id << " -> " << target_dir << "\n";

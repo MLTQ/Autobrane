@@ -6,7 +6,9 @@
 #include "cache/tiered_expert_cache.h"
 #include "core/npz_io.h"
 #include "core/safetensors.h"
+#include "interp/space_builder.h"
 #include "serve/hermes_watcher.h"
+#include "serve/steering_store.h"
 #include "serve/vram_coordinator.h"
 
 #include <cuda_runtime.h>
@@ -368,6 +370,94 @@ void test_decision_api_and_auto_think() {
   std::cout << "[PASS] decision_api_and_auto_think (yes_no/choice/score + PMI + continuous budget)\n";
 }
 
+void test_steering_store_and_space_builder(const std::filesystem::path& tmp) {
+  // 1. SteeringStore: save, reload, update, reset, delete + Squidling safetensors ingestion
+  const auto steer_dir = tmp / "steering";
+  SteeringStore store;
+  SteeringRecord rec;
+  rec.slug = SteeringStore::slugify("Warmth / Empathy");
+  assert(rec.slug == "warmth_empathy");
+  rec.label = "Warmth";
+  rec.opposite = "Cold";
+  rec.description = "Kind and warm";
+  rec.snr = 4.25;
+  rec.strength = 0.75f;
+  rec.layer_start = 12;
+  rec.layer_end = 28;
+  rec.stream_mask = 7;
+  rec.direction.assign(128, 0.0f);
+  for (int i = 0; i < 128; ++i) rec.direction[i] = static_cast<float>((i % 7) - 3);
+  SteeringStore::normalize_unit_rms(rec.direction);
+  store.upsert_and_save("test_m", steer_dir, rec);
+  assert(std::filesystem::exists(steer_dir / "warmth_empathy.json"));
+  assert(store.active_specs("test_m").size() == 1);
+
+  // Reload from disk into a fresh store
+  SteeringStore store2;
+  store2.load_model_dir("test_m", steer_dir, 40);
+  assert(store2.count("test_m") == 1);
+  assert(store2.update_slug("test_m", "warmth_empathy", nlohmann::json{{"strength", 1.1}, {"layer_start", 14}}, 40));
+  assert(store2.active_specs("test_m").size() == 1);
+  store2.reset_model("test_m");
+  assert(store2.active_specs("test_m").empty());
+  assert(store2.delete_slug("test_m", steer_dir, "warmth_empathy"));
+  assert(!std::filesystem::exists(steer_dir / "warmth_empathy.json"));
+
+  // Verify real legacy steering banks if present on disk
+  if (std::filesystem::exists("/home/m/Code/LeChatonFat/results/steering")) {
+    SteeringStore legacy;
+    legacy.load_model_dir("nemochonk", "/home/m/Code/LeChatonFat/results/steering", 40);
+    assert(legacy.count("nemochonk") >= 10);
+  }
+  if (std::filesystem::exists("/home/m/Code/Squidling/steering")) {
+    SteeringStore legacy_sq;
+    legacy_sq.load_model_dir("inkling", "/home/m/Code/Squidling/steering", 32);
+    assert(legacy_sq.count("inkling") >= 5);
+  }
+  std::cout << "[PASS] steering_store (JSON + Squidling safetensors + atomic save/update/delete)\n";
+
+  // 2. Native SpaceBuilder: synthetic [256, 64] readout -> SSPC v1 binary validation
+  const uint32_t V = 256, H = 64;
+  std::vector<float> W(static_cast<std::size_t>(V) * H, 0.0f);
+  std::vector<std::string> toks(V);
+  for (uint32_t i = 0; i < V; ++i) {
+    const int cluster = static_cast<int>(i % 8);
+    for (uint32_t h = 0; h < H; ++h) {
+      const float base = (static_cast<int>(h % 8) == cluster) ? 2.5f : 0.1f;
+      W[static_cast<std::size_t>(i) * H + h] = base + 0.05f * std::sin(static_cast<float>(i * 13 + h));
+    }
+    if (cluster == 0) toks[i] = "alpha" + std::to_string(i);
+    else if (cluster == 1) toks[i] = "fn_" + std::to_string(i);
+    else if (cluster == 2) toks[i] = std::to_string(i);
+    else if (cluster == 3) toks[i] = "<|spec_" + std::to_string(i) + "|>";
+    else toks[i] = "token" + std::to_string(i);
+  }
+  SpaceBuildConfig sc;
+  sc.output_path = tmp / "synthetic-space.bin";
+  sc.pca_dim = 24;
+  sc.k_nn = 15;
+  sc.num_regions = 8;
+  sc.umap_epochs = 25;
+  const auto st = build_space_pack_from_matrix(W, V, H, toks, sc);
+  assert(st.vocab_size == V && st.hidden_dim == H && st.num_regions == 8);
+  assert(std::filesystem::exists(sc.output_path));
+
+  // Verify SSPC v1 header byte-for-byte
+  std::ifstream ifs(sc.output_path, std::ios::binary);
+  char magic[4] = {};
+  uint32_t hdr[7] = {};
+  ifs.read(magic, 4);
+  ifs.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+  assert(std::memcmp(magic, "SSPC", 4) == 0);
+  assert(hdr[0] == 1u);
+  assert(hdr[1] == V);
+  assert(hdr[2] == 15u);
+  assert(hdr[3] == 19u);
+  assert(hdr[4] == 8u);
+  assert(hdr[5] > 0u && hdr[6] > 0u);
+  std::cout << "[PASS] space_builder (native C++/CUDA SSPC v1 binary pack round-trip)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -379,6 +469,7 @@ int main() {
   test_vram_coordinator_and_hermes(tmp);
   test_tiered_expert_cache(tmp);
   test_decision_api_and_auto_think();
+  test_steering_store_and_space_builder(tmp);
   std::filesystem::remove_all(tmp);
   std::cout << "ALL CORE & COORDINATOR TESTS PASSED\n";
   return 0;

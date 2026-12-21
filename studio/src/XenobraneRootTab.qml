@@ -370,19 +370,44 @@ Item {
                                 }
 
                                 RowLayout {
-                                    Layout.fillWidth: true; spacing: 10
-                                    CheckBox { id: reuseNpzChk; checked: true; text: qsTr("Reuse .npz cache"); font.family: "monospace"; font.pixelSize: 10 }
-                                    CheckBox { id: exportV1Chk; checked: true; text: qsTr("Also export v1 Autobrane packs"); font.family: "monospace"; font.pixelSize: 10 }
+                                    Layout.fillWidth: true; spacing: 8
+                                    property bool reuseNpz: true
+                                    property bool exportV1: true
+                                    id: buildOptsRow
+                                    Rectangle {
+                                        height: 26; implicitWidth: npzLbl.implicitWidth + 16; radius: 4
+                                        color: buildOptsRow.reuseNpz ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.20) : root.cellCol
+                                        border.width: 1; border.color: buildOptsRow.reuseNpz ? root.accentCol : root.borderCol
+                                        Text {
+                                            id: npzLbl; anchors.centerIn: parent
+                                            text: (buildOptsRow.reuseNpz ? "● " : "○ ") + qsTr("REUSE .NPZ CACHE")
+                                            font.family: "monospace"; font.pixelSize: 9; font.bold: buildOptsRow.reuseNpz
+                                            color: buildOptsRow.reuseNpz ? theme.textPrimary : theme.textMuted
+                                        }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: buildOptsRow.reuseNpz = !buildOptsRow.reuseNpz }
+                                    }
+                                    Rectangle {
+                                        height: 26; implicitWidth: v1Lbl.implicitWidth + 16; radius: 4
+                                        color: buildOptsRow.exportV1 ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.20) : root.cellCol
+                                        border.width: 1; border.color: buildOptsRow.exportV1 ? root.secondaryCol : root.borderCol
+                                        Text {
+                                            id: v1Lbl; anchors.centerIn: parent
+                                            text: (buildOptsRow.exportV1 ? "● " : "○ ") + qsTr("EXPORT V1 AUTOBRANE PACKS")
+                                            font.family: "monospace"; font.pixelSize: 9; font.bold: buildOptsRow.exportV1
+                                            color: buildOptsRow.exportV1 ? theme.textPrimary : theme.textMuted
+                                        }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: buildOptsRow.exportV1 = !buildOptsRow.exportV1 }
+                                    }
                                     Item { Layout.fillWidth: true }
                                     Rectangle {
-                                        Layout.preferredHeight: 34; Layout.preferredWidth: buildBtnTxt.implicitWidth + 28
+                                        Layout.preferredHeight: 32; Layout.preferredWidth: buildBtnTxt.implicitWidth + 28
                                         radius: root.cornerRadius
                                         color: root.selectedBuildModels.length >= 2 ? root.accentCol : root.cellCol
                                         border.width: 1; border.color: root.accentCol
                                         Text {
                                             id: buildBtnTxt; anchors.centerIn: parent
                                             text: qsTr("BUILD XENOBRANE")
-                                            font.family: "monospace"; font.pixelSize: 11; font.bold: true
+                                            font.family: "monospace"; font.pixelSize: 10; font.bold: true
                                             color: root.selectedBuildModels.length >= 2 ? root.accentFgCol : theme.textMuted
                                         }
                                         MouseArea {
@@ -391,7 +416,7 @@ Item {
                                             onClicked: engine.startXenobraneBuild(
                                                 bundleNameInput.text, probePathInput.text,
                                                 root.selectedBuildModels, 64, 0, 10,
-                                                reuseNpzChk.checked, exportV1Chk.checked)
+                                                buildOptsRow.reuseNpz, buildOptsRow.exportV1)
                                         }
                                     }
                                 }

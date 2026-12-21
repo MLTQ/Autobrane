@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,6 +57,10 @@ class VRAMCoordinator {
   // Returns raw pointer valid while caller holds no conflicting unload (or use with_loaded_model).
   ModelBackend* ensure_loaded(const std::string& model_key, const std::string& reason = "request");
 
+  // Unloads `model_key` if currently loaded and immediately reloads it using the latest ProfileConfig.
+  ModelBackend* reload_model(const std::string& model_key,
+                             const std::string& reason = "config_reload");
+
   // Unloads whichever backend currently holds VRAM (guaranteed 0 B on primary + optional sidecar GPU).
   void unload_all(const std::string& reason = "manual");
 
@@ -92,19 +97,29 @@ class VRAMCoordinator {
   // Non-disruptive read-only status (never triggers swaps or GPU loads).
   [[nodiscard]] CoordinatorStatus status() const;
   [[nodiscard]] const AutobraneConfig& config() const noexcept { return cfg_; }
+  [[nodiscard]] std::optional<ProfileConfig> model_profile(const std::string& model_key) const;
+  bool update_model_profile(const std::string& model_key,
+                            const std::function<void(ProfileConfig&)>& mutator,
+                            bool save_to_disk = true, bool mark_dirty_if_loaded = true);
+  [[nodiscard]] bool is_config_dirty(const std::string& model_key) const;
   [[nodiscard]] const HardwareInventory& hardware() const noexcept { return hw_; }
   [[nodiscard]] ModelBackend* find_backend(const std::string& model_key) const;
   [[nodiscard]] std::string active_model_id() const;
 
   void set_tap_streamer(TapStreamer* ts) { tap_streamer_ = ts; }
 
+  using PostLoadHook = std::function<void(const std::string& model_key, ModelBackend& backend)>;
+  void set_post_load_hook(PostLoadHook hook);
+
  private:
   void intent_worker_loop();
   void verify_zero_vram_after_unload();
 
   AutobraneConfig cfg_;
+  mutable std::mutex cfg_mu_;
   mutable HardwareInventory hw_;
   TapStreamer* tap_streamer_ = nullptr;
+  PostLoadHook post_load_hook_;
 
   mutable std::mutex swap_mu_;
   mutable std::mutex exec_mu_;
@@ -113,6 +128,7 @@ class VRAMCoordinator {
 
   std::map<std::string, std::unique_ptr<ModelBackend>> backends_;
   std::map<std::string, std::vector<SculptLockSpec>> armed_locks_;
+  std::map<std::string, bool> config_dirty_;
   std::string active_key_;
   bool swapping_ = false;
   std::string active_op_;

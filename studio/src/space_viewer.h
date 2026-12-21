@@ -26,6 +26,7 @@ class SpaceViewerItem : public QQuickPaintedItem {
     Q_PROPERTY(TapScopeItem *source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(QString spacePath READ spacePath WRITE setSpacePath NOTIFY spacePathChanged)
     Q_PROPERTY(QColor accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
+    Q_PROPERTY(QColor bgColor READ bgColor WRITE setBgColor NOTIFY bgColorChanged)
 
     Q_PROPERTY(bool loaded READ loaded NOTIFY dataChanged)
     Q_PROPERTY(int tokenCount READ tokenCount NOTIFY dataChanged)
@@ -66,6 +67,9 @@ public:
 
     QColor accentColor() const { return m_accent; }
     void setAccentColor(const QColor &c);
+
+    QColor bgColor() const { return m_bgColor; }
+    void setBgColor(const QColor &c);
 
     bool loaded() const { return m_bundle != nullptr; }
     int tokenCount() const;
@@ -115,11 +119,14 @@ public:
     Q_INVOKABLE void stepForward();
     Q_INVOKABLE void resetPlayback();
     Q_INVOKABLE void jumpToStep(int stepIdx);
+    Q_INVOKABLE void reload();
+    Q_INVOKABLE void syncExternalLiveTokens(int runId, const QVariantList &tokenPpls);
 
 signals:
     void sourceChanged();
     void spacePathChanged();
     void accentColorChanged();
+    void bgColorChanged();
     void dataChanged();
     void statusChanged();
     void selectionChanged();
@@ -169,7 +176,11 @@ private:
 
     QPointer<TapScopeItem> m_source;
     QString m_spacePath;
-    QColor m_accent = QColor("#0866FF");
+    QColor m_accent = QColor("#cf3c4e");
+    QColor m_bgColor = QColor("#12080b");
+    bool m_bgDirty = true;
+    int m_lastExtRunId = -1;
+    int m_lastExtCount = 0;
 
     std::shared_ptr<const SpaceBundle> m_bundle;
     std::shared_ptr<std::atomic<bool>> m_loading = std::make_shared<std::atomic<bool>>(false);

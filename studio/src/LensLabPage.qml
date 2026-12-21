@@ -19,6 +19,60 @@ Item {
 
     property int activeLensTab: 0  // 0 = LOGIT LENS, 1 = JACOBIAN LENS, 2 = MODULAR LIVE LENSES
     property string jacMode: "spectrum"  // "spectrum" | "token_causal" | "rs_lens"
+    property int logitTopKVal: 8
+    property int srcLayerVal: 4
+    property int dstLayerVal: -1
+    property int jacRankVal: 8
+
+    component TechStepper: Rectangle {
+        id: stp
+        property string prefix: ""
+        property int value: 0
+        property int minVal: 0
+        property int maxVal: 63
+        property string specialMinText: ""
+        signal stepped(int nextVal)
+        height: 24
+        implicitWidth: stpRow.implicitWidth + 8
+        radius: 3
+        color: root.cellCol
+        border.width: 1; border.color: root.borderCol
+        Row {
+            id: stpRow
+            anchors.centerIn: parent
+            spacing: 4
+            Text {
+                visible: stp.prefix.length > 0
+                text: stp.prefix
+                font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Rectangle {
+                width: 18; height: 18; radius: 2
+                color: root.panelCol; border.width: 1; border.color: root.borderCol
+                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onClicked: stp.stepped(Math.max(stp.minVal, stp.value - 1))
+                }
+            }
+            Text {
+                text: (stp.specialMinText.length > 0 && stp.value === stp.minVal) ? stp.specialMinText : String(stp.value)
+                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textPrimary
+                anchors.verticalCenter: parent.verticalCenter
+                width: 24; horizontalAlignment: Text.AlignHCenter
+            }
+            Rectangle {
+                width: 18; height: 18; radius: 2
+                color: root.panelCol; border.width: 1; border.color: root.borderCol
+                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onClicked: stp.stepped(Math.min(stp.maxVal, stp.value + 1))
+                }
+            }
+        }
+    }
 
     ListModel {
         id: modularWidgets
@@ -105,10 +159,13 @@ Item {
                                     verticalAlignment: Text.AlignVCenter; selectByMouse: true
                                 }
                             }
-                            Text { text: qsTr("Top-K"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
-                            SpinBox { id: logitTopK; from: 3; to: 16; value: 8; Layout.preferredHeight: 36 }
+                            TechStepper {
+                                prefix: "TOP-K"
+                                value: root.logitTopKVal; minVal: 3; maxVal: 16
+                                onStepped: function(v) { root.logitTopKVal = v }
+                            }
                             Rectangle {
-                                Layout.preferredWidth: 132; Layout.preferredHeight: 36
+                                Layout.preferredWidth: 132; Layout.preferredHeight: 32
                                 radius: 4; color: engine.logitLensBusy ? root.cellCol : root.accentCol
                                 Text {
                                     anchors.centerIn: parent
@@ -119,7 +176,7 @@ Item {
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     enabled: !engine.logitLensBusy
-                                    onClicked: engine.runLogitLens(root.modelId, logitPrompt.text, logitTopK.value, 48, [])
+                                    onClicked: engine.runLogitLens(root.modelId, logitPrompt.text, root.logitTopKVal, 48, [])
                                 }
                             }
                         }
@@ -225,8 +282,8 @@ Item {
                                         onClicked: {
                                             jacCanvas.displayMode = root.jacMode
                                             engine.runJacobianLens(root.modelId, jacPrompt.text, root.jacMode,
-                                                                   srcLayerSpin.value, dstLayerSpin.value, -1,
-                                                                   rankSpin.value, 8, 1e-3, true)
+                                                                   root.srcLayerVal, root.dstLayerVal, -1,
+                                                                   root.jacRankVal, 8, 1e-3, true)
                                         }
                                     }
                                 }
@@ -253,12 +310,21 @@ Item {
                                         }
                                     }
                                 }
-                                Text { text: qsTr("Src L"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
-                                SpinBox { id: srcLayerSpin; from: 0; to: 63; value: 4; Layout.preferredHeight: 34 }
-                                Text { text: "→ Dst L"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
-                                SpinBox { id: dstLayerSpin; from: -1; to: 63; value: -1; Layout.preferredHeight: 34 }
-                                Text { text: qsTr("Rank"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
-                                SpinBox { id: rankSpin; from: 2; to: 24; value: 8; Layout.preferredHeight: 34 }
+                                TechStepper {
+                                    prefix: "SRC L"
+                                    value: root.srcLayerVal; minVal: 0; maxVal: 63
+                                    onStepped: function(v) { root.srcLayerVal = v }
+                                }
+                                TechStepper {
+                                    prefix: "→ DST L"
+                                    value: root.dstLayerVal; minVal: -1; maxVal: 63; specialMinText: "END"
+                                    onStepped: function(v) { root.dstLayerVal = v }
+                                }
+                                TechStepper {
+                                    prefix: "RANK"
+                                    value: root.jacRankVal; minVal: 2; maxVal: 24
+                                    onStepped: function(v) { root.jacRankVal = v }
+                                }
                                 Item { Layout.fillWidth: true }
                             }
                         }
@@ -432,6 +498,7 @@ Item {
                                     source: root.tapSource
                                     widgetType: model.wtype
                                     accentColor: root.accentCol
+                                    bgColor: root.groundCol
                                 }
                             }
 

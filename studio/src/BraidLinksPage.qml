@@ -190,19 +190,34 @@ Item {
                         }
 
                         RowLayout {
-                            Layout.fillWidth: true; spacing: 12
-                            Switch {
-                                text: qsTr("strand_cut")
-                                checked: !!engine.braidState.strand_cut
-                                onToggled: engine.patchBraidControl({ strand_cut: checked })
-                                font.family: "monospace"; font.pixelSize: 9
+                            Layout.fillWidth: true; spacing: 8
+                            Repeater {
+                                model: [
+                                    { key: "strand_cut",       lbl: "strand_cut",       on: !!engine.braidState.strand_cut },
+                                    { key: "strand_delta_off", lbl: "strand_delta_off", on: !!engine.braidState.strand_delta_off }
+                                ]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    height: 24; implicitWidth: swLbl.implicitWidth + 16; radius: 3
+                                    color: modelData.on ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.cellCol
+                                    border.width: 1; border.color: modelData.on ? root.accentCol : root.borderCol
+                                    Text {
+                                        id: swLbl; anchors.centerIn: parent
+                                        text: (modelData.on ? "● " : "○ ") + modelData.lbl
+                                        font.family: "monospace"; font.pixelSize: 9; font.bold: modelData.on
+                                        color: modelData.on ? theme.textPrimary : theme.textMuted
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            var p = {}
+                                            p[modelData.key] = !modelData.on
+                                            engine.patchBraidControl(p)
+                                        }
+                                    }
+                                }
                             }
-                            Switch {
-                                text: qsTr("strand_delta_off")
-                                checked: !!engine.braidState.strand_delta_off
-                                onToggled: engine.patchBraidControl({ strand_delta_off: checked })
-                                font.family: "monospace"; font.pixelSize: 9
-                            }
+                            Item { Layout.fillWidth: true }
                         }
 
                         // EGV Levers (v7, vrep, vmargin, veos)

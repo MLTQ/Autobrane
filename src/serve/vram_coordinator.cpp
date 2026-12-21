@@ -87,8 +87,8 @@ void VRAMCoordinator::verify_zero_vram_after_unload() {
 
 ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
                                              const std::string& reason) {
-  const auto* profile = cfg_.find_model(model_key);
-  const std::string canonical = profile ? profile->id : model_key;
+  std::optional<ProfileConfig> profile_opt = model_profile(model_key);
+  const std::string canonical = profile_opt ? profile_opt->id : model_key;
 
   bind_primary_device();
   std::lock_guard<std::mutex> lk(swap_mu_);
@@ -130,11 +130,13 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
       verify_zero_vram_after_unload();
     }
 
-    // 2. Load the requested backend using live hardware inventory
+    // 2. Load the requested backend using live hardware inventory & latest ProfileConfig
     refresh_vram_free(hw_);
-    ProfileConfig effective = profile ? *profile : ProfileConfig{};
+    profile_opt = model_profile(canonical);
+    ProfileConfig effective = profile_opt ? *profile_opt : ProfileConfig{};
     if (effective.id.empty()) effective.id = canonical;
-    spdlog::info("[VRAMCoordinator] Loading {} ({})", canonical, reason);
+    spdlog::info("[VRAMCoordinator] Loading {} ({}) max_ctx={} l2_ram_gb={:.1f} kv={}",
+                 canonical, reason, effective.max_ctx, effective.l2_ram_gb, effective.kv_format);
     it->second->load(effective, hw_, nullptr);
 
     // 3. Re-attach shared TapStreamer & apply any armed sculpt locks (e.g. ported from Xenobrane tab!)
@@ -146,13 +148,23 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
       it->second->set_tap_streamer(tap_streamer_);
     }
     std::vector<SculptLockSpec> locks_to_apply;
+    PostLoadHook hook_copy;
     {
       std::lock_guard<std::mutex> sl(state_mu_);
       auto lit = armed_locks_.find(canonical);
       if (lit != armed_locks_.end()) locks_to_apply = lit->second;
+      config_dirty_[canonical] = false;
+      hook_copy = post_load_hook_;
     }
     if (!locks_to_apply.empty()) {
       it->second->set_sculpt_locks(locks_to_apply);
+    }
+    if (hook_copy) {
+      try {
+        hook_copy(canonical, *it->second);
+      } catch (const std::exception& hex) {
+        spdlog::warn("[VRAMCoordinator] post-load hook warning on {}: {}", canonical, hex.what());
+      }
     }
 
     active_key_ = canonical;
@@ -374,6 +386,61 @@ ModelBackend* VRAMCoordinator::find_backend(const std::string& model_key) const 
 std::string VRAMCoordinator::active_model_id() const {
   std::lock_guard<std::mutex> sl(state_mu_);
   return active_key_;
+}
+
+void VRAMCoordinator::set_post_load_hook(PostLoadHook hook) {
+  std::lock_guard<std::mutex> sl(state_mu_);
+  post_load_hook_ = std::move(hook);
+}
+
+std::optional<ProfileConfig> VRAMCoordinator::model_profile(const std::string& model_key) const {
+  std::lock_guard<std::mutex> cl(cfg_mu_);
+  const auto* p = cfg_.find_model(model_key);
+  if (!p) return std::nullopt;
+  return *p;
+}
+
+bool VRAMCoordinator::update_model_profile(const std::string& model_key,
+                                           const std::function<void(ProfileConfig&)>& mutator,
+                                           bool save_to_disk, bool mark_dirty_if_loaded) {
+  std::string canonical;
+  {
+    std::lock_guard<std::mutex> cl(cfg_mu_);
+    auto* p = cfg_.find_model_mut(model_key);
+    if (!p) return false;
+    canonical = p->id;
+    mutator(*p);
+    if (save_to_disk) {
+      try {
+        save_config(cfg_, default_config_path());
+      } catch (const std::exception& ex) {
+        spdlog::warn("[VRAMCoordinator] Failed saving config.yaml: {}", ex.what());
+      }
+    }
+  }
+  if (mark_dirty_if_loaded) {
+    std::lock_guard<std::mutex> sl(state_mu_);
+    if (active_key_ == canonical) config_dirty_[canonical] = true;
+  }
+  return true;
+}
+
+bool VRAMCoordinator::is_config_dirty(const std::string& model_key) const {
+  const auto p = model_profile(model_key);
+  const std::string canonical = p ? p->id : model_key;
+  std::lock_guard<std::mutex> sl(state_mu_);
+  auto it = config_dirty_.find(canonical);
+  return it != config_dirty_.end() && it->second;
+}
+
+ModelBackend* VRAMCoordinator::reload_model(const std::string& model_key,
+                                            const std::string& reason) {
+  const auto p = model_profile(model_key);
+  const std::string canonical = p ? p->id : model_key;
+  if (active_model_id() == canonical) {
+    unload_all(reason + ":unload");
+  }
+  return ensure_loaded(canonical, reason);
 }
 
 }  // namespace autobrane

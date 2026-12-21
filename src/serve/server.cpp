@@ -161,9 +161,100 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       auto_load_(cfg_.auto_load) {
   auto_think_cfg_.enabled = cfg_.auto_think;
   coord_.set_tap_streamer(&tap_streamer_);
+
+  // Pre-scan saved Affect/steering directories for every configured model (non-loading)
+  for (const auto& mc : cfg_.models) {
+    if (!mc.steering_dir.empty()) {
+      steering_store_.load_model_dir(mc.id, mc.steering_dir, 0);
+    }
+  }
+
+  // Auto-apply active Affect steering & Lexotomy biases whenever a model loads onto GPU
+  coord_.set_post_load_hook([this](const std::string& model_key, ModelBackend& backend) {
+    const auto specs = steering_store_.active_specs(model_key);
+    if (!specs.empty()) {
+      const auto t0 = std::chrono::steady_clock::now();
+      backend.set_steering(specs);
+      const double ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      std::lock_guard<std::mutex> lk(aux_mu_);
+      last_steering_apply_ms_[model_key] = ms;
+    }
+    LexotomySpec lex;
+    {
+      std::lock_guard<std::mutex> lk(aux_mu_);
+      auto it = lexotomy_by_model_.find(model_key);
+      if (it != lexotomy_by_model_.end()) lex = it->second;
+    }
+    if (!lex.token_ids.empty()) {
+      backend.set_lexotomy(lex);
+    }
+  });
 }
 
 AutobraneServer::~AutobraneServer() { stop(); }
+
+double AutobraneServer::apply_steering_if_loaded(const std::string& model_key) {
+  auto* b = coord_.find_backend(model_key);
+  if (!b || !b->is_loaded()) return 0.0;
+  const auto specs = steering_store_.active_specs(model_key);
+  const auto t0 = std::chrono::steady_clock::now();
+  b->set_steering(specs);
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::lock_guard<std::mutex> lk(aux_mu_);
+  last_steering_apply_ms_[model_key] = ms;
+  return ms;
+}
+
+nlohmann::json AutobraneServer::model_config_json(const std::string& model_key) const {
+  const auto prof_opt = coord_.model_profile(model_key);
+  if (!prof_opt) return json::object();
+  const auto& mc = *prof_opt;
+  const auto* b = coord_.find_backend(mc.id);
+  const auto mi = b ? b->info() : ModelInfo{};
+  const int streams = (mc.id == "nemochonk") ? 3 : 1;
+  std::vector<int> loop_opts;
+  int live_loop = mc.loop_passes;
+  if (b) {
+    if (auto* le = const_cast<ModelBackend*>(b)->loop_ext()) {
+      loop_opts = le->supported_loop_passes();
+      const int lp = le->loop_passes();
+      if (lp > 0) live_loop = lp;
+    }
+  }
+  return {
+      {"id", mc.id},
+      {"family", mc.family},
+      {"display_name", mc.display_name},
+      {"model_id", mc.model_id},
+      {"max_ctx", mc.max_ctx},
+      {"prefill_chunk", mc.prefill_chunk},
+      {"draft_ctx", mc.draft_ctx},
+      {"l1_vram_gb", mc.l1_vram_gb},
+      {"l2_ram_gb", mc.l2_ram_gb},
+      {"max_pinned_experts", mc.max_pinned_experts},
+      {"loop_passes", live_loop},
+      {"supported_loop_passes", loop_opts},
+      {"kv_format", mc.kv_format},
+      {"experts_quant", mc.experts_quant},
+      {"spine_fp8", mc.spine_fp8},
+      {"embed_cpu", mc.embed_cpu},
+      {"enable_spec", mc.enable_spec},
+      {"enable_vision", mc.enable_vision},
+      {"enable_sidecar_kv", mc.enable_sidecar_kv},
+      {"enable_sidecar_l1b", mc.enable_sidecar_l1b},
+      {"auto_think", mc.auto_think},
+      {"model_streams", streams},
+      {"steering_dir", mc.steering_dir.string()},
+      {"space_pack_path", mc.space_pack_path.string()},
+      {"autobrane_pack_path", mc.autobrane_pack_path.string()},
+      {"config_dirty", coord_.is_config_dirty(mc.id)},
+      {"loaded", b != nullptr && b->is_loaded()},
+      {"caps", mi.caps},
+      {"num_layers", mi.num_layers},
+  };
+}
 
 bool AutobraneServer::is_auto_load_allowed(const nlohmann::json& body) const {
   if (body.is_object() && body.contains("load") && body["load"].is_boolean()) {
@@ -201,8 +292,10 @@ nlohmann::json AutobraneServer::server_config_json() const {
       {"legacy_ports", std::move(legacy_ports)},
       {"routes",
        json::array({"/v1/chat/completions", "/v1/messages", "/v1/decisions", "/v1/auto_think",
-                    "/v1/models", "/v1/load", "/v1/unload", "/unload-all", "/swap/<model>",
-                    "/v1/server/config", "/v1/live/snapshot", "/v1/lens/logit",
+                    "/v1/models", "/v1/models/<id>/config", "/v1/load", "/v1/unload", "/unload-all",
+                    "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
+                    "/v1/steering", "/v1/steering/extract", "/v1/lexotomy", "/v1/loop",
+                    "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
                     "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*"})},
   };
 }
@@ -277,7 +370,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   svr.Get("/status", [this](const httplib::Request&, httplib::Response& res) {
     const auto st = coord_.status();
     json backends = json::object();
-    for (const auto& mc : cfg_.models) {
+    for (const auto& base_mc : cfg_.models) {
+      const auto prof_opt = coord_.model_profile(base_mc.id);
+      const auto& mc = prof_opt ? *prof_opt : base_mc;
       const auto* b = coord_.find_backend(mc.id);
       const auto mi = b ? b->info() : ModelInfo{};
       const auto tit = st.model_telemetry.find(mc.id);
@@ -285,6 +380,18 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const bool files_present = !mc.model_dir.empty() && std::filesystem::exists(mc.model_dir);
       const bool pack_present =
           !mc.expert_pack_path.empty() && std::filesystem::exists(mc.expert_pack_path);
+      const bool space_present =
+          !mc.space_pack_path.empty() && std::filesystem::exists(mc.space_pack_path);
+      const bool autobrane_present =
+          !mc.autobrane_pack_path.empty() && std::filesystem::exists(mc.autobrane_pack_path);
+      std::vector<int> loop_opts;
+      int live_loop = mc.loop_passes;
+      if (b) {
+        if (auto* le = const_cast<ModelBackend*>(b)->loop_ext()) {
+          loop_opts = le->supported_loop_passes();
+          if (le->loop_passes() > 0) live_loop = le->loop_passes();
+        }
+      }
       backends[mc.id] = {
           {"id", mc.id},
           {"family", mc.family},
@@ -295,9 +402,12 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"autobrane_pack_path", mc.autobrane_pack_path.string()},
           {"space_pack_path", mc.space_pack_path.string()},
           {"rs_lens_path", mc.rs_lens_path.string()},
+          {"steering_dir", mc.steering_dir.string()},
           {"legacy_port", mc.legacy_port},
           {"files_present", files_present},
           {"expert_pack_present", pack_present},
+          {"space_pack_present", space_present},
+          {"autobrane_pack_present", autobrane_present},
           {"compiled", b != nullptr},
           {"num_layers", mi.num_layers},
           {"hidden_dim", mi.hidden_dim},
@@ -306,6 +416,25 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"tap_blocks", mi.default_tap_layers},
           {"tap_labels", mi.tap_labels},
           {"armed_sculpt_locks", coord_.armed_sculpt_locks(mc.id).size()},
+          {"steering_count", steering_store_.count(mc.id)},
+          {"active_steering_count", steering_store_.active_count(mc.id)},
+          {"model_streams", (mc.id == "nemochonk") ? 3 : 1},
+          {"max_ctx", mc.max_ctx},
+          {"prefill_chunk", mc.prefill_chunk},
+          {"l1_vram_gb", mc.l1_vram_gb},
+          {"l2_ram_gb", mc.l2_ram_gb},
+          {"max_pinned_experts", mc.max_pinned_experts},
+          {"loop_passes", live_loop},
+          {"supported_loop_passes", loop_opts},
+          {"kv_format", mc.kv_format},
+          {"experts_quant", mc.experts_quant},
+          {"spine_fp8", mc.spine_fp8},
+          {"embed_cpu", mc.embed_cpu},
+          {"enable_spec", mc.enable_spec},
+          {"enable_vision", mc.enable_vision},
+          {"enable_sidecar_kv", mc.enable_sidecar_kv},
+          {"enable_sidecar_l1b", mc.enable_sidecar_l1b},
+          {"config_dirty", coord_.is_config_dirty(mc.id)},
           {"telemetry", telemetry_to_json(ts)},
       };
     }
@@ -341,8 +470,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
   svr.Get("/v1/models", [this, pinned_model_key](const httplib::Request&, httplib::Response& res) {
     json data = json::array();
-    for (const auto& mc : cfg_.models) {
-      if (!pinned_model_key.empty() && mc.id != pinned_model_key) continue;
+    for (const auto& base_mc : cfg_.models) {
+      if (!pinned_model_key.empty() && base_mc.id != pinned_model_key) continue;
+      const auto prof_opt = coord_.model_profile(base_mc.id);
+      const auto& mc = prof_opt ? *prof_opt : base_mc;
       data.push_back({
           {"id", mc.model_id},
           {"object", "model"},
@@ -355,6 +486,179 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     res.set_content(json({{"object", "list"}, {"data", std::move(data)}}).dump(),
                     "application/json");
   });
+
+  // ── Per-Model Runtime Config (/v1/models/<id>/config) ────────────────────────────────────────
+  svr.Get(R"(/v1/models/([A-Za-z0-9_.-]+)/config)",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            const std::string id = req.matches[1];
+            const auto out = model_config_json(id);
+            if (out.empty()) {
+              res.status = 404;
+              res.set_content(json({{"ok", false}, {"error", "Unknown model: " + id}}).dump(),
+                              "application/json");
+              return;
+            }
+            json resp = out;
+            resp["ok"] = true;
+            res.set_content(resp.dump(), "application/json");
+          });
+
+  svr.Post(R"(/v1/models/([A-Za-z0-9_.-]+)/config)",
+           [this](const httplib::Request& req, httplib::Response& res) {
+             try {
+               const std::string id = req.matches[1];
+               const json body = req.body.empty() ? json::object() : json::parse(req.body);
+               if (!body.is_object()) throw std::invalid_argument("body must be a JSON object");
+
+               bool requires_reload = false;
+               bool loop_changed = false;
+               int new_loop_passes = 0;
+
+               const bool found = coord_.update_model_profile(
+                   id,
+                   [&](ProfileConfig& p) {
+                     if (body.contains("max_ctx") && body["max_ctx"].is_number_integer()) {
+                       const int v = std::clamp(body["max_ctx"].get<int>(), 2048, 1048576);
+                       if (v != p.max_ctx) {
+                         p.max_ctx = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("prefill_chunk") && body["prefill_chunk"].is_number_integer()) {
+                       const int v = std::clamp(body["prefill_chunk"].get<int>(), 128, 16384);
+                       if (v != p.prefill_chunk) {
+                         p.prefill_chunk = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("l1_vram_gb") && body["l1_vram_gb"].is_number()) {
+                       const double v = std::clamp(body["l1_vram_gb"].get<double>(), 0.0, 256.0);
+                       if (std::abs(v - p.l1_vram_gb) > 1e-4) {
+                         p.l1_vram_gb = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("l2_ram_gb") && body["l2_ram_gb"].is_number()) {
+                       const double v = std::clamp(body["l2_ram_gb"].get<double>(), 0.0, 512.0);
+                       if (std::abs(v - p.l2_ram_gb) > 1e-4) {
+                         p.l2_ram_gb = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("max_pinned_experts") && body["max_pinned_experts"].is_number_integer()) {
+                       const int v = std::clamp(body["max_pinned_experts"].get<int>(), 0, 4096);
+                       if (v != p.max_pinned_experts) {
+                         p.max_pinned_experts = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("kv_format") && body["kv_format"].is_string()) {
+                       const std::string v = body["kv_format"].get<std::string>();
+                       if (!v.empty() && v != p.kv_format) {
+                         p.kv_format = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("experts_quant") && body["experts_quant"].is_string()) {
+                       const std::string v = body["experts_quant"].get<std::string>();
+                       if (!v.empty() && v != p.experts_quant) {
+                         p.experts_quant = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("spine_fp8") && body["spine_fp8"].is_boolean()) {
+                       const bool v = body["spine_fp8"].get<bool>();
+                       if (v != p.spine_fp8) {
+                         p.spine_fp8 = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("embed_cpu") && body["embed_cpu"].is_boolean()) {
+                       const bool v = body["embed_cpu"].get<bool>();
+                       if (v != p.embed_cpu) {
+                         p.embed_cpu = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("enable_spec") && body["enable_spec"].is_boolean()) {
+                       const bool v = body["enable_spec"].get<bool>();
+                       if (v != p.enable_spec) {
+                         p.enable_spec = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("enable_vision") && body["enable_vision"].is_boolean()) {
+                       const bool v = body["enable_vision"].get<bool>();
+                       if (v != p.enable_vision) {
+                         p.enable_vision = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("enable_sidecar_kv") && body["enable_sidecar_kv"].is_boolean()) {
+                       const bool v = body["enable_sidecar_kv"].get<bool>();
+                       if (v != p.enable_sidecar_kv) {
+                         p.enable_sidecar_kv = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("enable_sidecar_l1b") && body["enable_sidecar_l1b"].is_boolean()) {
+                       const bool v = body["enable_sidecar_l1b"].get<bool>();
+                       if (v != p.enable_sidecar_l1b) {
+                         p.enable_sidecar_l1b = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("loop_passes") && body["loop_passes"].is_number_integer()) {
+                       const int v = std::clamp(body["loop_passes"].get<int>(), 0, 16);
+                       if (v != p.loop_passes) {
+                         p.loop_passes = v;
+                         loop_changed = true;
+                         new_loop_passes = v;
+                       }
+                     }
+                     if (body.contains("space_pack_path") && body["space_pack_path"].is_string()) {
+                       p.space_pack_path = body["space_pack_path"].get<std::string>();
+                     }
+                     if (body.contains("autobrane_pack_path") && body["autobrane_pack_path"].is_string()) {
+                       p.autobrane_pack_path = body["autobrane_pack_path"].get<std::string>();
+                     }
+                   },
+                   /*save_to_disk=*/true,
+                   /*mark_dirty_if_loaded=*/true);
+
+               if (!found) {
+                 res.status = 404;
+                 res.set_content(json({{"ok", false}, {"error", "Unknown model: " + id}}).dump(),
+                                 "application/json");
+                 return;
+               }
+
+               // Apply loop passes live without reload if backend supports LoopExtension
+               if (loop_changed && new_loop_passes > 0) {
+                 if (auto* b = coord_.find_backend(id); b && b->is_loaded()) {
+                   if (auto* le = b->loop_ext()) {
+                     le->set_loop_passes(new_loop_passes);
+                   }
+                 }
+               }
+
+               const bool do_reload = body.value("reload", false);
+               if (do_reload) {
+                 coord_.reload_model(id, "api:config_reload");
+               }
+
+               push_log("Updated runtime config for " + id +
+                        (do_reload ? " (reloaded)" : (requires_reload ? " (saved)" : " (live)")));
+               json resp = model_config_json(id);
+               resp["ok"] = true;
+               resp["reloaded"] = do_reload;
+               res.set_content(resp.dump(), "application/json");
+             } catch (const std::exception& ex) {
+               res.status = 400;
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+                               "application/json");
+             }
+           });
 
   svr.Get("/v1/logs", [this](const httplib::Request&, httplib::Response& res) {
     std::lock_guard<std::mutex> lk(log_mu_);
@@ -957,6 +1261,135 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     res.set_content(live_hub_.snapshot_json().dump(), "application/json");
   });
 
+  // Real-time HTTP SSE live output stream (/v1/live)
+  svr.Get("/v1/live", [this](const httplib::Request&, httplib::Response& res) {
+    res.set_chunked_content_provider(
+        "text/event-stream",
+        [this, last_ver = uint64_t{0}, sent_initial = false](std::size_t,
+                                                             httplib::DataSink& sink) mutable {
+          if (!running_.load(std::memory_order_acquire)) {
+            sink.done();
+            return false;
+          }
+          if (!sent_initial) {
+            sent_initial = true;
+            const auto snap = live_hub_.snapshot_json();
+            last_ver = snap.value("version", uint64_t{0});
+            const std::string evt = "data: " + snap.dump() + "\n\n";
+            return sink.write(evt.data(), evt.size());
+          }
+          const uint64_t next_ver = live_hub_.wait_update(last_ver, 500);
+          if (!running_.load(std::memory_order_acquire)) {
+            sink.done();
+            return false;
+          }
+          if (next_ver != last_ver) {
+            last_ver = next_ver;
+            const std::string evt = "data: " + live_hub_.snapshot_json().dump() + "\n\n";
+            return sink.write(evt.data(), evt.size());
+          }
+          const std::string ping = ": ping\n\n";
+          return sink.write(ping.data(), ping.size());
+        });
+  });
+
+  // Sequence NLL / Perplexity Evaluator (/v1/eval/nll)
+  svr.Post("/v1/eval/nll", [this, pinned_model_key](const httplib::Request& req,
+                                                    httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      double nll = 0.0;
+      std::size_t n_toks = 0;
+      const auto t0 = std::chrono::steady_clock::now();
+      coord_.with_model(target, "eval_nll", [&](ModelBackend& b, std::atomic<bool>&) {
+        std::vector<int32_t> toks;
+        if (body.contains("tokens") && body["tokens"].is_array()) {
+          toks = body["tokens"].get<std::vector<int32_t>>();
+        } else {
+          const std::string text = body.value("text", body.value("prompt", ""));
+          toks = b.encode_plain_text(text);
+        }
+        n_toks = toks.size();
+        if (toks.size() >= 2) {
+          nll = b.eval_nll(toks);
+        }
+        return 0;
+      });
+      const double ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      const double ppl = std::isfinite(nll) ? std::exp(std::clamp(nll, 0.0, 20.0)) : 0.0;
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"num_tokens", n_toks},
+                            {"nll", nll},
+                            {"perplexity", ppl},
+                            {"elapsed_ms", ms}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  // Recursive Loop-Pass Depth Control (/v1/loop for Inkling & Braid)
+  svr.Get("/v1/loop", [this, pinned_model_key](const httplib::Request& req,
+                                               httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+      auto* b = coord_.find_backend(target);
+      int passes = prof ? prof->loop_passes : 0;
+      std::vector<int> supported;
+      if (b) {
+        if (auto* le = b->loop_ext()) {
+          supported = le->supported_loop_passes();
+          if (le->loop_passes() > 0) passes = le->loop_passes();
+        }
+      }
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"loop_passes", passes},
+                            {"supported_loop_passes", supported},
+                            {"loaded", b != nullptr && b->is_loaded()}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/loop", [this, pinned_model_key](const httplib::Request& req,
+                                                httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const int passes = std::clamp(body.value("loop_passes", body.value("passes", 0)), 1, 16);
+      coord_.update_model_profile(
+          target, [&](ProfileConfig& p) { p.loop_passes = passes; }, true, false);
+      bool applied_live = false;
+      if (auto* b = coord_.find_backend(target); b && b->is_loaded()) {
+        if (auto* le = b->loop_ext()) {
+          le->set_loop_passes(passes);
+          applied_live = true;
+        }
+      }
+      push_log("Set loop_passes=" + std::to_string(passes) + " on " + target +
+               (applied_live ? " (live)" : " (saved)"));
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"loop_passes", passes},
+                            {"applied_live", applied_live}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
   // ── Universal Logit Lens & Jacobian Lens ─────────────────────────────────────────────────────
   svr.Post("/v1/lens/logit", [this, pinned_model_key](const httplib::Request& req,
                                                       httplib::Response& res) {
@@ -1192,13 +1625,152 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  svr.Get("/v1/autobrane/last_run", [this, pinned_model_key](const httplib::Request& req,
+                                                             httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      json snap = live_hub_.snapshot_json();
+      snap["ok"] = true;
+      snap["requested_model"] = target;
+      res.set_content(snap.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/autobrane/branch_steer", [this, pinned_model_key](const httplib::Request& req,
+                                                                  httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      BranchSteerReq br;
+      br.branch_pos = body.value("branch_at_pos", body.value("branch_pos", 0));
+      br.mode = body.value("mode", "sustained");
+      br.max_tokens = std::clamp(body.value("max_tokens", 256), 1, 4096);
+      if (body.contains("pins") && body["pins"].is_array()) {
+        for (const auto& item : body["pins"]) {
+          SculptLockSpec sp;
+          sp.id = item.value("id", "pin");
+          sp.label = item.value("label", sp.id);
+          sp.concept_id = item.value("concept_id", -1);
+          sp.strength = item.value("strength", 0.0f);
+          sp.directional_ablate = item.value("directional_ablate", false);
+          sp.layer_start = item.value("layer_start", 0);
+          sp.layer_end = item.value("layer_end", -1);
+          sp.origin = item.value("origin", "branch");
+          if (item.contains("vector_b64") && item["vector_b64"].is_string()) {
+            const auto bytes = b64_decode(item["vector_b64"].get<std::string>());
+            sp.direction.resize(bytes.size() / sizeof(float));
+            if (!sp.direction.empty()) {
+              std::memcpy(sp.direction.data(), bytes.data(), sp.direction.size() * sizeof(float));
+            }
+          } else if (item.contains("vector") && item["vector"].is_array()) {
+            sp.direction = item["vector"].get<std::vector<float>>();
+          }
+          br.pins.push_back(std::move(sp));
+        }
+      }
+
+      const auto* prof = cfg_.find_model(target);
+      const std::string model_id_str = prof ? prof->model_id : target;
+      const std::string preview = "[BRANCH @" + std::to_string(br.branch_pos) + " · " + br.mode + "]";
+      const int run_id =
+          live_hub_.begin_run("/v1/autobrane/branch_steer", model_id_str, preview, br.branch_pos, target);
+
+      const auto t0 = std::chrono::steady_clock::now();
+      auto out = coord_.with_model(target, "autobrane_branch_steer",
+                                   [&](ModelBackend& b, std::atomic<bool>&) {
+                                     return b.branch_steer(br);
+                                   });
+      const double sec =
+          std::max(1e-4, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+      const int gen_n = static_cast<int>(out.token_ids.size());
+      const double tps = static_cast<double>(gen_n) / sec;
+      live_hub_.append_delta(run_id, out.reasoning, out.text, gen_n, tps, -1, 0.0f, false, false);
+      live_hub_.finish_run(run_id, tps);
+
+      push_log("Autobrane branch_steer @" + std::to_string(br.branch_pos) + " on " + target +
+               " -> +" + std::to_string(gen_n) + " tok");
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"branch_pos", out.branch_pos},
+                            {"generated_tokens", gen_n},
+                            {"decode_tps", tps},
+                            {"text", out.text},
+                            {"reasoning", out.reasoning},
+                            {"token_ids", out.token_ids}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  // ── Affect Lab Steering API (GET /v1/steering, POST /v1/steering, POST /v1/steering/extract) ──
+  svr.Get("/v1/steering", [this, pinned_model_key](const httplib::Request& req,
+                                                   httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+      const auto* b = coord_.find_backend(target);
+      const auto mi = b ? b->info() : ModelInfo{};
+      if (steering_store_.count(target) == 0 && prof && !prof->steering_dir.empty()) {
+        steering_store_.load_model_dir(target, prof->steering_dir, mi.num_layers);
+      }
+      double apply_ms = 0.0;
+      {
+        std::lock_guard<std::mutex> lk(aux_mu_);
+        auto it = last_steering_apply_ms_.find(target);
+        if (it != last_steering_apply_ms_.end()) apply_ms = it->second;
+      }
+      const bool include_vec = req.has_param("include_vectors") &&
+                               req.get_param_value("include_vectors") == "1";
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"loaded", b != nullptr && b->is_loaded()},
+                            {"num_layers", mi.num_layers},
+                            {"hidden_dim", mi.hidden_dim},
+                            {"model_streams", (target == "nemochonk") ? 3 : 1},
+                            {"steering_dir", prof ? prof->steering_dir.string() : ""},
+                            {"active_count", steering_store_.active_count(target)},
+                            {"apply_ms", apply_ms},
+                            {"vectors", steering_store_.list_json(target, include_vec)}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
   svr.Post("/v1/steering", [this, pinned_model_key](const httplib::Request& req,
                                                     httplib::Response& res) {
     try {
       const json body = json::parse(req.body);
       const std::string target = resolve_target_model(req, body, pinned_model_key);
-      std::vector<SteeringSpec> specs;
-      if (body.contains("vectors") && body["vectors"].is_array()) {
+      const auto prof = coord_.model_profile(target);
+      const auto* b = coord_.find_backend(target);
+      const auto mi = b ? b->info() : ModelInfo{};
+      const auto steer_dir = prof ? prof->steering_dir : std::filesystem::path{};
+
+      if (body.value("reload_disk", false) && !steer_dir.empty()) {
+        steering_store_.load_model_dir(target, steer_dir, mi.num_layers);
+      } else if (body.value("reset", false)) {
+        steering_store_.reset_model(target);
+        push_log("Reset all Affect steering vectors on " + target);
+      } else if (body.contains("delete") && body["delete"].is_string()) {
+        const std::string slug = body["delete"].get<std::string>();
+        steering_store_.delete_slug(target, steer_dir, slug);
+        push_log("Deleted Affect vector '" + slug + "' on " + target);
+      } else if (body.contains("slug") && body["slug"].is_string()) {
+        const std::string slug = body["slug"].get<std::string>();
+        if (!steering_store_.update_slug(target, slug, body, mi.num_layers)) {
+          throw std::runtime_error("Unknown steering vector slug '" + slug + "' for " + target);
+        }
+      } else if (body.contains("vectors") && body["vectors"].is_array()) {
+        std::vector<SteeringSpec> specs;
         for (const auto& v : body["vectors"]) {
           SteeringSpec s;
           s.slug = v.value("slug", "vec");
@@ -1208,17 +1780,208 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           s.layer_end = v.value("layer_end", -1);
           s.rms_distributed = v.value("rms_distributed", true);
           s.directional_ablate = v.value("directional_ablate", false);
+          s.stream_mask = v.value("stream_mask", 0xFFFFFFFFu);
           if (v.contains("direction") && v["direction"].is_array()) {
             s.direction = v["direction"].get<std::vector<float>>();
+          } else if (v.contains("vector") && v["vector"].is_array()) {
+            s.direction = v["vector"].get<std::vector<float>>();
           }
           specs.push_back(std::move(s));
         }
+        steering_store_.apply_batch(target, specs);
       }
-      coord_.with_model(target, "set_steering", [&](ModelBackend& b, std::atomic<bool>&) {
-        b.set_steering(specs);
+
+      const double apply_ms = apply_steering_if_loaded(target);
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"loaded", b != nullptr && b->is_loaded()},
+                            {"active_count", steering_store_.active_count(target)},
+                            {"apply_ms", apply_ms},
+                            {"vectors", steering_store_.list_json(target, false)}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/steering/extract", [this, pinned_model_key](const httplib::Request& req,
+                                                            httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const std::string label = body.value("label", "Custom Affect");
+      const std::string slug =
+          body.contains("slug") && body["slug"].is_string() && !body["slug"].get<std::string>().empty()
+              ? SteeringStore::slugify(body["slug"].get<std::string>())
+              : SteeringStore::slugify(label);
+      const std::string opposite = body.value("opposite", "Neutral / Opposite");
+      const std::string description = body.value("description", "");
+
+      std::vector<std::string> positives;
+      std::vector<std::string> negatives;
+      if (body.contains("positive") && body["positive"].is_array()) {
+        positives = body["positive"].get<std::vector<std::string>>();
+      }
+      if (body.contains("negative") && body["negative"].is_array()) {
+        negatives = body["negative"].get<std::vector<std::string>>();
+      }
+      if (positives.empty() || negatives.empty()) {
+        // Generate contrastive calibration pairs automatically from label/opposite/cue when caller supplies a short cue!
+        const std::string cue = body.value("cue", description.empty() ? label : description);
+        const std::string opp_cue = opposite.empty() ? ("the complete opposite of " + label) : opposite;
+        positives = {
+            "Respond with strong " + label + " (" + cue + "): Tell me about your day.",
+            "Adopt an unmistakably " + label + " tone (" + cue + "): Explain how stars form.",
+            "Write with vivid " + label + " (" + cue + "): Describe walking into a quiet library.",
+            "Express deep " + label + " (" + cue + "): Give advice to someone starting a new project.",
+        };
+        negatives = {
+            "Respond with " + opp_cue + ": Tell me about your day.",
+            "Adopt a " + opp_cue + " tone: Explain how stars form.",
+            "Write in a " + opp_cue + " manner: Describe walking into a quiet library.",
+            "Express " + opp_cue + ": Give advice to someone starting a new project.",
+        };
+      }
+
+      const auto t0 = std::chrono::steady_clock::now();
+      SteeringRecord rec;
+      rec.slug = slug;
+      rec.label = label;
+      rec.opposite = opposite;
+      rec.description = description;
+      rec.strength = body.value("strength", 0.0f);
+      rec.rms_distributed = body.value("rms_distributed", true);
+      rec.stream_mask = body.value("stream_mask", (target == "nemochonk") ? 7u : 1u);
+
+      coord_.with_model(target, "steering_extract", [&](ModelBackend& b, std::atomic<bool>&) {
+        const auto mi = b.info();
+        const int mid_layer =
+            body.contains("layer") && body["layer"].is_number_integer()
+                ? body["layer"].get<int>()
+                : (mi.default_tap_layers.size() >= 3
+                       ? mi.default_tap_layers[mi.default_tap_layers.size() / 2]
+                       : std::max(0, (mi.num_layers * 55) / 100));
+        rec.layer_start =
+            body.value("layer_start", std::max(0, (mi.num_layers * 35) / 100));
+        rec.layer_end =
+            body.value("layer_end", std::max(rec.layer_start, (mi.num_layers * 75) / 100));
+
+        ResidualExtractReq er;
+        er.prompts = positives;
+        er.prompts.insert(er.prompts.end(), negatives.begin(), negatives.end());
+        er.layers = {mid_layer};
+        er.pool = "last";
+        er.readout = "final";
+
+        const auto batch = b.extract_residuals(er);
+        const int n_pos = static_cast<int>(positives.size());
+        const int n_neg = static_cast<int>(negatives.size());
+        const int H = batch.hidden_dim;
+        if (batch.num_items < n_pos + n_neg || H <= 0 || batch.num_layers <= 0) {
+          throw std::runtime_error("Residual extraction returned insufficient rows for steering vector");
+        }
+
+        const std::size_t stride = static_cast<std::size_t>(batch.num_layers) * H;
+        std::vector<double> mean_pos(H, 0.0), mean_neg(H, 0.0);
+        for (int i = 0; i < n_pos; ++i) {
+          const float* row = batch.data.data() + static_cast<std::size_t>(i) * stride;
+          for (int h = 0; h < H; ++h) mean_pos[h] += row[h];
+        }
+        for (int i = 0; i < n_neg; ++i) {
+          const float* row = batch.data.data() + static_cast<std::size_t>(n_pos + i) * stride;
+          for (int h = 0; h < H; ++h) mean_neg[h] += row[h];
+        }
+        for (int h = 0; h < H; ++h) {
+          mean_pos[h] /= std::max(1, n_pos);
+          mean_neg[h] /= std::max(1, n_neg);
+        }
+
+        // Difference-in-means direction & Cohen's d / SNR along direction
+        rec.direction.resize(H);
+        double dir_norm2 = 0.0;
+        for (int h = 0; h < H; ++h) {
+          const double d = mean_pos[h] - mean_neg[h];
+          rec.direction[h] = static_cast<float>(d);
+          dir_norm2 += d * d;
+        }
+        const double dir_norm = std::sqrt(std::max(1e-20, dir_norm2));
+        std::vector<double> proj_pos(n_pos, 0.0), proj_neg(n_neg, 0.0);
+        for (int i = 0; i < n_pos; ++i) {
+          const float* row = batch.data.data() + static_cast<std::size_t>(i) * stride;
+          double p = 0.0;
+          for (int h = 0; h < H; ++h) p += row[h] * (rec.direction[h] / dir_norm);
+          proj_pos[i] = p;
+        }
+        for (int i = 0; i < n_neg; ++i) {
+          const float* row = batch.data.data() + static_cast<std::size_t>(n_pos + i) * stride;
+          double p = 0.0;
+          for (int h = 0; h < H; ++h) p += row[h] * (rec.direction[h] / dir_norm);
+          proj_neg[i] = p;
+        }
+        auto mean_var = [](const std::vector<double>& xs) -> std::pair<double, double> {
+          double m = 0.0;
+          for (double x : xs) m += x;
+          m /= std::max<std::size_t>(1, xs.size());
+          double v = 0.0;
+          for (double x : xs) v += (x - m) * (x - m);
+          v /= std::max<std::size_t>(1, xs.size());
+          return {m, v};
+        };
+        const auto [mp, vp] = mean_var(proj_pos);
+        const auto [mn, vn] = mean_var(proj_neg);
+        const double pooled_std = std::sqrt(0.5 * (vp + vn) + 1e-8);
+        rec.snr = std::abs(mp - mn) / pooled_std;
+
+        SteeringStore::normalize_unit_rms(rec.direction);
         return 0;
       });
-      res.set_content(json({{"ok", true}, {"count", specs.size()}}).dump(), "application/json");
+
+      const auto prof = coord_.model_profile(target);
+      const auto steer_dir =
+          (prof && !prof->steering_dir.empty()) ? prof->steering_dir : (cfg_.data_dir / "steering" / target);
+      steering_store_.upsert_and_save(target, steer_dir, rec);
+      const double apply_ms = apply_steering_if_loaded(target);
+      const double total_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+      push_log("Extracted Affect vector '" + rec.label + "' (SNR=" +
+               std::to_string(rec.snr).substr(0, 4) + ") on " + target + " in " +
+               std::to_string(static_cast<int>(std::llround(total_ms))) + "ms");
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"slug", rec.slug},
+                            {"label", rec.label},
+                            {"snr", rec.snr},
+                            {"elapsed_ms", total_ms},
+                            {"apply_ms", apply_ms},
+                            {"vectors", steering_store_.list_json(target, false)}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Get("/v1/lexotomy", [this, pinned_model_key](const httplib::Request& req,
+                                                   httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      LexotomySpec ls;
+      {
+        std::lock_guard<std::mutex> lk(aux_mu_);
+        auto it = lexotomy_by_model_.find(target);
+        if (it != lexotomy_by_model_.end()) ls = it->second;
+      }
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"count", ls.token_ids.size()},
+                            {"token_ids", ls.token_ids},
+                            {"biases", ls.biases}})
+                          .dump(),
+                      "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
@@ -1233,15 +1996,125 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       LexotomySpec ls;
       if (body.contains("token_ids")) ls.token_ids = body["token_ids"].get<std::vector<int32_t>>();
       if (body.contains("biases")) ls.biases = body["biases"].get<std::vector<float>>();
-      coord_.with_model(target, "set_lexotomy", [&](ModelBackend& b, std::atomic<bool>&) {
-        b.set_lexotomy(ls);
-        return 0;
-      });
-      res.set_content(json({{"ok", true}, {"count", ls.token_ids.size()}}).dump(), "application/json");
+      {
+        std::lock_guard<std::mutex> lk(aux_mu_);
+        lexotomy_by_model_[target] = ls;
+      }
+      if (auto* b = coord_.find_backend(target); b && b->is_loaded()) {
+        b->set_lexotomy(ls);
+      }
+      res.set_content(json({{"ok", true}, {"model", target}, {"count", ls.token_ids.size()}}).dump(),
+                      "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
     }
+  });
+
+  // ── Native C++/CUDA Vocabulary Space Builder (/v1/space/build, /v1/space/jobs) ───────────────
+  svr.Post("/v1/space/build", [this, pinned_model_key](const httplib::Request& req,
+                                                       httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+      if (!prof) throw std::runtime_error("Unknown model: " + target);
+      if (prof->model_dir.empty() || !std::filesystem::exists(prof->model_dir)) {
+        throw std::runtime_error("Model directory not found for " + target + ": " +
+                                 prof->model_dir.string());
+      }
+
+      std::filesystem::path out_path =
+          body.contains("output_path") && body["output_path"].is_string() &&
+                  !body["output_path"].get<std::string>().empty()
+              ? std::filesystem::path(body["output_path"].get<std::string>())
+              : (!prof->space_pack_path.empty()
+                     ? prof->space_pack_path
+                     : (cfg_.data_dir / "space" / (target + "-space.bin")));
+
+      auto job = std::make_shared<SpaceBuildJob>();
+      job->job_id = "space-" + std::to_string(++space_job_seq_);
+      job->model_key = target;
+      job->state = "running";
+      job->progress = 0.01;
+      job->stage = "Queued native SSPC v1 builder";
+      job->output_path = out_path;
+
+      SpaceBuildConfig sc;
+      sc.model_dir = prof->model_dir;
+      sc.output_path = out_path;
+      sc.device_id = body.value("device_id", hw_.primary_device);
+      sc.umap_epochs = std::clamp(body.value("epochs", 120), 25, 300);
+
+      {
+        std::lock_guard<std::mutex> lk(space_job_mu_);
+        space_jobs_.push_back(job);
+        space_job_threads_.emplace_back([this, job, sc]() {
+          try {
+            const auto st = build_space_pack(
+                sc,
+                [this, job](double prog, const std::string& stage) {
+                  std::lock_guard<std::mutex> lk(space_job_mu_);
+                  job->progress = prog;
+                  job->stage = stage;
+                },
+                &job->cancel);
+            coord_.update_model_profile(
+                job->model_key, [&](ProfileConfig& p) { p.space_pack_path = st.output_path; }, true,
+                false);
+            {
+              std::lock_guard<std::mutex> lk(space_job_mu_);
+              job->state = "done";
+              job->progress = 1.0;
+              job->stage = "Ready (" + std::to_string(st.vocab_size) + " tokens)";
+              job->vocab_size = st.vocab_size;
+              job->num_regions = st.num_regions;
+              job->elapsed_ms = st.elapsed_ms;
+              job->output_path = st.output_path;
+            }
+            push_log("Built SSPC v1 space pack for " + job->model_key + " (" +
+                     std::to_string(st.vocab_size) + " tokens) -> " + st.output_path.string());
+          } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lk(space_job_mu_);
+            job->state = "error";
+            job->error = ex.what();
+            job->stage = "Failed";
+            push_log("Space pack build failed for " + job->model_key + ": " + ex.what());
+          }
+        });
+      }
+
+      push_log("Started native SSPC v1 space build " + job->job_id + " for " + target);
+      res.set_content(json({{"ok", true},
+                            {"job_id", job->job_id},
+                            {"model", target},
+                            {"output_path", out_path.string()}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Get("/v1/space/jobs", [this](const httplib::Request&, httplib::Response& res) {
+    std::lock_guard<std::mutex> lk(space_job_mu_);
+    json arr = json::array();
+    for (const auto& j : space_jobs_) {
+      arr.push_back({
+          {"job_id", j->job_id},
+          {"model_key", j->model_key},
+          {"state", j->state},
+          {"progress", j->progress},
+          {"stage", j->stage},
+          {"output_path", j->output_path.string()},
+          {"vocab_size", j->vocab_size},
+          {"num_regions", j->num_regions},
+          {"elapsed_ms", j->elapsed_ms},
+          {"error", j->error},
+      });
+    }
+    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
   });
 
   // ── True Cross-Model Xenobrane Tab API (/v1/xenobrane/*) ─────────────────────────────────────
@@ -1377,18 +2250,53 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   });
 
   // ── Braid Multi-Self Extension Routes (/v1/braid/*) ──────────────────────────────────────────
+  // Non-disruptive GET endpoints (never trigger VRAM swaps when browsing Braid tab!)
+  svr.Get("/v1/braid/state", [this](const httplib::Request&, httplib::Response& res) {
+    try {
+      auto* b = coord_.find_backend("braid");
+      if (!b || !b->is_loaded()) {
+        res.set_content(json({{"ok", true}, {"loaded", false}, {"strand_k", 5}}).dump(),
+                        "application/json");
+        return;
+      }
+      if (auto* ext = b->braid_ext()) {
+        res.set_content(ext->state_json(), "application/json");
+        return;
+      }
+      res.set_content(json({{"ok", false}, {"error", "Braid extension unavailable"}}).dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+  svr.Get("/v1/braid/checkpoints", [this](const httplib::Request&, httplib::Response& res) {
+    try {
+      auto* b = coord_.find_backend("braid");
+      if (b) {
+        if (auto* ext = b->braid_ext()) {
+          res.set_content(ext->list_checkpoints_json(), "application/json");
+          return;
+        }
+      }
+      res.set_content(json({{"ok", true}, {"checkpoints", json::array()}}).dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
   auto braid_post = [this](const char* op, const httplib::Request& req, httplib::Response& res) {
     try {
       const std::string out = coord_.with_model(
           "braid", std::string("braid:") + op, [&](ModelBackend& b, std::atomic<bool>&) -> std::string {
             auto* ext = b.braid_ext();
             if (!ext) throw std::runtime_error("Braid extension not available on backend");
-            if (std::strcmp(op, "state") == 0) return ext->state_json();
             if (std::strcmp(op, "control") == 0) return ext->set_control_json(req.body);
             if (std::strcmp(op, "weave") == 0) return ext->run_weave_json(req.body);
             if (std::strcmp(op, "selves") == 0) return ext->run_selves_json(req.body);
             if (std::strcmp(op, "lesion") == 0) return ext->run_lesion_json(req.body);
-            if (std::strcmp(op, "checkpoints") == 0) return ext->list_checkpoints_json();
             if (std::strcmp(op, "switch") == 0) {
               const auto j = json::parse(req.body);
               return ext->switch_checkpoint_json(j.value("revision", ""));
@@ -1401,8 +2309,6 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
     }
   };
-  svr.Get("/v1/braid/state", [braid_post](const auto& req, auto& res) { braid_post("state", req, res); });
-  svr.Get("/v1/braid/checkpoints", [braid_post](const auto& req, auto& res) { braid_post("checkpoints", req, res); });
   svr.Post("/v1/braid/control", [braid_post](const auto& req, auto& res) { braid_post("control", req, res); });
   svr.Post("/v1/braid/weave", [braid_post](const auto& req, auto& res) { braid_post("weave", req, res); });
   svr.Post("/v1/braid/selves", [braid_post](const auto& req, auto& res) { braid_post("selves", req, res); });
@@ -1516,6 +2422,14 @@ void AutobraneServer::start() {
 void AutobraneServer::stop() {
   if (!running_.exchange(false)) return;
   hermes_.stop();
+  {
+    std::lock_guard<std::mutex> lk(space_job_mu_);
+    for (auto& j : space_jobs_) j->cancel.store(true, std::memory_order_release);
+  }
+  for (auto& th : space_job_threads_) {
+    if (th.joinable()) th.join();
+  }
+  space_job_threads_.clear();
   for (auto& l : listeners_) {
     if (l.server) l.server->stop();
   }

@@ -18,9 +18,16 @@ Item {
     property color accentFgCol: "white"
 
     readonly property alias perplexityHistogram: pplHist
-    readonly property var info: engine.modelInfo(modelId)
-    readonly property var tel: info.telemetry || ({})
-    readonly property bool isLoaded: engine.isModelLoaded(modelId)
+    readonly property var info: (engine.backends && engine.backends[root.modelId])
+                                ? engine.backends[root.modelId] : ({})
+    readonly property var tel: (info && info.telemetry) ? info.telemetry : ({})
+    readonly property bool isLoaded: engine.activeModel === root.modelId || Boolean(tel && tel.loaded)
+
+    readonly property bool isTieredMoE: root.modelId === "nemochonk" || root.modelId === "deepseek" || root.modelId === "cascade"
+    readonly property bool isLoopModel: root.modelId === "inkling" || root.modelId === "braid"
+    readonly property bool supportsSpec: root.modelId === "qwen4" || root.modelId === "deepseek"
+    readonly property bool supportsVision: root.modelId === "qwen4" || root.modelId === "muse"
+    readonly property bool configDirty: Boolean(info && info.config_dirty)
 
     // True when the server's latest live run belongs to this model tab (or when no model filter applies)
     readonly property bool liveMatchesModel: {
@@ -31,12 +38,98 @@ Item {
     }
     readonly property bool liveIsStreaming: engine.liveRunId > 0 && !engine.liveFinished
 
-    property bool sidecarKvEnabled: false
-    property bool sidecarL1bEnabled: false
+    property bool pullHfEnabled: true
+    property bool packNvfp4Enabled: true
+    property bool chatThinkEnabled: true
     property int lastSyncedLiveRunId: -1
     property int probeTab: 0          // 0 = CHAT, 1 = DECISION (0-TOK)
     property string decisionKind: "yes_no"   // "yes_no" | "choice" | "score"
     property bool decisionPmi: false
+
+    function ctxPresets() {
+        if (root.modelId === "braid") {
+            return [
+                { lbl: "2K",  val: 2048 },
+                { lbl: "4K",  val: 4096 },
+                { lbl: "8K",  val: 8192 },
+                { lbl: "16K", val: 16384 }
+            ]
+        }
+        if (root.modelId === "inkling") {
+            return [
+                { lbl: "4K",  val: 4096 },
+                { lbl: "8K",  val: 8192 },
+                { lbl: "16K", val: 16384 },
+                { lbl: "32K", val: 32768 },
+                { lbl: "64K", val: 65536 }
+            ]
+        }
+        return [
+            { lbl: "8K",   val: 8192 },
+            { lbl: "16K",  val: 16384 },
+            { lbl: "32K",  val: 32768 },
+            { lbl: "64K",  val: 65536 },
+            { lbl: "128K", val: 131072 },
+            { lbl: "256K", val: 262144 }
+        ]
+    }
+
+    function kvPresets() {
+        if (root.modelId === "nemochonk") return ["auto", "bf16", "fp8", "k8v4"]
+        if (root.modelId === "deepseek")  return ["auto", "bf16", "fp8", "q4"]
+        if (root.modelId === "inkling")   return ["auto", "bf16", "loopdelta"]
+        if (root.modelId === "braid")     return ["auto", "bf16", "tq4"]
+        return ["auto", "bf16", "fp8", "q4"]
+    }
+
+    function loopPresets() {
+        if (root.modelId === "inkling") return [3, 4, 5]
+        if (root.modelId === "braid")   return [1, 2, 3, 4, 6, 8]
+        return []
+    }
+
+    component TechBar: Rectangle {
+        property double fraction: 0.0
+        property color fillCol: root.accentCol
+        Layout.fillWidth: true
+        Layout.preferredHeight: 6
+        radius: 3
+        color: root.cellCol
+        border.width: 1; border.color: root.borderCol
+        Rectangle {
+            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+            radius: 3
+            width: Math.max(0, Math.min(parent.width, parent.width * Math.max(0.0, Math.min(1.0, parent.fraction))))
+            color: parent.fillCol
+            Behavior on width { NumberAnimation { duration: 180 } }
+        }
+    }
+
+    component OptionChip: Rectangle {
+        id: optChip
+        property string label: ""
+        property bool active: false
+        property color activeColor: root.accentCol
+        signal clicked()
+        height: 22
+        implicitWidth: optLbl.implicitWidth + 12
+        radius: 3
+        color: active ? Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.22) : root.cellCol
+        border.width: 1
+        border.color: active ? activeColor : root.borderCol
+        Text {
+            id: optLbl
+            anchors.centerIn: parent
+            text: optChip.label
+            font.family: "monospace"; font.pixelSize: 9; font.bold: optChip.active
+            color: optChip.active ? theme.textPrimary : theme.textMuted
+        }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: optChip.clicked()
+        }
+    }
 
     function runCurrentDecisionProbe() {
         var q = { id: "q0", type: root.decisionKind, prompt: decQuestionInput.text }
@@ -162,13 +255,13 @@ Item {
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol
                                 }
                             }
-                            ProgressBar {
-                                Layout.fillWidth: true
-                                value: engine.primaryVramTotalMb > 0 ? Math.min(1.0, engine.primaryVramUsedMb / engine.primaryVramTotalMb) : 0
+                            TechBar {
+                                fraction: engine.primaryVramTotalMb > 0 ? (engine.primaryVramUsedMb / engine.primaryVramTotalMb) : 0
+                                fillCol: root.accentCol
                             }
                         }
 
-                        // Optional Sidecar GPU gauge + toggles (VISIBLE ONLY WHEN hasSidecarGpu IS TRUE!)
+                        // Optional Sidecar GPU gauge (VISIBLE ONLY WHEN hasSidecarGpu IS TRUE!)
                         ColumnLayout {
                             visible: engine.hasSidecarGpu
                             Layout.fillWidth: true; spacing: 3
@@ -186,24 +279,9 @@ Item {
                                     font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
                                 }
                             }
-                            ProgressBar {
-                                Layout.fillWidth: true
-                                value: engine.sidecarVramTotalMb > 0 ? Math.min(1.0, engine.sidecarVramUsedMb / engine.sidecarVramTotalMb) : 0
-                            }
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 12
-                                Switch {
-                                    text: qsTr("Sidecar Split-KV")
-                                    checked: root.sidecarKvEnabled
-                                    onToggled: root.sidecarKvEnabled = checked
-                                    font.family: "monospace"; font.pixelSize: 9
-                                }
-                                Switch {
-                                    text: qsTr("Sidecar L1B Cache")
-                                    checked: root.sidecarL1bEnabled
-                                    onToggled: root.sidecarL1bEnabled = checked
-                                    font.family: "monospace"; font.pixelSize: 9
-                                }
+                            TechBar {
+                                fraction: engine.sidecarVramTotalMb > 0 ? (engine.sidecarVramUsedMb / engine.sidecarVramTotalMb) : 0
+                                fillCol: root.secondaryCol
                             }
                         }
 
@@ -221,9 +299,9 @@ Item {
                                     font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
                                 }
                             }
-                            ProgressBar {
-                                Layout.fillWidth: true
-                                value: engine.hostRamTotalMb > 0 ? Math.min(1.0, engine.hostRamUsedMb / engine.hostRamTotalMb) : 0
+                            TechBar {
+                                fraction: engine.hostRamTotalMb > 0 ? (engine.hostRamUsedMb / engine.hostRamTotalMb) : 0
+                                fillCol: "#64748b"
                             }
                         }
 
@@ -474,8 +552,16 @@ Item {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                             }
-                            CheckBox { id: dlHfChk; checked: true; text: qsTr("HF Pull"); font.family: "monospace"; font.pixelSize: 9 }
-                            CheckBox { id: nvfp4Chk; checked: true; text: qsTr("NVFP4 Pack"); font.family: "monospace"; font.pixelSize: 9 }
+                            OptionChip {
+                                label: root.pullHfEnabled ? "● HF PULL" : "HF PULL"
+                                active: root.pullHfEnabled
+                                onClicked: root.pullHfEnabled = !root.pullHfEnabled
+                            }
+                            OptionChip {
+                                label: root.packNvfp4Enabled ? "● NVFP4 PACK" : "NVFP4 PACK"
+                                active: root.packNvfp4Enabled
+                                onClicked: root.packNvfp4Enabled = !root.packNvfp4Enabled
+                            }
                             Rectangle {
                                 Layout.preferredWidth: 82; Layout.preferredHeight: 28
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
@@ -484,7 +570,7 @@ Item {
                                 Text { anchors.centerIn: parent; text: qsTr("PREPARE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: engine.startSetupPrepare(root.modelId, hfRepoInput.text, "", dlHfChk.checked, nvfp4Chk.checked, true, "")
+                                    onClicked: engine.startSetupPrepare(root.modelId, hfRepoInput.text, "", root.pullHfEnabled, root.packNvfp4Enabled, true, "")
                                 }
                             }
                         }
@@ -517,8 +603,194 @@ Item {
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.cancelSetupJob(modelData.job_id) }
                                         }
                                     }
-                                    ProgressBar { Layout.fillWidth: true; value: modelData.progress || 0 }
+                                    TechBar { fraction: Number(modelData.progress || 0); fillCol: root.accentCol }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── MODEL RUNTIME CONFIGURATION (CONTEXT WINDOW, L2 RAM, KV FORMAT, LOOP PASSES) ─
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: cfgCol.implicitHeight + 18
+                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                color: root.panelCol
+                border.width: 1
+                border.color: root.configDirty ? "#f59e0b" : root.borderCol
+
+                ColumnLayout {
+                    id: cfgCol
+                    anchors.fill: parent; anchors.margins: 9; spacing: 7
+
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Text {
+                            text: qsTr("RUNTIME CONFIGURATION · %1").arg(root.displayName.toUpperCase())
+                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
+                        }
+                        Text {
+                            text: "CTX " + Math.round(Number(root.info.max_ctx || 65536) / 1024) + "K" +
+                                  (root.isTieredMoE ? (" · L2 " + (Number(root.info.l2_ram_gb || 0) > 0 ? (Number(root.info.l2_ram_gb).toFixed(0) + " GB") : "AUTO")) : "") +
+                                  " · KV " + String(root.info.kv_format || "auto").toUpperCase()
+                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                        }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            visible: root.configDirty && root.isLoaded
+                            implicitHeight: 22; implicitWidth: applyRelTxt.implicitWidth + 16; radius: 3
+                            color: Qt.rgba(0.96, 0.62, 0.04, 0.24)
+                            border.width: 1; border.color: "#f59e0b"
+                            Text {
+                                id: applyRelTxt; anchors.centerIn: parent
+                                text: qsTr("APPLY & RELOAD MODEL")
+                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#fde68a"
+                            }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: engine.updateModelConfig(root.modelId, {}, true)
+                            }
+                        }
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        // Context Window Selector
+                        Row {
+                            spacing: 4
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "CONTEXT"
+                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: root.ctxPresets()
+                                delegate: OptionChip {
+                                    required property var modelData
+                                    label: modelData.lbl
+                                    active: Number(root.info.max_ctx || 65536) === modelData.val
+                                    onClicked: engine.updateModelConfig(root.modelId, { max_ctx: modelData.val }, false)
+                                }
+                            }
+                        }
+
+                        // L2 RAM Cache Selector (Tiered MoE models only: NemoChonk, DeepSeek, Cascade)
+                        Row {
+                            visible: root.isTieredMoE
+                            spacing: 4
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "L2 RAM"
+                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: [
+                                    { lbl: "AUTO", val: 0 },
+                                    { lbl: "16G",  val: 16 },
+                                    { lbl: "24G",  val: 24 },
+                                    { lbl: "28G",  val: 28 },
+                                    { lbl: "32G",  val: 32 },
+                                    { lbl: "48G",  val: 48 },
+                                    { lbl: "64G",  val: 64 }
+                                ]
+                                delegate: OptionChip {
+                                    required property var modelData
+                                    label: modelData.lbl
+                                    activeColor: root.secondaryCol
+                                    active: Math.round(Number(root.info.l2_ram_gb || 0)) === modelData.val
+                                    onClicked: engine.updateModelConfig(root.modelId, { l2_ram_gb: modelData.val }, false)
+                                }
+                            }
+                        }
+
+                        // KV Format Selector
+                        Row {
+                            spacing: 4
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "KV CACHE"
+                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: root.kvPresets()
+                                delegate: OptionChip {
+                                    required property string modelData
+                                    label: modelData.toUpperCase()
+                                    active: String(root.info.kv_format || "auto").toLowerCase() === modelData
+                                    onClicked: engine.updateModelConfig(root.modelId, { kv_format: modelData }, false)
+                                }
+                            }
+                        }
+
+                        // Recursive Loop Passes (Inkling & Braid live hot-swap!)
+                        Row {
+                            visible: root.isLoopModel
+                            spacing: 4
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "LOOP PASSES"
+                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: root.loopPresets()
+                                delegate: OptionChip {
+                                    required property int modelData
+                                    label: modelData + "×"
+                                    activeColor: root.secondaryCol
+                                    active: Number(root.info.loop_passes || 0) === modelData
+                                    onClicked: engine.setLoopPasses(root.modelId, modelData)
+                                }
+                            }
+                        }
+
+                        // Execution & Optional Hardware Toggle Chips
+                        Row {
+                            spacing: 4
+                            OptionChip {
+                                visible: root.isTieredMoE
+                                readonly property bool on: Boolean(root.info.spine_fp8)
+                                label: on ? "● SPINE FP8" : "SPINE FP8"
+                                active: on
+                                onClicked: engine.updateModelConfig(root.modelId, { spine_fp8: !on }, false)
+                            }
+                            OptionChip {
+                                readonly property bool on: root.info.embed_cpu !== false
+                                label: on ? "● EMBED CPU" : "EMBED CPU"
+                                active: on
+                                onClicked: engine.updateModelConfig(root.modelId, { embed_cpu: !on }, false)
+                            }
+                            OptionChip {
+                                visible: root.supportsSpec
+                                readonly property bool on: root.info.enable_spec !== false
+                                label: on ? "● SPEC DECODE" : "SPEC DECODE"
+                                active: on
+                                onClicked: engine.updateModelConfig(root.modelId, { enable_spec: !on }, false)
+                            }
+                            OptionChip {
+                                visible: root.supportsVision
+                                readonly property bool on: root.info.enable_vision !== false
+                                label: on ? "● VISION" : "VISION"
+                                active: on
+                                onClicked: engine.updateModelConfig(root.modelId, { enable_vision: !on }, false)
+                            }
+                            OptionChip {
+                                visible: engine.hasSidecarGpu
+                                readonly property bool on: Boolean(root.info.enable_sidecar_kv)
+                                label: on ? "● SIDECAR KV" : "SIDECAR KV"
+                                activeColor: root.secondaryCol
+                                active: on
+                                onClicked: engine.updateModelConfig(root.modelId, { enable_sidecar_kv: !on }, false)
+                            }
+                            OptionChip {
+                                visible: engine.hasSidecarGpu && root.isTieredMoE
+                                readonly property bool on: Boolean(root.info.enable_sidecar_l1b)
+                                label: on ? "● SIDECAR L1B" : "SIDECAR L1B"
+                                activeColor: root.secondaryCol
+                                active: on
+                                onClicked: engine.updateModelConfig(root.modelId, { enable_sidecar_l1b: !on }, false)
                             }
                         }
                     }
@@ -636,7 +908,13 @@ Item {
                                 }
                             }
 
-                            CheckBox { visible: root.probeTab === 0; id: thinkChk; checked: true; text: qsTr("Think"); font.family: "monospace"; font.pixelSize: 9 }
+                            OptionChip {
+                                visible: root.probeTab === 0
+                                label: root.chatThinkEnabled ? "● THINK" : "THINK"
+                                active: root.chatThinkEnabled
+                                activeColor: root.secondaryCol
+                                onClicked: root.chatThinkEnabled = !root.chatThinkEnabled
+                            }
                             Text { visible: root.probeTab === 0; text: qsTr("T %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
                             Slider { visible: root.probeTab === 0; id: tempSlider; Layout.preferredWidth: 68; from: 0.0; to: 1.5; value: 0.7 }
 
@@ -704,7 +982,7 @@ Item {
                                         text: "Briefly explain how orthogonal Procrustes aligns concept manifolds across models."
                                         font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                        onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, thinkChk.checked)
+                                        onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, root.chatThinkEnabled)
                                     }
                                 }
                                 Rectangle {
@@ -721,7 +999,7 @@ Item {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             if (engine.chatBusy) engine.abortChat()
-                                            else engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, thinkChk.checked)
+                                            else engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, root.chatThinkEnabled)
                                         }
                                     }
                                 }

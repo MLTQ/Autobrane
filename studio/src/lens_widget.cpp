@@ -154,7 +154,7 @@ void LensWidgetItem::paint(QPainter *p) {
     if (W < 20 || H < 20) return;
 
     p->setRenderHint(QPainter::Antialiasing, true);
-    p->fillRect(QRectF(0, 0, W, H), QColor("#080B14"));
+    p->fillRect(QRectF(0, 0, W, H), m_bgColor);
 
     QFont mono("monospace");
     mono.setPixelSize(10);

@@ -3,6 +3,7 @@ add_library(autobrane_interp STATIC
   xenobrane_engine.cu
   rs_lens_pack.cpp
   jacobian_math.cu
+  space_builder.cu
 )
 autobrane_public_includes(autobrane_interp)
 autobrane_internal_includes(autobrane_interp)

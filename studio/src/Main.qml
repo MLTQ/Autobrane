@@ -35,6 +35,7 @@ ApplicationWindow {
     Behavior on secondaryCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
     property bool helpVisible: false
+    property bool liveDrawerExpanded: false
     property string toastMessage: ""
     property bool toastIsError: false
 
@@ -105,6 +106,18 @@ ApplicationWindow {
         enabled: !win.textInputFocused && !engine.serverBusy
         onActivated: engine.restartServer(win.activeModelTabId)
     }
+    Shortcut {
+        sequence: "O"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputFocused
+        onActivated: win.liveDrawerExpanded = !win.liveDrawerExpanded
+    }
+    Shortcut {
+        sequence: "0"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputFocused && engine.connected && win.activeModelTabId.length > 0
+        onActivated: engine.resetSteering(win.activeModelTabId)
+    }
     Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut {
         sequence: "Escape"
@@ -170,9 +183,10 @@ ApplicationWindow {
                                 height: 42
                                 readonly property bool selected: theme.activeTab === modelData.index
                                 readonly property bool isXeno: modelData.isXenobrane
-                                readonly property bool isLoaded: !isXeno && engine.isModelLoaded(modelData.id)
+                                readonly property var mInfo: (!isXeno && engine.backends && engine.backends[modelData.id]) ? engine.backends[modelData.id] : null
+                                readonly property bool isLoaded: !isXeno && (engine.activeModel === modelData.id || Boolean(mInfo && mInfo.telemetry && mInfo.telemetry.loaded))
                                 readonly property bool isSwappingTarget: !isXeno && engine.swapping && engine.activeOperation.indexOf(modelData.id) >= 0
-                                readonly property int armedPins: isXeno ? 0 : engine.armedPinCount(modelData.id)
+                                readonly property int armedPins: isXeno ? 0 : Number((mInfo && mInfo.armed_sculpt_locks) || 0)
                                 readonly property color tabAcc: modelData.accent
 
                                 Rectangle {
@@ -368,7 +382,9 @@ ApplicationWindow {
                     Rectangle {
                         id: loadBtn
                         visible: engine.connected && win.activeModelTabId.length > 0
-                        readonly property bool tabLoaded: win.activeModelTabId.length > 0 && engine.isModelLoaded(win.activeModelTabId)
+                        readonly property var curInfo: (win.activeModelTabId.length > 0 && engine.backends) ? engine.backends[win.activeModelTabId] : null
+                        readonly property bool tabLoaded: win.activeModelTabId.length > 0 &&
+                                                          (engine.activeModel === win.activeModelTabId || Boolean(curInfo && curInfo.telemetry && curInfo.telemetry.loaded))
                         Layout.preferredHeight: 30
                         Layout.preferredWidth: loadBtnLbl.implicitWidth + 16
                         radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
@@ -541,6 +557,20 @@ ApplicationWindow {
                         accentFgCol: modelData.accentForeground
                     }
                 }
+            }
+
+            // ── PERSISTENT COLLAPSIBLE LIVE OUTPUT DRAWER (O) ────────────────────────────────────
+            LiveOutputDrawer {
+                id: liveDrawer
+                Layout.fillWidth: true
+                expanded: win.liveDrawerExpanded
+                onExpandedChanged: if (win.liveDrawerExpanded !== expanded) win.liveDrawerExpanded = expanded
+                groundCol: win.groundCol
+                panelCol: win.panelCol
+                cellCol: win.cellCol
+                borderCol: win.borderCol
+                accentCol: win.accentCol
+                secondaryCol: win.secondaryCol
             }
         }
 

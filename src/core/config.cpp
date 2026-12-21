@@ -195,6 +195,11 @@ AutobraneConfig build_default_config() {
     m.autobrane_pack_path = first_existing({
         home / "Code/Mask/results/xenobrane/muse-glimmer-1-5-fhk-10k-xenobrane.bin",
     });
+    m.space_pack_path = first_existing({
+        cfg.data_dir / "space/muse-glimmer-space.bin",
+        home / "Code/Mask/results/space/muse-glimmer-space.bin",
+    });
+    if (m.space_pack_path.empty()) m.space_pack_path = cfg.data_dir / "space/muse-glimmer-space.bin";
     m.steering_dir = cfg.data_dir / "steering/muse";
     m.max_ctx = 131072;
     m.kv_format = "q4";
@@ -226,7 +231,15 @@ AutobraneConfig build_default_config() {
     m.autobrane_pack_path = first_existing({
         home / "Code/Squidling/results/xenobrane/inkling-2-mini-fhk-1k-xenobrane.bin",
     });
-    m.steering_dir = cfg.data_dir / "steering/inkling";
+    m.space_pack_path = first_existing({
+        cfg.data_dir / "space/inkling2-space.bin",
+        home / "Code/Squidling/lenses/space/inkling2-space.bin",
+    });
+    if (m.space_pack_path.empty()) m.space_pack_path = cfg.data_dir / "space/inkling2-space.bin";
+    m.steering_dir = first_existing({
+        home / "Code/Squidling/steering",
+    });
+    if (m.steering_dir.empty()) m.steering_dir = cfg.data_dir / "steering/inkling";
     m.max_ctx = 131072;
     m.loop_passes = 3;
     m.kv_format = "loopdelta";
@@ -255,6 +268,11 @@ AutobraneConfig build_default_config() {
         home / "Code/Braid/results/xenobrane/braid-520m-chat-fhk-10k-xenobrane.bin",
         home / "Code/Braid/results/xenobrane/braid-520m-fhk-10k-xenobrane.bin",
     });
+    m.space_pack_path = first_existing({
+        cfg.data_dir / "space/braid-520m-space.bin",
+        home / "Code/Braid/results/space/braid-520m-space.bin",
+    });
+    if (m.space_pack_path.empty()) m.space_pack_path = cfg.data_dir / "space/braid-520m-space.bin";
     m.steering_dir = cfg.data_dir / "steering/braid";
     m.max_ctx = 4096;
     m.loop_passes = 6;
@@ -362,10 +380,12 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
   }
 
   if (auto ms = root["models"]; ms && ms.IsSequence()) {
+    const AutobraneConfig defaults = build_default_config();
     cfg.models.clear();
     for (const auto& n : ms) {
       ProfileConfig m;
       m.id = n["id"].as<std::string>("");
+      const ProfileConfig* def_m = defaults.find_model(m.id);
       m.family = n["family"].as<std::string>("");
       m.display_name = n["display_name"].as<std::string>(m.id);
       m.model_id = n["model_id"].as<std::string>(m.id);
@@ -380,6 +400,22 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
         m.autobrane_pack_path = expand_home(n["autobrane_pack_path"].as<std::string>());
       if (n["space_pack_path"]) m.space_pack_path = expand_home(n["space_pack_path"].as<std::string>());
       if (n["steering_dir"]) m.steering_dir = expand_home(n["steering_dir"].as<std::string>());
+      // Backfill newly discovered default packs/steering dirs if absent in an older config.yaml
+      if (def_m) {
+        if (m.space_pack_path.empty() || !std::filesystem::exists(m.space_pack_path)) {
+          if (!def_m->space_pack_path.empty() &&
+              (m.space_pack_path.empty() || std::filesystem::exists(def_m->space_pack_path))) {
+            m.space_pack_path = def_m->space_pack_path;
+          }
+        }
+        if (m.autobrane_pack_path.empty() && !def_m->autobrane_pack_path.empty()) {
+          m.autobrane_pack_path = def_m->autobrane_pack_path;
+        }
+        if ((m.steering_dir.empty() || !std::filesystem::exists(m.steering_dir)) &&
+            !def_m->steering_dir.empty() && std::filesystem::exists(def_m->steering_dir)) {
+          m.steering_dir = def_m->steering_dir;
+        }
+      }
       m.preferred_primary_gpu = n["preferred_primary_gpu"].as<int>(-1);
       m.preferred_sidecar_gpu = n["preferred_sidecar_gpu"].as<int>(-1);
       m.enable_sidecar_kv = n["enable_sidecar_kv"].as<bool>(false);

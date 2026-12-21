@@ -27,6 +27,7 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
         if (m_pollTick % 2 == 0) {
             pollHardware();
             pollSetupJobs();
+            pollSpaceJobs();
             pollXenobraneBuilds();
         }
         if (m_pollTick % 3 == 0) {
@@ -157,6 +158,7 @@ void EngineClient::refreshAll() {
     pollLiveSnapshot();
     pollLogs();
     pollSetupJobs();
+    pollSpaceJobs();
     pollXenobraneBundles();
     pollXenobraneBuilds();
 }
@@ -1088,13 +1090,525 @@ void EngineClient::applySteering(const QString &modelId, const QVariantList &vec
             const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
             emit toast(tr("Steering update failed: %1").arg(err), true);
         } else {
-            emit toast(tr("Applied %1 steering vector(s) to %2")
-                           .arg(doc.object().value(QStringLiteral("count")).toInt())
-                           .arg(modelId),
+            ingestSteeringJson(modelId, doc.object());
+            emit toast(tr("Applied steering vector(s) to %1").arg(modelId), false);
+            pollStatus();
+        }
+    });
+}
+
+QVariantList EngineClient::steeringVectorsFor(const QString &modelId) const {
+    return m_steeringByModel.value(modelId).toList();
+}
+
+int EngineClient::steeringActiveCountFor(const QString &modelId) const {
+    int n = 0;
+    const QVariantList vecs = m_steeringByModel.value(modelId).toList();
+    for (const QVariant &v : vecs) {
+        if (std::abs(v.toMap().value(QStringLiteral("strength")).toDouble()) > 0.015)
+            ++n;
+    }
+    return n;
+}
+
+void EngineClient::ingestSteeringJson(const QString &modelId, const QJsonObject &obj) {
+    QVariantList vecs;
+    const QJsonArray arr = obj.value(QStringLiteral("vectors")).toArray();
+    vecs.reserve(arr.size());
+    for (const auto &v : arr) {
+        if (!v.isObject()) continue;
+        QVariantMap m = v.toObject().toVariantMap();
+        // Format human-readable top channels string matching LeChatonFat AffectLabTab
+        QStringList chParts;
+        const QJsonArray tc = v.toObject().value(QStringLiteral("top_channels")).toArray();
+        for (int i = 0; i < std::min<int>(6, tc.size()); ++i) {
+            const QJsonObject item = tc[i].toObject();
+            const int ch = item.value(QStringLiteral("channel")).toInt(0);
+            const double val = item.value(QStringLiteral("value")).toDouble(0.0);
+            chParts.append(QStringLiteral("#%1(%2%3)")
+                               .arg(ch)
+                               .arg(val >= 0.0 ? QStringLiteral("+") : QString())
+                               .arg(val, 0, 'f', 2));
+        }
+        m.insert(QStringLiteral("top_channels_str"), chParts.join(QStringLiteral(" · ")));
+        vecs.append(m);
+    }
+    m_steeringByModel.insert(modelId, vecs);
+    if (obj.contains(QStringLiteral("apply_ms"))) {
+        const double ms = obj.value(QStringLiteral("apply_ms")).toDouble(-1.0);
+        if (ms >= 0.0) m_steeringApplyMs = ms;
+    }
+    emit steeringChanged();
+}
+
+void EngineClient::fetchSteering(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering?model=") +
+                                          QString::fromUtf8(QUrl::toPercentEncoding(modelId)));
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestSteeringJson(modelId, doc.object());
+        }
+    });
+}
+
+void EngineClient::updateSteeringSlug(const QString &modelId, const QString &slug,
+                                      double strength, int layerStart, int layerEnd,
+                                      int streamMask, bool rmsDistributed) {
+    if (modelId.isEmpty() || slug.isEmpty()) return;
+    // Optimistic local state update for smooth 60 FPS slider dragging
+    QVariantList list = m_steeringByModel.value(modelId).toList();
+    for (int i = 0; i < list.size(); ++i) {
+        QVariantMap m = list[i].toMap();
+        if (m.value(QStringLiteral("slug")).toString() == slug) {
+            m.insert(QStringLiteral("strength"), strength);
+            m.insert(QStringLiteral("layer_start"), layerStart);
+            m.insert(QStringLiteral("layer_end"), layerEnd);
+            m.insert(QStringLiteral("stream_mask"), streamMask);
+            m.insert(QStringLiteral("rms_distributed"), rmsDistributed);
+            list[i] = m;
+            m_steeringByModel.insert(modelId, list);
+            emit steeringChanged();
+            break;
+        }
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("slug"), slug);
+    body.insert(QStringLiteral("strength"), strength);
+    body.insert(QStringLiteral("layer_start"), layerStart);
+    body.insert(QStringLiteral("layer_end"), layerEnd);
+    body.insert(QStringLiteral("stream_mask"), streamMask);
+    body.insert(QStringLiteral("rms_distributed"), rmsDistributed);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError && doc.isObject() &&
+            doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestSteeringJson(modelId, doc.object());
+            pollStatus();
+        }
+    });
+}
+
+void EngineClient::resetSteering(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("reset"), true}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError && doc.isObject() &&
+            doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestSteeringJson(modelId, doc.object());
+            m_steeringStatus = tr("Reset all steering strengths to 0.00 on %1").arg(modelId);
+            emit steeringChanged();
+            pollStatus();
+        } else {
+            emit toast(tr("Reset steering failed: %1").arg(reply->errorString()), true);
+        }
+    });
+}
+
+void EngineClient::deleteSteeringSlug(const QString &modelId, const QString &slug) {
+    if (modelId.isEmpty() || slug.isEmpty()) return;
+    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("delete"), slug}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, slug] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError && doc.isObject() &&
+            doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestSteeringJson(modelId, doc.object());
+            m_steeringStatus = tr("Deleted affect '%1'").arg(slug);
+            emit steeringChanged();
+            pollStatus();
+        } else {
+            emit toast(tr("Delete affect failed: %1").arg(reply->errorString()), true);
+        }
+    });
+}
+
+void EngineClient::clearSteeringStatus() {
+    if (m_steeringStatus.isEmpty()) return;
+    m_steeringStatus.clear();
+    emit steeringChanged();
+}
+
+void EngineClient::discoverAffect(const QString &modelId, const QString &labelRaw,
+                                  const QString &cueRaw) {
+    const QString trimmed = labelRaw.trimmed();
+    if (modelId.isEmpty() || trimmed.isEmpty() || m_steeringBusy) return;
+
+    QString label = trimmed;
+    QString opposite;
+    const int slash = trimmed.indexOf(QLatin1Char('/'));
+    if (slash > 0) {
+        label = trimmed.left(slash).trimmed();
+        opposite = trimmed.mid(slash + 1).trimmed();
+    }
+    const QString cue = cueRaw.trimmed();
+
+    m_steeringBusy = true;
+    m_steeringStatus = tr("Extracting contrastive residual direction for '%1' on %2…").arg(label, modelId);
+    emit steeringChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("label"), label);
+    if (!opposite.isEmpty()) body.insert(QStringLiteral("opposite"), opposite);
+    if (!cue.isEmpty()) {
+        body.insert(QStringLiteral("cue"), cue);
+        body.insert(QStringLiteral("description"), cue);
+    }
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/extract"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, label] {
+        reply->deleteLater();
+        m_steeringBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_steeringStatus = tr("Extract failed: %1").arg(err);
+            emit steeringChanged();
+            emit toast(m_steeringStatus, true);
+            return;
+        }
+        const QString slug = obj.value(QStringLiteral("slug")).toString();
+        const double snr = obj.value(QStringLiteral("snr")).toDouble(0.0);
+        const double ms = obj.value(QStringLiteral("elapsed_ms")).toDouble(0.0);
+        m_steeringStatus = tr("Extracted '%1' (SNR %2 · %3 ms) and saved to steering bank")
+                               .arg(label)
+                               .arg(snr, 0, 'f', 2)
+                               .arg(int(std::llround(ms)));
+        ingestSteeringJson(modelId, obj);
+        emit affectDiscovered(modelId, slug);
+        pollStatus();
+    });
+}
+
+void EngineClient::seedCoreAffects(const QString &modelId) {
+    if (modelId.isEmpty() || m_steeringBusy) return;
+    static const struct SeedDef {
+        const char *label;
+        const char *opposite;
+        const char *cue;
+    } kSeeds[] = {
+        {"Warmth", "Cold / Clinical", "genuine human warmth, empathy, supportive kindness"},
+        {"Anti-Slop", "Corporate AI Slop", "stripped-down concrete prose vs stock AI templates"},
+        {"Concise", "Verbose / Rambling", "crisp terse high-signal sentences with zero filler"},
+        {"Curiosity", "Indifferent / Flat", "inquisitive wonder, active probing, intellectual delight"},
+        {"Playfulness", "Stiff / Formal", "lighthearted wit, dry humor, lively charm"},
+        {"Poetic", "Dry / Literal", "vivid sensory imagery, cadence, metaphorical richness"},
+        {"Confident", "Hesitant / Hedging", "direct decisive clarity without timid caveats"},
+        {"Skeptical", "Credulous / Agreeable", "rigorous critical scrutiny and careful verification"},
+    };
+    QVariantList queue;
+    for (const auto &s : kSeeds) {
+        queue.append(QVariantMap{
+            {QStringLiteral("label"), QString::fromUtf8(s.label)},
+            {QStringLiteral("opposite"), QString::fromUtf8(s.opposite)},
+            {QStringLiteral("cue"), QString::fromUtf8(s.cue)},
+        });
+    }
+    m_steeringBusy = true;
+    emit steeringChanged();
+    runSeedAffectsQueue(modelId, queue, 0);
+}
+
+void EngineClient::runSeedAffectsQueue(const QString &modelId, const QVariantList &queue, int idx) {
+    if (idx >= queue.size()) {
+        m_steeringBusy = false;
+        m_steeringStatus = tr("Seeded %1 core affects on %2").arg(queue.size()).arg(modelId);
+        emit steeringChanged();
+        pollStatus();
+        return;
+    }
+    const QVariantMap item = queue[idx].toMap();
+    const QString label = item.value(QStringLiteral("label")).toString();
+    m_steeringStatus = tr("Seeding %1/%2: extracting '%3' on %4…")
+                           .arg(idx + 1).arg(queue.size()).arg(label, modelId);
+    emit steeringChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("label"), label);
+    body.insert(QStringLiteral("opposite"), item.value(QStringLiteral("opposite")).toString());
+    body.insert(QStringLiteral("cue"), item.value(QStringLiteral("cue")).toString());
+    body.insert(QStringLiteral("description"), item.value(QStringLiteral("cue")).toString());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/extract"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, queue, idx] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            m_steeringBusy = false;
+            m_steeringStatus = tr("Seed stopped on step %1: %2")
+                                   .arg(idx + 1)
+                                   .arg(obj.value(QStringLiteral("error")).toString(reply->errorString()));
+            emit steeringChanged();
+            emit toast(m_steeringStatus, true);
+            return;
+        }
+        ingestSteeringJson(modelId, obj);
+        runSeedAffectsQueue(modelId, queue, idx + 1);
+    });
+}
+
+void EngineClient::runThreeWayProbe(const QString &modelId, const QString &slug,
+                                    const QString &prompt, int maxTokens) {
+    if (modelId.isEmpty() || slug.isEmpty() || prompt.trimmed().isEmpty() || m_threeWayBusy) return;
+    double restoreStrength = 0.0;
+    for (const QVariant &v : m_steeringByModel.value(modelId).toList()) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("slug")).toString() == slug) {
+            restoreStrength = m.value(QStringLiteral("strength"), 0.0).toDouble();
+            break;
+        }
+    }
+    m_threeWayBusy = true;
+    m_threeWayNeg = tr("Running −1.0 probe…");
+    m_threeWayNeu.clear();
+    m_threeWayPos.clear();
+    emit threeWayChanged();
+    runThreeWaySlugStage(modelId, slug, prompt, maxTokens, restoreStrength, 0);
+}
+
+void EngineClient::runThreeWaySlugStage(const QString &modelId, const QString &slug,
+                                        const QString &prompt, int maxTokens,
+                                        double restoreStrength, int stageIdx) {
+    static constexpr double kScales[3] = {-1.0, 0.0, 1.0};
+    if (stageIdx >= 3) {
+        // Restore user's pre-probe slider strength
+        QJsonObject restoreBody{{QStringLiteral("model"), modelId},
+                                {QStringLiteral("slug"), slug},
+                                {QStringLiteral("strength"), restoreStrength}};
+        QNetworkReply *rr = m_net.post(makeJsonRequest(QStringLiteral("/v1/steering")),
+                                       QJsonDocument(restoreBody).toJson(QJsonDocument::Compact));
+        connect(rr, &QNetworkReply::finished, this, [this, rr, modelId] {
+            rr->deleteLater();
+            const auto doc = QJsonDocument::fromJson(rr->readAll());
+            if (doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool(false))
+                ingestSteeringJson(modelId, doc.object());
+        });
+        m_threeWayBusy = false;
+        emit threeWayChanged();
+        return;
+    }
+
+    QJsonObject sBody{{QStringLiteral("model"), modelId},
+                      {QStringLiteral("slug"), slug},
+                      {QStringLiteral("strength"), kScales[stageIdx]}};
+    QNetworkReply *sReply = m_net.post(makeJsonRequest(QStringLiteral("/v1/steering")),
+                                       QJsonDocument(sBody).toJson(QJsonDocument::Compact));
+    connect(sReply, &QNetworkReply::finished, this,
+            [this, sReply, modelId, slug, prompt, maxTokens, restoreStrength, stageIdx] {
+                sReply->deleteLater();
+                QJsonObject cBody;
+                cBody.insert(QStringLiteral("model"), modelId);
+                cBody.insert(QStringLiteral("messages"),
+                             QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                                    {QStringLiteral("content"), prompt}}});
+                cBody.insert(QStringLiteral("max_tokens"), maxTokens);
+                cBody.insert(QStringLiteral("temperature"), 0.45);
+                cBody.insert(QStringLiteral("enable_thinking"), false);
+                cBody.insert(QStringLiteral("stream"), false);
+
+                QNetworkRequest cReq = makeJsonRequest(QStringLiteral("/v1/chat/completions"));
+                cReq.setTransferTimeout(180000);
+                QNetworkReply *cReply =
+                    m_net.post(cReq, QJsonDocument(cBody).toJson(QJsonDocument::Compact));
+                connect(cReply, &QNetworkReply::finished, this,
+                        [this, cReply, modelId, slug, prompt, maxTokens, restoreStrength, stageIdx] {
+                            cReply->deleteLater();
+                            const auto doc = QJsonDocument::fromJson(cReply->readAll());
+                            QString outText;
+                            if (cReply->error() != QNetworkReply::NoError) {
+                                outText = tr("[Error: %1]").arg(cReply->errorString());
+                            } else {
+                                const auto choices = doc.object().value(QStringLiteral("choices")).toArray();
+                                if (!choices.isEmpty()) {
+                                    outText = choices.first()
+                                                  .toObject()
+                                                  .value(QStringLiteral("message"))
+                                                  .toObject()
+                                                  .value(QStringLiteral("content"))
+                                                  .toString()
+                                                  .trimmed();
+                                }
+                            }
+                            if (stageIdx == 0) {
+                                m_threeWayNeg = outText;
+                                m_threeWayNeu = tr("Running 0.0 baseline…");
+                            } else if (stageIdx == 1) {
+                                m_threeWayNeu = outText;
+                                m_threeWayPos = tr("Running +1.0 probe…");
+                            } else {
+                                m_threeWayPos = outText;
+                            }
+                            emit threeWayChanged();
+                            runThreeWaySlugStage(modelId, slug, prompt, maxTokens, restoreStrength,
+                                                 stageIdx + 1);
+                        });
+            });
+}
+
+void EngineClient::updateModelConfig(const QString &modelId, const QVariantMap &patch, bool reload) {
+    if (modelId.isEmpty()) return;
+    QJsonObject body = QJsonObject::fromVariantMap(patch);
+    if (reload) body.insert(QStringLiteral("reload"), true);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/models/") + modelId + QStringLiteral("/config"));
+    req.setTransferTimeout(reload ? 300000 : 15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, reload] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Config update for %1 failed: %2").arg(modelId, err), true);
+        } else {
+            emit toast(reload ? tr("Reloaded %1 with updated runtime configuration").arg(modelId)
+                              : tr("Saved runtime configuration for %1").arg(modelId),
+                       false);
+            pollStatus();
+            pollHardware();
+        }
+    });
+}
+
+void EngineClient::setLoopPasses(const QString &modelId, int passes) {
+    if (modelId.isEmpty() || passes <= 0) return;
+    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("loop_passes"), passes}};
+    QNetworkReply *reply = m_net.post(makeJsonRequest(QStringLiteral("/v1/loop")),
+                                      QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, passes] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError &&
+            doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const bool live = doc.object().value(QStringLiteral("applied_live")).toBool(false);
+            emit toast(tr("Loop depth set to %1× on %2%3")
+                           .arg(passes)
+                           .arg(modelId)
+                           .arg(live ? tr(" (live)") : tr(" (saved)")),
                        false);
             pollStatus();
         }
     });
+}
+
+void EngineClient::startSpaceBuild(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    QJsonObject body{{QStringLiteral("model"), modelId}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/space/build"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Space build failed: %1").arg(err), true);
+        } else {
+            emit toast(tr("Started native SSPC v1 Space build for %1").arg(modelId), false);
+            pollSpaceJobs();
+        }
+    });
+}
+
+void EngineClient::pollSpaceJobs() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/space/jobs"));
+    req.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestSpaceJobsJson(doc.object());
+    });
+}
+
+void EngineClient::ingestSpaceJobsJson(const QJsonObject &obj) {
+    QVariantList next;
+    bool newlyFinished = false;
+    for (const auto &v : obj.value(QStringLiteral("jobs")).toArray()) {
+        if (!v.isObject()) continue;
+        const QVariantMap jm = v.toObject().toVariantMap();
+        const QString jid = jm.value(QStringLiteral("job_id")).toString();
+        const QString st = jm.value(QStringLiteral("state")).toString();
+        const QString prev = m_spaceJobPrevStates.value(jid);
+        if (st == QLatin1String("done") && prev != QLatin1String("done")) {
+            newlyFinished = true;
+            emit spacePackReady(jm.value(QStringLiteral("model_key")).toString(),
+                                jm.value(QStringLiteral("output_path")).toString());
+        }
+        m_spaceJobPrevStates.insert(jid, st);
+        next.append(jm);
+    }
+    if (next != m_spaceJobs) {
+        m_spaceJobs = std::move(next);
+        emit spaceJobsChanged();
+    }
+    if (newlyFinished) {
+        pollStatus();
+    }
+}
+
+QVariantMap EngineClient::activeSpaceJob(const QString &modelId) const {
+    for (int i = m_spaceJobs.size() - 1; i >= 0; --i) {
+        const QVariantMap jm = m_spaceJobs[i].toMap();
+        if (jm.value(QStringLiteral("model_key")).toString() == modelId)
+            return jm;
+    }
+    return {};
+}
+
+void EngineClient::copyLiveOutput(bool includeThinking) {
+    QString out;
+    if (includeThinking && !m_liveReasoning.isEmpty()) {
+        out += QStringLiteral("<think>\n") + m_liveReasoning + QStringLiteral("\n</think>\n\n");
+    }
+    out += m_liveContent;
+    if (out.isEmpty()) {
+        if (includeThinking && !m_chatReasoning.isEmpty()) {
+            out += QStringLiteral("<think>\n") + m_chatReasoning + QStringLiteral("\n</think>\n\n");
+        }
+        out += m_chatContent;
+    }
+    copyToClipboard(out, tr("live output"));
+}
+
+void EngineClient::clearLiveDisplay() {
+    m_livePromptPreview.clear();
+    m_liveReasoning.clear();
+    m_liveContent.clear();
+    m_liveGeneratedTokens = 0;
+    m_liveDecodeTps = 0.0;
+    m_liveFinished = true;
+    m_liveTokenPpls.clear();
+    emit liveSnapshotChanged();
 }
 
 void EngineClient::discoverAffectVector(const QString &modelId, const QString &label,

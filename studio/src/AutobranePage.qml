@@ -269,7 +269,10 @@ Item {
                         generationBusy: engine.chatBusy
                         apiBaseUrl: engine.apiBaseUrl
                         decodeEndpoint: engine.apiBaseUrl + "/v1/autobrane/decode_peak"
-                        packPath: engine.autobranePackPath(root.modelId)
+                        packPath: {
+                            var b = engine.backends ? engine.backends[root.modelId] : null
+                            return (b && b.autobrane_pack_path) ? String(b.autobrane_pack_path) : ""
+                        }
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
                         bgColor: root.groundCol

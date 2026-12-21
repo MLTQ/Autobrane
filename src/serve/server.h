@@ -3,8 +3,10 @@
 #include "autobrane/config.h"
 #include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
+#include "interp/space_builder.h"
 #include "serve/hermes_watcher.h"
 #include "serve/live_hub.h"
+#include "serve/steering_store.h"
 #include "serve/vram_coordinator.h"
 #include "serve/xenobrane_service.h"
 #include "setup/setup_manager.h"
@@ -13,6 +15,7 @@
 
 #include <atomic>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +49,8 @@ class AutobraneServer {
   bool is_auto_load_allowed(const nlohmann::json& body) const;
   decision_api::AutoThinkConfig auto_think_config_snapshot() const;
   nlohmann::json server_config_json() const;
+  nlohmann::json model_config_json(const std::string& model_key) const;
+  double apply_steering_if_loaded(const std::string& model_key);
 
   AutobraneConfig cfg_;
   HardwareInventory hw_;
@@ -55,6 +60,7 @@ class AutobraneServer {
   XenobraneService xeno_;
   SetupManager setup_;
   LiveOutputHub live_hub_;
+  SteeringStore steering_store_;
 
   mutable std::mutex srv_cfg_mu_;
   std::atomic<bool> start_unloaded_{true};
@@ -63,6 +69,28 @@ class AutobraneServer {
   nlohmann::json last_auto_think_json_;
   decision_api::PmiNullCache pmi_cache_;
   std::atomic<std::uint64_t> decision_req_counter_{0};
+
+  mutable std::mutex aux_mu_;
+  std::map<std::string, LexotomySpec> lexotomy_by_model_;
+  std::map<std::string, double> last_steering_apply_ms_;
+
+  struct SpaceBuildJob {
+    std::string job_id;
+    std::string model_key;
+    std::string state;  // "running" | "done" | "error"
+    double progress = 0.0;
+    std::string stage;
+    std::filesystem::path output_path;
+    uint32_t vocab_size = 0;
+    uint32_t num_regions = 0;
+    double elapsed_ms = 0.0;
+    std::string error;
+    std::atomic<bool> cancel{false};
+  };
+  mutable std::mutex space_job_mu_;
+  std::vector<std::shared_ptr<SpaceBuildJob>> space_jobs_;
+  std::vector<std::thread> space_job_threads_;
+  std::atomic<uint64_t> space_job_seq_{0};
 
   struct Listener {
     int port = 0;

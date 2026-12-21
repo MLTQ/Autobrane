@@ -55,59 +55,66 @@ inline std::uint32_t lerpStops(double t, const std::vector<Rgb> &stops) {
 }
 
 inline std::uint32_t viridisRgb(double t) {
-    // Luminous Meta Deep Cobalt -> Meta Core Blue -> Ice Sky -> Pure White
     static const std::vector<Rgb> s = {
-        {14, 42, 98}, {0, 82, 204}, {8, 102, 255}, {108, 192, 255}, {255, 255, 255}
+        {68, 1, 84}, {59, 82, 139}, {33, 145, 140}, {94, 201, 98}, {253, 231, 37}
     };
     return lerpStops(t, s);
 }
 
 inline std::uint32_t magmaRgb(double t) {
-    // Abyssal Navy -> Meta Royal -> Meta Core Blue -> Cerulean -> Crisp White
     static const std::vector<Rgb> s = {
-        {8, 22, 54}, {0, 71, 179}, {8, 102, 255}, {96, 184, 255}, {255, 255, 255}
+        {10, 8, 22}, {81, 18, 124}, {183, 55, 121}, {251, 136, 97}, {252, 253, 191}
     };
     return lerpStops(t, s);
 }
 
-inline QColor posColor(double f) {
-    static const std::vector<Rgb> s = {
-        {0, 71, 179}, {8, 102, 255}, {56, 163, 255}, {152, 212, 255}, {255, 255, 255}
+inline QColor posColor(double f, const QColor &accent = QColor("#cf3c4e")) {
+    const QColor c0 = accent.darker(118);
+    const QColor c1 = accent.lighter(115);
+    const std::vector<Rgb> s = {
+        {std::uint8_t(c0.red()), std::uint8_t(c0.green()), std::uint8_t(c0.blue())},
+        {std::uint8_t(c1.red()), std::uint8_t(c1.green()), std::uint8_t(c1.blue())},
+        {242, 134, 118},
+        {245, 174, 96},
+        {255, 226, 142}
     };
     const std::uint32_t rgb = lerpStops(f, s);
     return QColor((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
 }
 
-inline QColor depthColor(double f) {
-    static const std::vector<Rgb> s = {
-        {0, 71, 179}, {8, 102, 255}, {96, 184, 255}, {255, 255, 255}
+inline QColor depthColor(double f, const QColor &accent = QColor("#cf3c4e")) {
+    const QColor c0 = accent;
+    const std::vector<Rgb> s = {
+        {std::uint8_t(c0.red()), std::uint8_t(c0.green()), std::uint8_t(c0.blue())},
+        {234, 98, 118},
+        {242, 146, 86},
+        {250, 212, 126}
     };
     const std::uint32_t rgb = lerpStops(f, s);
     return QColor((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
 }
 
 inline QString categoryHex(const QString &cat) {
-    // Cohesive Meta company palette: gradations of Meta Blue, Cobalt, Sky, Ice & Pure White
-    if (cat == "english/latin") return "#7CC4FF";
-    if (cat == "latin (accented)") return "#54A9FF";
-    if (cat == "code/markup") return "#FFFFFF";
-    if (cat == "digits") return "#EAF4FF";
-    if (cat == "punctuation/symbol") return "#B8E0FF";
-    if (cat == "whitespace") return "#35568A";
-    if (cat == "cjk") return "#0866FF";
-    if (cat == "japanese") return "#38A3FF";
-    if (cat == "korean") return "#1D7BFF";
-    if (cat == "cyrillic") return "#6CBEFF";
-    if (cat == "arabic") return "#0064E0";
-    if (cat == "hebrew") return "#0047B3";
-    if (cat == "greek") return "#9AD2FF";
-    if (cat == "thai") return "#2B87FF";
-    if (cat == "indic") return "#CCE5FF";
-    if (cat == "other script") return "#479EFF";
-    if (cat == "byte fragment") return "#D6EBFF";
-    if (cat == "special") return "#FFFFFF";
-    if (cat == "padding") return "#1D3866";
-    return "#8AA8D0";
+    if (cat == "english/latin") return "#8fa3b8";
+    if (cat == "latin (accented)") return "#6fc2c9";
+    if (cat == "code/markup") return "#e3c14a";
+    if (cat == "digits") return "#ffffff";
+    if (cat == "punctuation/symbol") return "#b88ae6";
+    if (cat == "whitespace") return "#5a5a5a";
+    if (cat == "cjk") return "#e8594f";
+    if (cat == "japanese") return "#f28cb1";
+    if (cat == "korean") return "#f0a04b";
+    if (cat == "cyrillic") return "#5fbf6a";
+    if (cat == "arabic") return "#3f8fe0";
+    if (cat == "hebrew") return "#2f6fb0";
+    if (cat == "greek") return "#a1d99b";
+    if (cat == "thai") return "#c77d4a";
+    if (cat == "indic") return "#d6a3ff";
+    if (cat == "other script") return "#9e9e6e";
+    if (cat == "byte fragment") return "#ff3d7f";
+    if (cat == "special") return "#ffffff";
+    if (cat == "padding") return "#333333";
+    return "#999999";
 }
 
 inline QString cleanTokDisplay(const QString &s) {
@@ -245,8 +252,72 @@ void SpaceViewerItem::setSpacePath(const QString &path) {
 void SpaceViewerItem::setAccentColor(const QColor &c) {
     if (m_accent == c) return;
     m_accent = c;
+    m_bgDirty = true;
     update();
     emit accentColorChanged();
+}
+
+void SpaceViewerItem::setBgColor(const QColor &c) {
+    if (m_bgColor == c) return;
+    m_bgColor = c;
+    m_bgDirty = true;
+    update();
+    emit bgColorChanged();
+}
+
+void SpaceViewerItem::reload() {
+    if (m_spacePath.trimmed().isEmpty()) return;
+    reloadSpaceAsync();
+}
+
+void SpaceViewerItem::syncExternalLiveTokens(int runId, const QVariantList &tokenPpls) {
+    if (!m_bundle || tokenPpls.isEmpty()) return;
+    // Don't clobber rich TapScope branch traces when TapScope already populated a trace
+    if (m_source && m_source->tapLensActive() && m_source->traceRevision() > 0 && !m_traceSteps.empty()) {
+        return;
+    }
+    if (runId == m_lastExtRunId && tokenPpls.size() == m_lastExtCount) return;
+    m_lastExtRunId = runId;
+    m_lastExtCount = tokenPpls.size();
+
+    std::vector<TraceStep> steps;
+    steps.reserve(static_cast<std::size_t>(std::min<qsizetype>(tokenPpls.size(), 512)));
+    const qsizetype startIdx = std::max<qsizetype>(0, tokenPpls.size() - 512);
+    for (qsizetype i = startIdx; i < tokenPpls.size(); ++i) {
+        const QVariantMap m = tokenPpls[i].toMap();
+        const int tid = m.value(QStringLiteral("id"), -1).toInt();
+        if (tid < 0 || std::uint32_t(tid) >= m_bundle->n) continue;
+        TraceStep st;
+        st.pos = int(i);
+        st.winId = tid;
+        const QString txt = m.value(QStringLiteral("text")).toString();
+        st.winTok = txt.isEmpty() ? m_bundle->tokenAt(tid) : txt;
+        st.inThinking = m.value(QStringLiteral("is_thinking"), false).toBool();
+        const double ppl = m.value(QStringLiteral("ppl"), 1.0).toDouble();
+        st.entropy = float(std::log2(std::max(1.0, ppl)));
+        steps.push_back(std::move(st));
+    }
+    if (steps.empty()) return;
+
+    m_traceSteps = std::move(steps);
+    m_traceTokensList.clear();
+    const int nSteps = int(m_traceSteps.size());
+    for (int t = 0; t < nSteps; ++t) {
+        const auto &st = m_traceSteps[static_cast<std::size_t>(t)];
+        const double f = (nSteps > 1) ? double(t) / double(nSteps - 1) : 0.0;
+        QVariantMap item;
+        item[QStringLiteral("step")] = t;
+        item[QStringLiteral("pos")] = st.pos;
+        item[QStringLiteral("id")] = st.winId;
+        item[QStringLiteral("tok")] = cleanTokDisplay(st.winTok);
+        item[QStringLiteral("color")] = posColor(f, m_accent).name();
+        item[QStringLiteral("thinking")] = st.inThinking;
+        item[QStringLiteral("branches")] = 0;
+        m_traceTokensList.append(item);
+    }
+    if (m_pbStep >= nSteps) m_pbStep = std::max(0, nSteps - 1);
+    emit traceChanged();
+    update();
 }
 
 void SpaceViewerItem::setViewMode(const QString &v) {
@@ -646,7 +717,7 @@ void SpaceViewerItem::selectNeighbors(int tokenId) {
     m_hasMatches = true;
     const QString tok = cleanTokDisplay(m_bundle->tokenAt(tokenId));
     const QString cat = m_bundle->categories.value(m_bundle->cat[static_cast<std::size_t>(tokenId)]);
-    m_selectionText = QString("%1 nearest to \"%2\" (id %3 · %4 · iso %5) — Meta Blue–White filaments show true PCA-128 cosine neighbours")
+    m_selectionText = QString("%1 nearest to \"%2\" (id %3 · %4 · iso %5) — Viridis filaments show true cosine neighbours")
                           .arg(K).arg(tok).arg(tokenId).arg(cat)
                           .arg(double(m_bundle->iso[static_cast<std::size_t>(tokenId)]), 0, 'f', 3);
     emit selectionChanged();
@@ -839,6 +910,7 @@ void SpaceViewerItem::syncTraceFromSource() {
     m_lastTraceRev = rev;
 
     const auto &dh = src->depthHistory();
+    if (dh.empty() && !m_traceSteps.empty() && m_lastExtRunId >= 0) return;
     m_traceSteps.clear();
     m_traceTokensList.clear();
     const int T = int(dh.size());
@@ -877,7 +949,7 @@ void SpaceViewerItem::syncTraceFromSource() {
         m["step"] = i;
         m["pos"] = st.pos;
         m["tok"] = cleanTokDisplay(st.winTok);
-        m["color"] = posColor(f).name();
+        m["color"] = posColor(f, m_accent).name();
         m["thinking"] = st.inThinking;
         m["branches"] = int(st.branches.size());
         m_traceTokensList.append(m);
@@ -1142,22 +1214,31 @@ void SpaceViewerItem::paint(QPainter *p) {
     const int W = std::max(1, int(width()));
     const int H = std::max(1, int(height()));
 
-    // 1. Rebuild deep-space radial background cache only on resize
-    if (W != m_bgW || H != m_bgH) {
+    // 1. Rebuild runner-themed deep-space radial background cache on resize or theme change
+    if (W != m_bgW || H != m_bgH || m_bgDirty) {
         m_bgW = W;
         m_bgH = H;
+        m_bgDirty = false;
         m_bg = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
         m_fb = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
         QPainter bp(&m_bg);
         QRadialGradient rg(QPointF(W * 0.5, H * 0.5), std::max(W, H) * 0.65);
-        rg.setColorAt(0.0, QColor("#0D2042"));
-        rg.setColorAt(1.0, QColor("#040A16"));
+        const QColor centerCol(
+            std::min(255, int(m_bgColor.red() * 1.15 + m_accent.red() * 0.08 + 5)),
+            std::min(255, int(m_bgColor.green() * 1.15 + m_accent.green() * 0.06 + 3)),
+            std::min(255, int(m_bgColor.blue() * 1.15 + m_accent.blue() * 0.07 + 4)));
+        const QColor edgeCol(
+            std::max(4, int(m_bgColor.red() * 0.45)),
+            std::max(4, int(m_bgColor.green() * 0.45)),
+            std::max(6, int(m_bgColor.blue() * 0.45)));
+        rg.setColorAt(0.0, centerCol);
+        rg.setColorAt(1.0, edgeCol);
         bp.fillRect(0, 0, W, H, rg);
     }
 
     if (!m_bundle) {
         p->drawImage(0, 0, m_bg);
-        p->setPen(QColor("#8AA8D0"));
+        p->setPen(QColor(200, 192, 198, 195));
         p->setFont(QFont("monospace", 11));
         p->drawText(QRectF(0, 0, W, H), Qt::AlignCenter, m_statusText);
         return;
@@ -1281,7 +1362,7 @@ void SpaceViewerItem::paint(QPainter *p) {
             if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) continue;
             const bool isFocus = (id == m_focusId);
             p->setPen(Qt::NoPen);
-            p->setBrush(isFocus ? QColor("#FFFFFF") : QColor("#38A3FF"));
+            p->setBrush(isFocus ? QColor("#FFFFFF") : m_accent.lighter(120));
             const double rad = isFocus ? 5.5 : 3.2;
             p->drawEllipse(QPointF(sx, sy), rad, rad);
 
@@ -1297,10 +1378,14 @@ void SpaceViewerItem::paint(QPainter *p) {
                 }
                 if (!overlap) {
                     placedBoxes.push_back(box);
-                    p->setBrush(isFocus ? QColor("#F0F6FF") : QColor(8, 20, 42, 232));
-                    p->setPen(QPen(isFocus ? QColor("#FFFFFF") : QColor(56, 163, 255, 195), 1.0));
+                    QColor pillBg = m_bgColor.darker(115);
+                    pillBg.setAlpha(235);
+                    p->setBrush(isFocus ? QColor("#F5F2F3") : pillBg);
+                    QColor pillBorder = m_accent;
+                    pillBorder.setAlpha(210);
+                    p->setPen(QPen(isFocus ? QColor("#FFFFFF") : pillBorder, 1.0));
                     p->drawRoundedRect(box, 3, 3);
-                    p->setPen(isFocus ? QColor("#040A16") : QColor("#F0F6FF"));
+                    p->setPen(isFocus ? QColor("#0F0A0C") : QColor("#F5F2F3"));
                     p->drawText(box, Qt::AlignCenter, txt);
                     ++labeled;
                 }
@@ -1395,7 +1480,7 @@ void SpaceViewerItem::paint(QPainter *p) {
                     float bx, by, bz, bsx, bsy, bdp;
                     coordsFor(b.id, bx, by, bz);
                     if (!projectPoint(bx, by, bz, W, H, bsx, bsy, bdp)) continue;
-                    const QColor col = depthColor(double(b.meanDepth) / 3.0);
+                    const QColor col = depthColor(double(b.meanDepth) / 3.0, m_accent);
                     const double al = std::clamp(0.12 + 0.80 * std::sqrt(double(b.prob)), 0.12, 0.92);
                     drawBranchCurve(QPointF(bsx, bsy), QPointF(dstX, dstY), col, al * 0.75, 1.0);
                     QColor nc = col;
@@ -1419,7 +1504,7 @@ void SpaceViewerItem::paint(QPainter *p) {
                     float bx, by, bz, bsx, bsy, bdp;
                     coordsFor(b.id, bx, by, bz);
                     if (!projectPoint(bx, by, bz, W, H, bsx, bsy, bdp)) continue;
-                    const QColor col = depthColor(double(b.meanDepth) / 3.0);
+                    const QColor col = depthColor(double(b.meanDepth) / 3.0, m_accent);
                     const double al = std::clamp(0.25 + 0.75 * std::sqrt(double(b.prob)), 0.25, 1.0) * fade;
                     if (rayU > 0.01)
                         drawBranchCurve(QPointF(bsx, bsy), QPointF(dstX, dstY), col, al, rayU);
@@ -1432,7 +1517,7 @@ void SpaceViewerItem::paint(QPainter *p) {
                 }
                 if (rayU >= 0.95 && fade > 0.05) {
                     const double f = (T > 1) ? double(m_pbStep) / double(T - 1) : 0.0;
-                    QColor glow = posColor(f);
+                    QColor glow = posColor(f, m_accent);
                     glow.setAlpha(int(120 * fade));
                     p->setPen(Qt::NoPen);
                     p->setBrush(glow);
@@ -1451,8 +1536,8 @@ void SpaceViewerItem::paint(QPainter *p) {
             const double f0 = (T > 1) ? double(t) / double(T - 1) : 0.0;
             const double f1 = (T > 1) ? double(t + 1) / double(T - 1) : 1.0;
             QLinearGradient lg(QPointF(sax, say), QPointF(sbx, sby));
-            lg.setColorAt(0.0, posColor(f0));
-            lg.setColorAt(1.0, posColor(f1));
+            lg.setColorAt(0.0, posColor(f0, m_accent));
+            lg.setColorAt(1.0, posColor(f1, m_accent));
             QPen mp(QBrush(lg), 2.4, Qt::CustomDashLine, Qt::RoundCap);
             mp.setDashPattern({5.0, 2.5});
             mp.setDashOffset(-m_animPhase * 12.0);
@@ -1465,20 +1550,22 @@ void SpaceViewerItem::paint(QPainter *p) {
         QFontMetrics tfm(tf);
         p->setFont(tf);
         std::vector<QRectF> tboxes;
+        QColor nodePillBg = m_bgColor.darker(125);
+        nodePillBg.setAlpha(236);
         for (int t = 0; t < doneCount; ++t) {
             const auto &s = m_traceSteps[static_cast<std::size_t>(t)];
             float wx, wy, wz, sx, sy, dp;
             coordsFor(s.winId, wx, wy, wz);
             if (!projectPoint(wx, wy, wz, W, H, sx, sy, dp)) continue;
             const double f = (T > 1) ? double(t) / double(T - 1) : 0.0;
-            const QColor col = posColor(f);
+            const QColor col = posColor(f, m_accent);
             const bool isLatest = (t == doneCount - 1);
             if (s.inThinking) {
-                p->setPen(QPen(QColor(124, 196, 255, 190), 1.2));
+                p->setPen(QPen(QColor(232, 121, 168, 195), 1.2));
                 p->setBrush(Qt::NoBrush);
                 p->drawEllipse(QPointF(sx, sy), isLatest ? 8.5 : 6.2, isLatest ? 8.5 : 6.2);
             }
-            p->setPen(QPen(QColor("#040A16"), 1.2));
+            p->setPen(QPen(m_bgColor.darker(160), 1.2));
             p->setBrush(col);
             p->drawEllipse(QPointF(sx, sy), isLatest ? 5.5 : 3.8, isLatest ? 5.5 : 3.8);
 
@@ -1492,7 +1579,7 @@ void SpaceViewerItem::paint(QPainter *p) {
                 }
                 if (!hit) {
                     tboxes.push_back(box);
-                    p->setBrush(QColor(7, 17, 34, 236));
+                    p->setBrush(nodePillBg);
                     p->setPen(QPen(col, 1.0));
                     p->drawRoundedRect(box, 3, 3);
                     p->setPen(col);
@@ -1527,14 +1614,16 @@ void SpaceViewerItem::paint(QPainter *p) {
         if (by + bh > H - 8) by = m_hoverPos.y() - bh - 12;
 
         QRectF card(bx, by, bw, bh);
-        p->setBrush(QColor(8, 19, 40, 245));
+        QColor cardBg = m_bgColor.darker(115);
+        cardBg.setAlpha(245);
+        p->setBrush(cardBg);
         p->setPen(QPen(m_accent, 1.0));
         p->drawRoundedRect(card, 4, 4);
         p->setFont(f1);
-        p->setPen(QColor("#F0F6FF"));
+        p->setPen(QColor("#F5F2F3"));
         p->drawText(QRectF(bx + 9, by + 4, bw - 18, 15), Qt::AlignLeft | Qt::AlignVCenter, tok);
         p->setFont(f2);
-        p->setPen(QColor("#8AA8D0"));
+        p->setPen(QColor("#A89AA0"));
         p->drawText(QRectF(bx + 9, by + 20, bw - 18, 14), Qt::AlignLeft | Qt::AlignVCenter, line2);
     }
 }

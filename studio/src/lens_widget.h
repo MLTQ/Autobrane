@@ -24,6 +24,7 @@ class LensWidgetItem : public QQuickPaintedItem {
     Q_PROPERTY(TapScopeItem *source READ source WRITE setSource NOTIFY sourceChanged)
     Q_PROPERTY(QString widgetType READ widgetType WRITE setWidgetType NOTIFY widgetTypeChanged)
     Q_PROPERTY(QColor accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
+    Q_PROPERTY(QColor bgColor READ bgColor WRITE setBgColor NOTIFY bgColorChanged)
 
 public:
     explicit LensWidgetItem(QQuickItem *parent = nullptr);
@@ -38,10 +39,19 @@ public:
     QColor accentColor() const { return m_accent; }
     void setAccentColor(const QColor &c);
 
+    QColor bgColor() const { return m_bgColor; }
+    void setBgColor(const QColor &c) {
+        if (m_bgColor == c) return;
+        m_bgColor = c;
+        update();
+        emit bgColorChanged();
+    }
+
 signals:
     void sourceChanged();
     void widgetTypeChanged();
     void accentColorChanged();
+    void bgColorChanged();
 
 protected:
     void hoverMoveEvent(QHoverEvent *event) override;
@@ -70,6 +80,7 @@ private:
     QPointer<TapScopeItem> m_source;
     QString m_widgetType = "logit_race";
     QColor m_accent = QColor("#a855f7");
+    QColor m_bgColor = QColor("#0b0910");
     QTimer m_timer;
 
     int m_hoverBin = -1;

@@ -25,8 +25,20 @@ Item {
     property color accentFgCol: "white"
 
     readonly property bool isBraid: modelId === "braid"
-    readonly property var modelMeta: engine.modelInfo(modelId)
-    readonly property int armedPins: engine.armedPinCount(modelId)
+    readonly property var modelMeta: (engine.backends && engine.backends[modelId])
+                                     ? engine.backends[modelId] : ({})
+    readonly property bool loadedNow: engine.activeModel === modelId || Boolean(modelMeta && modelMeta.telemetry && modelMeta.telemetry.loaded)
+    readonly property int armedPins: Number((modelMeta && modelMeta.armed_sculpt_locks) || 0)
+    readonly property int steeringCount: {
+        var _dep = engine.steeringByModel
+        var localN = engine.steeringVectorsFor(modelId).length
+        return localN > 0 ? localN : Number((modelMeta && modelMeta.steering_count) || 0)
+    }
+    readonly property int activeSteeringCount: {
+        var _dep = engine.steeringByModel
+        return engine.steeringActiveCountFor(modelId)
+    }
+    readonly property bool spaceReady: Boolean(modelMeta && modelMeta.space_pack_present) || spacePage.loaded
 
     function refreshAutobraneLocks() {
         autobranePage.refreshLocks()
@@ -122,9 +134,22 @@ Item {
                     Repeater {
                         model: ws.subPages
                         delegate: Rectangle {
+                            id: subPill
                             readonly property bool active: ws.currentSubPage === index
+                            readonly property string badgeText: {
+                                if (modelData.id === "autobrane" && ws.armedPins > 0) return String(ws.armedPins)
+                                if (modelData.id === "affect" && ws.activeSteeringCount > 0) return ws.activeSteeringCount + " ON"
+                                if (modelData.id === "affect" && ws.steeringCount > 0) return String(ws.steeringCount)
+                                if (modelData.id === "space" && spacePage.loaded) return Math.round(spacePage.tokenCount / 1000) + "K"
+                                return ""
+                            }
+                            readonly property color badgeCol: {
+                                if (modelData.id === "autobrane") return "#F59E0B"
+                                if (modelData.id === "affect" && ws.activeSteeringCount > 0) return "#34D399"
+                                return ws.cellCol
+                            }
                             height: 26
-                            width: subTxt.implicitWidth + (modelData.id === "autobrane" && ws.armedPins > 0 ? 34 : 18)
+                            width: subRow.implicitWidth + 16
                             radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                             color: active
                                    ? Qt.rgba(ws.accentCol.r, ws.accentCol.g, ws.accentCol.b, 0.24)
@@ -133,6 +158,7 @@ Item {
                             border.color: ws.accentCol
 
                             Row {
+                                id: subRow
                                 anchors.centerIn: parent
                                 spacing: 5
                                 Text {
@@ -140,24 +166,27 @@ Item {
                                     text: modelData.label
                                     font.family: "monospace"
                                     font.pixelSize: 10
-                                    font.bold: active
-                                    color: active ? theme.textPrimary : theme.textMuted
+                                    font.bold: subPill.active
+                                    color: subPill.active ? theme.textPrimary : theme.textMuted
+                                    anchors.verticalCenter: parent.verticalCenter
                                 }
                                 Rectangle {
-                                    visible: modelData.id === "autobrane" && ws.armedPins > 0
+                                    visible: subPill.badgeText.length > 0
                                     height: 14
-                                    width: Math.max(14, bTxt.implicitWidth + 6)
-                                    radius: 7
-                                    color: "#F59E0B"
+                                    width: Math.max(16, bTxt.implicitWidth + 7)
+                                    radius: 3
+                                    color: subPill.badgeCol
+                                    border.width: subPill.badgeCol === ws.cellCol ? 1 : 0
+                                    border.color: ws.borderCol
                                     anchors.verticalCenter: parent.verticalCenter
                                     Text {
                                         id: bTxt
                                         anchors.centerIn: parent
-                                        text: ws.armedPins
+                                        text: subPill.badgeText
                                         font.family: "monospace"
-                                        font.pixelSize: 9
+                                        font.pixelSize: 8
                                         font.bold: true
-                                        color: "#070912"
+                                        color: subPill.badgeCol === ws.cellCol ? ws.secondaryCol : "#070912"
                                     }
                                 }
                             }
@@ -179,20 +208,20 @@ Item {
                     Layout.preferredHeight: 24
                     Layout.preferredWidth: stTxt.implicitWidth + 16
                     radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                    color: engine.isModelLoaded(ws.modelId)
+                    color: ws.loadedNow
                            ? Qt.rgba(0.13, 0.77, 0.37, 0.16)
                            : ws.cellCol
                     border.width: 1
-                    border.color: engine.isModelLoaded(ws.modelId) ? "#22C55E" : ws.borderCol
+                    border.color: ws.loadedNow ? "#22C55E" : ws.borderCol
 
                     Text {
                         id: stTxt
                         anchors.centerIn: parent
-                        text: engine.isModelLoaded(ws.modelId) ? qsTr("ACTIVE IN VRAM") : qsTr("STANDBY")
+                        text: ws.loadedNow ? qsTr("ACTIVE IN VRAM") : qsTr("STANDBY")
                         font.family: "monospace"
                         font.pixelSize: 9
                         font.bold: true
-                        color: engine.isModelLoaded(ws.modelId) ? "#86EFAC" : theme.textMuted
+                        color: ws.loadedNow ? "#86EFAC" : theme.textMuted
                     }
                 }
             }
@@ -259,6 +288,7 @@ Item {
             }
 
             SpacePage {
+                id: spacePage
                 modelId: ws.modelId
                 displayName: ws.displayName
                 tapSource: bgTapScope

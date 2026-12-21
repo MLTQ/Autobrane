@@ -1,6 +1,7 @@
 add_library(autobrane_serve STATIC
   vram_coordinator.cpp
   hermes_watcher.cpp
+  steering_store.cpp
   xenobrane_service.cpp
   server.cpp
 )

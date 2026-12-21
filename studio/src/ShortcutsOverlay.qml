@@ -67,6 +67,8 @@ Rectangle {
                         { key: "Space", desc: qsTr("Start Server (Unloaded) or Stop autobrane-serve daemon") },
                         { key: "L", desc: qsTr("Load or Unload active tab's model into VRAM") },
                         { key: "R", desc: qsTr("Restart autobrane-serve daemon in unloaded standby") },
+                        { key: "O", desc: qsTr("Toggle collapsible Live Output drawer across all tabs") },
+                        { key: "0", desc: qsTr("Zero all active Affect Lab steering strengths on current model") },
                         { key: "1", desc: qsTr("Switch to Xenobrane Multi-Model Studio") },
                         { key: "2 – 8", desc: qsTr("Switch directly to Model Tabs 1–7") },
                         { key: "Ctrl+R", desc: qsTr("Refresh server status, hardware, and bundles") },

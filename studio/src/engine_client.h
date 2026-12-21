@@ -84,6 +84,19 @@ class EngineClient : public QObject {
     Q_PROPERTY(bool affectBusy READ affectBusy NOTIFY affectChanged)
     Q_PROPERTY(QVariantMap affectTriplet READ affectTriplet NOTIFY affectChanged)
 
+    // First-class Per-Model Affect Lab Steering Bank & 3-Way Comparison Probe
+    Q_PROPERTY(QVariantMap steeringByModel READ steeringByModel NOTIFY steeringChanged)
+    Q_PROPERTY(bool steeringBusy READ steeringBusy NOTIFY steeringChanged)
+    Q_PROPERTY(QString steeringStatus READ steeringStatus NOTIFY steeringChanged)
+    Q_PROPERTY(double steeringApplyMs READ steeringApplyMs NOTIFY steeringChanged)
+    Q_PROPERTY(bool threeWayBusy READ threeWayBusy NOTIFY threeWayChanged)
+    Q_PROPERTY(QString threeWayNeg READ threeWayNeg NOTIFY threeWayChanged)
+    Q_PROPERTY(QString threeWayNeu READ threeWayNeu NOTIFY threeWayChanged)
+    Q_PROPERTY(QString threeWayPos READ threeWayPos NOTIFY threeWayChanged)
+
+    // Native C++/CUDA Space Builder Jobs
+    Q_PROPERTY(QVariantList spaceJobs READ spaceJobs NOTIFY spaceJobsChanged)
+
     // Xenobrane studio
     Q_PROPERTY(QVariantList xenoBundles READ xenoBundles NOTIFY xenoChanged)
     Q_PROPERTY(QVariantList xenoBuildJobs READ xenoBuildJobs NOTIFY xenoChanged)
@@ -173,6 +186,16 @@ public:
     bool affectBusy() const { return m_affectBusy; }
     QVariantMap affectTriplet() const { return m_affectTriplet; }
 
+    QVariantMap steeringByModel() const { return m_steeringByModel; }
+    bool steeringBusy() const { return m_steeringBusy; }
+    QString steeringStatus() const { return m_steeringStatus; }
+    double steeringApplyMs() const { return m_steeringApplyMs; }
+    bool threeWayBusy() const { return m_threeWayBusy; }
+    QString threeWayNeg() const { return m_threeWayNeg; }
+    QString threeWayNeu() const { return m_threeWayNeu; }
+    QString threeWayPos() const { return m_threeWayPos; }
+    QVariantList spaceJobs() const { return m_spaceJobs; }
+
     QVariantList xenoBundles() const { return m_xenoBundles; }
     QVariantList xenoBuildJobs() const { return m_xenoBuildJobs; }
     bool xenoFlightBusy() const { return m_xenoFlightBusy; }
@@ -238,13 +261,38 @@ public:
     Q_INVOKABLE void abortChat();
     Q_INVOKABLE void clearChat();
 
-    // Affect Lab & Steering (/v1/steering, /v1/autobrane/extract)
+    // Affect Lab & Steering (/v1/steering, /v1/steering/extract)
+    Q_INVOKABLE QVariantList steeringVectorsFor(const QString &modelId) const;
+    Q_INVOKABLE int steeringActiveCountFor(const QString &modelId) const;
+    Q_INVOKABLE void fetchSteering(const QString &modelId);
+    Q_INVOKABLE void updateSteeringSlug(const QString &modelId, const QString &slug,
+                                        double strength, int layerStart, int layerEnd,
+                                        int streamMask = 7, bool rmsDistributed = true);
+    Q_INVOKABLE void resetSteering(const QString &modelId);
+    Q_INVOKABLE void deleteSteeringSlug(const QString &modelId, const QString &slug);
+    Q_INVOKABLE void discoverAffect(const QString &modelId, const QString &label,
+                                    const QString &cue = {});
+    Q_INVOKABLE void seedCoreAffects(const QString &modelId);
+    Q_INVOKABLE void clearSteeringStatus();
+    Q_INVOKABLE void runThreeWayProbe(const QString &modelId, const QString &slug,
+                                      const QString &prompt, int maxTokens = 96);
+
     Q_INVOKABLE void applySteering(const QString &modelId, const QVariantList &vectors);
     Q_INVOKABLE void discoverAffectVector(const QString &modelId, const QString &label,
                                           const QString &positivePrompt,
                                           const QString &negativePrompt);
     Q_INVOKABLE void runAffectTripletProbe(const QString &modelId, const QString &prompt,
                                            const QVariantMap &vectorSpec, int maxTokens = 96);
+
+    // Per-Model Runtime Config, Loop Passes & Native Space Builder
+    Q_INVOKABLE void updateModelConfig(const QString &modelId, const QVariantMap &patch,
+                                       bool reload = false);
+    Q_INVOKABLE void setLoopPasses(const QString &modelId, int passes);
+    Q_INVOKABLE void startSpaceBuild(const QString &modelId);
+    Q_INVOKABLE void pollSpaceJobs();
+    Q_INVOKABLE QVariantMap activeSpaceJob(const QString &modelId) const;
+    Q_INVOKABLE void copyLiveOutput(bool includeThinking = true);
+    Q_INVOKABLE void clearLiveDisplay();
 
     // Universal Logit Lens & Jacobian Lens
     Q_INVOKABLE void runLogitLens(const QString &modelId, const QString &prompt, int topK = 8,
@@ -295,6 +343,8 @@ public:
     void ingestBundlesJson(const QJsonObject &obj);
     void ingestBuildJobsJson(const QJsonObject &obj);
     void ingestBraidStateJson(const QJsonObject &obj);
+    void ingestSteeringJson(const QString &modelId, const QJsonObject &obj);
+    void ingestSpaceJobsJson(const QJsonObject &obj);
 
 signals:
     void apiBaseUrlChanged();
@@ -314,6 +364,11 @@ signals:
                           double logprob, bool isThinking);
     void lensBusyChanged();
     void affectChanged();
+    void steeringChanged();
+    void affectDiscovered(const QString &modelId, const QString &slug);
+    void threeWayChanged();
+    void spaceJobsChanged();
+    void spacePackReady(const QString &modelId, const QString &path);
     void xenoChanged();
     void braidChanged();
 
@@ -332,6 +387,10 @@ private:
     QNetworkRequest makeJsonRequest(const QString &path) const;
     void runAffectTripletStage(const QString &modelId, const QString &prompt,
                                const QVariantMap &vectorSpec, int maxTokens, int stageIdx);
+    void runThreeWaySlugStage(const QString &modelId, const QString &slug,
+                              const QString &prompt, int maxTokens, double restoreStrength,
+                              int stageIdx);
+    void runSeedAffectsQueue(const QString &modelId, const QVariantList &queue, int idx);
     bool hasSystemdUserUnit() const;
     QString findServeBinary() const;
     void scheduleStartupPollBurst();
@@ -407,6 +466,17 @@ private:
     bool m_jacobianLensBusy = false;
     bool m_affectBusy = false;
     QVariantMap m_affectTriplet;
+
+    QVariantMap m_steeringByModel;
+    bool m_steeringBusy = false;
+    QString m_steeringStatus;
+    double m_steeringApplyMs = -1.0;
+    bool m_threeWayBusy = false;
+    QString m_threeWayNeg;
+    QString m_threeWayNeu;
+    QString m_threeWayPos;
+    QVariantList m_spaceJobs;
+    QMap<QString, QString> m_spaceJobPrevStates;
 
     QVariantList m_xenoBundles;
     QVariantList m_xenoBuildJobs;

@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -462,6 +463,10 @@ private slots:
                               {QStringLiteral("legacy_port"), 8014},
                               {QStringLiteral("num_layers"), 40},
                               {QStringLiteral("hidden_dim"), 2048},
+                              {QStringLiteral("max_ctx"), 65536},
+                              {QStringLiteral("kv_format"), QStringLiteral("bf16")},
+                              {QStringLiteral("enable_spec"), true},
+                              {QStringLiteral("enable_vision"), true},
                               {QStringLiteral("armed_sculpt_locks"), 2},
                               {QStringLiteral("telemetry"),
                                QJsonObject{{QStringLiteral("loaded"), true},
@@ -471,6 +476,43 @@ private slots:
                                            {QStringLiteral("l1_plus_l2_hit_rate"), 0.99},
                                            {QStringLiteral("kv_used_tokens"), 2048},
                                            {QStringLiteral("kv_max_tokens"), 65536}}}}},
+                 {QStringLiteral("nemochonk"),
+                  QJsonObject{{QStringLiteral("id"), QStringLiteral("nemochonk")},
+                              {QStringLiteral("display_name"), QStringLiteral("Mistral NemoChonk")},
+                              {QStringLiteral("model_id"), QStringLiteral("mistralai/NemoChonk-Nano-95B-A7B-Preview")},
+                              {QStringLiteral("files_present"), true},
+                              {QStringLiteral("space_pack_present"), QFileInfo::exists(QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))},
+                              {QStringLiteral("space_pack_path"), QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin")},
+                              {QStringLiteral("legacy_port"), 8017},
+                              {QStringLiteral("num_layers"), 40},
+                              {QStringLiteral("hidden_dim"), 3072},
+                              {QStringLiteral("model_streams"), 3},
+                              {QStringLiteral("max_ctx"), 65536},
+                              {QStringLiteral("l2_ram_gb"), 28.0},
+                              {QStringLiteral("kv_format"), QStringLiteral("fp8")},
+                              {QStringLiteral("spine_fp8"), true},
+                              {QStringLiteral("embed_cpu"), true},
+                              {QStringLiteral("enable_sidecar_kv"), true},
+                              {QStringLiteral("steering_count"), 11},
+                              {QStringLiteral("telemetry"),
+                               QJsonObject{{QStringLiteral("loaded"), false},
+                                           {QStringLiteral("state"), QStringLiteral("standby")}}}}},
+                 {QStringLiteral("cascade"),
+                  QJsonObject{{QStringLiteral("id"), QStringLiteral("cascade")},
+                              {QStringLiteral("display_name"), QStringLiteral("NVIDIA Nemotron Cascade 3")},
+                              {QStringLiteral("model_id"), QStringLiteral("nvidia/Nemotron-Labs-Cascade-3-30B-A3B")},
+                              {QStringLiteral("files_present"), true},
+                              {QStringLiteral("space_pack_present"), QFileInfo::exists(QDir::homePath() + QStringLiteral("/.local/share/autobrane/space/cascade-3-30b-space.bin"))},
+                              {QStringLiteral("space_pack_path"), QDir::homePath() + QStringLiteral("/.local/share/autobrane/space/cascade-3-30b-space.bin")},
+                              {QStringLiteral("legacy_port"), 8019},
+                              {QStringLiteral("num_layers"), 52},
+                              {QStringLiteral("hidden_dim"), 2688},
+                              {QStringLiteral("max_ctx"), 65536},
+                              {QStringLiteral("l2_ram_gb"), 32.0},
+                              {QStringLiteral("kv_format"), QStringLiteral("bf16")},
+                              {QStringLiteral("telemetry"),
+                               QJsonObject{{QStringLiteral("loaded"), false},
+                                           {QStringLiteral("state"), QStringLiteral("standby")}}}}},
              }},
         });
 
@@ -649,7 +691,114 @@ private slots:
         QTest::qWait(260);
         grab(QStringLiteral("10_nvidia_cascade_volt.png"));
 
-        // 5. Keyboard Shortcuts (?) overlay
+        // 5. Mistral NemoChonk Space (REAL 262K SSPC v1 pack + live token trajectory + expanded Live Output Drawer!)
+        if (QFileInfo::exists(QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))) {
+            QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                      Q_ARG(QVariant, QStringLiteral("nemochonk")), Q_ARG(QVariant, 4));
+            QTest::qWait(800);
+            QJsonArray nemoPpls;
+            static constexpr int kDemoIds[] = {
+                2450, 8192, 12041, 15200, 18940, 21005, 28114, 32100,
+                38410, 44120, 49800, 54120, 61004, 67200, 74512, 82100,
+                91042, 99400, 108200, 114320, 122100, 131040
+            };
+            for (int i = 0; i < int(std::size(kDemoIds)); ++i) {
+                const double p = 1.25 + 0.25 * (i % 6);
+                nemoPpls.append(QJsonObject{
+                    {QStringLiteral("id"), kDemoIds[i]},
+                    {QStringLiteral("text"), QString()},
+                    {QStringLiteral("logprob"), -std::log(p)},
+                    {QStringLiteral("ppl"), p},
+                    {QStringLiteral("is_thinking"), i < 7},
+                });
+            }
+            engineClient.ingestLiveSnapshotJson(QJsonObject{
+                {QStringLiteral("run_id"), 15},
+                {QStringLiteral("version"), 120},
+                {QStringLiteral("endpoint"), QStringLiteral("/v1/chat/completions")},
+                {QStringLiteral("model_key"), QStringLiteral("nemochonk")},
+                {QStringLiteral("model_id"), QStringLiteral("mistralai/NemoChonk-Nano-95B-A7B-Preview")},
+                {QStringLiteral("prompt_preview"), QStringLiteral("Briefly explain how orthogonal Procrustes aligns concept manifolds across models.")},
+                {QStringLiteral("reasoning"), QStringLiteral("Procrustes finds an orthogonal matrix R minimizing ||A R - B||_F via SVD of A^T B, preserving angles and manifold geometry across models.")},
+                {QStringLiteral("content"), QStringLiteral("Orthogonal Procrustes aligns two models' concept manifolds by solving min_R ||A R - B||_F subject to R^T R = I. Computing the thin SVD U Σ V^T = A^T B gives the exact global rotation/reflection R = U V^T.")},
+                {QStringLiteral("generated_tokens"), int(std::size(kDemoIds))},
+                {QStringLiteral("decode_tps"), 28.8},
+                {QStringLiteral("finished"), true},
+                {QStringLiteral("mean_ppl"), 1.62},
+                {QStringLiteral("max_ppl"), 2.50},
+                {QStringLiteral("last_ppl"), 1.32},
+                {QStringLiteral("token_ppls"), nemoPpls},
+            });
+            win->setProperty("liveDrawerExpanded", true);
+            QTest::qWait(420);
+            grab(QStringLiteral("12_mistral_space_galaxy.png"));
+            win->setProperty("liveDrawerExpanded", false);
+        }
+
+        // 6. Mistral NemoChonk Affect Lab (full redesigned bipolar sliders + 3-stream + 3-way probe)
+        engineClient.ingestSteeringJson(
+            QStringLiteral("nemochonk"),
+            QJsonObject{
+                {QStringLiteral("apply_ms"), 0.14},
+                {QStringLiteral("vectors"),
+                 QJsonArray{
+                     QJsonObject{{QStringLiteral("slug"), QStringLiteral("anti_slop")},
+                                 {QStringLiteral("label"), QStringLiteral("Anti-Slop (Concrete)")},
+                                 {QStringLiteral("opposite"), QStringLiteral("Corporate AI Slop")},
+                                 {QStringLiteral("description"), QStringLiteral("Stripped-down concrete human prose vs stock LLM cliché templates")},
+                                 {QStringLiteral("snr"), 5.00},
+                                 {QStringLiteral("strength"), 0.85},
+                                 {QStringLiteral("layer_start"), 16},
+                                 {QStringLiteral("layer_end"), 28},
+                                 {QStringLiteral("stream_mask"), 7},
+                                 {QStringLiteral("rms_distributed"), true},
+                                 {QStringLiteral("hidden_dim"), 3072},
+                                 {QStringLiteral("top_channels"),
+                                  QJsonArray{QJsonObject{{QStringLiteral("channel"), 2095}, {QStringLiteral("value"), 3.87}},
+                                             QJsonObject{{QStringLiteral("channel"), 412}, {QStringLiteral("value"), -3.14}},
+                                             QJsonObject{{QStringLiteral("channel"), 1665}, {QStringLiteral("value"), 2.99}}}}},
+                     QJsonObject{{QStringLiteral("slug"), QStringLiteral("warmth")},
+                                 {QStringLiteral("label"), QStringLiteral("Warmth / Empathy")},
+                                 {QStringLiteral("opposite"), QStringLiteral("Cold / Clinical")},
+                                 {QStringLiteral("description"), QStringLiteral("Genuine human warmth, supportive care, approachable kindness")},
+                                 {QStringLiteral("snr"), 4.42},
+                                 {QStringLiteral("strength"), -0.45},
+                                 {QStringLiteral("layer_start"), 14},
+                                 {QStringLiteral("layer_end"), 26},
+                                 {QStringLiteral("stream_mask"), 5},
+                                 {QStringLiteral("rms_distributed"), true},
+                                 {QStringLiteral("hidden_dim"), 3072}},
+                     QJsonObject{{QStringLiteral("slug"), QStringLiteral("concise")},
+                                 {QStringLiteral("label"), QStringLiteral("Concise / Terse")},
+                                 {QStringLiteral("opposite"), QStringLiteral("Verbose / Rambling")},
+                                 {QStringLiteral("description"), QStringLiteral("High-signal compact phrasing with zero filler")},
+                                 {QStringLiteral("snr"), 3.91},
+                                 {QStringLiteral("strength"), 0.0},
+                                 {QStringLiteral("layer_start"), 16},
+                                 {QStringLiteral("layer_end"), 28},
+                                 {QStringLiteral("stream_mask"), 7},
+                                 {QStringLiteral("rms_distributed"), true},
+                                 {QStringLiteral("hidden_dim"), 3072}},
+                 }},
+            });
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("nemochonk")), Q_ARG(QVariant, 2));
+        QTest::qWait(260);
+        grab(QStringLiteral("13_mistral_affect_lab.png"));
+
+        // 7. NVIDIA Cascade 3 Native C++/CUDA Generated Space Pack (131K tokens, Volt Green theme!)
+        if (QFileInfo::exists(QDir::homePath() + QStringLiteral("/.local/share/autobrane/space/cascade-3-30b-space.bin"))) {
+            QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                      Q_ARG(QVariant, QStringLiteral("cascade")), Q_ARG(QVariant, 4));
+            if (auto *sv = win->findChild<SpaceViewerItem *>(QStringLiteral("spaceViewer_cascade"))) {
+                for (int w = 0; w < 35 && !sv->loaded(); ++w) QTest::qWait(100);
+                QVERIFY2(sv->loaded(), "Expected native cascade-3-30b-space.bin to load");
+            }
+            QTest::qWait(280);
+            grab(QStringLiteral("14_cascade_space_native.png"));
+        }
+
+        // 8. Keyboard Shortcuts (?) overlay
         win->setProperty("helpVisible", true);
         grab(QStringLiteral("11_shortcuts_overlay.png"));
 
