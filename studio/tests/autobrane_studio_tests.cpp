@@ -232,6 +232,17 @@ private slots:
 
     void autobraneFlightIngestsXenobranePortedPins() {
         AutobraneFlightItem item;
+        // Flat brane default, autorotate OFF default, full cortical stack ON default
+        QCOMPARE(item.wrapGlobe(), false);
+        QCOMPARE(item.autoSpin(), false);
+        QCOMPARE(item.fullStack(), true);
+        QVERIFY(!item.topConcepts().isEmpty());
+        QVERIFY(!item.flightTokens().isEmpty());
+        // Morphing to 3D Planet must never secretly force autorotate on
+        item.setWrapGlobe(true);
+        QCOMPARE(item.autoSpin(), false);
+        item.setWrapGlobe(false);
+
         item.setModelKey(QStringLiteral("qwen4"));
         QVariantList locks{
             QVariantMap{{QStringLiteral("id"), QStringLiteral("xp_1")},
@@ -253,6 +264,7 @@ private slots:
                  QStringLiteral("xenobrane:frontier_v1"));
         QCOMPARE(item.sculptPins().at(1).toMap().value(QStringLiteral("directionalAblate")).toBool(), true);
         QCOMPARE(item.lockedPinCount(), 2);
+        item.locateSculptPin(QStringLiteral("xp_1"));
     }
 
     void xenobraneStudioLoadsV2BundleAndExportsPins() {
@@ -297,6 +309,17 @@ private slots:
         }
 
         XenobraneStudioItem xeno;
+        // Flat brane default, autorotate OFF default, full cortical stack & pillar ON default
+        QCOMPARE(xeno.wrapGlobe(), false);
+        QCOMPARE(xeno.autoSpin(), false);
+        QCOMPARE(xeno.fullStack(), true);
+        QCOMPARE(xeno.showPillar(), true);
+        QVERIFY(!xeno.topConcepts().isEmpty());
+        QVERIFY(!xeno.flightTokens().isEmpty());
+        xeno.setWrapGlobe(true);
+        QCOMPARE(xeno.autoSpin(), false);
+        xeno.setWrapGlobe(false);
+
         QVERIFY(xeno.loadBundleFile(bundlePath));
         QCOMPARE(xeno.bundleLoaded(), true);
         QCOMPARE(xeno.bundleId(), QStringLiteral("mini_xeno"));
@@ -304,6 +327,7 @@ private slots:
 
         xeno.addPinForConcept(0, 1.4);
         xeno.addPinForConcept(1, -0.8);
+        xeno.locatePin(xeno.pins().at(0).toMap().value(QStringLiteral("id")).toString());
         const QVariantList payload = xeno.exportPinsPayload();
         QCOMPARE(payload.size(), 2);
         QCOMPARE(payload.at(0).toMap().value(QStringLiteral("label")).toString(), QStringLiteral("Symmetry"));
@@ -456,9 +480,15 @@ private slots:
         theme.setActiveTab(0);
         grab(QStringLiteral("01_xenobrane_build_atlas.png"));
 
-        // 2. Xenobrane Tab — Multi-Model Flight (3D Globe) & Sculpt + Port Pins
+        // 2. Xenobrane Tab — Multi-Model Flight (Flat Cortical Stack default) & Sculpt + Port Pins
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 1));
         grab(QStringLiteral("02_xenobrane_multimodel_flight.png"));
+        if (auto *xenoItem = win->findChild<XenobraneStudioItem *>()) {
+            QCOMPARE(xenoItem->wrapGlobe(), false);
+            QCOMPARE(xenoItem->autoSpin(), false);
+            xenoItem->addPinForConcept(12, 1.2);
+            xenoItem->addPinForConcept(24, -0.9);
+        }
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 2));
         grab(QStringLiteral("03_xenobrane_sculpt_port.png"));
 

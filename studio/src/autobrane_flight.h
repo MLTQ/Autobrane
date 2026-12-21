@@ -53,6 +53,7 @@ class AutobraneFlightItem : public QQuickPaintedItem {
     Q_PROPERTY(QColor bgColor READ bgColor WRITE setBgColor NOTIFY accentColorChanged)
 
     Q_PROPERTY(bool loaded READ loaded NOTIFY packChanged)
+    Q_PROPERTY(bool isPreviewAtlas READ isPreviewAtlas NOTIFY packChanged)
     Q_PROPERTY(bool isLiveFit READ isLiveFit NOTIFY packChanged)
     Q_PROPERTY(int numTaps READ numTaps NOTIFY packChanged)
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY packChanged)
@@ -149,7 +150,8 @@ public:
     QColor bgColor() const { return m_bgColor; }
     void setBgColor(const QColor &c);
 
-    bool loaded() const { return m_pack != nullptr; }
+    bool loaded() const { return m_pack != nullptr && !m_isPreviewAtlas; }
+    bool isPreviewAtlas() const { return m_isPreviewAtlas; }
     bool isLiveFit() const;
     int numTaps() const;
     int conceptCount() const;
@@ -259,6 +261,7 @@ public:
     Q_INVOKABLE void addSculptPinFromExtracted(double initialStrength = 1.0);
     Q_INVOKABLE void setSculptPinStrength(const QString &pinId, double strength, bool commitLock = true);
     Q_INVOKABLE void toggleSculptPinLock(const QString &pinId);
+    Q_INVOKABLE void locateSculptPin(const QString &pinId);
     Q_INVOKABLE void removeSculptPin(const QString &pinId);
     Q_INVOKABLE void clearSculptPins();
     Q_INVOKABLE void clearGhostFork();
@@ -421,6 +424,7 @@ private:
     };
 
     void initUnitGrids();
+    void buildPreviewAtlas();
     void loadPackFile();
     void ensureKernel(float deg);
     void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
@@ -485,6 +489,7 @@ private:
     QString m_statusText = "No Autobrane pack loaded — select a model pack or build one from the Xenobrane tab";
 
     std::shared_ptr<const XenoPack> m_pack;
+    bool m_isPreviewAtlas = false;
     std::vector<float> m_vGridCoarse;  // [kCoarseGrid * 3]
 
     // Sparse Gaussian splat table (concept -> coarse 64x32 cells) for 60 FPS even at C=10,000
@@ -518,17 +523,17 @@ private:
     std::vector<int> m_top10;
     std::vector<LayerTagHit> m_layerTagHits;
 
-    // Visual & playback parameters
+    // Visual & playback parameters (Flat Brane default, Auto-Rotate OFF default, Full Cortical Stack ON)
     double m_wrapTarget = 0.0;
     double m_wrapAmt = 0.0;
-    double m_depthT = 3.0;        // Default near Muse Glimmer 1.5 conceptual apex (L25/52)
+    double m_depthT = 2.0;        // Default conceptual apex layer (D2)
     double m_emaBeta = 0.55;
     double m_fmriSharpness = 8.5; // degrees (3..24)
     double m_flightSpeed = 1.0;
-    double m_wireBoldness = 1.2;
+    double m_wireBoldness = 1.0;
     bool m_showAdjGhosts = true;
-    bool m_fullStack = false;
-    double m_stackGap = 0.38;     // 0.08..0.72
+    bool m_fullStack = true;
+    double m_stackGap = 0.48;     // 0.08..0.72
     bool m_showRibbon = true;
     bool m_showOrbit = true;
     bool m_showWire = true;
@@ -548,10 +553,10 @@ private:
     QVariantList m_searchResults;
     int m_pinnedConceptId = -1;
 
-    // Camera & mouse interaction state
+    // Camera & mouse interaction state (Panoramic Flat Cortical Stack framing)
     double m_yaw = -0.20;
-    double m_pitch = 0.44;
-    double m_zoom = 0.98;
+    double m_pitch = 0.30;
+    double m_zoom = 0.90;
     bool m_dragging = false;
     bool m_rightDragging = false;
     bool m_dragMoved = false;

@@ -259,6 +259,8 @@ AutobraneFlightItem::AutobraneFlightItem(QQuickItem *parent)
     m_timer.setInterval(16);  // ~60 FPS smooth morph, stack sweep, beacon pulse, and live flight
     connect(&m_timer, &QTimer::timeout, this, &AutobraneFlightItem::tickAnimation);
     m_timer.start();
+
+    buildPreviewAtlas();
 }
 
 AutobraneFlightItem::~AutobraneFlightItem() {
@@ -441,11 +443,12 @@ QStringList AutobraneFlightItem::tapLabels() const {
 }
 
 QString AutobraneFlightItem::famTag() const {
-    return m_pack ? m_pack->famTag : QString("Xenobrane Cortical Stack");
+    return m_pack ? m_pack->famTag : QStringLiteral("Autobrane Cortical Stack");
 }
 
 QString AutobraneFlightItem::modeText() const {
-    return m_pack ? m_pack->modeText : QString("Unloaded");
+    if (m_isPreviewAtlas) return QStringLiteral("Preview Atlas");
+    return m_pack ? m_pack->modeText : QStringLiteral("Unloaded");
 }
 
 QString AutobraneFlightItem::probeCosSummary() const {
@@ -473,18 +476,172 @@ QString AutobraneFlightItem::probeCosSummary() const {
     return QString("%1L · peak %2 (%3)").arg(nt).arg(bestCos, 0, 'f', 2).arg(lbl);
 }
 
+void AutobraneFlightItem::buildPreviewAtlas() {
+    auto pk = std::make_shared<XenoPack>();
+    constexpr int C = 64;
+    constexpr int T = 4;
+    constexpr int H = 64;
+    pk->numConcepts = C;
+    pk->kDim = 64;
+    pk->numTaps = T;
+    pk->hiddenDim = H;
+    pk->isLiveFit = false;
+    pk->famTag = QStringLiteral("FHK · Preview Cortical Stack");
+    pk->modeText = QStringLiteral("Preview Atlas");
+    pk->tapBlocks = {9, 19, 29, 39};
+    pk->probeCos = {0.94f, 0.91f, 0.87f, 0.82f};
+    pk->tapLabels = {QStringLiteral("D0·L9"), QStringLiteral("D1·L19"),
+                     QStringLiteral("D2·L29"), QStringLiteral("D3·L39")};
+
+    pk->domains = {
+        {QStringLiteral("Mathematics & Logic"), QColor(QStringLiteral("#38BDF8")), -0.70f, 0.42f},
+        {QStringLiteral("Physics & Cosmology"), QColor(QStringLiteral("#A855F7")), -0.20f, 0.54f},
+        {QStringLiteral("Systems & Code"), QColor(QStringLiteral("#76B900")), 0.34f, 0.44f},
+        {QStringLiteral("Biology & Mind"), QColor(QStringLiteral("#34D399")), 0.76f, 0.22f},
+        {QStringLiteral("Philosophy & Ethics"), QColor(QStringLiteral("#F59E0B")), -0.66f, -0.28f},
+        {QStringLiteral("Language & Poetics"), QColor(QStringLiteral("#F472B6")), -0.14f, -0.44f},
+        {QStringLiteral("History & Society"), QColor(QStringLiteral("#E4B267")), 0.36f, -0.34f},
+        {QStringLiteral("Art & Music"), QColor(QStringLiteral("#60A5FA")), 0.78f, -0.44f},
+    };
+
+    static const char *kSeeds[8][8] = {
+        {"Topology", "Linear Algebra", "Category Theory", "Proof Systems", "Differential Geometry", "Entropy", "Optimization", "Probability"},
+        {"Quantum Field", "Relativity", "Thermodynamics", "Wave Mechanics", "Symmetry Breaking", "Attractor Flow", "Optics", "Chaos"},
+        {"CUDA Kernels", "Compilers", "Distributed Consensus", "Memory Hierarchy", "Graph Algorithms", "Type Theory", "Cryptography", "Networking"},
+        {"Cortical Maps", "Synaptic Plasticity", "Attention", "Metacognition", "Evolution", "Genomics", "Perception", "Homeostasis"},
+        {"Epistemology", "Causality", "Phenomenology", "Agency", "Virtue Ethics", "Logic", "Intentionality", "Truth"},
+        {"Metaphor", "Syntax", "Pragmatics", "Translation", "Narrative Arc", "Semantics", "Rhetoric", "Prosody"},
+        {"Economics", "Governance", "Trade Networks", "Scientific Revolutions", "Diplomacy", "Architecture", "Law", "Ecology"},
+        {"Counterpoint", "Color Theory", "Sculpture", "Polyphony", "Perspective", "Cinema", "Typography", "Acoustics"},
+    };
+
+    pk->concepts.reserve(C);
+    pk->lon.resize(C);
+    pk->lat.resize(C);
+    pk->canopyH.resize(C);
+    pk->cU3.resize(static_cast<std::size_t>(C) * 3);
+    pk->uXeno.assign(static_cast<std::size_t>(C) * 64, 0.f);
+
+    for (int d = 0; d < 8; ++d) {
+        const auto &dom = pk->domains[static_cast<std::size_t>(d)];
+        for (int j = 0; j < 8; ++j) {
+            const int id = d * 8 + j;
+            const float ang = float(j) * (2.f * kPi / 8.f) + float(d) * 0.37f;
+            const float rad = 0.13f + 0.08f * float(j % 3);
+            const float ln = std::fmod(dom.lon + std::cos(ang) * rad + 3.f, 2.f) - 1.f;
+            const float lt = clampf(dom.lat + std::sin(ang) * rad * 0.85f, -0.90f, 0.90f);
+
+            ConceptMeta cm;
+            cm.name = QString::fromUtf8(kSeeds[d][j]);
+            cm.fullName = QStringLiteral("%1 · %2").arg(dom.name, cm.name);
+            cm.domain = dom.name;
+            cm.domainIdx = d;
+            pk->concepts.push_back(std::move(cm));
+
+            pk->lon[static_cast<std::size_t>(id)] = ln;
+            pk->lat[static_cast<std::size_t>(id)] = lt;
+            pk->canopyH[static_cast<std::size_t>(id)] = 0.28f + 0.28f * float((id * 7) % 5) / 4.f;
+
+            const float lonR = ln * kPi;
+            const float latR = lt * kLatScale;
+            const float cl = std::cos(latR);
+            pk->cU3[static_cast<std::size_t>(id) * 3 + 0] = cl * std::cos(lonR);
+            pk->cU3[static_cast<std::size_t>(id) * 3 + 1] = cl * std::sin(lonR);
+            pk->cU3[static_cast<std::size_t>(id) * 3 + 2] = std::sin(latR);
+
+            float *u = pk->uXeno.data() + static_cast<std::size_t>(id) * 64;
+            double sq = 0.0;
+            for (int k = 0; k < 64; ++k) {
+                const float v = std::cos(float(k + 1) * ln * kPi * 0.5f + float(d) * 0.85f) * 0.62f +
+                                std::sin(float(k + 1) * lt * kPi * 0.5f + float(j) * 0.60f) * 0.38f;
+                u[k] = v;
+                sq += double(v) * double(v);
+            }
+            const float inv = 1.f / std::max(1e-6f, float(std::sqrt(sq)));
+            for (int k = 0; k < 64; ++k) u[k] *= inv;
+        }
+    }
+
+    pk->muX.assign(static_cast<std::size_t>(T) * H, 0.f);
+    pk->muT.assign(static_cast<std::size_t>(T) * 64, 0.f);
+    pk->wPk.assign(static_cast<std::size_t>(T) * H * 64, 0.f);
+    for (int t = 0; t < T; ++t) {
+        for (int k = 0; k < 64; ++k) {
+            pk->wPk[(static_cast<std::size_t>(t) * H + k) * 64 + k] = 1.f;
+        }
+    }
+
+    m_pack = pk;
+    m_isPreviewAtlas = true;
+    m_tapPinv.assign(T, {});
+    m_attrLandmarks.resize(C);
+    std::iota(m_attrLandmarks.begin(), m_attrLandmarks.end(), 0);
+    m_curRes.assign(C, 0.f);
+    m_rawSims.assign(C, 0.f);
+    m_tmpSims.assign(C, 0.f);
+    m_depthT = 2.0;
+    m_kernSig = -1.f;
+    m_canopyDirty = true;
+    m_fbDirty = true;
+    m_statusText = QStringLiteral("Preview Cortical Atlas · Open or fit an Autobrane pack to project live taps");
+    rebuildCanopyGrid();
+
+    // Seed a rich 16-token preview cortical trajectory so solid terrain, L±1 ghosts, full stack, pillar & mind reader are live!
+    m_steps.clear();
+    static const char *kPreviewToks[16] = {
+        "[THINK]", "Consider", "orthogonal", "Procrustes", "manifolds", "across",
+        "[/THINK]", "Symmetry", "preserves", "geometric", "curvature", "through",
+        "cortical", "layers", "and", "attractors."
+    };
+    static const int kPathConcepts[16] = {0, 4, 1, 12, 13, 24, 25, 12, 0, 4, 13, 24, 27, 15, 32, 0};
+    for (int t = 0; t < 16; ++t) {
+        FlightStep st;
+        st.seq = m_nextStepSeq++;
+        st.tokenId = 1000 + t;
+        st.tokText = QString::fromUtf8(kPreviewToks[t]);
+        st.pos = t;
+        st.inThinking = (t < 6);
+        st.isPrefill = (t == 0);
+        st.rawZ.resize(T);
+        st.emaZ.resize(T);
+        st.pos3.resize(T);
+        st.rawH16.resize(T);
+        const int cMain = kPathConcepts[t];
+        const int cAux = (cMain + 7) % C;
+        for (int d = 0; d < T; ++d) {
+            const float mix = float(d) / float(T - 1);
+            const float *uA = pk->uXeno.data() + static_cast<std::size_t>(cMain) * 64;
+            const float *uB = pk->uXeno.data() + static_cast<std::size_t>(cAux) * 64;
+            float sq = 0.f;
+            for (int k = 0; k < 64; ++k) {
+                const float v = (0.85f - 0.30f * mix) * uA[k] + (0.25f + 0.35f * mix) * uB[k];
+                st.rawZ[static_cast<std::size_t>(d)][static_cast<std::size_t>(k)] = v;
+                sq += v * v;
+            }
+            const float inv = 1.f / std::max(1e-6f, std::sqrt(sq));
+            for (int k = 0; k < 64; ++k) {
+                st.rawZ[static_cast<std::size_t>(d)][static_cast<std::size_t>(k)] *= inv;
+            }
+        }
+        m_steps.push_back(std::move(st));
+    }
+    rebuildAllEma();
+    m_playT = double(m_steps.size() - 1);
+    rebuildTokenList();
+    refreshSearchResults();
+    syncFrame(true);
+    emit packChanged();
+    emit viewChanged();
+    update();
+}
+
 void AutobraneFlightItem::reloadPack() { loadPackFile(); }
 
 void AutobraneFlightItem::loadPackFile() {
     if (m_packPath.isEmpty() || !QFileInfo::exists(m_packPath)) {
-        m_pack.reset();
-        m_activeGhosts.clear();
-        m_hoverSurfaceValid = false;
-        m_hoverSpikes.clear();
-        m_statusText = "No Xenobrane pack found — click FIT PLATO'S KEY or run tools/fit_xenobrane.py";
-        m_fbDirty = true;
-        emit packChanged();
-        update();
+        if (!m_pack || !m_isPreviewAtlas) {
+            buildPreviewAtlas();
+        }
         return;
     }
 
@@ -702,6 +859,7 @@ void AutobraneFlightItem::loadPackFile() {
     }
 
     m_pack = pk;
+    m_isPreviewAtlas = false;
     m_curRes.assign(C, 0.f);
     m_rawSims.assign(C, 0.f);
     m_tmpSims.assign(C, 0.f);
@@ -1333,9 +1491,9 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                     gl.layerIdx = li;
                     gl.yOff = diff * effGap;
                     gl.hScale = kGhostHScale;
-                    gl.r = isUp ? 198 : 24;
-                    gl.g = isUp ? 232 : 128;
-                    gl.b = isUp ? 255 : 255;
+                    gl.r = isUp ? 56 : 250;
+                    gl.g = isUp ? 189 : 122;
+                    gl.b = isUp ? 248 : 107;
                     gl.alpha = int(fade * 255.f);
                     gl.label = pk.tapLabels[li];
                     gl.coarse = idleCoarse;
@@ -1349,7 +1507,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                     gl.layerIdx = std::clamp(int(std::round(lDn)), 0, nL - 1);
                     gl.yOff = -rawGap;
                     gl.hScale = kGhostHScale;
-                    gl.r = 24; gl.g = 128; gl.b = 255;
+                    gl.r = 250; gl.g = 122; gl.b = 107;
                     gl.alpha = int(fadeDn * 255.f);
                     gl.label = pk.tapLabels[gl.layerIdx];
                     gl.coarse = idleCoarse;
@@ -1362,7 +1520,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                     gl.layerIdx = std::clamp(int(std::round(lUp)), 0, nL - 1);
                     gl.yOff = +rawGap;
                     gl.hScale = kGhostHScale;
-                    gl.r = 198; gl.g = 232; gl.b = 255;
+                    gl.r = 56; gl.g = 189; gl.b = 248;
                     gl.alpha = int(fadeUp * 255.f);
                     gl.label = pk.tapLabels[gl.layerIdx];
                     gl.coarse = idleCoarse;
@@ -1373,8 +1531,8 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
 
         m_top10.clear();
         m_topConcepts.clear();
-        m_hudTitle = QString("Xenobrane Cortical Stack · %1 · %2 (%3/%4) · Hover brane to inspect %5 concepts")
-                         .arg(pk.isLiveFit ? "Live Plato's Key" : "Bootstrap")
+        m_hudTitle = QString("Autobrane Cortical Stack · %1 · %2 (%3/%4) · Hover brane to inspect %5 concepts")
+                         .arg(pk.isLiveFit ? "Live Plato's Key" : (m_isPreviewAtlas ? "Preview Atlas" : "Bootstrap"))
                          .arg(curLayerLbl)
                          .arg(dRnd + 1)
                          .arg(nL)
@@ -1433,10 +1591,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.yOff = diff * effGap;
                 gl.hScale = kGhostHScale;
                 const bool isUp = diff > 0.f;
-                const float fade = std::max(0.24f, 0.70f - std::abs(diff) * 0.06f);
-                gl.r = isUp ? 198 : 24;
-                gl.g = isUp ? 232 : 128;
-                gl.b = isUp ? 255 : 255;
+                const float fade = std::max(0.28f, 0.72f - std::abs(diff) * 0.06f);
+                gl.r = isUp ? 56 : 250;
+                gl.g = isUp ? 189 : 122;
+                gl.b = isUp ? 248 : 107;
                 gl.alpha = int(fade * 255.f);
                 gl.label = pk.tapLabels[li];
                 sampleZ64(clampedT, double(li), ghostZ);
@@ -1451,7 +1609,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.layerIdx = std::clamp(int(std::round(lDn)), 0, nL - 1);
                 gl.yOff = -rawGap;
                 gl.hScale = kGhostHScale;
-                gl.r = 24; gl.g = 128; gl.b = 255;
+                gl.r = 250; gl.g = 122; gl.b = 107;
                 gl.alpha = int(fadeDn * 255.f);
                 gl.label = pk.tapLabels[gl.layerIdx];
                 sampleZ64(clampedT, lDn, ghostZ);
@@ -1465,7 +1623,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.layerIdx = std::clamp(int(std::round(lUp)), 0, nL - 1);
                 gl.yOff = +rawGap;
                 gl.hScale = kGhostHScale;
-                gl.r = 198; gl.g = 232; gl.b = 255;
+                gl.r = 56; gl.g = 189; gl.b = 248;
                 gl.alpha = int(fadeUp * 255.f);
                 gl.label = pk.tapLabels[gl.layerIdx];
                 sampleZ64(clampedT, lUp, ghostZ);
@@ -1533,13 +1691,11 @@ void AutobraneFlightItem::setWrapGlobe(bool v) {
     m_wrapTarget = tgt;
     if (v) {
         m_pitch = 0.25;
-        m_zoom = 1.18;
-        m_autoSpin = true;
+        m_zoom = 1.16;
     } else {
         m_yaw = -0.20;
-        m_pitch = m_fullStack ? 0.28 : 0.44;
-        m_zoom = m_fullStack ? (numTaps() >= 6 ? 0.82 : 0.92) : 0.98;
-        m_autoSpin = false;
+        m_pitch = m_fullStack ? 0.30 : 0.44;
+        m_zoom = m_fullStack ? (numTaps() >= 6 ? 0.82 : 0.90) : 0.98;
     }
     m_fbDirty = true;
     emit viewChanged();
@@ -3081,6 +3237,31 @@ void AutobraneFlightItem::toggleSculptPinLock(const QString &pinId) {
     }
 }
 
+void AutobraneFlightItem::locateSculptPin(const QString &pinId) {
+    for (const auto &p : m_sculptPins) {
+        if (p.id == pinId) {
+            if (p.conceptId >= 0 && p.conceptId < conceptCount()) {
+                setPinnedConceptId(p.conceptId);
+            }
+            if (wrapGlobe()) {
+                m_yaw = -double(p.lon) * kPi;
+                m_pitch = std::clamp(double(p.lat) * 0.65, -0.85, 0.85);
+            } else {
+                m_yaw = std::clamp(-double(p.lon) * 0.45, -0.55, 0.55);
+                m_pitch = m_fullStack ? 0.30 : 0.42;
+            }
+            m_sculptStatus = QStringLiteral("Located \"%1\" (lon %2, lat %3)")
+                                 .arg(p.label)
+                                 .arg(p.lon, 0, 'f', 2)
+                                 .arg(p.lat, 0, 'f', 2);
+            m_fbDirty = true;
+            emit sculptChanged();
+            update();
+            return;
+        }
+    }
+}
+
 void AutobraneFlightItem::removeSculptPin(const QString &pinId) {
     bool removedLocked = false;
     for (auto it = m_sculptPins.begin(); it != m_sculptPins.end(); ++it) {
@@ -3207,15 +3388,36 @@ void AutobraneFlightItem::ingestServerSculptLocks(const QVariantList &locks) {
         sp.color = sp.origin.startsWith(QStringLiteral("xenobrane:"))
                        ? QColor(QStringLiteral("#F59E0B"))
                        : m_accent;
-        if (m_pack && sp.conceptId >= 0 && sp.conceptId < m_pack->numConcepts) {
-            sp.lon = m_pack->lon[static_cast<std::size_t>(sp.conceptId)];
-            sp.lat = m_pack->lat[static_cast<std::size_t>(sp.conceptId)];
-            const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(sp.conceptId) * 64;
-            std::memcpy(sp.z64.data(), u, 64 * sizeof(float));
+        if (m_pack) {
+            int matchedId = (sp.conceptId >= 0 && sp.conceptId < m_pack->numConcepts) ? sp.conceptId : -1;
+            if (matchedId < 0) {
+                for (int ci = 0; ci < m_pack->numConcepts; ++ci) {
+                    if (m_pack->concepts[static_cast<std::size_t>(ci)].name.compare(sp.label, Qt::CaseInsensitive) == 0) {
+                        matchedId = ci;
+                        break;
+                    }
+                }
+            }
+            if (matchedId >= 0) {
+                sp.conceptId = matchedId;
+                sp.lon = m_pack->lon[static_cast<std::size_t>(matchedId)];
+                sp.lat = m_pack->lat[static_cast<std::size_t>(matchedId)];
+                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(matchedId) * 64;
+                std::memcpy(sp.z64.data(), u, 64 * sizeof(float));
+            } else {
+                const std::uint32_t h = qHash(sp.label);
+                const int fallbackIdx = int(h % std::uint32_t(std::max(1, m_pack->numConcepts)));
+                sp.lon = m_pack->lon[static_cast<std::size_t>(fallbackIdx)];
+                sp.lat = m_pack->lat[static_cast<std::size_t>(fallbackIdx)];
+                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(fallbackIdx) * 64;
+                std::memcpy(sp.z64.data(), u, 64 * sizeof(float));
+            }
         }
         kept.push_back(std::move(sp));
     }
     m_sculptPins = std::move(kept);
+    m_sculptPreviewActive = !m_sculptPins.empty();
+    syncFrame(true);
     emit sculptPinsChanged();
     emit sculptChanged();
     update();
@@ -3385,9 +3587,9 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         const bool isNeg = (pin.strength < -0.04f);
         const bool isActive = (m_draggingPinIdx == i || m_hoveredPinIdx == i);
 
-        QColor col = isPos ? (pin.locked ? QColor("#FFFFFF") : QColor("#7CC4FF"))
-                           : (isNeg ? (pin.locked ? QColor("#0866FF") : QColor("#2B87FF"))
-                                    : QColor("#9AB5D8"));
+        QColor col = isPos ? (pin.locked ? QColor("#FBBF24") : QColor("#34D399"))
+                           : (isNeg ? (pin.locked ? QColor("#C084FC") : QColor("#818CF8"))
+                                    : QColor("#CBD5E1"));
 
         // 1. Base footprint ring on brane terrain
         const double baseR = isNeg ? 10.5 : 8.5;
@@ -4014,9 +4216,9 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                                   1.05f, true, 0.015f, W, H, wEase);
             }
 
-            // PASS 3: Frozen Continent Canopy Wireframe (yOff = +0.12, hScale = 0.44, subtle Meta Cerulean)
+            // PASS 3: Frozen Continent Canopy Wireframe (yOff = +0.12, hScale = 0.44, warm gold)
             if (m_showWire) {
-                rasterizeWireMesh(m_coarseCan, kCanopyYOff, kCanopyHScale, 110, 188, 255, 58,
+                rasterizeWireMesh(m_coarseCan, kCanopyYOff, kCanopyHScale, 253, 224, 71, 66,
                                   0.92f, false, 0.03f, W, H, wEase);
             }
 
@@ -4072,13 +4274,13 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
             const QRectF r(sx - tw - 4.0, sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
-            const QColor col = isActive ? QColor("#FFFFFF")
-                                        : (isUp ? QColor("#BCE2FF") : QColor("#38A3FF"));
-            painter->setBrush(isActive ? QColor(8, 102, 255, 224)
-                                       : (isHov ? QColor(16, 40, 82, 235) : QColor(7, 17, 34, 206)));
-            painter->setPen(QPen(col, (isActive || isHov) ? 1.4 : 0.8));
+            const QColor col = isActive ? QColor("#FDE047")
+                                        : (isUp ? QColor("#38BDF8") : QColor("#FA7A6B"));
+            painter->setBrush(isActive ? QColor(34, 24, 10, 232)
+                                       : (isHov ? QColor(28, 20, 32, 235) : QColor(12, 10, 18, 212)));
+            painter->setPen(QPen(col, (isActive || isHov) ? 1.5 : 0.9));
             painter->drawRoundedRect(r, 3.0, 3.0);
-            painter->setPen(isActive ? QColor("#FFFFFF") : col);
+            painter->setPen(isActive ? QColor("#FEF08A") : col);
             painter->drawText(r, Qt::AlignCenter, lbl);
             if (!isActive) m_layerTagHits.push_back(LayerTagHit{r, lIdx});
         };
@@ -4305,10 +4507,10 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             nodes[static_cast<std::size_t>(l)] = PillarNode{QPointF(sx, sy), l, diff, ln, true};
         }
 
-        // Glowing dashed Meta Sky-White vertical spine
-        QPen glowPen(QColor(8, 102, 255, 92), 5.2, Qt::SolidLine, Qt::RoundCap);
-        QPen dashPen(QColor(220, 240, 255, 238), 2.4, Qt::CustomDashLine, Qt::RoundCap);
-        dashPen.setDashPattern({4.0, 3.0});
+        // Glowing dashed Magenta/Pink vertical depth-evolution spine
+        QPen glowPen(QColor(244, 114, 182, 92), 5.2, Qt::SolidLine, Qt::RoundCap);
+        QPen dashPen(QColor(244, 114, 182, 238), 2.4, Qt::CustomDashLine, Qt::RoundCap);
+        dashPen.setDashPattern({5.0, 3.5});
         for (int l = 1; l < nL; ++l) {
             const auto &a = nodes[static_cast<std::size_t>(l - 1)];
             const auto &b = nodes[static_cast<std::size_t>(l)];
@@ -4320,19 +4522,19 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             painter->drawLine(a.pt, b.pt);
         }
 
-        // Layer nodes + badges (Meta Blue below, Pure White active, Ice White-Blue above)
+        // Layer nodes + badges (Coral below, Gold active, Cyan above)
         for (const auto &nd : nodes) {
             if (!nd.ok) continue;
             const bool isCur = (nd.layer == dIdx);
             const bool isUp = (float(nd.layer) > float(m_depthT));
             if (isCur) {
-                painter->setBrush(Qt::white);
-                painter->setPen(QPen(QColor("#0866FF"), 2.2));
+                painter->setBrush(QColor("#FDE047"));
+                painter->setPen(QPen(QColor("#FFFFFF"), 1.8));
                 painter->drawEllipse(nd.pt, 5.2, 5.2);
             } else {
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(isUp ? QColor("#BCE2FF") : QColor("#1E78FF"));
-                painter->drawEllipse(nd.pt, 3.4, 3.4);
+                painter->setBrush(isUp ? QColor("#38BDF8") : QColor("#FA7A6B"));
+                painter->drawEllipse(nd.pt, 3.6, 3.6);
             }
 
             if (isCur || (!m_fullStack && std::abs(nd.diff) <= 1.05f) || (m_fullStack && (nd.layer == 0 || nd.layer == nL - 1))) {
@@ -4341,12 +4543,12 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                 const QString lbl = (nd.layer < pk.tapLabels.size())
                                         ? pk.tapLabels[nd.layer]
                                         : QString("L%1").arg(nd.layer);
-                const QColor badgeCol = isCur ? QColor("#FFFFFF")
-                                              : (isUp ? QColor("#BCE2FF") : QColor("#60B8FF"));
+                const QColor badgeCol = isCur ? QColor("#FDE047")
+                                              : (isUp ? QColor("#7DD3FC") : QColor("#FDA4AF"));
                 QFontMetrics nfm(nf);
                 const QRectF bRect(nd.pt.x() + 7.0, nd.pt.y() - 7.0, nfm.horizontalAdvance(lbl) + 8.0, 14.0);
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(QColor(7, 17, 34, 210));
+                painter->setBrush(QColor(14, 10, 18, 220));
                 painter->drawRoundedRect(bRect, 2.5, 2.5);
                 painter->setPen(badgeCol);
                 painter->drawText(bRect, Qt::AlignCenter, lbl);
