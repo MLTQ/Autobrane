@@ -1017,19 +1017,40 @@ class NemotronCascadeBackend : public ModelBackend {
 
   SelfIEResult decode_peak(const SelfIEReq& req) override {
     if (!loaded_) throw std::runtime_error("Nemotron Cascade 3 is not loaded");
+    if (static_cast<int>(req.residual.size()) != mcfg_.hidden_size) {
+      throw std::invalid_argument("Cascade decode_peak: residual length mismatch (got " +
+                                  std::to_string(req.residual.size()) + ", expected " +
+                                  std::to_string(mcfg_.hidden_size) + ")");
+    }
     const auto t0 = std::chrono::steady_clock::now();
     AB_CUDA_CHECK(cudaSetDevice(device_id_));
     reset_states();
 
-    const std::string prompt = "The concept represented by \"X\" is:";
-    std::vector<int32_t> ids = tok_.loaded() ? tok_.encode(prompt, true) : std::vector<int32_t>{1, 2, 3, 4};
-    const int inject_tok = std::max(0, static_cast<int>(ids.size()) - 2);
-    const int inject_layer = req.inject_layer >= 0 ? req.inject_layer : (mcfg_.num_layers / 5);
+    // Exact Patchscopes / SelfIE template with guaranteed placeholder slot index
+    const std::string prefix_txt =
+        "cat -> Domestic feline\n"
+        "photosynthesis -> Plant light energy conversion\n"
+        "qualia -> Subjective conscious experience\n";
+    std::vector<int32_t> prefix_ids =
+        tok_.loaded() ? tok_.encode(prefix_txt, true) : std::vector<int32_t>{1, 2, 3};
+    std::vector<int32_t> ph_ids = tok_.loaded() ? tok_.encode("X", false) : std::vector<int32_t>{4};
+    std::vector<int32_t> suffix_ids =
+        tok_.loaded() ? tok_.encode(" ->", false) : std::vector<int32_t>{5};
+
+    std::vector<int32_t> ids = prefix_ids;
+    const int inject_tok = static_cast<int>(ids.size());
+    ids.push_back(ph_ids.empty() ? 1 : ph_ids[0]);
+    ids.insert(ids.end(), suffix_ids.begin(), suffix_ids.end());
+
+    const int inject_layer =
+        (req.inject_layer >= 0)
+            ? std::clamp(req.inject_layer, 0, std::max(0, mcfg_.num_layers - 1))
+            : std::clamp(mcfg_.num_layers / 8, 1, std::max(1, mcfg_.num_layers - 1));
 
     float* d_vec = nullptr;
     AB_CUDA_CHECK(cudaMalloc(&d_vec, static_cast<std::size_t>(mcfg_.hidden_size) * sizeof(float)));
     AB_CUDA_CHECK(cudaMemcpy(d_vec, req.residual.data(),
-                             std::min<std::size_t>(req.residual.size(), mcfg_.hidden_size) * sizeof(float),
+                             static_cast<std::size_t>(mcfg_.hidden_size) * sizeof(float),
                              cudaMemcpyHostToDevice));
 
     SelfIEResult res;
@@ -1041,13 +1062,35 @@ class NemotronCascadeBackend : public ModelBackend {
     SamplingParams greedy;
     greedy.temperature = 0.0f;
     std::mt19937_64 rng(1);
-    for (int s = 0; s < std::clamp(req.max_tokens, 1, 24); ++s) {
+    const int max_toks = std::clamp(req.max_tokens, 2, 16);
+    const int32_t eos_id = tok_.loaded() ? tok_.eos_id() : mcfg_.eos_token_id;
+    std::string raw;
+    for (int s = 0; s < max_toks; ++s) {
       const int32_t tid = sample_token_cpu(logits, greedy, rng);
-      if (tid == tok_.eos_id()) break;
+      if (tid == eos_id) break;
+      const std::string piece = tok_.loaded() ? tok_.decode_token(tid) : std::to_string(tid);
+      if (!raw.empty() && (piece.find('\n') != std::string::npos || piece.find("->") != std::string::npos)) {
+        const auto nl = piece.find('\n');
+        if (nl != std::string::npos && nl > 0) raw += piece.substr(0, nl);
+        break;
+      }
       res.token_ids.push_back(tid);
-      res.verbalization += tok_.loaded() ? tok_.decode_token(tid) : std::to_string(tid);
+      raw += piece;
+      if (raw.find('\n') != std::string::npos && !raw.empty()) break;
+      if (s + 1 >= max_toks) break;
       forward_tokens({tid}, seq_len_, logits.data(), nullptr, nullptr, -1, nullptr, nullptr, false);
     }
+
+    if (const auto p_nl = raw.find('\n'); p_nl != std::string::npos) raw.resize(p_nl);
+    if (const auto p_ar = raw.find("->"); p_ar != std::string::npos && p_ar > 0) raw.resize(p_ar);
+    auto is_trim = [](unsigned char ch) {
+      return ch == ' ' || ch == '\t' || ch == '\r' || ch == '"' || ch == '\'' || ch == '`';
+    };
+    while (!raw.empty() && is_trim(static_cast<unsigned char>(raw.front()))) raw.erase(raw.begin());
+    while (!raw.empty() && (is_trim(static_cast<unsigned char>(raw.back())) || raw.back() == '.')) {
+      raw.pop_back();
+    }
+    res.verbalization = std::move(raw);
     res.latency_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;

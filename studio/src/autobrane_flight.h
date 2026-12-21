@@ -48,6 +48,7 @@ class AutobraneFlightItem : public QQuickPaintedItem {
     Q_PROPERTY(QString apiBaseUrl READ apiBaseUrl WRITE setApiBaseUrl NOTIFY apiBaseUrlChanged)
     Q_PROPERTY(QString decodeEndpoint READ decodeEndpoint WRITE setDecodeEndpoint NOTIFY decodeEndpointChanged)
     Q_PROPERTY(bool selfIeEnabled READ selfIeEnabled WRITE setSelfIeEnabled NOTIFY viewChanged)
+    Q_PROPERTY(bool modelLoaded READ modelLoaded WRITE setModelLoaded NOTIFY viewChanged)
     Q_PROPERTY(bool generationBusy READ generationBusy WRITE setGenerationBusy NOTIFY viewChanged)
     Q_PROPERTY(bool peakDecodeBusy READ peakDecodeBusy NOTIFY hoverChanged)
     Q_PROPERTY(QColor accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
@@ -144,6 +145,9 @@ public:
 
     bool selfIeEnabled() const { return m_selfIeEnabled; }
     void setSelfIeEnabled(bool v);
+
+    bool modelLoaded() const { return m_modelLoaded; }
+    void setModelLoaded(bool v);
 
     bool generationBusy() const { return m_generationBusy; }
     void setGenerationBusy(bool v);
@@ -378,11 +382,14 @@ private:
     struct PeakDecodeEntry {
         QString conceptText;
         QString raw;
+        QString errorMsg;
         double latencyMs = 0.0;
+        qint64 attemptMs = 0;
         bool isSubPeak = false;
         bool isBridged = false;
         bool pending = false;
         bool busy = false;
+        bool unloaded = false;
         bool failed = false;
     };
 
@@ -494,6 +501,7 @@ private:
     QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
     QString m_decodeEndpoint = QStringLiteral("http://127.0.0.1:8010/v1/autobrane/decode_peak");
     bool m_selfIeEnabled = true;
+    bool m_modelLoaded = true;
     QColor m_accent = QColor("#0866FF");
     QColor m_secondary = QColor("#7CC4FF");
     QColor m_bgColor = QColor("#040A16");

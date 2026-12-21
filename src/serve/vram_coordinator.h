@@ -70,6 +70,32 @@ class VRAMCoordinator {
   // Enqueues a coalesced background swap intent (target = nullopt => unload_all).
   void submit_intent(std::optional<std::string> target, const std::string& reason);
 
+  enum class TryLoadedStatus { Ok, NotLoaded, Busy };
+
+  // Executes `fn(ModelBackend&)` ONLY if `model_key` is already loaded in VRAM (never swaps!).
+  // When `wait_lock` is false, returns Busy immediately if another inference/build holds exec_mu_.
+  template <typename Fn>
+  TryLoadedStatus try_with_loaded_model(const std::string& model_key, bool wait_lock, Fn&& fn) {
+    std::string canonical = model_key;
+    if (const auto* mc = cfg_.find_model(model_key)) canonical = mc->id;
+    ModelBackend* b = find_backend(canonical);
+    if (!b || !b->is_loaded() || active_model_id() != canonical) {
+      return TryLoadedStatus::NotLoaded;
+    }
+    std::unique_lock<std::mutex> exec_lk(exec_mu_, std::defer_lock);
+    if (wait_lock) {
+      exec_lk.lock();
+    } else if (!exec_lk.try_lock()) {
+      return TryLoadedStatus::Busy;
+    }
+    if (!b->is_loaded() || active_model_id() != canonical) {
+      return TryLoadedStatus::NotLoaded;
+    }
+    bind_primary_device();
+    fn(*b);
+    return TryLoadedStatus::Ok;
+  }
+
   // Executes `fn(ModelBackend&)` while holding active-request tracking and ensuring `model_key` is loaded.
   template <typename Fn>
   auto with_model(const std::string& model_key, const std::string& reason, Fn&& fn) {

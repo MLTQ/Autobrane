@@ -5,11 +5,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTemporaryDir>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QtTest>
 
 #include <sys/socket.h>
@@ -538,6 +541,123 @@ private slots:
         }
 
         ::close(fd);
+    }
+
+    void selfIeHoverResolvesWithoutBlinking() {
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const quint16 port = srv.serverPort();
+
+        int requestCount = 0;
+        QString lastModel;
+        int lastResidualFloats = 0;
+        bool respondBusy = false;
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf]() {
+                    buf->append(sock->readAll());
+                    const int hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0) return;
+                    const QByteArray hdrs = buf->left(hdrEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : hdrs.split('\n')) {
+                        if (line.toLower().startsWith("content-length:")) {
+                            contentLen = line.mid(15).trimmed().toInt();
+                        }
+                    }
+                    if (buf->size() < hdrEnd + 4 + contentLen) return;
+                    const QByteArray body = buf->mid(hdrEnd + 4, contentLen);
+                    const QJsonObject obj = QJsonDocument::fromJson(body).object();
+                    ++requestCount;
+                    lastModel = obj.value(QStringLiteral("model")).toString();
+                    const QByteArray raw = QByteArray::fromBase64(
+                        obj.value(QStringLiteral("residual_b64")).toString().toLatin1());
+                    lastResidualFloats = raw.size() / int(sizeof(float));
+
+                    QByteArray jsonOut;
+                    if (respondBusy) {
+                        jsonOut = QByteArrayLiteral("{\"ok\":false,\"busy\":true,\"error\":\"GPU busy\"}");
+                    } else {
+                        jsonOut = QByteArrayLiteral(
+                            "{\"ok\":true,\"text\":\"Noble gases\",\"latency_ms\":42.5}");
+                    }
+                    const QByteArray resp =
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                        QByteArray::number(jsonOut.size()) + "\r\nConnection: close\r\n\r\n" + jsonOut;
+                    sock->write(resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                    sock->deleteLater();
+                });
+            }
+        });
+
+        AutobraneFlightItem flight;
+        flight.setSize(QSizeF(800, 520));
+        flight.setModelKey(QStringLiteral("cascade"));
+        flight.setDecodeEndpoint(QStringLiteral("http://127.0.0.1:%1/v1/autobrane/decode_peak").arg(port));
+        flight.setSelfIeEnabled(true);
+        flight.setModelLoaded(true);
+
+        // Paint once to initialize pick buffer & surface coordinates
+        auto renderOnce = [&]() {
+            QImage img(800, 520, QImage::Format_ARGB32_Premultiplied);
+            QPainter p(&img);
+            flight.paint(&p);
+        };
+        renderOnce();
+
+        // 1. On preview steps, hovering must NEVER fire HTTP SelfIE requests (no blinking!)
+        QHoverEvent hv1(QEvent::HoverMove, QPointF(400, 260), QPointF(400, 260), QPointF(400, 260));
+        QCoreApplication::sendEvent(&flight, &hv1);
+        QTest::qWait(220);
+        QCOMPARE(requestCount, 0);
+
+        // 2. Feed real live Cascade tap (8 taps x 2688 hidden_dim) -> clears preview steps
+        std::vector<float> taps(8 * 2688, 0.0f);
+        for (int i = 0; i < int(taps.size()); ++i) {
+            taps[std::size_t(i)] = std::cos(float(i + 1) * 0.017f);
+        }
+        flight.ingestLiveTap(taps, 8, 2688, 42, QStringLiteral("helium"), 10, false, false);
+        renderOnce();
+
+        // Find a surface pixel whose hover triggers a hot peak (>= 35% spike)
+        QPointF hotPt(-1, -1);
+        for (int y = 120; y < 440 && hotPt.x() < 0; y += 16) {
+            for (int x = 140; x < 660 && hotPt.x() < 0; x += 16) {
+                flight.setModelLoaded(false);
+                QHoverEvent probe(QEvent::HoverMove, QPointF(x, y), QPointF(x, y), QPointF(x, y));
+                QCoreApplication::sendEvent(&flight, &probe);
+                if (flight.hoverText().contains(QStringLiteral("spike "))) {
+                    const int idx = flight.hoverText().indexOf(QStringLiteral("spike "));
+                    const int pct = flight.hoverText().mid(idx + 6).section(QLatin1Char('%'), 0, 0).toInt();
+                    if (pct >= 35) {
+                        hotPt = QPointF(x, y);
+                    }
+                }
+            }
+        }
+        QVERIFY2(hotPt.x() >= 0, "Expected at least one hot spike >= 35% on live rendered brane");
+        // Verify unloaded model made ZERO HTTP requests!
+        QTest::qWait(220);
+        QCOMPARE(requestCount, 0);
+
+        // 3. Mark model loaded -> hover hot peak -> resolves cleanly to "SelfIE: Noble gases ..."!
+        flight.setModelLoaded(true);
+        QHoverEvent hvHot(QEvent::HoverMove, hotPt, hotPt, hotPt);
+        QCoreApplication::sendEvent(&flight, &hvHot);
+        QTRY_COMPARE_WITH_TIMEOUT(requestCount, 1, 2000);
+        QCOMPARE(lastModel, QStringLiteral("cascade"));
+        QCOMPARE(lastResidualFloats, 2688);
+        QTRY_VERIFY_WITH_TIMEOUT(flight.hoverText().startsWith(QStringLiteral("SelfIE: Noble gases")), 2000);
+
+        // 4. Subsequent 1px hover jitter must hit cache and NOT re-fire HTTP requests!
+        QHoverEvent hvJit(QEvent::HoverMove, hotPt + QPointF(1, 0), hotPt, hotPt);
+        QCoreApplication::sendEvent(&flight, &hvJit);
+        QTest::qWait(220);
+        QCOMPARE(requestCount, 1);
     }
 
     void offscreenQmlLoadsZeroWarningsAndGrabsScreenshots() {

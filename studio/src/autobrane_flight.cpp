@@ -4,6 +4,7 @@
 #endif
 
 #include <QCursor>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -385,11 +386,41 @@ void AutobraneFlightItem::setSelfIeEnabled(bool v) {
     }
 }
 
+void AutobraneFlightItem::setModelLoaded(bool v) {
+    if (m_modelLoaded == v) return;
+    m_modelLoaded = v;
+    if (!m_modelLoaded) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+    } else {
+        for (auto it = m_peakDecodeCache.begin(); it != m_peakDecodeCache.end(); ) {
+            if (it->unloaded || it->failed) {
+                it = m_peakDecodeCache.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    emit viewChanged();
+    if (m_hoverActive && m_hoverSurfaceValid) {
+        updateSurfaceHover();
+    } else {
+        update();
+    }
+}
+
 void AutobraneFlightItem::setGenerationBusy(bool v) {
     if (m_generationBusy == v) return;
     m_generationBusy = v;
     emit viewChanged();
     if (!m_generationBusy) {
+        for (auto it = m_peakDecodeCache.begin(); it != m_peakDecodeCache.end(); ) {
+            if (it->busy) {
+                it = m_peakDecodeCache.erase(it);
+            } else {
+                ++it;
+            }
+        }
         // Generation just completed: flush any throttled ribbon/frame updates immediately
         if (m_tokenListDirty) {
             m_tokenListDirty = false;
@@ -401,7 +432,7 @@ void AutobraneFlightItem::setGenerationBusy(bool v) {
             update();
         }
         // If user is currently hovering an active peak, kick off SelfIE decode right away now that GPU is idle!
-        if (m_hoverActive && m_hoverSurfaceValid && m_selfIeEnabled && !m_decodeEndpoint.isEmpty()) {
+        if (m_hoverActive && m_hoverSurfaceValid && m_selfIeEnabled && m_modelLoaded && !m_decodeEndpoint.isEmpty()) {
             updateSurfaceHover();
         }
     } else {
@@ -2571,7 +2602,9 @@ int AutobraneFlightItem::semanticAnchorTap() const {
 bool AutobraneFlightItem::isHoverSubPeak(int primaryId, const std::vector<LocalSpikeHit> &cluster,
                                          float localSpikeH) const {
     (void)localSpikeH;
-    if (!m_pack || m_top10.empty()) return false;
+    // Uncalibrated live projection (no fitted Plato's Key pack yet) must decode the authentic live residual
+    // directly rather than lifting sub-peaks through random preview projection weights.
+    if (!m_pack || m_isPreviewAtlas || m_top10.empty()) return false;
     const int top0 = m_top10[0];
     if (primaryId == top0) return false;
     const int nCheck = std::min(3, static_cast<int>(cluster.size()));
@@ -2752,7 +2785,7 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
 void AutobraneFlightItem::schedulePeakDecode(int stepIdx, int dIdx, int primaryId, float localSpikeH,
                                              const std::vector<LocalSpikeHit> &cluster, bool immediate) {
     if (!m_pack || !m_selfIeEnabled || m_decodeEndpoint.isEmpty() || m_steps.empty() ||
-        localSpikeH < kSelfIeSpikeThreshold || cluster.empty() ||
+        m_hasPreviewSteps || localSpikeH < kSelfIeSpikeThreshold || cluster.empty() ||
         m_playingFlight || m_playingOrbit || m_sweepingLayers) {
         m_peakDwellTimer.stop();
         m_dwellTargetKey.clear();
@@ -2760,15 +2793,35 @@ void AutobraneFlightItem::schedulePeakDecode(int stepIdx, int dIdx, int primaryI
         return;
     }
 
+    const int safeStep = std::clamp(stepIdx, 0, static_cast<int>(m_steps.size()) - 1);
+    const int safeDepth = std::clamp(dIdx, 0, std::max(0, m_pack->numTaps - 1));
+    const auto &st = m_steps[static_cast<std::size_t>(safeStep)];
+    const bool hasRawResidual =
+        (safeDepth < static_cast<int>(st.rawH16.size()) &&
+         static_cast<int>(st.rawH16[static_cast<std::size_t>(safeDepth)].size()) == m_pack->hiddenDim);
+    if (!hasRawResidual) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        return;
+    }
+
     const bool isSub = isHoverSubPeak(primaryId, cluster, localSpikeH);
-    const QString key = makePeakDecodeKey(stepIdx, dIdx, primaryId, isSub);
+    const QString key = makePeakDecodeKey(safeStep, safeDepth, primaryId, isSub);
     m_activePeakKey = key;
-    m_pendingPeakStep = stepIdx;
-    m_pendingPeakDepth = dIdx;
+    m_pendingPeakStep = safeStep;
+    m_pendingPeakDepth = safeDepth;
     m_pendingPeakPrimaryId = primaryId;
     m_pendingPeakSub = isSub;
     m_pendingPeakCluster = cluster;
 
+    if (!m_modelLoaded) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        return;
+    }
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const auto it = m_peakDecodeCache.constFind(key);
     if (it != m_peakDecodeCache.constEnd()) {
         if (!it->conceptText.isEmpty() || it->pending) {
@@ -2776,7 +2829,13 @@ void AutobraneFlightItem::schedulePeakDecode(int stepIdx, int dIdx, int primaryI
             m_dwellTargetKey.clear();
             return;
         }
-        // Previous attempt returned busy/failed -> allow retry on dwell or click
+        // Cooldown prevents 140 ms dwell-timer blinking on 1px hover jitter after busy/failed responses!
+        // Clicking the peak (`immediate == true`) always retries right away.
+        if (!immediate && (nowMs - it->attemptMs) < 4000) {
+            m_peakDwellTimer.stop();
+            m_dwellTargetKey.clear();
+            return;
+        }
         if (!immediate && m_dwellTargetKey == key && m_peakDwellTimer.isActive()) {
             return;
         }
@@ -2809,7 +2868,8 @@ void AutobraneFlightItem::schedulePeakDecode(int stepIdx, int dIdx, int primaryI
 }
 
 void AutobraneFlightItem::firePeakDecodeNow() {
-    if (!m_pack || !m_selfIeEnabled || m_decodeEndpoint.isEmpty() || m_steps.empty() ||
+    if (!m_pack || !m_selfIeEnabled || !m_modelLoaded || m_hasPreviewSteps ||
+        m_decodeEndpoint.isEmpty() || m_steps.empty() ||
         m_pendingPeakStep < 0 || m_pendingPeakStep >= static_cast<int>(m_steps.size()) ||
         m_activePeakKey.isEmpty()) {
         return;
@@ -2822,9 +2882,20 @@ void AutobraneFlightItem::firePeakDecodeNow() {
 
     if (m_inFlightPeakKey == key && m_peakReply) return;
 
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     bool isBridged = false;
     const std::vector<float> vec = buildPeakResidualVector(stepIdx, dIdx, isSub, m_pendingPeakCluster, &isBridged);
-    if (static_cast<int>(vec.size()) != m_pack->hiddenDim) return;
+    if (static_cast<int>(vec.size()) != m_pack->hiddenDim) {
+        PeakDecodeEntry miss;
+        miss.isSubPeak = isSub;
+        miss.failed = true;
+        miss.attemptMs = nowMs;
+        miss.errorMsg = QStringLiteral("residual unavailable");
+        m_peakDecodeCache.insert(key, miss);
+        emit hoverChanged();
+        update();
+        return;
+    }
 
     // Encode [H] FP32 Base64 for Autobrane /v1/autobrane/decode_peak
     QByteArray rawBytes(reinterpret_cast<const char *>(vec.data()),
@@ -2841,6 +2912,13 @@ void AutobraneFlightItem::firePeakDecodeNow() {
     }
 
     if (m_peakReply) {
+        if (!m_inFlightPeakKey.isEmpty()) {
+            auto prevIt = m_peakDecodeCache.find(m_inFlightPeakKey);
+            if (prevIt != m_peakDecodeCache.end() && prevIt->pending && prevIt->conceptText.isEmpty()) {
+                m_peakDecodeCache.erase(prevIt);
+            }
+            m_inFlightPeakKey.clear();
+        }
         QNetworkReply *old = m_peakReply.data();
         m_peakReply = nullptr;
         old->disconnect(this);
@@ -2852,12 +2930,13 @@ void AutobraneFlightItem::firePeakDecodeNow() {
     entry.isSubPeak = isSub;
     entry.isBridged = isBridged;
     entry.pending = true;
+    entry.attemptMs = nowMs;
     m_peakDecodeCache.insert(key, entry);
     m_inFlightPeakKey = key;
 
     QNetworkRequest req{QUrl(m_decodeEndpoint)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    req.setTransferTimeout(6000);
+    req.setTransferTimeout(20000);
 
     const std::uint64_t reqGen = m_flightGen;
     QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
@@ -2871,6 +2950,7 @@ void AutobraneFlightItem::firePeakDecodeNow() {
         }
         const QByteArray body = reply->readAll();
         const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
         reply->deleteLater();
 
         if (reqGen != m_flightGen) {
@@ -2882,6 +2962,7 @@ void AutobraneFlightItem::firePeakDecodeNow() {
         res.isSubPeak = isSub;
         res.isBridged = isBridged;
         res.pending = false;
+        res.attemptMs = QDateTime::currentMSecsSinceEpoch();
 
         if (netErr == QNetworkReply::NoError && !body.isEmpty()) {
             const QJsonObject obj = QJsonDocument::fromJson(body).object();
@@ -2891,14 +2972,33 @@ void AutobraneFlightItem::firePeakDecodeNow() {
                 res.latencyMs = obj.value("latency_ms")
                                     .toDouble(obj.value("prefill_ms").toDouble(0.0) +
                                               obj.value("decode_ms").toDouble(0.0));
-                if (res.conceptText.isEmpty()) res.failed = true;
+                if (res.conceptText.isEmpty()) {
+                    res.failed = true;
+                    res.errorMsg = QStringLiteral("empty decode");
+                }
+            } else if (obj.value("unloaded").toBool(false)) {
+                res.unloaded = true;
+                res.errorMsg = obj.value("error").toString(QStringLiteral("model not loaded"));
             } else if (obj.value("busy").toBool(false)) {
                 res.busy = true;
+                res.errorMsg = obj.value("error").toString(QStringLiteral("GPU busy"));
             } else {
                 res.failed = true;
+                res.errorMsg = obj.value("error").toString(QStringLiteral("decode failed"));
             }
         } else {
             res.failed = true;
+            if (!body.isEmpty()) {
+                const QJsonObject obj = QJsonDocument::fromJson(body).object();
+                const QString srvErr = obj.value("error").toString();
+                if (!srvErr.isEmpty()) res.errorMsg = srvErr;
+            }
+            if (res.errorMsg.isEmpty()) {
+                res.errorMsg = (netErr == QNetworkReply::TimeoutError ||
+                                netErr == QNetworkReply::OperationCanceledError)
+                                   ? QStringLiteral("timed out")
+                                   : errStr;
+            }
         }
 
         m_peakDecodeCache.insert(key, res);
@@ -4037,6 +4137,8 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     const PeakDecodeEntry *selfIe = nullptr;
     bool selfIePending = false;
     bool selfIeBusy = false;
+    bool selfIeUnloaded = false;
+    bool selfIeFailed = false;
     bool selfIeSubPeak = false;
     if (isSelfIePeak) {
         const int stepIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
@@ -4047,6 +4149,12 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
             selfIe = &(*it);
             selfIePending = it->pending;
             selfIeBusy = it->busy || (m_generationBusy && it->conceptText.isEmpty());
+            selfIeUnloaded = it->unloaded || (!m_modelLoaded && it->conceptText.isEmpty());
+            selfIeFailed = it->failed && it->conceptText.isEmpty() && !selfIeBusy && !selfIeUnloaded;
+        } else if (m_hasPreviewSteps) {
+            // Preview prompt has no native residual vectors — show calm notice instead of blinking!
+        } else if (!m_modelLoaded) {
+            selfIeUnloaded = true;
         } else if (m_generationBusy) {
             selfIeBusy = true;
         } else if (m_peakDwellTimer.isActive() && m_dwellTargetKey == pKey) {
@@ -4073,7 +4181,8 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
         const QString conceptRaw = selfIe->conceptText.left(68);
         const QString modeTag = selfIe->isSubPeak
                                     ? QString("lifted sub-peak")
-                                    : (selfIe->isBridged ? QString("bridged via L25") : QString("full 6656-D"));
+                                    : (selfIe->isBridged ? QString("bridged via semantic anchor")
+                                                         : QString("full %1-D").arg(pk.hiddenDim));
         const QString metaTxt = QString("%1  ·  spike %2%  ·  %3")
                                     .arg(layerLbl)
                                     .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
@@ -4178,11 +4287,11 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
         return;
     }
 
-    // Standard 0 ms 10K Atlas Card (used on quiet terrain < 35%, sidebar hover, or while SelfIE is decoding/busy)
+    // Standard 0 ms Atlas Card (used on quiet terrain < 35%, sidebar hover, or while SelfIE is decoding/busy/unloaded)
     const float primaryVal = hasLive ? m_rawSims[static_cast<std::size_t>(primaryId)]
                                      : pk.canopyH[static_cast<std::size_t>(primaryId)];
     const int nSub = fromCanvas ? std::min(3, std::max(0, static_cast<int>(cluster.size()) - 1)) : 0;
-    const bool showSelfIeStrip = isSelfIePeak && (selfIePending || selfIeBusy);
+    const bool showSelfIeStrip = isSelfIePeak && (selfIePending || selfIeBusy || selfIeUnloaded || selfIeFailed || m_hasPreviewSteps);
 
     const QString titleTxt = c0.fullName.left(34);
     const QString scoreTxt = hasLive
@@ -4218,11 +4327,27 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 
     double y = by + 7.0;
     if (showSelfIeStrip) {
-        const QColor stCol = selfIeBusy ? QColor("#93C5FD") : QColor("#FFFFFF");
-        const QString stTxt = selfIeBusy
-                                  ? QString("SELFIE · GPU busy (showing 10K atlas)")
-                                  : (selfIeSubPeak ? QString("SELFIE · decoding sub-peak...")
-                                                   : QString("SELFIE · decoding active peak..."));
+        QColor stCol = QColor("#FFFFFF");
+        QString stTxt;
+        if (m_hasPreviewSteps) {
+            stCol = QColor("#F5D08E");
+            stTxt = QStringLiteral("SELFIE · send prompt for live decode");
+        } else if (selfIeUnloaded) {
+            stCol = QColor("#94A3B8");
+            stTxt = QStringLiteral("SELFIE · load model to decode");
+        } else if (selfIeBusy) {
+            stCol = QColor("#93C5FD");
+            stTxt = QStringLiteral("SELFIE · GPU busy (click to retry)");
+        } else if (selfIeFailed) {
+            stCol = QColor("#FCA5A5");
+            const QString reason = (selfIe && !selfIe->errorMsg.isEmpty())
+                                       ? selfIe->errorMsg.left(24)
+                                       : QStringLiteral("unavailable");
+            stTxt = QString("SELFIE · %1 (click to retry)").arg(reason);
+        } else {
+            stTxt = selfIeSubPeak ? QStringLiteral("SELFIE · decoding sub-peak…")
+                                  : QStringLiteral("SELFIE · decoding active peak…");
+        }
         painter->setFont(tinyFont);
         painter->setPen(stCol);
         painter->drawText(QRectF(bx + 10.0, y - 1.0, cardW - 20.0, 12.0), Qt::AlignVCenter | Qt::AlignLeft, stTxt);

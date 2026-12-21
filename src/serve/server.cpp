@@ -1603,7 +1603,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const std::string target = resolve_target_model(req, body, pinned_model_key);
       SelfIEReq sr;
       sr.inject_layer = body.value("inject_block", body.value("inject_layer", -1));
-      sr.max_tokens = body.value("max_tokens", 8);
+      sr.max_tokens = std::clamp(body.value("max_tokens", 8), 2, 24);
       sr.wait_lock = body.value("wait", false);
       if (body.contains("residual_b64") && body["residual_b64"].is_string()) {
         const auto bytes = b64_decode(body["residual_b64"].get<std::string>());
@@ -1612,19 +1612,52 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       } else if (body.contains("residual") && body["residual"].is_array()) {
         sr.residual = body["residual"].get<std::vector<float>>();
       }
-      auto out = coord_.with_model(target, "selfie_decode_peak",
-                                   [&](ModelBackend& b, std::atomic<bool>&) {
-                                     return b.decode_peak(sr);
-                                   });
+
+      SelfIEResult out;
+      const auto st = coord_.try_with_loaded_model(
+          target, sr.wait_lock, [&](ModelBackend& b) { out = b.decode_peak(sr); });
+      if (st == VRAMCoordinator::TryLoadedStatus::NotLoaded) {
+        res.set_content(json({{"ok", false},
+                              {"unloaded", true},
+                              {"model", target},
+                              {"error", "Model not loaded in VRAM"}})
+                            .dump(),
+                        "application/json");
+        return;
+      }
+      if (st == VRAMCoordinator::TryLoadedStatus::Busy) {
+        res.set_content(json({{"ok", false},
+                              {"busy", true},
+                              {"model", target},
+                              {"error", "GPU busy"}})
+                            .dump(),
+                        "application/json");
+        return;
+      }
+      if (out.verbalization.empty() && out.token_ids.empty()) {
+        res.set_content(json({{"ok", false},
+                              {"busy", true},
+                              {"model", target},
+                              {"error", "GPU busy"}})
+                            .dump(),
+                        "application/json");
+        return;
+      }
       res.set_content(json({{"ok", true},
+                            {"model", target},
                             {"text", out.verbalization},
+                            {"raw", out.verbalization},
                             {"token_ids", out.token_ids},
                             {"latency_ms", out.latency_ms}})
                           .dump(),
                       "application/json");
     } catch (const std::exception& ex) {
-      res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      const std::string msg = ex.what();
+      const bool is_busy = (msg.find("busy") != std::string::npos ||
+                            msg.find("Busy") != std::string::npos);
+      res.status = is_busy ? 200 : 400;
+      res.set_content(json({{"ok", false}, {"busy", is_busy}, {"error", msg}}).dump(),
+                      "application/json");
     }
   });
 

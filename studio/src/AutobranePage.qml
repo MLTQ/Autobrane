@@ -303,11 +303,12 @@ Item {
                         modelKey: root.modelId
                         source: root.tapSource
                         acceptLiveTaps: engine.activeModel === root.modelId
+                        modelLoaded: engine.activeModel === root.modelId
                         fallbackTapLabels: {
                             var b = engine.backends ? engine.backends[root.modelId] : null
                             return (b && b.tap_labels) ? b.tap_labels : []
                         }
-                        generationBusy: engine.chatBusy
+                        generationBusy: engine.chatBusy || engine.swapping || (!engine.liveFinished && engine.liveModelKey === root.modelId)
                         apiBaseUrl: engine.apiBaseUrl
                         decodeEndpoint: engine.apiBaseUrl + "/v1/autobrane/decode_peak"
                         packPath: {
