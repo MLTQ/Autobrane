@@ -278,6 +278,23 @@ void test_mini_cascade_end_to_end(const HardwareInventory& hw) {
   }
   sw.write_atomic(tmp / "model.safetensors");
 
+  // Minimal byte-level BPE tokenizer.json so multi-prompt extraction exercises distinct token sequences
+  {
+    nlohmann::json vocab = nlohmann::json::object();
+    vocab["<bos>"] = 1;
+    vocab["<eos>"] = 2;
+    for (int c = 33; c <= 126 && (c - 30) < V; ++c) {
+      vocab[std::string(1, static_cast<char>(c))] = c - 30;
+    }
+    vocab["\xC4\xA0"] = 3;  // GPT-2 byte-level space
+    nlohmann::json tj = {
+        {"model", {{"vocab", vocab}, {"merges", nlohmann::json::array()}}},
+        {"added_tokens", nlohmann::json::array()},
+    };
+    std::ofstream tf(tmp / "tokenizer.json");
+    tf << tj.dump(2);
+  }
+
   // Run native GPU NVFP4 expert packer (first-time setup path!)
   std::atomic<bool> cancel{false};
   const auto pstats = pack_bf16_tensors_to_nvfp4(
@@ -340,6 +357,62 @@ void test_mini_cascade_end_to_end(const HardwareInventory& hw) {
   jr.probe_directions = {probe};
   const auto jcon = backend->run_jacobian_lens(jr);
   AB_TEST_CHECK(jcon.modes.size() == 1 && jcon.modes[0].sigma > 0.0f && !jcon.modes[0].output_vocab.empty());
+
+  // Layer-major batched extraction vs single-prompt reference numerical parity (all 4 layers: M-E-*-E)
+  {
+    const std::vector<std::string> test_prompts = {
+        "cat", "dog", "quantum", "music", "ocean", "forest", "logic", "star"};
+    std::vector<int> all_layers = {0, 1, 2, 3};
+
+    // Reference: single-prompt calls (prompt-major)
+    std::vector<float> ref_data;
+    for (const auto& p : test_prompts) {
+      ResidualExtractReq er1;
+      er1.prompts = {p};
+      er1.layers = all_layers;
+      er1.pool = "mean";
+      const auto b1 = backend->extract_residuals(er1);
+      AB_TEST_CHECK(b1.num_items == 1 && b1.num_layers == 4 && b1.hidden_dim == H);
+      ref_data.insert(ref_data.end(), b1.data.begin(), b1.data.end());
+    }
+
+    // Batched layer-major call (>= 4 prompts) + live per-layer progress callback check
+    int cb_hits = 0;
+    double last_frac = 0.0;
+    ResidualExtractReq er_bat;
+    er_bat.prompts = test_prompts;
+    er_bat.layers = all_layers;
+    er_bat.pool = "mean";
+    er_bat.progress_cb = [&](double f, const std::string&) {
+      ++cb_hits;
+      last_frac = f;
+    };
+    const auto b_all = backend->extract_residuals(er_bat);
+    AB_TEST_CHECK(b_all.num_items == static_cast<int>(test_prompts.size()));
+    AB_TEST_CHECK(b_all.num_layers == 4 && b_all.hidden_dim == H);
+    AB_TEST_CHECK(b_all.data.size() == ref_data.size());
+    AB_TEST_CHECK(cb_hits == 4 && last_frac > 0.99);
+
+    double min_cos = 1.0;
+    for (std::size_t pi = 0; pi < test_prompts.size(); ++pi) {
+      for (int li = 0; li < 4; ++li) {
+        const std::size_t off = (pi * 4 + static_cast<std::size_t>(li)) * static_cast<std::size_t>(H);
+        double dot = 0.0, na = 0.0, nb = 0.0;
+        for (int d = 0; d < H; ++d) {
+          const double a = ref_data[off + d];
+          const double b = b_all.data[off + d];
+          dot += a * b;
+          na += a * a;
+          nb += b * b;
+        }
+        const double cos = dot / (std::sqrt(na) * std::sqrt(nb) + 1e-12);
+        min_cos = std::min(min_cos, cos);
+      }
+    }
+    std::cout << "[PASS] mini_cascade_layer_major_parity (8 prompts x 4L, min_cos=" << min_cos
+              << ", progress_ticks=" << cb_hits << ")\n";
+    AB_TEST_CHECK(min_cos >= 0.999);
+  }
 
   // Unload & verify clean teardown
   backend->unload();

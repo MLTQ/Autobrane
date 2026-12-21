@@ -1,6 +1,7 @@
 #include "model/runtime.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -134,6 +135,57 @@ __global__ void mean_4_streams_batch_kernel(
   const float* hb = h + static_cast<std::size_t>(b) * 4ULL * D;
   const float m = 0.25f * (hb[0 * D + d] + hb[1 * D + d] + hb[2 * D + d] + hb[3 * D + d]);
   dst[static_cast<std::size_t>(b) * 3ULL * D + static_cast<std::size_t>(slot_012) * D + d] = m;
+}
+
+__global__ void mean_4_streams_to_f32_kernel(
+    const float* __restrict__ h,   // [K, 4, D]
+    float* __restrict__ dst,       // [K, D]
+    int K,
+    int D) {
+  const int d = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+  const int b = static_cast<int>(blockIdx.y);
+  if (b >= K || d >= D) return;
+  const float* hb = h + static_cast<std::size_t>(b) * 4ULL * D;
+  dst[static_cast<std::size_t>(b) * D + d] =
+      0.25f * (hb[0 * D + d] + hb[1 * D + d] + hb[2 * D + d] + hb[3 * D + d]);
+}
+
+__global__ void cast_bf16_to_f32_kernel(
+    const std::uint16_t* __restrict__ src,
+    float* __restrict__ dst,
+    std::size_t n) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) +
+      static_cast<std::size_t>(threadIdx.x);
+  if (i < n) {
+    __nv_bfloat16 b;
+    std::memcpy(&b, src + i, sizeof(b));
+    dst[i] = __bfloat162float(b);
+  }
+}
+
+__global__ void cast_f32_to_bf16_kernel(
+    const float* __restrict__ src,
+    std::uint16_t* __restrict__ dst,
+    std::size_t n) {
+  const std::size_t i =
+      static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) +
+      static_cast<std::size_t>(threadIdx.x);
+  if (i < n) {
+    const __nv_bfloat16 b = __float2bfloat16(src[i]);
+    std::memcpy(dst + i, &b, sizeof(b));
+  }
+}
+
+std::size_t read_host_mem_available_bytes() noexcept {
+  std::ifstream ifs("/proc/meminfo");
+  std::string key;
+  std::size_t kb = 0;
+  std::string unit;
+  while (ifs >> key >> kb >> unit) {
+    if (key == "MemAvailable:") return kb * 1024ULL;
+  }
+  return 8ULL * 1024ULL * 1024ULL * 1024ULL;
 }
 
 __global__ void scale_vec_inplace_kernel(float* __restrict__ x, float s, int N) {
@@ -1283,7 +1335,8 @@ void DeepSeekV41Runtime::run_engram_batch(int lid, int engram_idx, int start_pos
   last_timings_.engram_ms += elapsed_ms(t0);
 }
 
-void DeepSeekV41Runtime::run_attention_batch(int lid, int start_pos, int K) {
+void DeepSeekV41Runtime::run_attention_batch(
+    int lid, int start_pos, int K, bool skip_sidecar_kv_mirror) {
   const auto& cfg = manifest_.config;
   const auto& lw = spine_.layers[lid];
   const double* inv_freq = (lw.compress_ratio > 0) ? d_inv_freq_compress_ : d_inv_freq_window_;
@@ -2051,17 +2104,19 @@ void DeepSeekV41Runtime::run_attention_batch(int lid, int start_pos, int K) {
               std::int8_t* m_rows = d_short_idx_k_main_[kvs] + static_cast<std::size_t>(first_write_idx) * cfg.index_head_dim;
               float* m_scs = d_short_idx_k_sc_main_[kvs] + static_cast<std::size_t>(first_write_idx);
               kernels::launch_quant_rows_f32_to_i8(tc_ws_.act_f32, m_rows, m_scs, n_prod, cfg.index_head_dim, compute_stream_);
-              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                  h_idx_k_wr_[wr_ring] + base_slot * cfg.index_head_dim,
-                  m_rows, static_cast<std::size_t>(n_prod) * cfg.index_head_dim * sizeof(std::int8_t),
-                  cudaMemcpyDeviceToHost, compute_stream_));
-              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                  h_idx_k_sc_wr_[wr_ring] + base_slot,
-                  m_scs, static_cast<std::size_t>(n_prod) * sizeof(float),
-                  cudaMemcpyDeviceToHost, compute_stream_));
-              for (int p = 0; p < n_prod; ++p) pending_idx_wr[p] = {first_write_idx + p, p};
-              n_pending_idx_wr = n_prod;
-              pending_kvs = kvs;
+              if (!skip_sidecar_kv_mirror) {
+                WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                    h_idx_k_wr_[wr_ring] + base_slot * cfg.index_head_dim,
+                    m_rows, static_cast<std::size_t>(n_prod) * cfg.index_head_dim * sizeof(std::int8_t),
+                    cudaMemcpyDeviceToHost, compute_stream_));
+                WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                    h_idx_k_sc_wr_[wr_ring] + base_slot,
+                    m_scs, static_cast<std::size_t>(n_prod) * sizeof(float),
+                    cudaMemcpyDeviceToHost, compute_stream_));
+                for (int p = 0; p < n_prod; ++p) pending_idx_wr[p] = {first_write_idx + p, p};
+                n_pending_idx_wr = n_prod;
+                pending_kvs = kvs;
+              }
             }
           }
 
@@ -2078,17 +2133,19 @@ void DeepSeekV41Runtime::run_attention_batch(int lid, int start_pos, int K) {
             std::int8_t* m_rows = d_short_comp_kv_main_[kvs] + static_cast<std::size_t>(first_write_idx) * cfg.head_dim;
             float* m_scs = d_short_comp_kv_sc_main_[kvs] + static_cast<std::size_t>(first_write_idx);
             kernels::launch_quant_rows_f32_to_i8(d_latents, m_rows, m_scs, n_prod, cfg.head_dim, compute_stream_);
-            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                h_comp_kv_wr_[wr_ring] + base_slot * cfg.head_dim,
-                m_rows, static_cast<std::size_t>(n_prod) * cfg.head_dim * sizeof(std::int8_t),
-                cudaMemcpyDeviceToHost, compute_stream_));
-            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                h_comp_kv_sc_wr_[wr_ring] + base_slot,
-                m_scs, static_cast<std::size_t>(n_prod) * sizeof(float),
-                cudaMemcpyDeviceToHost, compute_stream_));
-            for (int p = 0; p < n_prod; ++p) pending_comp_wr[p] = {first_write_idx + p, p};
-            n_pending_comp_wr = n_prod;
-            pending_kvs = kvs;
+            if (!skip_sidecar_kv_mirror) {
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                  h_comp_kv_wr_[wr_ring] + base_slot * cfg.head_dim,
+                  m_rows, static_cast<std::size_t>(n_prod) * cfg.head_dim * sizeof(std::int8_t),
+                  cudaMemcpyDeviceToHost, compute_stream_));
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                  h_comp_kv_sc_wr_[wr_ring] + base_slot,
+                  m_scs, static_cast<std::size_t>(n_prod) * sizeof(float),
+                  cudaMemcpyDeviceToHost, compute_stream_));
+              for (int p = 0; p < n_prod; ++p) pending_comp_wr[p] = {first_write_idx + p, p};
+              n_pending_comp_wr = n_prod;
+              pending_kvs = kvs;
+            }
           }
         }
       }
@@ -2176,14 +2233,16 @@ void DeepSeekV41Runtime::run_attention_batch(int lid, int start_pos, int K) {
               const int rslot = n_pending_idx_wr;
               const std::size_t slot_idx = static_cast<std::size_t>(kvs) * kMaxBatch + static_cast<std::size_t>(rslot);
               kernels::launch_quant_row_f32_to_i8(d_idx_k_new_, m_row, m_sc, cfg.index_head_dim, compute_stream_);
-              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                  h_idx_k_wr_[wr_ring] + slot_idx * cfg.index_head_dim,
-                  m_row, nbytes, cudaMemcpyDeviceToHost, compute_stream_));
-              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                  h_idx_k_sc_wr_[wr_ring] + slot_idx,
-                  m_sc, sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
-              pending_idx_wr[n_pending_idx_wr++] = {write_idx, rslot};
-              pending_kvs = kvs;
+              if (!skip_sidecar_kv_mirror) {
+                WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                    h_idx_k_wr_[wr_ring] + slot_idx * cfg.index_head_dim,
+                    m_row, nbytes, cudaMemcpyDeviceToHost, compute_stream_));
+                WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                    h_idx_k_sc_wr_[wr_ring] + slot_idx,
+                    m_sc, sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+                pending_idx_wr[n_pending_idx_wr++] = {write_idx, rslot};
+                pending_kvs = kvs;
+              }
             }
           }
 
@@ -2205,14 +2264,16 @@ void DeepSeekV41Runtime::run_attention_batch(int lid, int start_pos, int K) {
               const int rslot = n_pending_comp_wr;
               const std::size_t slot_idx = static_cast<std::size_t>(kvs) * kMaxBatch + static_cast<std::size_t>(rslot);
               kernels::launch_quant_row_f32_to_i8(d_comp_latent_, m_row, m_sc, cfg.head_dim, compute_stream_);
-              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                  h_comp_kv_wr_[wr_ring] + slot_idx * cfg.head_dim,
-                  m_row, nbytes, cudaMemcpyDeviceToHost, compute_stream_));
-              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-                  h_comp_kv_sc_wr_[wr_ring] + slot_idx,
-                  m_sc, sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
-              pending_comp_wr[n_pending_comp_wr++] = {write_idx, rslot};
-              pending_kvs = kvs;
+              if (!skip_sidecar_kv_mirror) {
+                WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                    h_comp_kv_wr_[wr_ring] + slot_idx * cfg.head_dim,
+                    m_row, nbytes, cudaMemcpyDeviceToHost, compute_stream_));
+                WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                    h_comp_kv_sc_wr_[wr_ring] + slot_idx,
+                    m_sc, sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+                pending_comp_wr[n_pending_comp_wr++] = {write_idx, rslot};
+                pending_kvs = kvs;
+              }
             }
           }
         }
@@ -5662,6 +5723,769 @@ std::vector<float> DeepSeekV41Runtime::extract_taps(
   for (std::size_t i = 0; i < accum.size(); ++i) {
     out[i] = static_cast<float>(accum[i] * inv);
   }
+  return out;
+}
+
+std::vector<float> DeepSeekV41Runtime::extract_taps_layer_major(
+    const std::vector<std::vector<int>>& prompts,
+    const std::vector<int>& blocks,
+    TapPoolMode pool,
+    bool final_readout_last_layer,
+    const std::function<void(double, const std::string&)>& progress_cb,
+    const std::atomic<bool>* cancel) {
+  const auto& cfg = manifest_.config;
+  const int L = cfg.n_layers;
+  const int D = cfg.dim;
+  const int E = cfg.n_routed_experts;
+  const int K_ACT = cfg.n_activated_experts;
+  const std::size_t N_prompts = prompts.size();
+  const std::size_t n_slots = blocks.size();
+  if (N_prompts == 0 || n_slots == 0) return {};
+
+  std::vector<int> clamped(n_slots);
+  int max_block = 0;
+  for (std::size_t i = 0; i < n_slots; ++i) {
+    clamped[i] = std::clamp(blocks[i], 0, L - 1);
+    max_block = std::max(max_block, clamped[i]);
+  }
+
+  std::vector<float> out(N_prompts * n_slots * static_cast<std::size_t>(D), 0.0f);
+
+  // Separate prompts that fit in a single attention pass (1..kMaxBatch) from rare long outliers.
+  std::vector<std::size_t> short_idx;
+  std::vector<std::size_t> long_idx;
+  short_idx.reserve(N_prompts);
+  for (std::size_t i = 0; i < N_prompts; ++i) {
+    const std::size_t sz = prompts[i].size();
+    if (sz == 0) continue;
+    if (sz <= static_cast<std::size_t>(kMaxBatch)) short_idx.push_back(i);
+    else long_idx.push_back(i);
+  }
+
+  // Suspend steering, ablation, and live ITAP taps so extracted representations are pure baseline.
+  struct ExtractGuard {
+    bool& s1; bool& s2; bool& ab; bool& st;
+    bool p1, p2, pa, pt;
+    ExtractGuard(bool& a, bool& b, bool& c, bool& d)
+        : s1(a), s2(b), ab(c), st(d), p1(a), p2(b), pa(c), pt(d) {
+      s1 = false; s2 = false; ab = false; st = true;
+    }
+    ~ExtractGuard() { s1 = p1; s2 = p2; ab = pa; st = pt; }
+  } guard(steer_any_active_, steer_rms_any_active_, ablate_any_active_, suppress_taps_);
+
+  // RAII holder for temporary GPU + pinned-host staging buffers and clean exit on error/cancel.
+  struct StagingBuffers {
+    DeepSeekV41Runtime* rt = nullptr;
+    int main_dev = 0;
+    std::uint16_t* d_stage_bf16 = nullptr;    // [kMaxBatch, 4, D]
+    std::uint16_t* d_stage_x_bf16 = nullptr;  // [kMaxBatch, D]
+    std::uint16_t* h_stage_bf16 = nullptr;    // [kMaxBatch, 4, D] pinned
+    std::uint16_t* h_stage_x_bf16 = nullptr;  // [kMaxBatch, D] pinned
+    float* h_stage_f32 = nullptr;             // [kMaxBatch, D] pinned
+    void* d_remote_blob = nullptr;
+    void* h_remote_blob = nullptr;
+    std::size_t remote_blob_cap = 0;
+
+    ~StagingBuffers() {
+      if (rt && rt->cache_) {
+        try { rt->cache_->wait_prefetch_l2(); } catch (...) {}
+      }
+      cudaSetDevice(main_dev);
+      if (d_stage_bf16) cudaFree(d_stage_bf16);
+      if (d_stage_x_bf16) cudaFree(d_stage_x_bf16);
+      if (d_remote_blob) cudaFree(d_remote_blob);
+      if (h_stage_bf16) cudaFreeHost(h_stage_bf16);
+      if (h_stage_x_bf16) cudaFreeHost(h_stage_x_bf16);
+      if (h_stage_f32) cudaFreeHost(h_stage_f32);
+      if (h_remote_blob) cudaFreeHost(h_remote_blob);
+      if (rt) {
+        try { rt->reset_sequence(); } catch (...) {}
+      }
+    }
+
+    void ensure_remote_blob(std::size_t bytes) {
+      if (bytes <= remote_blob_cap) return;
+      cudaSetDevice(main_dev);
+      if (d_remote_blob) { cudaFree(d_remote_blob); d_remote_blob = nullptr; }
+      if (h_remote_blob) { cudaFreeHost(h_remote_blob); h_remote_blob = nullptr; }
+      remote_blob_cap = (bytes + 4095ULL) & ~4095ULL;
+      WHALORD_CUDA_CHECK(cudaMalloc(&d_remote_blob, remote_blob_cap));
+      WHALORD_CUDA_CHECK(cudaHostAlloc(&h_remote_blob, remote_blob_cap, cudaHostAllocPortable));
+    }
+  };
+
+  if (!short_idx.empty()) {
+    WHALORD_CUDA_CHECK(cudaSetDevice(opts_.device_id));
+    reset_sequence();
+    ensure_kv_capacity(static_cast<std::size_t>(kMaxBatch + 16));
+
+    StagingBuffers stg;
+    stg.rt = this;
+    stg.main_dev = opts_.device_id;
+    const std::size_t h4_elems_max = static_cast<std::size_t>(kMaxBatch) * 4ULL * static_cast<std::size_t>(D);
+    const std::size_t x_elems_max = static_cast<std::size_t>(kMaxBatch) * static_cast<std::size_t>(D);
+    WHALORD_CUDA_CHECK(cudaMalloc(&stg.d_stage_bf16, h4_elems_max * sizeof(std::uint16_t)));
+    WHALORD_CUDA_CHECK(cudaMalloc(&stg.d_stage_x_bf16, x_elems_max * sizeof(std::uint16_t)));
+    WHALORD_CUDA_CHECK(cudaHostAlloc(&stg.h_stage_bf16, h4_elems_max * sizeof(std::uint16_t), cudaHostAllocDefault));
+    WHALORD_CUDA_CHECK(cudaHostAlloc(&stg.h_stage_x_bf16, x_elems_max * sizeof(std::uint16_t), cudaHostAllocDefault));
+    WHALORD_CUDA_CHECK(cudaHostAlloc(&stg.h_stage_f32, x_elems_max * sizeof(float), cudaHostAllocDefault));
+
+    // Dynamically size super-batch to stay well inside available host RAM (zero swap / OOM).
+    // Per token: h_states_bf16 (4*D*2) + h_x_norm_bf16 (D*2) + h_sub_out_f32 (D*4) + ~2 KiB metadata.
+    const std::size_t bytes_per_tok = static_cast<std::size_t>(D) * 14ULL + 2048ULL;
+    const std::size_t avail = read_host_mem_available_bytes();
+    const std::size_t ram_budget = std::clamp<std::size_t>(
+        (avail * 35ULL) / 100ULL, 512ULL << 20, 4ULL << 30);
+    const std::size_t max_sb_tokens = std::clamp<std::size_t>(
+        ram_budget / std::max<std::size_t>(1ULL, bytes_per_tok), 4096ULL, 57344ULL);
+
+    // Partition short_idx into super-batches <= max_sb_tokens.
+    std::vector<std::pair<std::size_t, std::size_t>> super_batches;
+    {
+      std::size_t s0 = 0;
+      while (s0 < short_idx.size()) {
+        std::size_t s1 = s0;
+        std::size_t toks = 0;
+        while (s1 < short_idx.size()) {
+          const std::size_t tlen = prompts[short_idx[s1]].size();
+          if (s1 > s0 && toks + tlen > max_sb_tokens) break;
+          toks += tlen;
+          ++s1;
+        }
+        super_batches.emplace_back(s0, s1);
+        s0 = s1;
+      }
+    }
+
+    const int num_sb = static_cast<int>(super_batches.size());
+    const int layers_to_run = max_block + 1;
+    const float* cb4 = spine_.rtr_codebooks().cb_rtr4;
+    const std::uint16_t* emb_bf16 = spine_.embed_bf16_ptr();
+    const auto& tmap = spine_.engram_hash().token_map;
+
+    std::cerr << "[whalord-extract] Layer-major batched extraction: " << short_idx.size()
+              << " prompts across " << num_sb << " super-batch(es) (max_sb_tokens=" << max_sb_tokens
+              << ", layers=0.." << max_block << ")\n";
+
+    for (int sbi = 0; sbi < num_sb; ++sbi) {
+      if (cancel && cancel->load()) throw std::runtime_error("Extraction cancelled");
+      const std::size_t sb_begin = super_batches[sbi].first;
+      const std::size_t sb_end = super_batches[sbi].second;
+      const std::size_t P_sb = sb_end - sb_begin;
+
+      std::vector<std::size_t> p_off(P_sb);
+      std::vector<int> p_len(P_sb);
+      std::size_t T_sb = 0;
+      for (std::size_t p = 0; p < P_sb; ++p) {
+        p_off[p] = T_sb;
+        p_len[p] = static_cast<int>(prompts[short_idx[sb_begin + p]].size());
+        T_sb += static_cast<std::size_t>(p_len[p]);
+      }
+
+      std::vector<std::uint32_t> tok_prompt(T_sb);
+      std::vector<std::uint16_t> tok_pos_in_p(T_sb);
+      std::vector<std::vector<std::int32_t>> engram_hist(P_sb);
+
+      // Compact host buffers for this super-batch.
+      std::vector<std::uint16_t> h_states_bf16(T_sb * 4ULL * static_cast<std::size_t>(D), 0);
+      std::vector<std::uint16_t> h_x_norm_bf16(T_sb * static_cast<std::size_t>(D), 0);
+      std::vector<float> h_sub_out_f32(T_sb * static_cast<std::size_t>(D), 0.0f);
+      std::vector<float> h_pre_mix(T_sb * 4ULL, 0.0f);
+      std::vector<float> h_next_pre_mix(T_sb * 4ULL, 0.0f);
+      std::vector<float> h_post_mix(T_sb * 4ULL, 0.0f);
+      std::vector<float> h_comb_mix(T_sb * 16ULL, 0.0f);
+
+      // Per-prompt FP64 tap accumulators [P_sb, n_slots, D] + pooled token counts.
+      std::vector<double> tap_accum(P_sb * n_slots * static_cast<std::size_t>(D), 0.0);
+      std::vector<int> p_tok_start(P_sb, 0);
+      std::vector<int> p_tok_end(P_sb, 0);
+      std::vector<int> p_pool_cnt(P_sb, 1);
+
+      for (std::size_t p = 0; p < P_sb; ++p) {
+        const auto& ids = prompts[short_idx[sb_begin + p]];
+        const int Tp = p_len[p];
+        engram_hist[p].resize(static_cast<std::size_t>(Tp), 0);
+        if (pool == TapPoolMode::Last) {
+          p_tok_start[p] = Tp - 1;
+          p_tok_end[p] = Tp;
+        } else if (pool == TapPoolMode::MeanNoBos && Tp > 1) {
+          p_tok_start[p] = 1;
+          p_tok_end[p] = Tp;
+        } else {
+          p_tok_start[p] = 0;
+          p_tok_end[p] = Tp;
+        }
+        p_pool_cnt[p] = std::max(1, p_tok_end[p] - p_tok_start[p]);
+
+        for (int t = 0; t < Tp; ++t) {
+          const std::size_t gt = p_off[p] + static_cast<std::size_t>(t);
+          tok_prompt[gt] = static_cast<std::uint32_t>(p);
+          tok_pos_in_p[gt] = static_cast<std::uint16_t>(t);
+          const int tid = ids[static_cast<std::size_t>(t)];
+          engram_hist[p][static_cast<std::size_t>(t)] =
+              (tid >= 0 && static_cast<std::size_t>(tid) < tmap.size()) ? tmap[tid] : 0;
+          h_pre_mix[gt * 4ULL] = 1.0f;
+
+          if (emb_bf16 && tid >= 0 && tid < cfg.vocab_size) {
+            const std::uint16_t* src_row = emb_bf16 + static_cast<std::size_t>(tid) * static_cast<std::size_t>(D);
+            std::uint16_t* dst4 = h_states_bf16.data() + gt * 4ULL * static_cast<std::size_t>(D);
+            for (int s = 0; s < 4; ++s) {
+              std::memcpy(dst4 + static_cast<std::size_t>(s) * static_cast<std::size_t>(D),
+                          src_row, static_cast<std::size_t>(D) * sizeof(std::uint16_t));
+            }
+          }
+        }
+      }
+
+      // Cross-layer compressed KV storage (only the active kv_source slot is live at a time: ~20 MB!).
+      active_comp_kv_slot_ = -1;
+      int comp_ratio_active = 0;
+      std::vector<std::size_t> comp_off(P_sb, 0);
+      std::vector<std::int8_t> h_comp_kv_i8;
+      std::vector<float> h_comp_kv_sc;
+
+      // Per-expert routed token buckets reused across all layers.
+      std::vector<std::vector<std::pair<int, float>>> expert_buckets(static_cast<std::size_t>(E));
+      const std::size_t est_per_e = std::max<std::size_t>(16ULL, (T_sb * static_cast<std::size_t>(K_ACT)) / std::max(1, E) + 32ULL);
+      for (auto& b : expert_buckets) b.reserve(est_per_e);
+
+      const auto t_sb0 = Clock::now();
+      for (int lid = 0; lid <= max_block; ++lid) {
+        if (cancel && cancel->load()) throw std::runtime_error("Extraction cancelled");
+        const auto& lw = spine_.layers[lid];
+
+        // ── Phase 0: Batched Engram injection (Layers 1 and 14 only) ────────────────────────────
+        if (lw.has_engram && engram_store_.is_open()) {
+          const int eidx = lw.engram_layer_idx;
+          const std::size_t w_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 128ULL;
+          const std::size_t s_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 8ULL;
+          std::uint8_t* hw = h_engram_w_ + static_cast<std::size_t>(eidx) * w_stride;
+          std::uint8_t* hs = h_engram_s_ + static_cast<std::size_t>(eidx) * s_stride;
+          std::vector<std::uint64_t> row_ids(static_cast<std::size_t>(kMaxBatch) * 24ULL);
+
+          for (std::size_t t0 = 0; t0 < T_sb; t0 += static_cast<std::size_t>(kMaxBatch)) {
+            const int K = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(kMaxBatch), T_sb - t0));
+            for (int b = 0; b < K; ++b) {
+              const std::size_t gt = t0 + static_cast<std::size_t>(b);
+              const std::uint32_t pi = tok_prompt[gt];
+              spine_.engram_hash().hash_position(
+                  eidx, engram_hist[pi].data(), static_cast<std::size_t>(tok_pos_in_p[gt]),
+                  row_ids.data() + static_cast<std::size_t>(b) * 24ULL);
+            }
+            engram_store_.fetch_batch_rows(eidx, row_ids.data(), K, hw, hs);
+
+            const std::size_t n_h4 = static_cast<std::size_t>(K) * 4ULL * static_cast<std::size_t>(D);
+            std::memcpy(stg.h_stage_bf16,
+                        h_states_bf16.data() + t0 * 4ULL * static_cast<std::size_t>(D),
+                        n_h4 * sizeof(std::uint16_t));
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                stg.d_stage_bf16, stg.h_stage_bf16, n_h4 * sizeof(std::uint16_t),
+                cudaMemcpyHostToDevice, compute_stream_));
+            cast_bf16_to_f32_kernel<<<static_cast<unsigned int>((n_h4 + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+                stg.d_stage_bf16, d_h_, n_h4);
+
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_engram_w_, hw, static_cast<std::size_t>(K) * 24ULL * 128ULL, cudaMemcpyHostToDevice, compute_stream_));
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_engram_s_, hs, static_cast<std::size_t>(K) * 24ULL * 8ULL, cudaMemcpyHostToDevice, compute_stream_));
+            kernels::launch_engram_fp4_dequant_f32(d_engram_w_, d_engram_s_, d_engram_f32_, K * 24, compute_stream_);
+            if (K >= 8 && tc_ws_.cublas_handle != nullptr &&
+                lw.engram_wkv.M == 5 * D &&
+                static_cast<std::size_t>(lw.engram_wkv.M) <=
+                    static_cast<std::size_t>(cfg.n_heads) * static_cast<std::size_t>(cfg.head_dim)) {
+              kernels::launch_fp8_block32_gemm_tc(
+                  lw.engram_wkv.weight, lw.engram_wkv.scale, tc_ws_,
+                  d_engram_f32_, d_attn_o_, K, lw.engram_wkv.M, lw.engram_wkv.K, compute_stream_);
+              kernels::launch_engram_gate_add_batch_f32(
+                  d_h_, d_attn_o_, lw.engram_wkv.M,
+                  lw.engram_q_weight, lw.engram_k_weight, K, D,
+                  static_cast<float>(cfg.norm_eps), 1e-6f, compute_stream_);
+            } else {
+              for (int b = 0; b < K; ++b) {
+                kernels::launch_fp8_block32_gemv_f32(
+                    lw.engram_wkv.weight, lw.engram_wkv.scale,
+                    d_engram_f32_ + static_cast<std::size_t>(b) * 24ULL * 256ULL,
+                    d_engram_kv_, lw.engram_wkv.M, lw.engram_wkv.K, compute_stream_);
+                kernels::launch_engram_gate_add_f32(
+                    d_h_ + static_cast<std::size_t>(b) * 4ULL * static_cast<std::size_t>(D),
+                    d_engram_kv_, lw.engram_q_weight, lw.engram_k_weight, D,
+                    static_cast<float>(cfg.norm_eps), 1e-6f, compute_stream_);
+              }
+            }
+            cast_f32_to_bf16_kernel<<<static_cast<unsigned int>((n_h4 + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+                d_h_, stg.d_stage_bf16, n_h4);
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                stg.h_stage_bf16, stg.d_stage_bf16, n_h4 * sizeof(std::uint16_t),
+                cudaMemcpyDeviceToHost, compute_stream_));
+            WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
+            std::memcpy(h_states_bf16.data() + t0 * 4ULL * static_cast<std::size_t>(D),
+                        stg.h_stage_bf16, n_h4 * sizeof(std::uint16_t));
+          }
+        }
+
+        // ── Phase 1: Per-Prompt Attention + HC + FFN Norm + Shared Expert + Exact Router ────────
+        if (lw.compress_ratio == 0) {
+          active_comp_kv_slot_ = -1;
+          comp_ratio_active = 0;
+        } else if (lw.has_compressor) {
+          const int kvs = kv_source_slot(cfg, lid);
+          active_comp_kv_slot_ = kvs;
+          comp_ratio_active = lw.compress_ratio;
+          std::size_t total_comp_rows = 0;
+          for (std::size_t p = 0; p < P_sb; ++p) {
+            comp_off[p] = total_comp_rows;
+            total_comp_rows += static_cast<std::size_t>(p_len[p] / std::max(1, comp_ratio_active));
+          }
+          h_comp_kv_i8.resize(total_comp_rows * static_cast<std::size_t>(cfg.head_dim));
+          h_comp_kv_sc.resize(total_comp_rows);
+        }
+
+        for (auto& b : expert_buckets) b.clear();
+
+        for (std::size_t p = 0; p < P_sb; ++p) {
+          const int K = p_len[p];
+          const std::size_t t_base = p_off[p];
+          const std::size_t n_h4 = static_cast<std::size_t>(K) * 4ULL * static_cast<std::size_t>(D);
+          const std::size_t n_x = static_cast<std::size_t>(K) * static_cast<std::size_t>(D);
+
+          std::memcpy(stg.h_stage_bf16,
+                      h_states_bf16.data() + t_base * 4ULL * static_cast<std::size_t>(D),
+                      n_h4 * sizeof(std::uint16_t));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+              stg.d_stage_bf16, stg.h_stage_bf16, n_h4 * sizeof(std::uint16_t),
+              cudaMemcpyHostToDevice, compute_stream_));
+          cast_bf16_to_f32_kernel<<<static_cast<unsigned int>((n_h4 + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+              stg.d_stage_bf16, d_h_, n_h4);
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+              d_pre_mix_, h_pre_mix.data() + t_base * 4ULL,
+              static_cast<std::size_t>(K) * 4ULL * sizeof(float),
+              cudaMemcpyHostToDevice, compute_stream_));
+
+          // Restore prompt p's compressed KV rows when this layer attends to an earlier compressor.
+          if (lw.compress_ratio > 0 && !lw.has_compressor && active_comp_kv_slot_ >= 0) {
+            const int n_prod = K / std::max(1, comp_ratio_active);
+            if (n_prod > 0) {
+              std::int8_t* dst_i8 = kv_sidecar_active_ ? d_short_comp_kv_main_[active_comp_kv_slot_]
+                                                       : d_compress_kv_[active_comp_kv_slot_];
+              float* dst_sc = kv_sidecar_active_ ? d_short_comp_kv_sc_main_[active_comp_kv_slot_]
+                                                 : d_compress_kv_sc_[active_comp_kv_slot_];
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                  dst_i8,
+                  h_comp_kv_i8.data() + comp_off[p] * static_cast<std::size_t>(cfg.head_dim),
+                  static_cast<std::size_t>(n_prod) * static_cast<std::size_t>(cfg.head_dim) * sizeof(std::int8_t),
+                  cudaMemcpyHostToDevice, compute_stream_));
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                  dst_sc,
+                  h_comp_kv_sc.data() + comp_off[p],
+                  static_cast<std::size_t>(n_prod) * sizeof(float),
+                  cudaMemcpyHostToDevice, compute_stream_));
+            }
+            for (int b = 0; b < K; ++b) {
+              active_comp_topk_len_[b] = std::min((b + 1) / lw.compress_ratio, cfg.index_topk);
+            }
+          }
+
+          // Attention sub-block
+          kernels::launch_hc_mixes_and_sinkhorn_f32(
+              d_h_, lw.hc_attn_fn, lw.hc_attn_scale, lw.hc_attn_base,
+              d_next_pre_mix_, d_post_mix_, d_comb_mix_, K, D,
+              cfg.hc_sinkhorn_iters, cfg.hc_eps, static_cast<float>(cfg.norm_eps), compute_stream_);
+          kernels::launch_hc_pre_f32(d_h_, d_pre_mix_, d_x_, K, D, compute_stream_);
+          kernels::launch_rmsnorm_bf16w_f32(d_x_, lw.attn_norm, d_x_norm_, K, D, static_cast<float>(cfg.norm_eps), compute_stream_);
+          kernels::launch_paley_rht_in(d_x_norm_, spine_.sign_5120, spine_.paley_5120, d_x_rot_5120_, K, D, 1.0f, compute_stream_);
+          run_attention_batch(lid, /*start_pos=*/0, K, /*skip_sidecar_kv_mirror=*/true);
+
+          if (lw.has_compressor && active_comp_kv_slot_ >= 0) {
+            const int n_prod = K / std::max(1, comp_ratio_active);
+            if (n_prod > 0) {
+              const std::int8_t* src_i8 = kv_sidecar_active_ ? d_short_comp_kv_main_[active_comp_kv_slot_]
+                                                             : d_compress_kv_[active_comp_kv_slot_];
+              const float* src_sc = kv_sidecar_active_ ? d_short_comp_kv_sc_main_[active_comp_kv_slot_]
+                                                       : d_compress_kv_sc_[active_comp_kv_slot_];
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                  h_comp_kv_i8.data() + comp_off[p] * static_cast<std::size_t>(cfg.head_dim),
+                  src_i8,
+                  static_cast<std::size_t>(n_prod) * static_cast<std::size_t>(cfg.head_dim) * sizeof(std::int8_t),
+                  cudaMemcpyDeviceToHost, compute_stream_));
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                  h_comp_kv_sc.data() + comp_off[p],
+                  src_sc,
+                  static_cast<std::size_t>(n_prod) * sizeof(float),
+                  cudaMemcpyDeviceToHost, compute_stream_));
+            }
+          }
+
+          kernels::launch_hc_post_f32(d_sub_out_, d_h_, d_post_mix_, d_comb_mix_, d_h_res_, K, D, compute_stream_);
+
+          // Pre-MoE HC + FFN Norm + Exact Router + Shared Expert (while d_h_res_ is hot in VRAM!)
+          kernels::launch_hc_mixes_and_sinkhorn_f32(
+              d_h_res_, lw.hc_ffn_fn, lw.hc_ffn_scale, lw.hc_ffn_base,
+              d_pre_mix_, d_post_mix_, d_comb_mix_, K, D,
+              cfg.hc_sinkhorn_iters, cfg.hc_eps, static_cast<float>(cfg.norm_eps), compute_stream_);
+          kernels::launch_hc_pre_f32(d_h_res_, d_next_pre_mix_, d_x_, K, D, compute_stream_);
+          kernels::launch_rmsnorm_bf16w_f32(d_x_, lw.ffn_norm, d_x_norm_, K, D, static_cast<float>(cfg.norm_eps), compute_stream_);
+          kernels::launch_paley_rht_in(d_x_norm_, spine_.sign_5120, spine_.paley_5120, d_x_rot_5120_, K, D, 1.0f, compute_stream_);
+
+          // Exact stock router (zero sticky bias / zero L3 dropping).
+          kernels::launch_deepseek_router_bf16w_f32(
+              d_x_norm_, lw.gate_weight, lw.gate_bias, nullptr,
+              d_topk_idx_, d_topk_w_, K, D, E, K_ACT,
+              cfg.gate_temp, cfg.route_scale, cfg.norm_topk_prob, 0.0f, compute_stream_,
+              0.0f, -1, 0.62f);
+
+          // Shared expert -> d_sub_out_
+          if (K >= 6 && tc_ws_.cublas_handle != nullptr) {
+            kernels::launch_shared_expert_ffn_tc(
+                lw.shared_w1.codes, lw.shared_w1.scales,
+                lw.shared_w3.codes, lw.shared_w3.scales,
+                lw.shared_w2.codes, lw.shared_w2.scales,
+                spine_.rtr_codebooks(), tc_ws_,
+                d_x_rot_5120_, d_sub_out_, K, D, cfg.moe_inter_dim, cfg.swiglu_limit, compute_stream_);
+          } else {
+            for (int b0 = 0; b0 < K; b0 += 6) {
+              const int tb = std::min(6, K - b0);
+              kernels::RtrBatchSlice6 sl_up, sl_dn;
+              sl_up.count = tb;
+              sl_dn.count = tb;
+              for (int b = 0; b < tb; ++b) {
+                sl_up.in_idx[b] = b0 + b;
+                sl_up.out_idx[b] = b;
+                sl_up.rw[b] = 1.0f;
+                sl_dn.in_idx[b] = b;
+                sl_dn.out_idx[b] = b0 + b;
+              }
+              kernels::launch_rtr_gate_up_swiglu_slice_f32(
+                  WeightRate::RTR4, lw.shared_w1.codes, lw.shared_w1.scales, lw.shared_w3.codes, lw.shared_w3.scales,
+                  cb4, d_x_rot_5120_, moe_ws_.act_buf, cfg.moe_inter_dim, D, cfg.swiglu_limit, sl_up, compute_stream_);
+              kernels::launch_paley_rht_in(
+                  moe_ws_.act_buf, spine_.sign_2304, spine_.paley_2304, moe_ws_.act_rot_buf, tb, cfg.moe_inter_dim, 1.0f, compute_stream_);
+              kernels::launch_rtr_gemm_slice_f32<false>(
+                  WeightRate::RTR4, lw.shared_w2.codes, lw.shared_w2.scales, cb4, moe_ws_.act_rot_buf,
+                  d_sub_out_, D, cfg.moe_inter_dim, sl_dn, compute_stream_);
+            }
+          }
+
+          // Cast & D2H post-attn h, normalized MoE input, shared expert output, HC mixes, and router decisions.
+          cast_f32_to_bf16_kernel<<<static_cast<unsigned int>((n_h4 + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+              d_h_res_, stg.d_stage_bf16, n_h4);
+          cast_f32_to_bf16_kernel<<<static_cast<unsigned int>((n_x + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+              d_x_norm_, stg.d_stage_x_bf16, n_x);
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.h_stage_bf16, stg.d_stage_bf16, n_h4 * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.h_stage_x_bf16, stg.d_stage_x_bf16, n_x * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.h_stage_f32, d_sub_out_, n_x * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(h_next_pre_mix.data() + t_base * 4ULL, d_pre_mix_, static_cast<std::size_t>(K) * 4ULL * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(h_post_mix.data() + t_base * 4ULL, d_post_mix_, static_cast<std::size_t>(K) * 4ULL * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(h_comb_mix.data() + t_base * 16ULL, d_comb_mix_, static_cast<std::size_t>(K) * 16ULL * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(h_topk_idx_, d_topk_idx_, static_cast<std::size_t>(K * K_ACT) * sizeof(int), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(h_topk_w_, d_topk_w_, static_cast<std::size_t>(K * K_ACT) * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
+
+          std::memcpy(h_states_bf16.data() + t_base * 4ULL * static_cast<std::size_t>(D), stg.h_stage_bf16, n_h4 * sizeof(std::uint16_t));
+          std::memcpy(h_x_norm_bf16.data() + t_base * static_cast<std::size_t>(D), stg.h_stage_x_bf16, n_x * sizeof(std::uint16_t));
+          std::memcpy(h_sub_out_f32.data() + t_base * static_cast<std::size_t>(D), stg.h_stage_f32, n_x * sizeof(float));
+
+          for (int b = 0; b < K; ++b) {
+            const int gtok = static_cast<int>(t_base + static_cast<std::size_t>(b));
+            for (int k = 0; k < K_ACT; ++k) {
+              const int eid = h_topk_idx_[b * K_ACT + k];
+              const float rw = h_topk_w_[b * K_ACT + k];
+              if (eid >= 0 && eid < E && rw != 0.0f) {
+                expert_buckets[static_cast<std::size_t>(eid)].emplace_back(gtok, rw);
+              }
+            }
+          }
+        }
+
+        // ── Phase 2: Layer-Major Batched Routed MoE (Each Active Expert Streamed ONCE!) ─────────
+        cache_->fill_layer_residency_mask(lid, h_resident_, /*include_l2=*/true, /*include_remote_l1=*/false);
+        std::vector<int> active_e;
+        active_e.reserve(static_cast<std::size_t>(E));
+        for (int e = 0; e < E; ++e) {
+          if (!expert_buckets[static_cast<std::size_t>(e)].empty()) active_e.push_back(e);
+        }
+        // Cache-optimal order: Tier 2 (L1) -> Tier 1 (L2) -> Tier 0 (L3 NVMe in sequential file offset order).
+        std::sort(active_e.begin(), active_e.end(), [&](int a, int b) {
+          const std::uint8_t ta = h_resident_[a];
+          const std::uint8_t tb = h_resident_[b];
+          if (ta != tb) return ta > tb;
+          if (ta == 0) {
+            const auto& ea = manifest_.expert(lid, a);
+            const auto& eb = manifest_.expert(lid, b);
+            if (ea.file_id != eb.file_id) return ea.file_id < eb.file_id;
+            return ea.byte_offset < eb.byte_offset;
+          }
+          return a < b;
+        });
+
+        auto run_expert_on_tokens = [&](WeightRate rate, const void* dev_ptr,
+                                        const std::vector<std::pair<int, float>>& uses) {
+          constexpr int kTokChunk = 128;
+          int toks[kTokChunk];
+          float rws[kTokChunk];
+          const bool need_rht = is_rtr_rate(rate);
+          for (std::size_t off = 0; off < uses.size(); off += static_cast<std::size_t>(kTokChunk)) {
+            const int cnt = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(kTokChunk), uses.size() - off));
+            for (int i = 0; i < cnt; ++i) {
+              const int gtok = uses[off + static_cast<std::size_t>(i)].first;
+              std::memcpy(stg.h_stage_x_bf16 + static_cast<std::size_t>(i) * static_cast<std::size_t>(D),
+                          h_x_norm_bf16.data() + static_cast<std::size_t>(gtok) * static_cast<std::size_t>(D),
+                          static_cast<std::size_t>(D) * sizeof(std::uint16_t));
+              toks[i] = i;
+              rws[i] = uses[off + static_cast<std::size_t>(i)].second;
+            }
+            const std::size_t n_x = static_cast<std::size_t>(cnt) * static_cast<std::size_t>(D);
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                stg.d_stage_x_bf16, stg.h_stage_x_bf16, n_x * sizeof(std::uint16_t),
+                cudaMemcpyHostToDevice, compute_stream_));
+            cast_bf16_to_f32_kernel<<<static_cast<unsigned int>((n_x + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+                stg.d_stage_x_bf16, d_x_norm_, n_x);
+            if (need_rht) {
+              kernels::launch_paley_rht_in(
+                  d_x_norm_, spine_.sign_5120, spine_.paley_5120, d_x_rot_5120_, cnt, D, 1.0f, compute_stream_);
+            }
+            WHALORD_CUDA_CHECK(cudaMemsetAsync(d_sub_out_, 0, n_x * sizeof(float), compute_stream_));
+
+            if (cnt == 1) {
+              kernels::launch_hybrid_expert_ffn_decode(
+                  rate, dev_ptr, d_x_norm_, d_x_rot_5120_,
+                  spine_.rtr_codebooks(), moe_ws_, d_sub_out_,
+                  D, cfg.moe_inter_dim, rws[0], cfg.swiglu_limit, compute_stream_);
+            } else if (cnt >= 6 && tc_ws_.cublas_handle != nullptr) {
+              kernels::launch_hybrid_expert_ffn_tc(
+                  rate, dev_ptr, d_x_norm_, d_x_rot_5120_,
+                  spine_.rtr_codebooks(), tc_ws_, d_sub_out_,
+                  D, cfg.moe_inter_dim, toks, rws, cnt, cfg.swiglu_limit, compute_stream_);
+            } else {
+              kernels::launch_hybrid_expert_ffn_batch(
+                  rate, dev_ptr, d_x_norm_, d_x_rot_5120_,
+                  spine_.rtr_codebooks(), moe_ws_, d_sub_out_,
+                  D, cfg.moe_inter_dim, toks, rws, cnt, cfg.swiglu_limit, compute_stream_);
+            }
+
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                stg.h_stage_f32, d_sub_out_, n_x * sizeof(float),
+                cudaMemcpyDeviceToHost, compute_stream_));
+            WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
+
+            for (int i = 0; i < cnt; ++i) {
+              const int gtok = uses[off + static_cast<std::size_t>(i)].first;
+              float* __restrict__ dst = h_sub_out_f32.data() + static_cast<std::size_t>(gtok) * static_cast<std::size_t>(D);
+              const float* __restrict__ src = stg.h_stage_f32 + static_cast<std::size_t>(i) * static_cast<std::size_t>(D);
+              for (int d = 0; d < D; ++d) dst[d] += src[d];
+            }
+          }
+        };
+
+        constexpr std::size_t kSlice = 16;
+        const bool can_prefetch_next = (cache_->stats().l2_ram_slots >= 256);
+        for (std::size_t s0 = 0; s0 < active_e.size(); s0 += kSlice) {
+          if (cancel && cancel->load()) throw std::runtime_error("Extraction cancelled");
+          if (s0 > 0) {
+            WHALORD_CUDA_CHECK(cudaEventRecord(staging_free_ev_, compute_stream_));
+            WHALORD_CUDA_CHECK(cudaStreamWaitEvent(copy_stream_, staging_free_ev_, 0));
+          }
+          const std::size_t s1 = std::min(s0 + kSlice, active_e.size());
+          std::vector<std::pair<int, int>> slice_ids;
+          slice_ids.reserve(s1 - s0);
+          for (std::size_t i = s0; i < s1; ++i) slice_ids.emplace_back(lid, active_e[i]);
+
+          cache_->begin_acquire_batch(slice_ids, acquire_plan_, copy_stream_, nullptr, /*allow_remote_l1=*/false);
+
+          // Immediately execute L1-resident experts on primary GPU while L2 DMAs / NVMe reads prepare!
+          for (std::size_t lu : acquire_plan_.hit_indices) {
+            const auto& h = acquire_plan_.handles[lu];
+            run_expert_on_tokens(h.rate, h.device_ptr, expert_buckets[static_cast<std::size_t>(slice_ids[lu].second)]);
+          }
+
+          cache_->finish_acquire_batch(acquire_plan_, copy_stream_, nullptr);
+
+          // Overlap async NVMe prefetch of NEXT slice with GPU Tensor Core GEMMs on current slice!
+          if (can_prefetch_next && s1 < active_e.size()) {
+            const std::size_t n1 = std::min(s1 + kSlice, active_e.size());
+            std::vector<std::pair<int, int>> next_ids;
+            next_ids.reserve(n1 - s1);
+            for (std::size_t i = s1; i < n1; ++i) next_ids.emplace_back(lid, active_e[i]);
+            cache_->start_prefetch_l2_async(next_ids);
+          }
+
+          if (acquire_plan_.any_h2d_queued) {
+            WHALORD_CUDA_CHECK(cudaEventRecord(copy_done_ev_, copy_stream_));
+            WHALORD_CUDA_CHECK(cudaStreamWaitEvent(compute_stream_, copy_done_ev_, 0));
+          }
+          for (std::size_t lu : acquire_plan_.miss_indices) {
+            const auto& h = acquire_plan_.handles[lu];
+            run_expert_on_tokens(h.rate, h.device_ptr, expert_buckets[static_cast<std::size_t>(slice_ids[lu].second)]);
+          }
+
+          // Tier 1B fallback (only if an expert aged out of L2 while still sitting on sidecar GPU):
+          // bounce blob once to primary GPU so all tokens still execute on primary GPU Tensor Cores!
+          if (!acquire_plan_.remote_hit_indices.empty() && side_l1_active_) {
+            for (std::size_t lu : acquire_plan_.remote_hit_indices) {
+              const auto& h = acquire_plan_.handles[lu];
+              stg.ensure_remote_blob(h.byte_size);
+              WHALORD_CUDA_CHECK(cudaSetDevice(side_l1_dev_));
+              WHALORD_CUDA_CHECK(cudaMemcpy(stg.h_remote_blob, h.device_ptr, h.byte_size, cudaMemcpyDeviceToHost));
+              WHALORD_CUDA_CHECK(cudaSetDevice(opts_.device_id));
+              WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.d_remote_blob, stg.h_remote_blob, h.byte_size,
+                                                 cudaMemcpyHostToDevice, compute_stream_));
+              run_expert_on_tokens(h.rate, stg.d_remote_blob,
+                                   expert_buckets[static_cast<std::size_t>(slice_ids[lu].second)]);
+            }
+          }
+        }
+        if (can_prefetch_next) cache_->wait_prefetch_l2();
+
+        // ── Phase 3: Post-MoE HC Residual Combine + Optional Tap Capture ────────────────────────
+        bool need_layer_mix_tap = false;
+        bool need_final_tap = false;
+        for (std::size_t si = 0; si < n_slots; ++si) {
+          if (clamped[si] != lid) continue;
+          if (lid == L - 1 && final_readout_last_layer) need_final_tap = true;
+          else need_layer_mix_tap = true;
+        }
+
+        for (std::size_t t0 = 0; t0 < T_sb; t0 += static_cast<std::size_t>(kMaxBatch)) {
+          const int K = static_cast<int>(std::min<std::size_t>(static_cast<std::size_t>(kMaxBatch), T_sb - t0));
+          const std::size_t n_h4 = static_cast<std::size_t>(K) * 4ULL * static_cast<std::size_t>(D);
+          const std::size_t n_x = static_cast<std::size_t>(K) * static_cast<std::size_t>(D);
+
+          std::memcpy(stg.h_stage_bf16,
+                      h_states_bf16.data() + t0 * 4ULL * static_cast<std::size_t>(D),
+                      n_h4 * sizeof(std::uint16_t));
+          std::memcpy(stg.h_stage_f32,
+                      h_sub_out_f32.data() + t0 * static_cast<std::size_t>(D),
+                      n_x * sizeof(float));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.d_stage_bf16, stg.h_stage_bf16, n_h4 * sizeof(std::uint16_t), cudaMemcpyHostToDevice, compute_stream_));
+          cast_bf16_to_f32_kernel<<<static_cast<unsigned int>((n_h4 + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+              stg.d_stage_bf16, d_h_, n_h4);
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_sub_out_, stg.h_stage_f32, n_x * sizeof(float), cudaMemcpyHostToDevice, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_post_mix_, h_post_mix.data() + t0 * 4ULL, static_cast<std::size_t>(K) * 4ULL * sizeof(float), cudaMemcpyHostToDevice, compute_stream_));
+          WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_comb_mix_, h_comb_mix.data() + t0 * 16ULL, static_cast<std::size_t>(K) * 16ULL * sizeof(float), cudaMemcpyHostToDevice, compute_stream_));
+
+          kernels::launch_hc_post_f32(d_sub_out_, d_h_, d_post_mix_, d_comb_mix_, d_h_res_, K, D, compute_stream_);
+
+          if (lid < max_block) {
+            cast_f32_to_bf16_kernel<<<static_cast<unsigned int>((n_h4 + 255ULL) / 256ULL), 256, 0, compute_stream_>>>(
+                d_h_res_, stg.d_stage_bf16, n_h4);
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.h_stage_bf16, stg.d_stage_bf16, n_h4 * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, compute_stream_));
+          }
+          if (need_layer_mix_tap) {
+            mean_4_streams_to_f32_kernel<<<dim3((D + 255) / 256, K), 256, 0, compute_stream_>>>(
+                d_h_res_, d_x_, K, D);
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.h_stage_f32, d_x_, n_x * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+          }
+          WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
+
+          if (lid < max_block) {
+            std::memcpy(h_states_bf16.data() + t0 * 4ULL * static_cast<std::size_t>(D),
+                        stg.h_stage_bf16, n_h4 * sizeof(std::uint16_t));
+          }
+          if (need_layer_mix_tap) {
+            for (int b = 0; b < K; ++b) {
+              const std::size_t gt = t0 + static_cast<std::size_t>(b);
+              const std::size_t pi = tok_prompt[gt];
+              const int pos = tok_pos_in_p[gt];
+              if (pos < p_tok_start[pi] || pos >= p_tok_end[pi]) continue;
+              const float* row = stg.h_stage_f32 + static_cast<std::size_t>(b) * static_cast<std::size_t>(D);
+              for (std::size_t si = 0; si < n_slots; ++si) {
+                if (clamped[si] != lid || (lid == L - 1 && final_readout_last_layer)) continue;
+                double* dst = tap_accum.data() + (pi * n_slots + si) * static_cast<std::size_t>(D);
+                for (int d = 0; d < D; ++d) {
+                  if (std::isfinite(row[d])) dst[d] += static_cast<double>(row[d]);
+                }
+              }
+            }
+          }
+          if (need_final_tap) {
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+                d_pre_mix_, h_next_pre_mix.data() + t0 * 4ULL,
+                static_cast<std::size_t>(K) * 4ULL * sizeof(float),
+                cudaMemcpyHostToDevice, compute_stream_));
+            kernels::launch_hc_pre_f32(d_h_res_, d_pre_mix_, d_x_, K, D, compute_stream_);
+            WHALORD_CUDA_CHECK(cudaMemcpyAsync(stg.h_stage_f32, d_x_, n_x * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+            WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
+            for (int b = 0; b < K; ++b) {
+              const std::size_t gt = t0 + static_cast<std::size_t>(b);
+              const std::size_t pi = tok_prompt[gt];
+              const int pos = tok_pos_in_p[gt];
+              if (pos < p_tok_start[pi] || pos >= p_tok_end[pi]) continue;
+              const float* row = stg.h_stage_f32 + static_cast<std::size_t>(b) * static_cast<std::size_t>(D);
+              for (std::size_t si = 0; si < n_slots; ++si) {
+                if (clamped[si] != lid) continue;
+                double* dst = tap_accum.data() + (pi * n_slots + si) * static_cast<std::size_t>(D);
+                for (int d = 0; d < D; ++d) {
+                  if (std::isfinite(row[d])) dst[d] += static_cast<double>(row[d]);
+                }
+              }
+            }
+          }
+        }
+        h_pre_mix.swap(h_next_pre_mix);
+
+        if (progress_cb) {
+          const double done_steps = static_cast<double>(sbi * layers_to_run + (lid + 1));
+          const double total_steps = static_cast<double>(num_sb * layers_to_run + static_cast<int>(long_idx.size()));
+          std::string msg = "Layer " + std::to_string(lid + 1) + "/" + std::to_string(layers_to_run);
+          if (num_sb > 1) {
+            msg += " · batch " + std::to_string(sbi + 1) + "/" + std::to_string(num_sb);
+          }
+          msg += " (" + std::to_string(P_sb) + " concepts batched)";
+          progress_cb(std::clamp(done_steps / std::max(1.0, total_steps), 0.0, 1.0), msg);
+        }
+      }
+
+      const double sb_sec = elapsed_ms(t_sb0) / 1000.0;
+      std::cerr << "[whalord-extract] Super-batch " << (sbi + 1) << "/" << num_sb
+                << " (" << P_sb << " prompts, " << T_sb << " tokens) completed in "
+                << std::fixed << std::setprecision(1) << sb_sec << " s\n";
+
+      // Finalize pooled FP32 output for this super-batch.
+      for (std::size_t p = 0; p < P_sb; ++p) {
+        const std::size_t orig = short_idx[sb_begin + p];
+        const double inv = 1.0 / static_cast<double>(p_pool_cnt[p]);
+        for (std::size_t si = 0; si < n_slots; ++si) {
+          const double* src = tap_accum.data() + (p * n_slots + si) * static_cast<std::size_t>(D);
+          float* dst = out.data() + (orig * n_slots + si) * static_cast<std::size_t>(D);
+          for (int d = 0; d < D; ++d) dst[d] = static_cast<float>(src[d] * inv);
+        }
+      }
+    }
+  }
+
+  // Fallback for any rare prompts longer than kMaxBatch (512 tokens).
+  for (std::size_t li = 0; li < long_idx.size(); ++li) {
+    if (cancel && cancel->load()) throw std::runtime_error("Extraction cancelled");
+    const std::size_t orig = long_idx[li];
+    const auto& ids = prompts[orig];
+    const bool need_fin = final_readout_last_layer &&
+                          (std::find(clamped.begin(), clamped.end(), L - 1) != clamped.end());
+    if (!need_fin) {
+      const auto flat = extract_taps(ids, clamped, pool, /*fast_cache=*/false);
+      std::copy(flat.begin(), flat.end(), out.begin() + orig * n_slots * static_cast<std::size_t>(D));
+    } else {
+      const auto traj = extract_trajectory(ids);
+      const int T = std::max(1, traj.tokens);
+      const int t0 = (pool == TapPoolMode::Last) ? (T - 1) : ((pool == TapPoolMode::MeanNoBos && T > 1) ? 1 : 0);
+      const int cnt = std::max(1, T - t0);
+      const double inv = 1.0 / static_cast<double>(cnt);
+      for (std::size_t si = 0; si < n_slots; ++si) {
+        const int bl = clamped[si];
+        const std::uint16_t* base = (bl == L - 1)
+                                        ? traj.final_mix_bf16.data()
+                                        : (traj.layer_mix_bf16.data() + static_cast<std::size_t>(bl) * T * D);
+        float* dst = out.data() + (orig * n_slots + si) * static_cast<std::size_t>(D);
+        for (int d = 0; d < D; ++d) {
+          double acc = 0.0;
+          for (int t = t0; t < T; ++t) {
+            const std::uint32_t u = static_cast<std::uint32_t>(base[static_cast<std::size_t>(t) * D + d]) << 16;
+            float v = 0.0f;
+            std::memcpy(&v, &u, 4);
+            if (std::isfinite(v)) acc += static_cast<double>(v);
+          }
+          dst[d] = static_cast<float>(acc * inv);
+        }
+      }
+    }
+  }
+
   return out;
 }
 

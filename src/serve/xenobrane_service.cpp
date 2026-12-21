@@ -202,6 +202,14 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
                 er.prompts = prompts;
                 er.pool = "mean";
                 er.readout = "final";
+                er.cancel = &raw->cancel;
+                er.progress_cb = [&](double frac, const std::string& sub_stage) {
+                  update([&](XenobraneBuildJobStatus& st) {
+                    const double clamped_f = std::clamp(frac, 0.0, 1.0);
+                    st.progress = 0.65 * ((static_cast<double>(mi) + clamped_f) / std::max(1, M));
+                    st.stage = "Extracting " + ma.display_name + " · " + sub_stage;
+                  });
+                };
                 return b.extract_residuals(er);
               });
           ma.hidden_dim = batch.hidden_dim;
@@ -392,43 +400,45 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
       if (!loaded_cache) {
         int T = 0;
         int H = 0;
-        constexpr int kChunk = 32;
-        coord_.with_model(req.model_id, "autobrane_build", [&](ModelBackend& b, std::atomic<bool>&) {
-          for (int off = 0; off < C; off += kChunk) {
-            if (raw->cancel.load()) throw std::runtime_error("Autobrane build cancelled");
-            const int n = std::min(kChunk, C - off);
-            ResidualExtractReq er;
-            er.prompts.reserve(static_cast<std::size_t>(n));
-            for (int i = 0; i < n; ++i) {
-              er.prompts.push_back(concepts[static_cast<std::size_t>(off + i)].prompt);
-            }
-            er.pool = "mean";
-            er.readout = "final";
-            auto batch = b.extract_residuals(er);
-            if (T == 0) {
-              T = batch.num_layers;
-              H = batch.hidden_dim;
-              ma.hidden_dim = H;
-              ma.tap_blocks = batch.layer_indices;
-              ma.tap_labels = batch.layer_labels;
-              ma.h_layers.assign(static_cast<std::size_t>(T) * C * H, 0.0f);
-            }
-            for (int i = 0; i < n && i < batch.num_items; ++i) {
-              for (int d = 0; d < T; ++d) {
-                std::copy_n(batch.data.data() + (static_cast<std::size_t>(i) * T + d) * H, H,
-                            ma.h_layers.data() +
-                                (static_cast<std::size_t>(d) * C + (off + i)) * H);
-              }
-            }
-            const int done_c = std::min(C, off + n);
-            update([&](AutobraneBuildJobStatus& st) {
-              st.progress = 0.04 + 0.72 * (static_cast<double>(done_c) / std::max(1, C));
-              st.stage = "Extracting concepts " + std::to_string(done_c) + "/" +
-                         std::to_string(C) + " (" + std::to_string(T) + " layers)";
-            });
-          }
-          return true;
+        std::vector<std::string> prompts;
+        prompts.reserve(static_cast<std::size_t>(C));
+        for (const auto& c : concepts) prompts.push_back(c.prompt);
+
+        update([&](AutobraneBuildJobStatus& st) {
+          st.progress = 0.04;
+          st.stage = "Swapping VRAM -> " + ma.display_name + " & extracting " +
+                     std::to_string(C) + " concepts";
         });
+
+        auto batch = coord_.with_model(
+            req.model_id, "autobrane_build", [&](ModelBackend& b, std::atomic<bool>&) {
+              if (raw->cancel.load()) throw std::runtime_error("Autobrane build cancelled");
+              ResidualExtractReq er;
+              er.prompts = std::move(prompts);
+              er.pool = "mean";
+              er.readout = "final";
+              er.cancel = &raw->cancel;
+              er.progress_cb = [&](double frac, const std::string& sub_stage) {
+                update([&](AutobraneBuildJobStatus& st) {
+                  st.progress = 0.04 + 0.72 * std::clamp(frac, 0.0, 1.0);
+                  st.stage = "Extracting " + ma.display_name + " · " + sub_stage;
+                });
+              };
+              return b.extract_residuals(er);
+            });
+
+        T = batch.num_layers;
+        H = batch.hidden_dim;
+        ma.hidden_dim = H;
+        ma.tap_blocks = batch.layer_indices;
+        ma.tap_labels = batch.layer_labels;
+        ma.h_layers.assign(static_cast<std::size_t>(T) * C * H, 0.0f);
+        for (int i = 0; i < C && i < batch.num_items; ++i) {
+          for (int d = 0; d < T; ++d) {
+            std::copy_n(batch.data.data() + (static_cast<std::size_t>(i) * T + d) * H, H,
+                        ma.h_layers.data() + (static_cast<std::size_t>(d) * C + i) * H);
+          }
+        }
 
         try {
           std::unordered_map<std::string, NpyArray> cache_out;
@@ -465,17 +475,17 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
 
       std::filesystem::path out_path = req.output_path;
       if (out_path.empty()) {
-        if (const auto prof = coord_.model_profile(req.model_id);
-            prof && !prof->autobrane_pack_path.empty()) {
-          out_path = prof->autobrane_pack_path;
-        } else {
-          out_path = xeno_dir_.parent_path() / "autobrane" /
-                     (req.model_id + "-fhk-" + std::to_string(C) + "-autobrane.bin");
-        }
+        const auto managed_dir = xeno_dir_.parent_path() / "autobrane";
+        out_path = managed_dir / (req.model_id + "-fhk-" + std::to_string(C) + "-autobrane.bin");
       }
       save_xbrn_v1(v1, out_path);
-      coord_.update_model_profile(
-          req.model_id, [&](ProfileConfig& p) { p.autobrane_pack_path = out_path; }, true, false);
+      if (const auto prof = coord_.model_profile(req.model_id);
+          !prof || prof->autobrane_pack_path.empty() ||
+          !std::filesystem::exists(prof->autobrane_pack_path) ||
+          prof->autobrane_pack_path.parent_path() == out_path.parent_path()) {
+        coord_.update_model_profile(
+            req.model_id, [&](ProfileConfig& p) { p.autobrane_pack_path = out_path; }, true, false);
+      }
 
       update([&](AutobraneBuildJobStatus& st) {
         st.state = "done";

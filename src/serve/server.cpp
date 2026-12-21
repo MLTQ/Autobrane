@@ -1716,9 +1716,6 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       }
       if (body.contains("output_path") && body["output_path"].is_string()) {
         br.output_path = body["output_path"].get<std::string>();
-      } else if (const auto prof = coord_.model_profile(target);
-                 prof && !prof->autobrane_pack_path.empty()) {
-        br.output_path = prof->autobrane_pack_path;
       }
       const std::string jid = xeno_.start_autobrane_build(br);
       push_log("Started native XBRN v1 Autobrane build " + jid + " for " + target + " (" +

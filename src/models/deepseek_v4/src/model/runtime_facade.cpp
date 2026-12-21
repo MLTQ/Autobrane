@@ -357,6 +357,17 @@ std::vector<float> DeepSeekRuntimeFacade::extract_taps(
   return impl_->rt->extract_taps(prompt, blocks, pool, /*fast_cache=*/false);
 }
 
+std::vector<float> DeepSeekRuntimeFacade::extract_taps_layer_major(
+    const std::vector<std::vector<int>>& prompts,
+    const std::vector<int>& blocks,
+    TapPoolMode pool,
+    bool final_readout_last_layer,
+    const std::function<void(double, const std::string&)>& progress_cb,
+    const std::atomic<bool>* cancel) {
+  return impl_->rt->extract_taps_layer_major(
+      prompts, blocks, pool, final_readout_last_layer, progress_cb, cancel);
+}
+
 TrajectoryResult DeepSeekRuntimeFacade::extract_trajectory(const std::vector<int>& prompt) {
   return impl_->rt->extract_trajectory(prompt);
 }

@@ -620,7 +620,10 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     out.hidden_dim = kInklingHidden;
     const auto& tok = chat_fmt_->tokenizer();
 
-    for (const std::string& ptxt : req.prompts) {
+    const std::size_t total_p = req.prompts.size();
+    for (std::size_t pi = 0; pi < total_p; ++pi) {
+      if (req.cancel && req.cancel->load()) throw std::runtime_error("Extraction cancelled");
+      const std::string& ptxt = req.prompts[pi];
       auto ids = tok.encode(ptxt, true);
       if (ids.empty()) ids.push_back(0);
       const auto tr = gen_->extract_trajectory(ids, req_visits, /*as_fp32=*/true, /*apply_steering=*/false);
@@ -671,6 +674,10 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
           }
         }
         ++out.num_items;
+      }
+      if (req.progress_cb && (((pi + 1) & 15) == 0 || pi + 1 == total_p)) {
+        req.progress_cb(static_cast<double>(pi + 1) / static_cast<double>(total_p),
+                        "Concepts " + std::to_string(pi + 1) + "/" + std::to_string(total_p));
       }
     }
     return out;

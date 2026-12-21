@@ -777,7 +777,10 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     const bool use_last = (req.pool == "last");
     const bool use_final_readout = (req.readout == "final");
 
-    for (const auto& prompt_str : req.prompts) {
+    const std::size_t total_p = req.prompts.size();
+    for (std::size_t pi = 0; pi < total_p; ++pi) {
+      if (req.cancel && req.cancel->load()) throw std::runtime_error("Extraction cancelled");
+      const auto& prompt_str = req.prompts[pi];
       auto ids = chat_->tokenizer().encode(prompt_str, /*allow_special=*/false);
       if (ids.empty()) ids = chat_->tokenizer().encode(" ", /*allow_special=*/false);
       if (ids.empty()) ids.push_back(model_cfg_.bos_token_id);
@@ -829,6 +832,10 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
           }
         }
         batch.num_items++;
+      }
+      if (req.progress_cb && (((pi + 1) & 15) == 0 || pi + 1 == total_p)) {
+        req.progress_cb(static_cast<double>(pi + 1) / static_cast<double>(total_p),
+                        "Concepts " + std::to_string(pi + 1) + "/" + std::to_string(total_p));
       }
     }
     return batch;

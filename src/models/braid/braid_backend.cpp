@@ -769,7 +769,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     batch.layer_indices = layers;
     batch.layer_labels = compute_tap_labels(layers);
 
-    for (const auto& prompt_str : req.prompts) {
+    const std::size_t total_p = req.prompts.size();
+    for (std::size_t pi = 0; pi < total_p; ++pi) {
+      if (req.cancel && req.cancel->load()) throw std::runtime_error("Extraction cancelled");
+      const auto& prompt_str = req.prompts[pi];
       std::vector<int32_t> ids = tok.encodeWithSpecials(prompt_str);
       if (ids.empty()) ids.push_back(tok.bosId());
       if (int(ids.size()) > info_.max_ctx) ids.resize(size_t(info_.max_ctx));
@@ -834,6 +837,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
           batch.data.insert(batch.data.end(), avg.begin(), avg.end());
         }
         batch.num_items++;
+      }
+      if (req.progress_cb && (((pi + 1) & 15) == 0 || pi + 1 == total_p)) {
+        req.progress_cb(static_cast<double>(pi + 1) / static_cast<double>(total_p),
+                        "Concepts " + std::to_string(pi + 1) + "/" + std::to_string(total_p));
       }
     }
     return batch;

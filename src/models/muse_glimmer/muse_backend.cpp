@@ -690,9 +690,11 @@ class MuseBackend final : public ModelBackend {
       if (req.pool == "last") pm = mask::TapPoolMode::Last;
       else if (req.pool == "mean_no_bos" || req.pool == "mean_nobos") pm = mask::TapPoolMode::MeanNoBos;
 
-      batch.num_items = static_cast<int>(req.prompts.size());
+      const std::size_t total_p = req.prompts.size();
+      batch.num_items = static_cast<int>(total_p);
       batch.data.resize(static_cast<std::size_t>(batch.num_items) * layers.size() * H);
-      for (std::size_t pi = 0; pi < req.prompts.size(); ++pi) {
+      for (std::size_t pi = 0; pi < total_p; ++pi) {
+        if (req.cancel && req.cancel->load()) throw std::runtime_error("Extraction cancelled");
         auto ids = tokenizer_->encode(req.prompts[pi], /*add_bos=*/true, /*allow_special=*/false);
         if (ids.empty()) ids.push_back(tokenizer_->bos_id());
         batch.item_token_counts.push_back(static_cast<int>(ids.size()));
@@ -700,6 +702,10 @@ class MuseBackend final : public ModelBackend {
         for (std::size_t li = 0; li < layers.size(); ++li) {
           std::copy_n(taps[li].data(), H,
                       batch.data.data() + (pi * layers.size() + li) * H);
+        }
+        if (req.progress_cb && (((pi + 1) & 15) == 0 || pi + 1 == total_p)) {
+          req.progress_cb(static_cast<double>(pi + 1) / static_cast<double>(total_p),
+                          "Concepts " + std::to_string(pi + 1) + "/" + std::to_string(total_p));
         }
       }
     }

@@ -8,6 +8,7 @@
 #include "whalord/config.h"
 #include "whalord/interp.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -205,6 +206,13 @@ class DeepSeekRuntimeFacade {
 
   std::vector<float> extract_taps(
       const std::vector<int>& prompt, const std::vector<int>& blocks, TapPoolMode pool);
+  std::vector<float> extract_taps_layer_major(
+      const std::vector<std::vector<int>>& prompts,
+      const std::vector<int>& blocks,
+      TapPoolMode pool,
+      bool final_readout_last_layer,
+      const std::function<void(double, const std::string&)>& progress_cb = {},
+      const std::atomic<bool>* cancel = nullptr);
   TrajectoryResult extract_trajectory(const std::vector<int>& prompt);
   FacadePeakDecode decode_patchscope(
       const std::vector<int>& prefix_ids, int placeholder_id, const std::vector<int>& suffix_ids,

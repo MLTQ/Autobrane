@@ -60,6 +60,8 @@ struct ResidualExtractReq {
   std::vector<int> layers;        // Empty => backend default tap layers
   std::string pool = "mean";      // "mean" | "last" | "all_tokens"
   std::string readout = "final";  // "final" | "layer_mix"
+  ProgressCb progress_cb;         // Optional live progress callback (0..1, stage text)
+  const std::atomic<bool>* cancel = nullptr;  // Optional cooperative cancellation flag
 };
 
 struct ResidualBatch {
