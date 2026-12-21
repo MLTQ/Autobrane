@@ -1,0 +1,15 @@
+[Unit]
+Description=Autobrane Unified Inference, Mechinterp & VRAM Coordinator Daemon
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/autobrane-serve --config %h/.config/autobrane/config.yaml
+Restart=on-failure
+RestartSec=3
+KillMode=process
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

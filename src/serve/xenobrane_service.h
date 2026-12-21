@@ -1,0 +1,85 @@
+#pragma once
+
+#include "autobrane/xenobrane.h"
+#include "interp/xenobrane_engine.h"
+#include "serve/vram_coordinator.h"
+
+#include <atomic>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace autobrane {
+
+struct XenobraneBuildJobStatus {
+  std::string job_id;
+  std::string bundle_id;
+  std::string state = "pending";  // "pending" | "extracting" | "aligning" | "done" | "error"
+  double progress = 0.0;
+  std::string stage;
+  std::filesystem::path output_path;
+  std::string error;
+};
+
+struct XenobraneBundleSummary {
+  std::string bundle_id;
+  std::string name;
+  std::string probe_bank_name;
+  std::filesystem::path path;
+  uint32_t concept_count = 0;
+  uint32_t k_dim = 0;
+  std::vector<std::string> member_ids;
+  std::vector<std::string> member_names;
+  std::vector<std::string> member_themes;
+  std::vector<float> mnn25_matrix;
+  std::vector<float> cka_matrix;
+};
+
+// Orchestrates true multi-model Xenobrane building, cached multi-model query flights,
+// and cross-model sculpt pin porting back to target model tabs.
+class XenobraneService {
+ public:
+  XenobraneService(VRAMCoordinator& coord, std::filesystem::path xenobrane_dir,
+                   std::filesystem::path probe_dir);
+  ~XenobraneService();
+
+  // Lists available XBRN v2 bundles on disk.
+  std::vector<XenobraneBundleSummary> list_bundles() const;
+  std::shared_ptr<const XbrnV2Bundle> load_bundle(const std::string& bundle_id);
+
+  // Starts an async native C++/cuSOLVER multi-model Xenobrane build job.
+  std::string start_build(const XenobraneBuildReq& req);
+  XenobraneBuildJobStatus build_status(const std::string& job_id) const;
+  std::vector<XenobraneBuildJobStatus> list_build_jobs() const;
+
+  // Runs a query across 1..7 models sequentially (auto-swapping VRAM + caching per-model flights)
+  // and projects all models' Autobrane activations into the shared Xenobrane space.
+  MultiModelFlightResult run_query_flight(const MultiModelFlightReq& req);
+
+  // Lifts shared Xenobrane concept pins through each target model's W_PK^+ and arms/applies them
+  // on the target model tab(s) via VRAMCoordinator.
+  PortPinsResult port_pins(const PortPinsReq& req);
+
+ private:
+  struct BuildJob {
+    XenobraneBuildJobStatus status;
+    std::atomic<bool> cancel{false};
+    std::thread worker;
+  };
+
+  VRAMCoordinator& coord_;
+  std::filesystem::path xeno_dir_;
+  std::filesystem::path probe_dir_;
+
+  mutable std::mutex mu_;
+  std::map<std::string, std::shared_ptr<const XbrnV2Bundle>> bundle_cache_;
+  std::map<std::string, ModelFlightTrace> flight_cache_;
+  std::map<std::string, std::unique_ptr<BuildJob>> jobs_;
+  uint64_t next_job_id_ = 1;
+};
+
+}  // namespace autobrane

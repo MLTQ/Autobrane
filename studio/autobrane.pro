@@ -1,0 +1,39 @@
+QT += core gui qml quick quickcontrols2 network dbus svg
+
+CONFIG += c++20 release
+TARGET = autobrane
+TEMPLATE = app
+
+INCLUDEPATH += src
+
+HEADERS += \
+    src/autobrane_flight.h \
+    src/engine_client.h \
+    src/filepicker.h \
+    src/jacobian_lens_canvas.h \
+    src/lens_widget.h \
+    src/link_canvas.h \
+    src/logit_lens_canvas.h \
+    src/portalfilepicker.h \
+    src/space_viewer.h \
+    src/tap_scope.h \
+    src/theme.h \
+    src/translator.h \
+    src/xenobrane_studio.h
+
+SOURCES += \
+    src/autobrane_flight.cpp \
+    src/engine_client.cpp \
+    src/jacobian_lens_canvas.cpp \
+    src/lens_widget.cpp \
+    src/link_canvas.cpp \
+    src/logit_lens_canvas.cpp \
+    src/main.cpp \
+    src/portalfilepicker.cpp \
+    src/space_viewer.cpp \
+    src/tap_scope.cpp \
+    src/theme.cpp \
+    src/translator.cpp \
+    src/xenobrane_studio.cpp
+
+RESOURCES += src/resources.qrc

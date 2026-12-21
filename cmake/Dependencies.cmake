@@ -1,0 +1,35 @@
+find_package(CUDAToolkit REQUIRED)
+find_package(Threads REQUIRED)
+find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(SQLite3 REQUIRED)
+find_package(ZLIB REQUIRED)
+find_package(yaml-cpp REQUIRED)
+
+foreach(_cuda_target CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cusolver)
+  if(NOT TARGET ${_cuda_target})
+    message(FATAL_ERROR "CUDAToolkit does not provide ${_cuda_target}")
+  endif()
+endforeach()
+
+function(autobrane_internal_includes target)
+  target_include_directories(${target} PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/third_party)
+endfunction()
+
+function(autobrane_public_includes target)
+  target_include_directories(${target} PUBLIC
+    ${PROJECT_SOURCE_DIR}/include)
+endfunction()
+
+function(autobrane_cuda_target target)
+  set_target_properties(${target} PROPERTIES
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF)
+  target_compile_options(${target} PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr>)
+endfunction()
+
+set(AUTOBRANE_ORACLE_FLAGS -fno-fast-math -ffp-contract=off)

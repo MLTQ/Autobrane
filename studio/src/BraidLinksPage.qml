@@ -1,0 +1,261 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+import Autobrane 1.0
+
+Item {
+    id: root
+    property color groundCol: "#090C14"
+    property color panelCol: "#101524"
+    property color cellCol: "#141B2E"
+    property color borderCol: "#212B42"
+    property color accentCol: "#A78BFA"
+    property color secondaryCol: "#38BDF8"
+    property color accentFgCol: "white"
+
+    readonly property var selfColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9"]
+    readonly property int strandK: engine.braidState.strand_k || 5
+    readonly property var hearMatrix: engine.braidState.strand_hear || []
+    readonly property var valueOff: engine.braidState.value_off || []
+
+    function sCol(k) { return selfColors[k % selfColors.length] }
+
+    function applyHearPreset(kind) {
+        var K = root.strandK
+        var mat = []
+        for (var r = 0; r < K; ++r) {
+            var row = []
+            for (var c = 0; c < K; ++c) {
+                if (r === c) row.push(0.0)
+                else if (kind === "all") row.push(1.0)
+                else if (kind === "none") row.push(0.0)
+                else if (kind === "ring") row.push((c === (r + K - 1) % K) ? 1.0 : 0.0)
+                else if (kind === "broadcast0") row.push(c === 0 ? 1.0 : 0.0)
+                else if (kind === "mute0") row.push(c === 0 ? 0.0 : 1.0)
+                else row.push(1.0)
+            }
+            mat.push(row)
+        }
+        engine.patchBraidControl({ strand_hear: mat })
+    }
+
+    function toggleHear(r, c) {
+        var K = root.strandK
+        var mat = []
+        for (var i = 0; i < K; ++i) {
+            var srcRow = (i < root.hearMatrix.length) ? root.hearMatrix[i] : []
+            var row = []
+            for (var j = 0; j < K; ++j) {
+                var v = (j < srcRow.length) ? srcRow[j] : (i === j ? 0.0 : 1.0)
+                if (i === r && j === c) v = (v > 0.5) ? 0.0 : 1.0
+                row.push(v)
+            }
+            mat.push(row)
+        }
+        engine.patchBraidControl({ strand_hear: mat })
+    }
+
+    ScrollView {
+        anchors.fill: parent; clip: true; contentWidth: availableWidth
+
+        ColumnLayout {
+            width: parent.width - 24; x: 12; y: 12; spacing: 12
+
+            // ── TOP ROW: K×K strand_hear MATRIX + value_off & EGV LEVERS ─────────────────────
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.width >= 960 ? 2 : 1
+                columnSpacing: 12; rowSpacing: 12
+
+                // K x K strand_hear matrix card
+                Rectangle {
+                    Layout.fillWidth: true; Layout.preferredHeight: Math.max(250, hearCol.implicitHeight + 22)
+                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    color: root.panelCol; border.width: 1; border.color: root.borderCol
+
+                    ColumnLayout {
+                        id: hearCol
+                        anchors.fill: parent; anchors.margins: 11; spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: qsTr("INTER-SELF HEARING MATRIX (strand_hear)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                            Item { Layout.fillWidth: true }
+                            Text { text: qsTr("row = reader, col = source"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true; spacing: 5
+                            Repeater {
+                                model: [
+                                    { id: "all",        label: qsTr("ALL HEAR ALL") },
+                                    { id: "ring",       label: qsTr("RING") },
+                                    { id: "broadcast0", label: qsTr("S0 BROADCAST") },
+                                    { id: "mute0",      label: qsTr("MUTE S0") },
+                                    { id: "none",       label: qsTr("ISOLATE ALL") }
+                                ]
+                                delegate: Rectangle {
+                                    height: 22; width: pTxt.implicitWidth + 12; radius: 3
+                                    color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.applyHearPreset(modelData.id) }
+                                }
+                            }
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: root.strandK + 1
+                            columnSpacing: 4; rowSpacing: 4
+
+                            Text { text: "R \\ S"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                            Repeater {
+                                model: root.strandK
+                                delegate: Text { text: "S" + index; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.sCol(index); horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                            }
+
+                            Repeater {
+                                model: root.strandK * (root.strandK + 1)
+                                delegate: Rectangle {
+                                    readonly property int cols: root.strandK + 1
+                                    readonly property int r: Math.floor(index / cols)
+                                    readonly property int c: index % cols
+                                    readonly property bool isRowHdr: c === 0
+                                    readonly property int src: c - 1
+                                    readonly property bool diag: !isRowHdr && r === src
+                                    readonly property bool canHear: {
+                                        if (isRowHdr || diag) return false
+                                        if (r < root.hearMatrix.length && src < root.hearMatrix[r].length)
+                                            return root.hearMatrix[r][src] > 0.5
+                                        return true
+                                    }
+                                    Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 3
+                                    color: isRowHdr ? "transparent"
+                                           : (diag ? "#141824"
+                                              : (canHear ? Qt.rgba(Qt.color(root.sCol(src)).r, Qt.color(root.sCol(src)).g, Qt.color(root.sCol(src)).b, 0.22) : "#1D1419"))
+                                    border.width: isRowHdr ? 0 : 1
+                                    border.color: isRowHdr ? "transparent" : (diag ? "#1E2433" : (canHear ? root.sCol(src) : "#7F1D1D"))
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: isRowHdr ? ("S" + r) : (diag ? "·" : (canHear ? "ON" : "MUTE"))
+                                        font.family: "monospace"; font.pixelSize: 9; font.bold: isRowHdr || !diag
+                                        color: isRowHdr ? root.sCol(r) : (diag ? "#475569" : (canHear ? theme.textPrimary : "#F87171"))
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent; enabled: !isRowHdr && !diag
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: root.toggleHear(r, src)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // value_off switches + EGV Levers card
+                Rectangle {
+                    Layout.fillWidth: true; Layout.preferredHeight: Math.max(250, egvCol.implicitHeight + 22)
+                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    color: root.panelCol; border.width: 1; border.color: root.borderCol
+
+                    ColumnLayout {
+                        id: egvCol
+                        anchors.fill: parent; anchors.margins: 11; spacing: 8
+
+                        Text { text: qsTr("VALUE-OFF ABLATION & EGV LEVERS"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
+
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 6
+                            Text { text: qsTr("value_off:"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                            Repeater {
+                                model: root.strandK
+                                delegate: Rectangle {
+                                    readonly property bool off: index < root.valueOff.length ? (root.valueOff[index] > 0) : false
+                                    height: 24; Layout.fillWidth: true; radius: 3
+                                    color: off ? "#3B1219" : root.cellCol
+                                    border.width: 1; border.color: off ? "#EF4444" : root.sCol(index)
+                                    Text { anchors.centerIn: parent; text: "S" + index + (off ? " OFF" : " ON"); font.family: "monospace"; font.pixelSize: 9; color: off ? "#FCA5A5" : theme.textPrimary }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            var v = (engine.braidState.value_off || [0,0,0,0,0]).slice()
+                                            v[index] = v[index] > 0 ? 0 : 1
+                                            engine.patchBraidControl({ value_off: v })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 12
+                            Switch {
+                                text: qsTr("strand_cut")
+                                checked: !!engine.braidState.strand_cut
+                                onToggled: engine.patchBraidControl({ strand_cut: checked })
+                                font.family: "monospace"; font.pixelSize: 9
+                            }
+                            Switch {
+                                text: qsTr("strand_delta_off")
+                                checked: !!engine.braidState.strand_delta_off
+                                onToggled: engine.patchBraidControl({ strand_delta_off: checked })
+                                font.family: "monospace"; font.pixelSize: 9
+                            }
+                        }
+
+                        // EGV Levers (v7, vrep, vmargin, veos)
+                        GridLayout {
+                            Layout.fillWidth: true; columns: 2; columnSpacing: 10; rowSpacing: 4
+                            Repeater {
+                                model: [
+                                    { key: "v7",      label: "v7 (Depth)" },
+                                    { key: "vrep",    label: "vrep (Rep)" },
+                                    { key: "vmargin", label: "vmargin (Gap)" },
+                                    { key: "veos",    label: "veos (EOS)" }
+                                ]
+                                delegate: ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 1
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Text { text: modelData.label; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                        Item { Layout.fillWidth: true }
+                                        Text { text: Number(engine.braidState[modelData.key] || 0).toFixed(2); font.family: "monospace"; font.pixelSize: 9; color: root.accentCol }
+                                    }
+                                    Slider {
+                                        Layout.fillWidth: true; from: -2.0; to: 2.0
+                                        value: Number(engine.braidState[modelData.key] || 0)
+                                        onMoved: {
+                                            var p = {}
+                                            p[modelData.key] = value
+                                            engine.patchBraidControl(p)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── LIVE LINK ATTENTION MASS CANVAS ──────────────────────────────────────────────
+            Rectangle {
+                Layout.fillWidth: true; Layout.preferredHeight: 340
+                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                color: root.panelCol; border.width: 1; border.color: root.borderCol
+
+                ColumnLayout {
+                    anchors.fill: parent; anchors.margins: 10; spacing: 6
+                    Text { text: qsTr("LIVE STRANDLINK ATTENTION MASS (READER → PARTNER + NULL SLOT)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                    LinkMassCanvas {
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        linkMass: engine.braidLinkMass
+                        strandK: root.strandK
+                        accent: root.accentCol
+                    }
+                }
+            }
+        }
+    }
+}

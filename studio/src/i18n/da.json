@@ -1,0 +1,19 @@
+{
+  "Save": "Gem",
+  "Cancel": "Annuller",
+  "Close": "Luk",
+  "Refresh": "Opdater",
+  "Load": "Indlæs",
+  "Swap": "Skift",
+  "Unload": "Frigør",
+  "Run": "Kør",
+  "Stop": "Stop",
+  "Clear": "Ryd",
+  "Online": "Forbundet",
+  "Offline": "Frakoblet",
+  "Keyboard Shortcuts": "Tastaturgenveje",
+  "%n pins": { "one": "%n nål", "other": "%n nåle" },
+  "%n models": { "one": "%n model", "other": "%n modeller" },
+  "%n tokens": { "one": "%n token", "other": "%n tokens" },
+  "%n layers": { "one": "%n lag", "other": "%n lag" }
+}

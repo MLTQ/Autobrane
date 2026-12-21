@@ -1,0 +1,68 @@
+#pragma once
+
+#include "autobrane/config.h"
+#include "core/tap_stream.h"
+#include "serve/hermes_watcher.h"
+#include "serve/live_hub.h"
+#include "serve/vram_coordinator.h"
+#include "serve/xenobrane_service.h"
+#include "setup/setup_manager.h"
+
+#include <httplib.h>
+
+#include <atomic>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace autobrane {
+
+class AutobraneServer {
+ public:
+  AutobraneServer(AutobraneConfig cfg, HardwareInventory hw);
+  ~AutobraneServer();
+  AutobraneServer(const AutobraneServer&) = delete;
+  AutobraneServer& operator=(const AutobraneServer&) = delete;
+
+  VRAMCoordinator& coordinator() noexcept { return coord_; }
+  XenobraneService& xenobrane() noexcept { return xeno_; }
+  SetupManager& setup_manager() noexcept { return setup_; }
+
+  // Starts master listener (:8010), optional legacy per-model port listeners, and Hermes watcher.
+  void start();
+  void stop();
+  void wait();
+
+  void push_log(const std::string& line);
+
+ private:
+  void register_routes(httplib::Server& svr, const std::string& pinned_model_key);
+  std::string resolve_target_model(const httplib::Request& req, const nlohmann::json& body,
+                                   const std::string& pinned_model_key) const;
+
+  AutobraneConfig cfg_;
+  HardwareInventory hw_;
+  TapStreamer tap_streamer_;
+  VRAMCoordinator coord_;
+  HermesSwitchWatcher hermes_;
+  XenobraneService xeno_;
+  SetupManager setup_;
+  LiveOutputHub live_hub_;
+
+  struct Listener {
+    int port = 0;
+    std::string pinned_model;
+    std::unique_ptr<httplib::Server> server;
+    std::thread thread;
+  };
+  std::vector<Listener> listeners_;
+  std::atomic<bool> running_{false};
+
+  mutable std::mutex log_mu_;
+  std::deque<std::string> log_ring_;
+};
+
+}  // namespace autobrane

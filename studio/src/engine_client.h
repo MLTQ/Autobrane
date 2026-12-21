@@ -1,0 +1,316 @@
+#pragma once
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QObject>
+#include <QPointer>
+#include <QStringList>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+
+class EngineClient : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString apiBaseUrl READ apiBaseUrl WRITE setApiBaseUrl NOTIFY apiBaseUrlChanged)
+    Q_PROPERTY(QString tapSocketPath READ tapSocketPath WRITE setTapSocketPath NOTIFY tapSocketPathChanged)
+    Q_PROPERTY(bool connected READ connected NOTIFY statusChanged)
+    Q_PROPERTY(bool swapping READ swapping NOTIFY statusChanged)
+    Q_PROPERTY(QString activeModel READ activeModel NOTIFY statusChanged)
+    Q_PROPERTY(QString activeOperation READ activeOperation NOTIFY statusChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap lastSwap READ lastSwap NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap lastWatcherEvent READ lastWatcherEvent NOTIFY statusChanged)
+    Q_PROPERTY(QVariantMap backends READ backends NOTIFY statusChanged)
+    Q_PROPERTY(QStringList logs READ logs NOTIFY logsChanged)
+
+    // Hardware-agnostic dynamic telemetry (populated exclusively from /v1/hardware & /status)
+    Q_PROPERTY(QVariantList gpus READ gpus NOTIFY hardwareChanged)
+    Q_PROPERTY(QString primaryGpuName READ primaryGpuName NOTIFY hardwareChanged)
+    Q_PROPERTY(double primaryVramTotalMb READ primaryVramTotalMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double primaryVramFreeMb READ primaryVramFreeMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double primaryVramUsedMb READ primaryVramUsedMb NOTIFY hardwareChanged)
+    Q_PROPERTY(bool hasSidecarGpu READ hasSidecarGpu NOTIFY hardwareChanged)
+    Q_PROPERTY(QString sidecarGpuName READ sidecarGpuName NOTIFY hardwareChanged)
+    Q_PROPERTY(double sidecarVramTotalMb READ sidecarVramTotalMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double sidecarVramFreeMb READ sidecarVramFreeMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double sidecarVramUsedMb READ sidecarVramUsedMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double hostRamTotalMb READ hostRamTotalMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double hostRamAvailMb READ hostRamAvailMb NOTIFY hardwareChanged)
+    Q_PROPERTY(double hostRamUsedMb READ hostRamUsedMb NOTIFY hardwareChanged)
+    Q_PROPERTY(int cpuThreads READ cpuThreads NOTIFY hardwareChanged)
+
+    // Setup & NVFP4 packing
+    Q_PROPERTY(QVariantList setupJobs READ setupJobs NOTIFY setupJobsChanged)
+
+    // Streaming Test-Inference
+    Q_PROPERTY(bool chatBusy READ chatBusy NOTIFY chatChanged)
+    Q_PROPERTY(QString chatModelId READ chatModelId NOTIFY chatChanged)
+    Q_PROPERTY(QString chatReasoning READ chatReasoning NOTIFY chatChanged)
+    Q_PROPERTY(QString chatContent READ chatContent NOTIFY chatChanged)
+    Q_PROPERTY(QString chatStats READ chatStats NOTIFY chatChanged)
+
+    // Lens & Affect busy states
+    Q_PROPERTY(bool logitLensBusy READ logitLensBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool jacobianLensBusy READ jacobianLensBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool affectBusy READ affectBusy NOTIFY affectChanged)
+    Q_PROPERTY(QVariantMap affectTriplet READ affectTriplet NOTIFY affectChanged)
+
+    // Xenobrane studio
+    Q_PROPERTY(QVariantList xenoBundles READ xenoBundles NOTIFY xenoChanged)
+    Q_PROPERTY(QVariantList xenoBuildJobs READ xenoBuildJobs NOTIFY xenoChanged)
+    Q_PROPERTY(bool xenoFlightBusy READ xenoFlightBusy NOTIFY xenoChanged)
+    Q_PROPERTY(bool xenoPortBusy READ xenoPortBusy NOTIFY xenoChanged)
+
+    // Braid multi-self extension
+    Q_PROPERTY(QVariantMap braidState READ braidState NOTIFY braidChanged)
+    Q_PROPERTY(QVariantList braidCheckpoints READ braidCheckpoints NOTIFY braidChanged)
+    Q_PROPERTY(bool braidBusy READ braidBusy NOTIFY braidChanged)
+    Q_PROPERTY(QVariantMap braidSelvesResult READ braidSelvesResult NOTIFY braidChanged)
+    Q_PROPERTY(QVariantMap braidLesionResult READ braidLesionResult NOTIFY braidChanged)
+    Q_PROPERTY(QVariantMap braidLinkMass READ braidLinkMass NOTIFY braidChanged)
+
+public:
+    explicit EngineClient(QObject *parent = nullptr);
+    ~EngineClient() override;
+
+    QString apiBaseUrl() const { return m_apiBaseUrl; }
+    void setApiBaseUrl(const QString &url);
+
+    QString tapSocketPath() const { return m_tapSocketPath; }
+    void setTapSocketPath(const QString &path);
+
+    bool connected() const { return m_connected; }
+    bool swapping() const { return m_swapping; }
+    QString activeModel() const { return m_activeModel; }
+    QString activeOperation() const { return m_activeOperation; }
+    QString lastError() const { return m_lastError; }
+    QVariantMap lastSwap() const { return m_lastSwap; }
+    QVariantMap lastWatcherEvent() const { return m_lastWatcherEvent; }
+    QVariantMap backends() const { return m_backends; }
+    QStringList logs() const { return m_logs; }
+
+    QVariantList gpus() const { return m_gpus; }
+    QString primaryGpuName() const { return m_primaryGpuName; }
+    double primaryVramTotalMb() const { return m_primaryVramTotalMb; }
+    double primaryVramFreeMb() const { return m_primaryVramFreeMb; }
+    double primaryVramUsedMb() const { return m_primaryVramUsedMb; }
+    bool hasSidecarGpu() const { return m_hasSidecarGpu; }
+    QString sidecarGpuName() const { return m_sidecarGpuName; }
+    double sidecarVramTotalMb() const { return m_sidecarVramTotalMb; }
+    double sidecarVramFreeMb() const { return m_sidecarVramFreeMb; }
+    double sidecarVramUsedMb() const { return m_sidecarVramUsedMb; }
+    double hostRamTotalMb() const { return m_hostRamTotalMb; }
+    double hostRamAvailMb() const { return m_hostRamAvailMb; }
+    double hostRamUsedMb() const { return m_hostRamUsedMb; }
+    int cpuThreads() const { return m_cpuThreads; }
+
+    QVariantList setupJobs() const { return m_setupJobs; }
+
+    bool chatBusy() const { return m_chatReply != nullptr; }
+    QString chatModelId() const { return m_chatModelId; }
+    QString chatReasoning() const { return m_chatReasoning; }
+    QString chatContent() const { return m_chatContent; }
+    QString chatStats() const { return m_chatStats; }
+
+    bool logitLensBusy() const { return m_logitLensBusy; }
+    bool jacobianLensBusy() const { return m_jacobianLensBusy; }
+    bool affectBusy() const { return m_affectBusy; }
+    QVariantMap affectTriplet() const { return m_affectTriplet; }
+
+    QVariantList xenoBundles() const { return m_xenoBundles; }
+    QVariantList xenoBuildJobs() const { return m_xenoBuildJobs; }
+    bool xenoFlightBusy() const { return m_xenoFlightBusy; }
+    bool xenoPortBusy() const { return m_xenoPortBusy; }
+
+    QVariantMap braidState() const { return m_braidState; }
+    QVariantList braidCheckpoints() const { return m_braidCheckpoints; }
+    bool braidBusy() const { return m_braidBusy; }
+    QVariantMap braidSelvesResult() const { return m_braidSelvesResult; }
+    QVariantMap braidLesionResult() const { return m_braidLesionResult; }
+    QVariantMap braidLinkMass() const { return m_braidLinkMass; }
+
+    // Polling & Lifecycle
+    Q_INVOKABLE void startPolling(int intervalMs = 1800);
+    Q_INVOKABLE void stopPolling();
+    Q_INVOKABLE void refreshAll();
+    Q_INVOKABLE void pollStatus();
+    Q_INVOKABLE void pollHardware();
+    Q_INVOKABLE void pollLogs();
+    Q_INVOKABLE void pollSetupJobs();
+    Q_INVOKABLE void pollXenobraneBundles();
+    Q_INVOKABLE void pollXenobraneBuilds();
+
+    Q_INVOKABLE QVariantMap modelInfo(const QString &modelId) const;
+    Q_INVOKABLE int armedPinCount(const QString &modelId) const;
+    Q_INVOKABLE bool isModelLoaded(const QString &modelId) const;
+    Q_INVOKABLE QString autobranePackPath(const QString &modelId) const;
+    Q_INVOKABLE QString spacePackPath(const QString &modelId) const;
+    Q_INVOKABLE QVariantList legacyPortTable() const;
+
+    Q_INVOKABLE void loadModel(const QString &modelId);
+    Q_INVOKABLE void swapModel(const QString &modelId);
+    Q_INVOKABLE void unloadAll();
+
+    // First-time setup & native NVFP4 pack
+    Q_INVOKABLE void startSetupPrepare(const QString &modelKey, const QString &hfRepoId,
+                                       const QString &targetDir, bool downloadFromHf,
+                                       bool buildNvfp4Pack, bool keepBf16Shards,
+                                       const QString &hfToken = {});
+    Q_INVOKABLE void cancelSetupJob(const QString &jobId);
+
+    // Streaming Test-Inference (/v1/chat/completions)
+    Q_INVOKABLE void sendChat(const QString &modelId, const QString &systemPrompt,
+                              const QString &userPrompt, int maxTokens = 512,
+                              double temperature = 0.7, bool enableThinking = true);
+    Q_INVOKABLE void abortChat();
+    Q_INVOKABLE void clearChat();
+
+    // Affect Lab & Steering (/v1/steering, /v1/autobrane/extract)
+    Q_INVOKABLE void applySteering(const QString &modelId, const QVariantList &vectors);
+    Q_INVOKABLE void discoverAffectVector(const QString &modelId, const QString &label,
+                                          const QString &positivePrompt,
+                                          const QString &negativePrompt);
+    Q_INVOKABLE void runAffectTripletProbe(const QString &modelId, const QString &prompt,
+                                           const QVariantMap &vectorSpec, int maxTokens = 96);
+
+    // Universal Logit Lens & Jacobian Lens
+    Q_INVOKABLE void runLogitLens(const QString &modelId, const QString &prompt, int topK = 8,
+                                  int maxPositions = 48, const QVariantList &layers = {});
+    Q_INVOKABLE void runJacobianLens(const QString &modelId, const QString &prompt,
+                                     const QString &mode = QStringLiteral("spectrum"),
+                                     int srcLayer = 0, int dstLayer = -1, int tokenPos = -1,
+                                     int rank = 8, int topK = 8, double epsScale = 1e-3,
+                                     bool hubStrip = true);
+
+    // Sculpt Locks, Lexotomy & Raw Console Probe
+    Q_INVOKABLE void fetchSculptLocks(const QString &modelId);
+    Q_INVOKABLE void setSculptLocks(const QString &modelId, const QVariantList &locks,
+                                    bool clear = false);
+    Q_INVOKABLE void applyLexotomy(const QString &modelId, const QVariantList &tokenIds,
+                                   const QVariantList &biases);
+    Q_INVOKABLE void sendRawProbe(const QString &method, const QString &path,
+                                  const QString &bodyJson = {});
+
+    // Cross-Model Xenobrane Tab API
+    Q_INVOKABLE void startXenobraneBuild(const QString &bundleName, const QString &probeJsonPath,
+                                         const QStringList &modelIds, int kDim = 64,
+                                         int maxConcepts = 0, int procrustesIters = 10,
+                                         bool reuseCachedNpz = true,
+                                         bool alsoExportV1Packs = true);
+    Q_INVOKABLE void runXenobraneQueryFlight(const QString &bundleId, const QString &prompt,
+                                             const QStringList &modelIds, bool useCache = true);
+    Q_INVOKABLE void portXenobranePins(const QString &bundleId, const QVariantList &pins,
+                                       const QStringList &targetModelIds, int layerStart = -1,
+                                       int layerEnd = -1, bool refineExactOnLoad = false,
+                                       bool applyIfLoaded = true);
+
+    // Braid Multi-Self Extension API
+    Q_INVOKABLE void fetchBraidState();
+    Q_INVOKABLE void fetchBraidCheckpoints();
+    Q_INVOKABLE void patchBraidControl(const QVariantMap &patch);
+    Q_INVOKABLE void runBraidWeave(const QVariantMap &req);
+    Q_INVOKABLE void runBraidSelves(const QVariantMap &req);
+    Q_INVOKABLE void runBraidLesion(const QVariantMap &req);
+    Q_INVOKABLE void switchBraidCheckpoint(const QString &revision);
+
+    // Deterministic JSON ingestion helpers (also used directly in unit tests)
+    void ingestStatusJson(const QJsonObject &obj);
+    void ingestHardwareJson(const QJsonObject &obj);
+    void ingestLogsJson(const QJsonObject &obj);
+    void ingestSetupJobsJson(const QJsonObject &obj);
+    void ingestBundlesJson(const QJsonObject &obj);
+    void ingestBuildJobsJson(const QJsonObject &obj);
+    void ingestBraidStateJson(const QJsonObject &obj);
+
+signals:
+    void apiBaseUrlChanged();
+    void tapSocketPathChanged();
+    void statusChanged();
+    void hardwareChanged();
+    void logsChanged();
+    void setupJobsChanged();
+    void chatChanged();
+    void lensBusyChanged();
+    void affectChanged();
+    void xenoChanged();
+    void braidChanged();
+
+    void logitLensReady(const QString &modelId, const QVariantMap &result);
+    void jacobianLensReady(const QString &modelId, const QVariantMap &result);
+    void sculptLocksReady(const QString &modelId, const QVariantList &locks);
+    void affectVectorDiscovered(const QString &modelId, const QString &label,
+                                const QVariantList &direction);
+    void xenoFlightReady(const QVariantMap &result);
+    void xenoPinsPorted(const QVariantMap &result);
+    void rawProbeFinished(int statusCode, const QString &responseText);
+    void toast(const QString &message, bool isError = false);
+
+private:
+    void initDefaultModelStubs();
+    QNetworkRequest makeJsonRequest(const QString &path) const;
+    void runAffectTripletStage(const QString &modelId, const QString &prompt,
+                               const QVariantMap &vectorSpec, int maxTokens, int stageIdx);
+
+    QNetworkAccessManager m_net;
+    QTimer m_pollTimer;
+    QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
+    QString m_tapSocketPath = QStringLiteral("/tmp/autobrane-taps.sock");
+
+    bool m_connected = false;
+    bool m_swapping = false;
+    QString m_activeModel;
+    QString m_activeOperation;
+    QString m_lastError;
+    QVariantMap m_lastSwap;
+    QVariantMap m_lastWatcherEvent;
+    QVariantMap m_backends;
+    QStringList m_logs;
+
+    QVariantList m_gpus;
+    QString m_primaryGpuName;
+    double m_primaryVramTotalMb = 0.0;
+    double m_primaryVramFreeMb = 0.0;
+    double m_primaryVramUsedMb = 0.0;
+    bool m_hasSidecarGpu = false;
+    QString m_sidecarGpuName;
+    double m_sidecarVramTotalMb = 0.0;
+    double m_sidecarVramFreeMb = 0.0;
+    double m_sidecarVramUsedMb = 0.0;
+    double m_hostRamTotalMb = 0.0;
+    double m_hostRamAvailMb = 0.0;
+    double m_hostRamUsedMb = 0.0;
+    int m_cpuThreads = 0;
+
+    QVariantList m_setupJobs;
+
+    QPointer<QNetworkReply> m_chatReply;
+    QByteArray m_sseBuf;
+    QString m_chatModelId;
+    QString m_chatReasoning;
+    QString m_chatContent;
+    QString m_chatStats;
+    int m_chatTokenChunks = 0;
+
+    bool m_logitLensBusy = false;
+    bool m_jacobianLensBusy = false;
+    bool m_affectBusy = false;
+    QVariantMap m_affectTriplet;
+
+    QVariantList m_xenoBundles;
+    QVariantList m_xenoBuildJobs;
+    bool m_xenoFlightBusy = false;
+    bool m_xenoPortBusy = false;
+
+    QVariantMap m_braidState;
+    QVariantList m_braidCheckpoints;
+    bool m_braidBusy = false;
+    QVariantMap m_braidSelvesResult;
+    QVariantMap m_braidLesionResult;
+    QVariantMap m_braidLinkMass;
+
+    bool m_statusInFlight = false;
+    bool m_hwInFlight = false;
+    int m_pollTick = 0;
+};

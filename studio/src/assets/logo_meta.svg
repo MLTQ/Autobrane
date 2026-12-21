@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="metaLeft" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0544B8"/>
+      <stop offset="55%" stop-color="#0866FF"/>
+      <stop offset="100%" stop-color="#7CC4FF"/>
+    </linearGradient>
+    <linearGradient id="metaRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#CBE8FF"/>
+      <stop offset="45%" stop-color="#2E89FF"/>
+      <stop offset="100%" stop-color="#0866FF"/>
+    </linearGradient>
+  </defs>
+  <!-- Sculptural Meta continuous infinity ribbon in Cobalt & Ice White -->
+  <path d="M 18 47
+           C 10 47, 7 39, 9 30
+           C 11 21, 16 15, 22 15
+           C 28 15, 32 23, 36 32
+           C 40 41, 44 47, 48 47
+           C 53 47, 56 42, 55 34
+           C 54 25, 49 16, 43 16
+           C 38 16, 35 21, 31 28
+           C 27 36, 23 47, 18 47 Z"
+        fill="none" stroke="url(#metaLeft)" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Upper overlapping luminous highlight pass -->
+  <path d="M 22 15
+           C 28 15, 32 23, 36 32
+           C 40 41, 44 47, 48 47
+           C 53 47, 56 42, 55 34"
+        fill="none" stroke="url(#metaRight)" stroke-width="6.4" stroke-linecap="round"/>
+  <path d="M 12 24 C 15 17, 19 14.5, 23 15.5 C 27 16.5, 30 22, 34 30"
+        fill="none" stroke="#EBF5FF" stroke-opacity="0.72" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

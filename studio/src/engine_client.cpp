@@ -1,0 +1,1184 @@
+#include "engine_client.h"
+
+#include <QByteArray>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkRequest>
+#include <QUrl>
+#include <QUrlQuery>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+EngineClient::EngineClient(QObject *parent) : QObject(parent) {
+    initDefaultModelStubs();
+
+    connect(&m_pollTimer, &QTimer::timeout, this, [this] {
+        pollStatus();
+        ++m_pollTick;
+        if (m_pollTick % 2 == 0) {
+            pollHardware();
+            pollSetupJobs();
+            pollXenobraneBuilds();
+        }
+        if (m_pollTick % 3 == 0) {
+            pollLogs();
+        }
+        if (m_pollTick % 6 == 0) {
+            pollXenobraneBundles();
+        }
+    });
+}
+
+EngineClient::~EngineClient() {
+    abortChat();
+}
+
+void EngineClient::initDefaultModelStubs() {
+    struct Stub {
+        const char *id;
+        const char *family;
+        const char *displayName;
+        const char *modelId;
+        const char *hfRepo;
+        int legacyPort;
+        int numLayers;
+        int hiddenDim;
+    };
+    static constexpr Stub kStubs[] = {
+        {"qwen4", "qwen4", "Qwen 4", "Qwen4-35B-A3B-NVFP4-Abliterated", "", 8014, 40, 2048},
+        {"nemochonk", "nemochonk", "Mistral NemoChonk", "mistralai/NemoChonk-Nano-95B-A7B-Preview", "", 8017, 48, 4096},
+        {"deepseek", "deepseek_v4", "DeepSeek-V4.1", "deepseek-v4.1-flash", "", 8015, 60, 5120},
+        {"muse", "muse_glimmer", "Meta Muse Glimmer 1.5", "Muse-Glimmer-1.5-30B-INT4", "", 8018, 52, 6656},
+        {"inkling", "inkling", "Inkling-2", "inkling-2-mini-abliterated", "", 8013, 32, 3072},
+        {"braid", "braid", "Braid Toroid", "braid-toroid-520m", "", 8011, 32, 1024},
+        {"cascade", "nemotron_cascade", "NVIDIA Nemotron Cascade 3",
+         "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+         "nvidia/Nemotron-Labs-Cascade-3-30B-A3B", 8019, 52, 2688},
+    };
+    for (const auto &s : kStubs) {
+        QVariantMap m;
+        m.insert(QStringLiteral("id"), QString::fromUtf8(s.id));
+        m.insert(QStringLiteral("family"), QString::fromUtf8(s.family));
+        m.insert(QStringLiteral("display_name"), QString::fromUtf8(s.displayName));
+        m.insert(QStringLiteral("model_id"), QString::fromUtf8(s.modelId));
+        m.insert(QStringLiteral("hf_repo_id"), QString::fromUtf8(s.hfRepo));
+        m.insert(QStringLiteral("legacy_port"), s.legacyPort);
+        m.insert(QStringLiteral("num_layers"), s.numLayers);
+        m.insert(QStringLiteral("hidden_dim"), s.hiddenDim);
+        m.insert(QStringLiteral("armed_sculpt_locks"), 0);
+        m.insert(QStringLiteral("files_present"), false);
+        m.insert(QStringLiteral("expert_pack_present"), false);
+        m.insert(QStringLiteral("compiled"), false);
+        QVariantMap tel;
+        tel.insert(QStringLiteral("loaded"), false);
+        tel.insert(QStringLiteral("busy"), false);
+        tel.insert(QStringLiteral("state"), QStringLiteral("offline"));
+        m.insert(QStringLiteral("telemetry"), tel);
+        m_backends.insert(QString::fromUtf8(s.id), m);
+    }
+
+    // Initialize clean default Braid state so the Braid pages render without undefined bindings.
+    QVariantList hear;
+    QVariantList voff;
+    QVariantList pres;
+    QVariantList mix;
+    for (int r = 0; r < 5; ++r) {
+        QVariantList row;
+        for (int c = 0; c < 5; ++c)
+            row.append(r == c ? 0.0 : 1.0);
+        hear.append(QVariant(row));
+        voff.append(0);
+        pres.append(1);
+        mix.append(0.2);
+    }
+    m_braidState.insert(QStringLiteral("strand_k"), 5);
+    m_braidState.insert(QStringLiteral("strand_hear"), hear);
+    m_braidState.insert(QStringLiteral("value_off"), voff);
+    m_braidState.insert(QStringLiteral("present"), pres);
+    m_braidState.insert(QStringLiteral("mix"), mix);
+    m_braidState.insert(QStringLiteral("strand_cut"), false);
+    m_braidState.insert(QStringLiteral("strand_delta_off"), false);
+    m_braidState.insert(QStringLiteral("loop_passes"), 6);
+    m_braidState.insert(QStringLiteral("v7"), 0.0);
+    m_braidState.insert(QStringLiteral("vrep"), 0.0);
+    m_braidState.insert(QStringLiteral("vmargin"), 0.0);
+    m_braidState.insert(QStringLiteral("veos"), 0.0);
+}
+
+void EngineClient::setApiBaseUrl(const QString &url) {
+    QString trimmed = url.trimmed();
+    while (trimmed.endsWith(QLatin1Char('/')))
+        trimmed.chop(1);
+    if (trimmed.isEmpty())
+        trimmed = QStringLiteral("http://127.0.0.1:8010");
+    if (trimmed == m_apiBaseUrl)
+        return;
+    m_apiBaseUrl = trimmed;
+    emit apiBaseUrlChanged();
+    refreshAll();
+}
+
+void EngineClient::setTapSocketPath(const QString &path) {
+    if (path == m_tapSocketPath)
+        return;
+    m_tapSocketPath = path;
+    emit tapSocketPathChanged();
+}
+
+QNetworkRequest EngineClient::makeJsonRequest(const QString &path) const {
+    QNetworkRequest req(QUrl(m_apiBaseUrl + path));
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(15000);
+    return req;
+}
+
+void EngineClient::startPolling(int intervalMs) {
+    m_pollTimer.setInterval(std::max(500, intervalMs));
+    m_pollTimer.start();
+    refreshAll();
+}
+
+void EngineClient::stopPolling() {
+    m_pollTimer.stop();
+}
+
+void EngineClient::refreshAll() {
+    pollStatus();
+    pollHardware();
+    pollLogs();
+    pollSetupJobs();
+    pollXenobraneBundles();
+    pollXenobraneBuilds();
+}
+
+void EngineClient::pollStatus() {
+    if (m_statusInFlight)
+        return;
+    m_statusInFlight = true;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/status"));
+    req.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_statusInFlight = false;
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            if (m_connected || m_lastError.isEmpty()) {
+                m_connected = false;
+                m_lastError = reply->errorString();
+                emit statusChanged();
+            }
+            return;
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject())
+            return;
+        m_connected = true;
+        m_lastError.clear();
+        ingestStatusJson(doc.object());
+    });
+}
+
+void EngineClient::pollHardware() {
+    if (m_hwInFlight)
+        return;
+    m_hwInFlight = true;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/hardware"));
+    req.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_hwInFlight = false;
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestHardwareJson(doc.object());
+    });
+}
+
+void EngineClient::pollLogs() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/logs"));
+    req.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestLogsJson(doc.object());
+    });
+}
+
+void EngineClient::pollSetupJobs() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/setup/jobs"));
+    req.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestSetupJobsJson(doc.object());
+    });
+}
+
+void EngineClient::pollXenobraneBundles() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/bundles"));
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestBundlesJson(doc.object());
+    });
+}
+
+void EngineClient::pollXenobraneBuilds() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/builds"));
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestBuildJobsJson(doc.object());
+    });
+}
+
+void EngineClient::ingestStatusJson(const QJsonObject &obj) {
+    m_activeModel = obj.value(QStringLiteral("active_model")).toString();
+    m_swapping = obj.value(QStringLiteral("swapping")).toBool();
+    m_activeOperation = obj.value(QStringLiteral("active_operation")).toString();
+    if (obj.contains(QStringLiteral("last_swap")) && obj.value(QStringLiteral("last_swap")).isObject())
+        m_lastSwap = obj.value(QStringLiteral("last_swap")).toObject().toVariantMap();
+    if (obj.contains(QStringLiteral("last_watcher_event")) &&
+        obj.value(QStringLiteral("last_watcher_event")).isObject())
+        m_lastWatcherEvent = obj.value(QStringLiteral("last_watcher_event")).toObject().toVariantMap();
+
+    if (obj.contains(QStringLiteral("hardware")) && obj.value(QStringLiteral("hardware")).isObject())
+        ingestHardwareJson(obj.value(QStringLiteral("hardware")).toObject());
+
+    if (obj.contains(QStringLiteral("backends")) && obj.value(QStringLiteral("backends")).isObject()) {
+        const QJsonObject bks = obj.value(QStringLiteral("backends")).toObject();
+        for (auto it = bks.begin(); it != bks.end(); ++it) {
+            if (it.value().isObject())
+                m_backends.insert(it.key(), it.value().toObject().toVariantMap());
+        }
+    }
+    emit statusChanged();
+}
+
+void EngineClient::ingestHardwareJson(const QJsonObject &obj) {
+    m_gpus.clear();
+    m_primaryGpuName.clear();
+    m_primaryVramTotalMb = 0.0;
+    m_primaryVramFreeMb = 0.0;
+    m_primaryVramUsedMb = 0.0;
+    m_hasSidecarGpu = obj.value(QStringLiteral("has_sidecar_gpu")).toBool(false);
+    m_sidecarGpuName.clear();
+    m_sidecarVramTotalMb = 0.0;
+    m_sidecarVramFreeMb = 0.0;
+    m_sidecarVramUsedMb = 0.0;
+
+    m_hostRamTotalMb = obj.value(QStringLiteral("host_ram_total_mb")).toDouble(0.0);
+    m_hostRamAvailMb = obj.value(QStringLiteral("host_ram_avail_mb")).toDouble(0.0);
+    m_hostRamUsedMb = std::max(0.0, m_hostRamTotalMb - m_hostRamAvailMb);
+    m_cpuThreads = obj.value(QStringLiteral("cpu_threads")).toInt(0);
+
+    const QJsonArray arr = obj.value(QStringLiteral("gpus")).toArray();
+    for (const auto &v : arr) {
+        if (!v.isObject())
+            continue;
+        const QJsonObject g = v.toObject();
+        QVariantMap gm = g.toVariantMap();
+        const double total = g.value(QStringLiteral("total_vram_mb")).toDouble(0.0);
+        const double free = g.value(QStringLiteral("free_vram_mb")).toDouble(0.0);
+        const double used = std::max(0.0, total - free);
+        gm.insert(QStringLiteral("used_vram_mb"), used);
+        m_gpus.append(gm);
+
+        if (g.value(QStringLiteral("is_primary")).toBool(false) || m_primaryGpuName.isEmpty()) {
+            m_primaryGpuName = g.value(QStringLiteral("name")).toString();
+            m_primaryVramTotalMb = total;
+            m_primaryVramFreeMb = free;
+            m_primaryVramUsedMb = used;
+        }
+        if (g.value(QStringLiteral("is_sidecar")).toBool(false)) {
+            m_hasSidecarGpu = true;
+            m_sidecarGpuName = g.value(QStringLiteral("name")).toString();
+            m_sidecarVramTotalMb = total;
+            m_sidecarVramFreeMb = free;
+            m_sidecarVramUsedMb = used;
+        }
+    }
+    emit hardwareChanged();
+}
+
+void EngineClient::ingestLogsJson(const QJsonObject &obj) {
+    QStringList next;
+    for (const auto &v : obj.value(QStringLiteral("logs")).toArray())
+        next.append(v.toString());
+    if (next != m_logs) {
+        m_logs = std::move(next);
+        emit logsChanged();
+    }
+}
+
+void EngineClient::ingestSetupJobsJson(const QJsonObject &obj) {
+    QVariantList next;
+    for (const auto &v : obj.value(QStringLiteral("jobs")).toArray())
+        next.append(v.toObject().toVariantMap());
+    m_setupJobs = std::move(next);
+    emit setupJobsChanged();
+}
+
+void EngineClient::ingestBundlesJson(const QJsonObject &obj) {
+    QVariantList next;
+    for (const auto &v : obj.value(QStringLiteral("bundles")).toArray())
+        next.append(v.toObject().toVariantMap());
+    m_xenoBundles = std::move(next);
+    emit xenoChanged();
+}
+
+void EngineClient::ingestBuildJobsJson(const QJsonObject &obj) {
+    QVariantList next;
+    for (const auto &v : obj.value(QStringLiteral("jobs")).toArray())
+        next.append(v.toObject().toVariantMap());
+    m_xenoBuildJobs = std::move(next);
+    emit xenoChanged();
+}
+
+void EngineClient::ingestBraidStateJson(const QJsonObject &obj) {
+    QVariantMap next = obj.toVariantMap();
+    for (auto it = next.constBegin(); it != next.constEnd(); ++it)
+        m_braidState.insert(it.key(), it.value());
+    if (next.contains(QStringLiteral("link_mass")) &&
+        next.value(QStringLiteral("link_mass")).canConvert<QVariantMap>()) {
+        m_braidLinkMass = next.value(QStringLiteral("link_mass")).toMap();
+    }
+    emit braidChanged();
+}
+
+QVariantMap EngineClient::modelInfo(const QString &modelId) const {
+    return m_backends.value(modelId).toMap();
+}
+
+int EngineClient::armedPinCount(const QString &modelId) const {
+    return m_backends.value(modelId).toMap().value(QStringLiteral("armed_sculpt_locks")).toInt(0);
+}
+
+bool EngineClient::isModelLoaded(const QString &modelId) const {
+    if (!m_activeModel.isEmpty() && m_activeModel == modelId)
+        return true;
+    return m_backends.value(modelId)
+        .toMap()
+        .value(QStringLiteral("telemetry"))
+        .toMap()
+        .value(QStringLiteral("loaded"), false)
+        .toBool();
+}
+
+QString EngineClient::autobranePackPath(const QString &modelId) const {
+    return m_backends.value(modelId).toMap().value(QStringLiteral("autobrane_pack_path")).toString();
+}
+
+QString EngineClient::spacePackPath(const QString &modelId) const {
+    return m_backends.value(modelId).toMap().value(QStringLiteral("space_pack_path")).toString();
+}
+
+QVariantList EngineClient::legacyPortTable() const {
+    static const QStringList kOrder = {QStringLiteral("qwen4"),     QStringLiteral("nemochonk"),
+                                       QStringLiteral("deepseek"),  QStringLiteral("muse"),
+                                       QStringLiteral("inkling"),   QStringLiteral("braid"),
+                                       QStringLiteral("cascade")};
+    QVariantList rows;
+    for (const QString &id : kOrder) {
+        const QVariantMap info = m_backends.value(id).toMap();
+        if (info.isEmpty())
+            continue;
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), id);
+        row.insert(QStringLiteral("display_name"), info.value(QStringLiteral("display_name")));
+        row.insert(QStringLiteral("model_id"), info.value(QStringLiteral("model_id")));
+        row.insert(QStringLiteral("legacy_port"), info.value(QStringLiteral("legacy_port")));
+        row.insert(QStringLiteral("loaded"), isModelLoaded(id));
+        row.insert(QStringLiteral("files_present"), info.value(QStringLiteral("files_present")));
+        rows.append(row);
+    }
+    return rows;
+}
+
+void EngineClient::loadModel(const QString &modelId) {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/load"));
+    req.setTransferTimeout(120000);
+    QJsonObject body{{QStringLiteral("model"), modelId}};
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(true)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Load %1 failed: %2").arg(modelId, err), true);
+        } else {
+            emit toast(tr("Loaded %1").arg(modelId), false);
+        }
+        pollStatus();
+        pollHardware();
+    });
+}
+
+void EngineClient::swapModel(const QString &modelId) {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/swap/") + modelId);
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QByteArray("{}"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(true)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Swap to %1 failed: %2").arg(modelId, err), true);
+        } else {
+            emit toast(tr("Swapped active VRAM -> %1").arg(modelId), false);
+        }
+        pollStatus();
+        pollHardware();
+    });
+}
+
+void EngineClient::unloadAll() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/unload"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QByteArray("{}"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit toast(tr("Unload failed: %1").arg(reply->errorString()), true);
+        } else {
+            emit toast(tr("Unloaded all models (0 B GPU VRAM)"), false);
+        }
+        pollStatus();
+        pollHardware();
+    });
+}
+
+void EngineClient::startSetupPrepare(const QString &modelKey, const QString &hfRepoId,
+                                     const QString &targetDir, bool downloadFromHf,
+                                     bool buildNvfp4Pack, bool keepBf16Shards,
+                                     const QString &hfToken) {
+    QJsonObject body;
+    body.insert(QStringLiteral("model_key"), modelKey);
+    if (!hfRepoId.trimmed().isEmpty())
+        body.insert(QStringLiteral("hf_repo_id"), hfRepoId.trimmed());
+    if (!targetDir.trimmed().isEmpty())
+        body.insert(QStringLiteral("target_dir"), targetDir.trimmed());
+    body.insert(QStringLiteral("download_from_hf"), downloadFromHf);
+    body.insert(QStringLiteral("build_nvfp4_pack"), buildNvfp4Pack);
+    body.insert(QStringLiteral("keep_bf16_shards"), keepBf16Shards);
+    if (!hfToken.trimmed().isEmpty())
+        body.insert(QStringLiteral("hf_token"), hfToken.trimmed());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/setup/prepare"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelKey] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Setup start failed: %1").arg(err), true);
+        } else {
+            emit toast(tr("Started native setup job %1 for %2")
+                           .arg(doc.object().value(QStringLiteral("job_id")).toString(), modelKey),
+                       false);
+            pollSetupJobs();
+        }
+    });
+}
+
+void EngineClient::cancelSetupJob(const QString &jobId) {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/setup/cancel/") + jobId);
+    QNetworkReply *reply = m_net.post(req, QByteArray("{}"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, jobId] {
+        reply->deleteLater();
+        emit toast(tr("Cancelled setup job %1").arg(jobId), false);
+        pollSetupJobs();
+    });
+}
+
+void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
+                            const QString &userPrompt, int maxTokens, double temperature,
+                            bool enableThinking) {
+    abortChat();
+    m_chatModelId = modelId;
+    m_chatReasoning.clear();
+    m_chatContent.clear();
+    m_chatStats = tr("Streaming from %1…").arg(modelId);
+    m_sseBuf.clear();
+    m_chatTokenChunks = 0;
+
+    QJsonArray msgs;
+    if (!systemPrompt.trimmed().isEmpty()) {
+        msgs.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
+                                {QStringLiteral("content"), systemPrompt.trimmed()}});
+    }
+    msgs.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                            {QStringLiteral("content"), userPrompt}});
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("messages"), msgs);
+    body.insert(QStringLiteral("max_tokens"), maxTokens);
+    body.insert(QStringLiteral("temperature"), temperature);
+    body.insert(QStringLiteral("enable_thinking"), enableThinking);
+    body.insert(QStringLiteral("stream"), true);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/chat/completions"));
+    req.setTransferTimeout(0);  // Streaming reply may run for minutes.
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    m_chatReply = reply;
+    emit chatChanged();
+
+    connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
+        if (m_chatReply != reply)
+            return;
+        m_sseBuf.append(reply->readAll());
+        while (true) {
+            const int nl = m_sseBuf.indexOf('\n');
+            if (nl < 0)
+                break;
+            QByteArray line = m_sseBuf.left(nl).trimmed();
+            m_sseBuf.remove(0, nl + 1);
+            if (!line.startsWith("data:"))
+                continue;
+            QByteArray payload = line.mid(5).trimmed();
+            if (payload.isEmpty() || payload == "[DONE]")
+                continue;
+            const auto doc = QJsonDocument::fromJson(payload);
+            if (!doc.isObject())
+                continue;
+            const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("error"))) {
+                m_chatStats = tr("Error: %1").arg(obj.value(QStringLiteral("error")).toString());
+                emit chatChanged();
+                continue;
+            }
+            const QJsonArray choices = obj.value(QStringLiteral("choices")).toArray();
+            if (choices.isEmpty())
+                continue;
+            const QJsonObject delta = choices.first().toObject().value(QStringLiteral("delta")).toObject();
+            const QString r = delta.value(QStringLiteral("reasoning_content")).toString();
+            const QString c = delta.value(QStringLiteral("content")).toString();
+            if (!r.isEmpty()) {
+                m_chatReasoning += r;
+                ++m_chatTokenChunks;
+            }
+            if (!c.isEmpty()) {
+                m_chatContent += c;
+                ++m_chatTokenChunks;
+            }
+            m_chatStats = tr("%1 · %2 chunks").arg(m_chatModelId).arg(m_chatTokenChunks);
+            emit chatChanged();
+        }
+    });
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const bool current = (m_chatReply == reply);
+        if (current)
+            m_chatReply = nullptr;
+        if (reply->error() != QNetworkReply::NoError &&
+            reply->error() != QNetworkReply::OperationCanceledError) {
+            m_chatStats = tr("Error: %1").arg(reply->errorString());
+        } else if (current && !m_chatStats.startsWith(QStringLiteral("Error:"))) {
+            m_chatStats = tr("Complete · %1 · %2 chunks").arg(m_chatModelId).arg(m_chatTokenChunks);
+        }
+        reply->deleteLater();
+        emit chatChanged();
+        pollStatus();
+    });
+}
+
+void EngineClient::abortChat() {
+    if (m_chatReply) {
+        QNetworkReply *old = m_chatReply.data();
+        m_chatReply = nullptr;
+        old->abort();
+        old->deleteLater();
+        m_chatStats = tr("Stopped");
+        emit chatChanged();
+    }
+}
+
+void EngineClient::clearChat() {
+    abortChat();
+    m_chatReasoning.clear();
+    m_chatContent.clear();
+    m_chatStats.clear();
+    m_chatTokenChunks = 0;
+    emit chatChanged();
+}
+
+void EngineClient::applySteering(const QString &modelId, const QVariantList &vectors) {
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("vectors"), QJsonArray::fromVariantList(vectors));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Steering update failed: %1").arg(err), true);
+        } else {
+            emit toast(tr("Applied %1 steering vector(s) to %2")
+                           .arg(doc.object().value(QStringLiteral("count")).toInt())
+                           .arg(modelId),
+                       false);
+            pollStatus();
+        }
+    });
+}
+
+void EngineClient::discoverAffectVector(const QString &modelId, const QString &label,
+                                        const QString &positivePrompt,
+                                        const QString &negativePrompt) {
+    m_affectBusy = true;
+    emit affectChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompts"), QJsonArray{positivePrompt, negativePrompt});
+    body.insert(QStringLiteral("pool"), QStringLiteral("mean"));
+    body.insert(QStringLiteral("readout"), QStringLiteral("final"));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/extract"));
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, label] {
+        reply->deleteLater();
+        m_affectBusy = false;
+        emit affectChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Discover vector failed: %1").arg(err), true);
+            return;
+        }
+        const int numItems = obj.value(QStringLiteral("num_items")).toInt(0);
+        const int numLayers = obj.value(QStringLiteral("num_layers")).toInt(0);
+        const int H = obj.value(QStringLiteral("hidden_dim")).toInt(0);
+        const QByteArray raw = QByteArray::fromBase64(obj.value(QStringLiteral("data_b64")).toString().toLatin1());
+        const std::size_t expectedBytes =
+            static_cast<std::size_t>(numItems) * numLayers * H * sizeof(float);
+        if (numItems < 2 || numLayers < 1 || H <= 0 ||
+            static_cast<std::size_t>(raw.size()) < expectedBytes) {
+            emit toast(tr("Discover vector returned insufficient tensor data"), true);
+            return;
+        }
+        const auto *f = reinterpret_cast<const float *>(raw.constData());
+        const int midLayer = numLayers / 2;
+        const float *pos = f + (static_cast<std::size_t>(0) * numLayers + midLayer) * H;
+        const float *neg = f + (static_cast<std::size_t>(1) * numLayers + midLayer) * H;
+        std::vector<float> diff(static_cast<std::size_t>(H));
+        double norm2 = 0.0;
+        for (int i = 0; i < H; ++i) {
+            diff[i] = pos[i] - neg[i];
+            norm2 += static_cast<double>(diff[i]) * diff[i];
+        }
+        const float inv = norm2 > 1e-12 ? static_cast<float>(1.0 / std::sqrt(norm2)) : 0.0f;
+        QVariantList dir;
+        dir.reserve(H);
+        for (int i = 0; i < H; ++i)
+            dir.append(static_cast<double>(diff[i] * inv));
+
+        emit affectVectorDiscovered(modelId, label, dir);
+        emit toast(tr("Discovered contrastive affect '%1' (%2D)").arg(label).arg(H), false);
+    });
+}
+
+void EngineClient::runAffectTripletProbe(const QString &modelId, const QString &prompt,
+                                         const QVariantMap &vectorSpec, int maxTokens) {
+    m_affectBusy = true;
+    m_affectTriplet = QVariantMap{
+        {QStringLiteral("neg"), QString()},
+        {QStringLiteral("zero"), QString()},
+        {QStringLiteral("pos"), QString()},
+        {QStringLiteral("status"), tr("Running 3-way comparison (-1 / 0 / +1)…")},
+    };
+    emit affectChanged();
+    runAffectTripletStage(modelId, prompt, vectorSpec, maxTokens, 0);
+}
+
+void EngineClient::runAffectTripletStage(const QString &modelId, const QString &prompt,
+                                         const QVariantMap &vectorSpec, int maxTokens, int stageIdx) {
+    static constexpr double kScales[3] = {-1.0, 0.0, 1.0};
+    static const char *kKeys[3] = {"neg", "zero", "pos"};
+    if (stageIdx >= 3) {
+        m_affectBusy = false;
+        m_affectTriplet.insert(QStringLiteral("status"), tr("3-way comparison complete"));
+        emit affectChanged();
+        return;
+    }
+
+    QVariantMap v = vectorSpec;
+    const double baseMag = std::abs(v.value(QStringLiteral("strength"), 1.0).toDouble());
+    v.insert(QStringLiteral("strength"), kScales[stageIdx] * (baseMag > 0.05 ? baseMag : 1.0));
+
+    QJsonObject steerBody;
+    steerBody.insert(QStringLiteral("model"), modelId);
+    steerBody.insert(QStringLiteral("vectors"),
+                     kScales[stageIdx] == 0.0 ? QJsonArray{} : QJsonArray{QJsonObject::fromVariantMap(v)});
+
+    QNetworkRequest sReq = makeJsonRequest(QStringLiteral("/v1/steering"));
+    QNetworkReply *sReply = m_net.post(sReq, QJsonDocument(steerBody).toJson(QJsonDocument::Compact));
+    connect(sReply, &QNetworkReply::finished, this,
+            [this, sReply, modelId, prompt, vectorSpec, maxTokens, stageIdx] {
+                sReply->deleteLater();
+                QJsonObject chatBody;
+                chatBody.insert(QStringLiteral("model"), modelId);
+                chatBody.insert(QStringLiteral("messages"),
+                                QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                                       {QStringLiteral("content"), prompt}}});
+                chatBody.insert(QStringLiteral("max_tokens"), maxTokens);
+                chatBody.insert(QStringLiteral("temperature"), 0.4);
+                chatBody.insert(QStringLiteral("stream"), false);
+
+                QNetworkRequest cReq = makeJsonRequest(QStringLiteral("/v1/chat/completions"));
+                cReq.setTransferTimeout(120000);
+                QNetworkReply *cReply =
+                    m_net.post(cReq, QJsonDocument(chatBody).toJson(QJsonDocument::Compact));
+                connect(cReply, &QNetworkReply::finished, this,
+                        [this, cReply, modelId, prompt, vectorSpec, maxTokens, stageIdx] {
+                            cReply->deleteLater();
+                            const auto doc = QJsonDocument::fromJson(cReply->readAll());
+                            QString outText;
+                            if (cReply->error() != QNetworkReply::NoError) {
+                                outText = tr("[Error: %1]").arg(cReply->errorString());
+                            } else {
+                                const auto choices = doc.object().value(QStringLiteral("choices")).toArray();
+                                if (!choices.isEmpty()) {
+                                    outText = choices.first()
+                                                  .toObject()
+                                                  .value(QStringLiteral("message"))
+                                                  .toObject()
+                                                  .value(QStringLiteral("content"))
+                                                  .toString();
+                                }
+                            }
+                            m_affectTriplet.insert(QString::fromLatin1(kKeys[stageIdx]), outText);
+                            emit affectChanged();
+                            runAffectTripletStage(modelId, prompt, vectorSpec, maxTokens, stageIdx + 1);
+                        });
+            });
+}
+
+void EngineClient::runLogitLens(const QString &modelId, const QString &prompt, int topK,
+                                int maxPositions, const QVariantList &layers) {
+    m_logitLensBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("top_k"), topK);
+    body.insert(QStringLiteral("max_positions"), maxPositions);
+    if (!layers.isEmpty())
+        body.insert(QStringLiteral("layers"), QJsonArray::fromVariantList(layers));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/logit"));
+    req.setTransferTimeout(90000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_logitLensBusy = false;
+        emit lensBusyChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Logit Lens failed: %1").arg(err), true);
+            return;
+        }
+        emit logitLensReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::runJacobianLens(const QString &modelId, const QString &prompt, const QString &mode,
+                                   int srcLayer, int dstLayer, int tokenPos, int rank, int topK,
+                                   double epsScale, bool hubStrip) {
+    m_jacobianLensBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("mode"), mode);
+    body.insert(QStringLiteral("src_layer"), srcLayer);
+    body.insert(QStringLiteral("dst_layer"), dstLayer);
+    body.insert(QStringLiteral("token_pos"), tokenPos);
+    body.insert(QStringLiteral("rank"), rank);
+    body.insert(QStringLiteral("top_k"), topK);
+    body.insert(QStringLiteral("eps_scale"), epsScale);
+    body.insert(QStringLiteral("hub_strip"), hubStrip);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/jacobian"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_jacobianLensBusy = false;
+        emit lensBusyChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Jacobian Lens failed: %1").arg(err), true);
+            return;
+        }
+        emit jacobianLensReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::fetchSculptLocks(const QString &modelId) {
+    QNetworkRequest req =
+        makeJsonRequest(QStringLiteral("/v1/autobrane/sculpt_locks?model=") + modelId);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("ok")).toBool(false)) {
+            emit sculptLocksReady(modelId, obj.value(QStringLiteral("locks")).toArray().toVariantList());
+        }
+    });
+}
+
+void EngineClient::setSculptLocks(const QString &modelId, const QVariantList &locks, bool clear) {
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("clear"), clear);
+    body.insert(QStringLiteral("locks"), QJsonArray::fromVariantList(locks));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/sculpt_locks"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            emit sculptLocksReady(
+                modelId, doc.object().value(QStringLiteral("locks")).toArray().toVariantList());
+            pollStatus();
+        }
+    });
+}
+
+void EngineClient::applyLexotomy(const QString &modelId, const QVariantList &tokenIds,
+                                 const QVariantList &biases) {
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("token_ids"), QJsonArray::fromVariantList(tokenIds));
+    body.insert(QStringLiteral("biases"), QJsonArray::fromVariantList(biases));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lexotomy"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Lexotomy failed: %1").arg(err), true);
+        } else {
+            emit toast(tr("Applied %1 W_U logit bias(es) on %2")
+                           .arg(doc.object().value(QStringLiteral("count")).toInt())
+                           .arg(modelId),
+                       false);
+        }
+    });
+}
+
+void EngineClient::sendRawProbe(const QString &method, const QString &path, const QString &bodyJson) {
+    const QString cleanPath = path.startsWith(QLatin1Char('/')) ? path : (QLatin1Char('/') + path);
+    QNetworkRequest req = makeJsonRequest(cleanPath);
+    QNetworkReply *reply = nullptr;
+    if (method.compare(QStringLiteral("POST"), Qt::CaseInsensitive) == 0) {
+        reply = m_net.post(req, bodyJson.toUtf8());
+    } else {
+        reply = m_net.get(req);
+    }
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        QString formatted = QString::fromUtf8(raw);
+        const auto doc = QJsonDocument::fromJson(raw);
+        if (!doc.isNull())
+            formatted = QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
+        else if (formatted.isEmpty() && reply->error() != QNetworkReply::NoError)
+            formatted = reply->errorString();
+        emit rawProbeFinished(code, formatted);
+    });
+}
+
+void EngineClient::startXenobraneBuild(const QString &bundleName, const QString &probeJsonPath,
+                                       const QStringList &modelIds, int kDim, int maxConcepts,
+                                       int procrustesIters, bool reuseCachedNpz,
+                                       bool alsoExportV1Packs) {
+    QJsonObject body;
+    body.insert(QStringLiteral("bundle_name"), bundleName);
+    if (!probeJsonPath.trimmed().isEmpty())
+        body.insert(QStringLiteral("probe_json"), probeJsonPath.trimmed());
+    body.insert(QStringLiteral("model_ids"), QJsonArray::fromStringList(modelIds));
+    body.insert(QStringLiteral("k_dim"), kDim);
+    body.insert(QStringLiteral("max_concepts"), maxConcepts);
+    body.insert(QStringLiteral("procrustes_iters"), procrustesIters);
+    body.insert(QStringLiteral("reuse_cached_npz"), reuseCachedNpz);
+    body.insert(QStringLiteral("also_export_v1_packs"), alsoExportV1Packs);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/build"));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, bundleName] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Xenobrane build failed: %1").arg(err), true);
+        } else {
+            emit toast(tr("Started Xenobrane build '%1' (%2)")
+                           .arg(bundleName, doc.object().value(QStringLiteral("job_id")).toString()),
+                       false);
+            pollXenobraneBuilds();
+        }
+    });
+}
+
+void EngineClient::runXenobraneQueryFlight(const QString &bundleId, const QString &prompt,
+                                           const QStringList &modelIds, bool useCache) {
+    m_xenoFlightBusy = true;
+    emit xenoChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("bundle_id"), bundleId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("model_ids"), QJsonArray::fromStringList(modelIds));
+    body.insert(QStringLiteral("use_cache"), useCache);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/query_flight"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_xenoFlightBusy = false;
+        emit xenoChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Multi-model flight failed: %1").arg(err), true);
+            return;
+        }
+        emit xenoFlightReady(obj.toVariantMap());
+        emit toast(tr("Loaded %1 model flight trace(s)")
+                       .arg(obj.value(QStringLiteral("traces")).toArray().size()),
+                   false);
+    });
+}
+
+void EngineClient::portXenobranePins(const QString &bundleId, const QVariantList &pins,
+                                     const QStringList &targetModelIds, int layerStart,
+                                     int layerEnd, bool refineExactOnLoad, bool applyIfLoaded) {
+    m_xenoPortBusy = true;
+    emit xenoChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("bundle_id"), bundleId);
+    body.insert(QStringLiteral("pins"), QJsonArray::fromVariantList(pins));
+    body.insert(QStringLiteral("target_model_ids"), QJsonArray::fromStringList(targetModelIds));
+    body.insert(QStringLiteral("layer_start"), layerStart);
+    body.insert(QStringLiteral("layer_end"), layerEnd);
+    body.insert(QStringLiteral("refine_exact_on_load"), refineExactOnLoad);
+    body.insert(QStringLiteral("apply_if_loaded"), applyIfLoaded);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/port_pins"));
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_xenoPortBusy = false;
+        emit xenoChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Port pins failed: %1").arg(err), true);
+            return;
+        }
+        const QVariantMap resMap = obj.toVariantMap();
+        // Update local armed lock counts immediately before next /status poll.
+        for (const QVariant &tv : resMap.value(QStringLiteral("targets")).toList()) {
+            const QVariantMap tm = tv.toMap();
+            const QString mid = tm.value(QStringLiteral("model_id")).toString();
+            const int cnt = tm.value(QStringLiteral("ported_count")).toInt();
+            if (m_backends.contains(mid)) {
+                QVariantMap b = m_backends.value(mid).toMap();
+                b.insert(QStringLiteral("armed_sculpt_locks"), cnt);
+                m_backends.insert(mid, b);
+            }
+            emit sculptLocksReady(mid, tm.value(QStringLiteral("locks")).toList());
+        }
+        emit statusChanged();
+        emit xenoPinsPorted(resMap);
+        emit toast(tr("Ported Xenobrane pins to %1 target model(s)")
+                       .arg(resMap.value(QStringLiteral("targets")).toList().size()),
+                   false);
+        pollStatus();
+    });
+}
+
+void EngineClient::fetchBraidState() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/state"));
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestBraidStateJson(doc.object());
+    });
+}
+
+void EngineClient::fetchBraidCheckpoints() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/checkpoints"));
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject()) {
+            m_braidCheckpoints =
+                doc.object().value(QStringLiteral("checkpoints")).toArray().toVariantList();
+            emit braidChanged();
+        }
+    });
+}
+
+void EngineClient::patchBraidControl(const QVariantMap &patch) {
+    // Optimistically reflect local state so interactive toggles respond instantly.
+    for (auto it = patch.constBegin(); it != patch.constEnd(); ++it)
+        m_braidState.insert(it.key(), it.value());
+    emit braidChanged();
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/control"));
+    QNetworkReply *reply =
+        m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(patch)).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError && doc.isObject())
+            ingestBraidStateJson(doc.object());
+    });
+}
+
+void EngineClient::runBraidWeave(const QVariantMap &reqMap) {
+    m_braidBusy = true;
+    emit braidChanged();
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/weave"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply =
+        m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(reqMap)).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_braidBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError) {
+            emit toast(tr("Braid weave failed: %1").arg(reply->errorString()), true);
+        } else if (doc.isObject()) {
+            const QVariantMap m = doc.object().toVariantMap();
+            if (m.contains(QStringLiteral("link_mass")))
+                m_braidLinkMass = m.value(QStringLiteral("link_mass")).toMap();
+        }
+        emit braidChanged();
+    });
+}
+
+void EngineClient::runBraidSelves(const QVariantMap &reqMap) {
+    m_braidBusy = true;
+    emit braidChanged();
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/selves"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply =
+        m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(reqMap)).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_braidBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError) {
+            emit toast(tr("Braid selves probe failed: %1").arg(reply->errorString()), true);
+        } else if (doc.isObject()) {
+            m_braidSelvesResult = doc.object().toVariantMap();
+            if (m_braidSelvesResult.contains(QStringLiteral("link_mass")))
+                m_braidLinkMass = m_braidSelvesResult.value(QStringLiteral("link_mass")).toMap();
+        }
+        emit braidChanged();
+    });
+}
+
+void EngineClient::runBraidLesion(const QVariantMap &reqMap) {
+    m_braidBusy = true;
+    emit braidChanged();
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/lesion"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply =
+        m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(reqMap)).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        m_braidBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError) {
+            emit toast(tr("Braid lesion matrix failed: %1").arg(reply->errorString()), true);
+        } else if (doc.isObject()) {
+            m_braidLesionResult = doc.object().toVariantMap();
+        }
+        emit braidChanged();
+    });
+}
+
+void EngineClient::switchBraidCheckpoint(const QString &revision) {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/switch"));
+    QJsonObject body{{QStringLiteral("revision"), revision}};
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, revision] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit toast(tr("Checkpoint switch failed: %1").arg(reply->errorString()), true);
+        } else {
+            emit toast(tr("Switched Braid checkpoint -> %1").arg(revision), false);
+            fetchBraidState();
+        }
+    });
+}

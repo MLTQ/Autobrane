@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="appBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1224"/>
+      <stop offset="100%" stop-color="#070912"/>
+    </linearGradient>
+    <linearGradient id="braneSurfIcon" x1="8%" y1="18%" x2="92%" y2="82%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#E879F9"/>
+    </linearGradient>
+    <linearGradient id="braneRimIcon" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="50%" stop-color="#FDE68A"/>
+      <stop offset="100%" stop-color="#F5D0FE"/>
+    </linearGradient>
+    <radialGradient id="iconAura" cx="50%" cy="54%" r="42%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#070912" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#appBg)"/>
+  <rect x="1.2" y="1.2" width="61.6" height="61.6" rx="13" fill="none" stroke="url(#braneRimIcon)" stroke-opacity="0.45" stroke-width="1.4"/>
+  <ellipse cx="32" cy="40" rx="23" ry="12" fill="url(#iconAura)"/>
+  <path d="M 10 38 C 17 32, 24 43, 32 37 C 40 31, 47 41, 54 34 C 50 43, 43 49, 35 47 C 26 45, 18 51, 12 46 Z"
+        fill="#38BDF8" fill-opacity="0.22" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="0.9"/>
+  <path d="M 8 30
+           C 15 22, 22 33, 30 24
+           C 38 15, 46 25, 56 18
+           C 55 26, 52 34, 49 39
+           C 41 45, 34 35, 26 43
+           C 18 50, 13 40, 8 42
+           C 9 37, 9 34, 8 30 Z"
+        fill="url(#braneSurfIcon)" fill-opacity="0.92" stroke="url(#braneRimIcon)" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M 10 34 C 17 26, 23 36, 32 28 C 40 20, 47 29, 54 24"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.76" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M 10 39 C 17 32, 24 41, 32 34 C 39 27, 46 35, 51 30"
+        fill="none" stroke="#FEF08A" stroke-opacity="0.65" stroke-width="1.0" stroke-linecap="round"/>
+  <path d="M 17 26 C 18 34, 16 39, 15 44" fill="none" stroke="#E0F2FE" stroke-opacity="0.58" stroke-width="0.95"/>
+  <path d="M 27 25 C 28 32, 27 38, 25 43" fill="none" stroke="#FEF9C3" stroke-opacity="0.62" stroke-width="0.95"/>
+  <path d="M 38 20 C 39 27, 38 33, 37 39" fill="none" stroke="#FDE68A" stroke-opacity="0.62" stroke-width="0.95"/>
+  <path d="M 48 21 C 48 27, 47 33, 45 38" fill="none" stroke="#F5D0FE" stroke-opacity="0.62" stroke-width="0.95"/>
+  <circle cx="38" cy="20" r="2.1" fill="#FEF08A"/>
+  <circle cx="16" cy="26" r="1.7" fill="#7DD3FC"/>
+  <circle cx="54" cy="19" r="1.8" fill="#F5D0FE"/>
+</svg>

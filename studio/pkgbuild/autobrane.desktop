@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Autobrane
+Name[da]=Autobrane
+Comment=Multi-model inference, Xenobrane consensus, and mechanistic interpretability studio
+Comment[da]=Studie til multimodel-inferens, Xenobrane-konsensus og mekanistisk fortolkning
+Exec=autobrane %f
+Icon=autobrane
+Terminal=false
+Categories=Development;Science;Utility;
+StartupWMClass=autobrane

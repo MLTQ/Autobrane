@@ -1,0 +1,34 @@
+#pragma once
+
+#include <QQuickPaintedItem>
+#include <QVariantMap>
+
+// Renders per-layer Kotodama StrandLink attention mass matrices (reader -> partner + null slot).
+class LinkMassCanvas : public QQuickPaintedItem {
+    Q_OBJECT
+    Q_PROPERTY(QVariantMap linkMass READ linkMass WRITE setLinkMass NOTIFY dataChanged)
+    Q_PROPERTY(int strandK READ strandK WRITE setStrandK NOTIFY dataChanged)
+    Q_PROPERTY(QString accent READ accent WRITE setAccent NOTIFY dataChanged)
+
+public:
+    explicit LinkMassCanvas(QQuickItem *parent = nullptr);
+
+    QVariantMap linkMass() const { return m_linkMass; }
+    void setLinkMass(const QVariantMap &v);
+
+    int strandK() const { return m_strandK; }
+    void setStrandK(int k);
+
+    QString accent() const { return m_accent; }
+    void setAccent(const QString &c);
+
+    void paint(QPainter *painter) override;
+
+signals:
+    void dataChanged();
+
+private:
+    QVariantMap m_linkMass;
+    int m_strandK = 5;
+    QString m_accent = "#a78bfa";
+};

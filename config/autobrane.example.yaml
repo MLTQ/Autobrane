@@ -1,0 +1,137 @@
+# Autobrane Master Configuration (Example)
+# Hardware is auto-detected at startup via CUDA + /proc/meminfo.
+# Target baseline: >= 24 GB primary CUDA GPU + 48-64 GB host RAM.
+# Secondary sidecar GPU and multi-directory NVMe striping are strictly optional.
+
+host: "127.0.0.1"
+port: 8010
+force_unload: true
+unload_settle_seconds: 0.2
+display_vram_guard_gb: 1.0
+os_ram_guard_gb: 4.0
+data_dir: "~/.local/share/autobrane"
+state_dir: "~/.local/state/autobrane"
+probe_dir: "~/.local/share/autobrane/probes"
+xenobrane_dir: "~/.local/share/autobrane/xenobrane"
+tap_socket: "/tmp/autobrane-taps.sock"
+
+hermes:
+  enabled: false
+  home: "~/.hermes"
+  poll_interval_seconds: 0.5
+  unload_on_cloud: true
+  ignore_session_sources: ["cron", "scheduled", "heartbeat"]
+
+models:
+  - id: "qwen4"
+    family: "qwen4"
+    display_name: "Qwen 4"
+    model_id: "Qwen4-35B-A3B-NVFP4-Abliterated"
+    model_dir: "~/.local/share/autobrane/models/Qwen4-35B-A3B-NVFP4-Abliterated"
+    preferred_primary_gpu: -1
+    preferred_sidecar_gpu: -1
+    enable_sidecar_kv: true
+    enable_sidecar_l1b: false
+    max_ctx: 65536
+    kv_format: "k8v4"
+    experts_quant: "oq3"
+    embed_cpu: true
+    enable_spec: true
+    enable_vision: true
+    legacy_port: 8014
+    provider_aliases: ["qwen4", "custom:qwen4"]
+
+  - id: "nemochonk"
+    family: "nemochonk"
+    display_name: "Mistral NemoChonk"
+    model_id: "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+    model_dir: "~/.local/share/autobrane/models/NemoChonk-Nano-95B-A7B-Preview"
+    preferred_primary_gpu: -1
+    preferred_sidecar_gpu: -1
+    enable_sidecar_kv: false
+    enable_sidecar_l1b: true
+    nvme_stripe_dirs: []
+    max_ctx: 32768
+    l2_ram_gb: 28.0
+    kv_format: "fp8"
+    experts_quant: "mxfp4"
+    spine_fp8: true
+    legacy_port: 8017
+    provider_aliases: ["nemochonk", "custom:nemochonk"]
+
+  - id: "deepseek"
+    family: "deepseek_v4"
+    display_name: "DeepSeek-V4.1"
+    model_id: "deepseek-v4.1-flash"
+    model_dir: "~/.local/share/autobrane/models/deepseek-v41-tier5"
+    preferred_primary_gpu: -1
+    preferred_sidecar_gpu: -1
+    enable_sidecar_kv: true
+    enable_sidecar_l1b: true
+    nvme_stripe_dirs: []
+    max_ctx: 1048576
+    l1_vram_gb: 16.5
+    l2_ram_gb: 32.0
+    max_pinned_experts: 512
+    experts_quant: "rtr"
+    legacy_port: 8015
+    provider_aliases: ["deepseek", "custom:deepseek"]
+
+  - id: "muse"
+    family: "muse_glimmer"
+    display_name: "Meta Muse Glimmer 1.5"
+    model_id: "Muse-Glimmer-1.5-30B-INT4"
+    model_dir: "~/.local/share/autobrane/models/Muse-Glimmer-1.5-30B-INT4"
+    preferred_primary_gpu: -1
+    preferred_sidecar_gpu: -1
+    max_ctx: 131072
+    kv_format: "q4"
+    experts_quant: "frac_q4"
+    embed_cpu: true
+    legacy_port: 8018
+    provider_aliases: ["muse", "custom:muse"]
+
+  - id: "inkling"
+    family: "inkling"
+    display_name: "Inkling-2"
+    model_id: "inkling-2-mini-abliterated"
+    model_dir: "~/.local/share/autobrane/models/Inkling-2-Mini"
+    preferred_primary_gpu: -1
+    preferred_sidecar_gpu: -1
+    enable_sidecar_kv: false
+    max_ctx: 131072
+    loop_passes: 3
+    kv_format: "loopdelta"
+    experts_quant: "nvfp4"
+    spine_fp8: true
+    embed_cpu: true
+    legacy_port: 8013
+    provider_aliases: ["inkling", "custom:inkling"]
+
+  - id: "braid"
+    family: "braid"
+    display_name: "Braid Toroid"
+    model_id: "braid-toroid-520m"
+    model_dir: "~/.local/share/autobrane/models/braid-520m-chat"
+    preferred_primary_gpu: -1
+    max_ctx: 4096
+    loop_passes: 6
+    kv_format: "bf16"
+    experts_quant: "bf16"
+    legacy_port: 8011
+    provider_aliases: ["braid", "toroid", "custom:braid"]
+
+  - id: "cascade"
+    family: "nemotron_cascade"
+    display_name: "NVIDIA Nemotron Cascade 3"
+    model_id: "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+    hf_repo_id: "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
+    model_dir: "~/.local/share/autobrane/models/Nemotron-Labs-Cascade-3-30B-A3B"
+    expert_pack_path: "~/.local/share/autobrane/models/Nemotron-Labs-Cascade-3-30B-A3B/experts_nvfp4.safetensors"
+    preferred_primary_gpu: -1
+    max_ctx: 131072
+    kv_format: "fp8"
+    experts_quant: "nvfp4"
+    embed_cpu: true
+    legacy_port: 8019
+    provider_aliases: ["cascade", "nemotron", "custom:cascade"]

@@ -1,0 +1,115 @@
+#pragma once
+
+#include "autobrane/config.h"
+#include "autobrane/hardware.h"
+#include "autobrane/mechinterp.h"
+#include "autobrane/types.h"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace autobrane {
+
+class TapStreamer;
+
+enum ModelCaps : uint64_t {
+  kCapText             = 1ULL << 0,
+  kCapVision           = 1ULL << 1,
+  kCapThinking         = 1ULL << 2,
+  kCapSpeculative      = 1ULL << 3,
+  kCapSidecarKV        = 1ULL << 4,
+  kCapTieredMoE        = 1ULL << 5,
+  kCapFirstTimePack    = 1ULL << 6,
+  kCapSteering         = 1ULL << 7,
+  kCapAblation         = 1ULL << 8,
+  kCapSelfIE           = 1ULL << 9,
+  kCapLexotomy         = 1ULL << 10,
+  kCapLogitLens        = 1ULL << 11,
+  kCapJacobianLens     = 1ULL << 12,
+  kCapLoopDepth        = 1ULL << 13,
+  kCapMultiSelfStrands = 1ULL << 14,
+  kCapRSLensPack       = 1ULL << 15,
+};
+
+struct ModelInfo {
+  std::string id;               // Registry key: "qwen4", "nemochonk", "deepseek", "muse", "inkling", "braid", "cascade"
+  std::string family;           // Architecture family
+  std::string display_name;     // Model brand name (no runner slang)
+  std::string model_id;         // OpenAI /v1/models ID
+  std::string theme_hex;        // Runner signature accent color
+  int num_layers = 0;
+  int hidden_dim = 0;
+  int vocab_size = 0;
+  int max_ctx = 0;
+  std::vector<int> default_tap_layers;
+  std::vector<std::string> tap_labels;
+  uint64_t caps = 0;
+};
+
+class ModelBackend {
+ public:
+  virtual ~ModelBackend() = default;
+
+  // Lifecycle (unload() must leave 0 B allocated across primary and optional sidecar GPUs)
+  virtual ModelInfo info() const = 0;
+  virtual BudgetReport plan_budget(const ProfileConfig& cfg,
+                                   const HardwareInventory& hw) const = 0;
+  virtual void load(const ProfileConfig& cfg, const HardwareInventory& hw,
+                    ProgressCb progress = nullptr) = 0;
+  virtual void unload() = 0;
+  virtual bool is_loaded() const = 0;
+  virtual TelemetrySnapshot telemetry() const = 0;
+
+  // Generation & Calibrated Evaluation
+  virtual GenerateStats generate(const Prompt& prompt, const GenerateParams& params,
+                                 const TokenCallback& on_tokens,
+                                 std::atomic<bool>& cancel) = 0;
+  virtual DecisionResult eval_decisions(const DecisionRequest& req) = 0;
+  virtual double eval_nll(std::span<const int32_t> tokens) = 0;
+
+  // Universal Mechinterp: Autobrane, Steering, SelfIE, Logit Lens, Jacobian Lens
+  virtual ResidualBatch extract_residuals(const ResidualExtractReq& req) = 0;
+  virtual SelfIEResult decode_peak(const SelfIEReq& req) = 0;
+  virtual void set_steering(const std::vector<SteeringSpec>& specs) = 0;
+  virtual void set_sculpt_locks(const std::vector<SculptLockSpec>& locks) = 0;
+  virtual BranchSteerResult branch_steer(const BranchSteerReq& req) = 0;
+  virtual void set_lexotomy(const LexotomySpec& spec) = 0;
+  virtual void set_tap_streamer(TapStreamer* streamer) = 0;
+
+  virtual LogitLensResult run_logit_lens(const LogitLensReq& req) = 0;
+  virtual JacobianLensResult run_jacobian_lens(const JacobianLensReq& req) = 0;
+
+  // Optional family extensions
+  virtual BraidExtension* braid_ext() { return nullptr; }
+  virtual LoopExtension* loop_ext() { return nullptr; }
+};
+
+using BackendFactoryFn = std::function<std::unique_ptr<ModelBackend>(const ProfileConfig&)>;
+
+// Auto-detects checkpoint family from config.json / params.json / manifest files.
+std::string detect_checkpoint_family(const std::filesystem::path& model_dir);
+
+// Global registry of compiled model backends.
+class BackendRegistry {
+ public:
+  static BackendRegistry& instance();
+
+  void register_family(const std::string& family, BackendFactoryFn factory);
+  [[nodiscard]] bool has_family(const std::string& family) const;
+  [[nodiscard]] std::vector<std::string> families() const;
+  std::unique_ptr<ModelBackend> create(const ProfileConfig& cfg) const;
+
+ private:
+  BackendRegistry() = default;
+  std::map<std::string, BackendFactoryFn> factories_;
+};
+
+// Registers all compiled-in backends (muse_glimmer, nemochonk, qwen4, deepseek_v4, inkling, braid, nemotron_cascade).
+void register_builtin_backends();
+
+}  // namespace autobrane

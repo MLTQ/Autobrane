@@ -1,0 +1,28 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="ShortcutsOverlay.qml">ShortcutsOverlay.qml</file>
+        <file alias="XenobraneRootTab.qml">XenobraneRootTab.qml</file>
+        <file alias="ModelWorkspace.qml">ModelWorkspace.qml</file>
+        <file alias="TelemetryLoaderPage.qml">TelemetryLoaderPage.qml</file>
+        <file alias="AutobranePage.qml">AutobranePage.qml</file>
+        <file alias="AffectLabPage.qml">AffectLabPage.qml</file>
+        <file alias="LensLabPage.qml">LensLabPage.qml</file>
+        <file alias="SpacePage.qml">SpacePage.qml</file>
+        <file alias="ConsolePage.qml">ConsolePage.qml</file>
+        <file alias="BraidSelvesPage.qml">BraidSelvesPage.qml</file>
+        <file alias="BraidLinksPage.qml">BraidLinksPage.qml</file>
+
+        <file alias="assets/autobrane.svg">assets/autobrane.svg</file>
+        <file alias="assets/logo_qwen.svg">assets/logo_qwen.svg</file>
+        <file alias="assets/logo_mistral.svg">assets/logo_mistral.svg</file>
+        <file alias="assets/logo_deepseek.svg">assets/logo_deepseek.svg</file>
+        <file alias="assets/logo_meta.svg">assets/logo_meta.svg</file>
+        <file alias="assets/logo_inkling.svg">assets/logo_inkling.svg</file>
+        <file alias="assets/logo_braid.svg">assets/logo_braid.svg</file>
+        <file alias="assets/logo_nvidia.svg">assets/logo_nvidia.svg</file>
+
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>

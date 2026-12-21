@@ -1,0 +1,4710 @@
+#include "autobrane_flight.h"
+#ifndef DIRECT_XENOBRANE_SOURCE
+#include "tap_scope.h"
+#endif
+
+#include <QCursor>
+#include <QFile>
+#include <QFileInfo>
+#include <QFontMetrics>
+#include <QHoverEvent>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMouseEvent>
+#include <QNetworkRequest>
+#include <QPainter>
+#include <QUrl>
+#include <QVariantMap>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numeric>
+#include <unordered_map>
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kLatScale = 0.46f * kPi;
+constexpr float kSX = 1.68f;
+constexpr float kSZ = 0.94f;
+constexpr float kYBase = -0.30f;
+constexpr float kActiveHScale = 0.86f;
+constexpr float kGhostHScale = 0.68f;
+constexpr float kCanopyYOff = 0.12f;
+constexpr float kCanopyHScale = 0.44f;
+
+// Cohesive Meta Blue & Pure/Ice White gradation palette for the 20 knowledge continents
+constexpr const char *kDomainPalette[20] = {
+    "#FFFFFF", "#7CC4FF", "#38A3FF", "#0866FF", "#D6EBFF",
+    "#5BB2FF", "#9AD2FF", "#1D7BFF", "#EAF4FF", "#479EFF",
+    "#B5DCFF", "#0081FB", "#6CBEFF", "#CCE5FF", "#2B87FF",
+    "#8ECBFF", "#E0F0FF", "#54A9FF", "#A8D6FF", "#1472FF",
+};
+
+inline float clampf(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline float smoothstepf(float e0, float e1, float x) {
+    const float t = clampf((x - e0) / std::max(1e-5f, e1 - e0), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+inline float catmullRom(float p0, float p1, float p2, float p3, float t) {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    return 0.5f * ((2.f * p1) + (-p0 + p2) * t +
+                   (2.f * p0 - 5.f * p1 + 4.f * p2 - p3) * t2 +
+                   (-p0 + 3.f * p1 - 3.f * p2 + p3) * t3);
+}
+
+void upsampleBicubic(const std::vector<float> &src, int sLon, int sLat,
+                     std::vector<float> &dst, int dLon, int dLat) {
+    std::vector<float> tmp(static_cast<std::size_t>(dLon * sLat), 0.f);
+    const float sx = float(sLon - 1) / float(dLon - 1);
+    const float sy = float(sLat - 1) / float(dLat - 1);
+    for (int j = 0; j < sLat; ++j) {
+        const int row = j * sLon;
+        const int outRow = j * dLon;
+        for (int i = 0; i < dLon; ++i) {
+            const float fx = i * sx;
+            const int x1 = std::min(sLon - 2, int(fx));
+            const float t = fx - float(x1);
+            const int x0 = std::max(0, x1 - 1);
+            const int x2 = std::min(sLon - 1, x1 + 1);
+            const int x3 = std::min(sLon - 1, x1 + 2);
+            tmp[outRow + i] = catmullRom(src[row + x0], src[row + x1], src[row + x2], src[row + x3], t);
+        }
+    }
+    dst.resize(static_cast<std::size_t>(dLon * dLat));
+    for (int j = 0; j < dLat; ++j) {
+        const float fy = j * sy;
+        const int y1 = std::min(sLat - 2, int(fy));
+        const float t = fy - float(y1);
+        const int y0 = std::max(0, y1 - 1);
+        const int y2 = std::min(sLat - 1, y1 + 1);
+        const int y3 = std::min(sLat - 1, y1 + 2);
+        const int r0 = y0 * dLon, r1 = y1 * dLon, r2 = y2 * dLon, r3 = y3 * dLon;
+        const int ro = j * dLon;
+        for (int i = 0; i < dLon; ++i) {
+            dst[ro + i] = std::max(0.f, catmullRom(tmp[r0 + i], tmp[r1 + i], tmp[r2 + i], tmp[r3 + i], t));
+        }
+    }
+}
+
+inline void unitToLonLat(float ux, float uy, float uz, float &lonN, float &latN) {
+    lonN = std::atan2(uy, ux) / kPi;
+    latN = clampf(std::asin(clampf(uz, -1.f, 1.f)) / kLatScale, -1.f, 1.f);
+}
+
+// Theme-adaptive fMRI terrain palette (Deep Ground -> Mid Accent -> Bright Accent -> Secondary -> Luminous Summit)
+inline void fmriColorThemed(float z, const QColor &bg, const QColor &acc, const QColor &sec,
+                            float &r, float &g, float &b) {
+    const float t = clampf(z, 0.f, 1.f);
+    const float bR = bg.redF(), bG = bg.greenF(), bB = bg.blueF();
+    const float aR = acc.redF(), aG = acc.greenF(), aB = acc.blueF();
+    const float sR = sec.redF(), sG = sec.greenF(), sB = sec.blueF();
+    if (t < 0.25f) {
+        const float u = t / 0.25f;
+        r = bR + (bR * 0.55f + aR * 0.45f - bR) * u;
+        g = bG + (bG * 0.55f + aG * 0.45f - bG) * u;
+        b = bB + (bB * 0.55f + aB * 0.45f - bB) * u;
+    } else if (t < 0.55f) {
+        const float u = (t - 0.25f) / 0.30f;
+        const float r0 = bR * 0.55f + aR * 0.45f;
+        const float g0 = bG * 0.55f + aG * 0.45f;
+        const float b0 = bB * 0.55f + aB * 0.45f;
+        r = r0 + (aR - r0) * u;
+        g = g0 + (aG - g0) * u;
+        b = b0 + (aB - b0) * u;
+    } else if (t < 0.80f) {
+        const float u = (t - 0.55f) / 0.25f;
+        r = aR + (sR - aR) * u;
+        g = aG + (sG - aG) * u;
+        b = aB + (sB - aB) * u;
+    } else {
+        const float u = (t - 0.80f) / 0.20f;
+        r = sR + (0.99f - sR) * u;
+        g = sG + (0.99f - sG) * u;
+        b = sB + (1.00f - sB) * u;
+    }
+}
+
+inline void shadeVertex(float hAct, float nx, float ny, float nz,
+                        const QColor &bgCol, const QColor &accCol, const QColor &secCol,
+                        float &outR, float &outG, float &outB) {
+    if (nz < 0.f) {
+        nx = -nx; ny = -ny; nz = -nz;
+    }
+    const float invN = 1.f / std::max(1e-6f, std::sqrt(nx * nx + ny * ny + nz * nz));
+    nx *= invN; ny *= invN; nz *= invN;
+
+    const float d1 = std::max(0.f, nx * -0.4259f + ny * 0.7382f + nz * 0.5205f);
+    const float d2 = std::max(0.f, nx * 0.7574f + ny * -0.2705f + nz * -0.5951f);
+    const float nh = std::max(0.f, nx * -0.2512f + ny * 0.4354f + nz * 0.8652f);
+    const float spec = std::pow(nh, 22.f) * 0.26f;
+
+    float br, bg, bb;
+    fmriColorThemed(hAct, bgCol, accCol, secCol, br, bg, bb);
+    const float glow = smoothstepf(0.55f, 1.0f, hAct) * 0.42f;
+    const float lit = 0.34f + 0.74f * d1 + glow;
+    outR = clampf(br * lit + accCol.redF() * 0.16f * d2 + spec * 0.96f, 0.f, 1.f);
+    outG = clampf(bg * lit + accCol.greenF() * 0.16f * d2 + spec * 0.98f, 0.f, 1.f);
+    outB = clampf(bb * lit + accCol.blueF() * 0.18f * d2 + spec * 1.04f, 0.f, 1.f);
+}
+
+inline void blendPixel(std::uint32_t *dst, int r, int g, int b, int a) {
+    if (a <= 0) return;
+    if (a >= 254) {
+        *dst = 0xFF000000u | (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(b);
+        return;
+    }
+    const std::uint32_t bg = *dst;
+    const int br = int((bg >> 16) & 0xFFu);
+    const int bgc = int((bg >> 8) & 0xFFu);
+    const int bb = int(bg & 0xFFu);
+    const int inv = 255 - a;
+    const int nr = (r * a + br * inv) >> 8;
+    const int ng = (g * a + bgc * inv) >> 8;
+    const int nb = (b * a + bb * inv) >> 8;
+    *dst = 0xFF000000u | (std::uint32_t(nr) << 16) | (std::uint32_t(ng) << 8) | std::uint32_t(nb);
+}
+
+QString cleanTokChip(const QString &s) {
+    QString out = s;
+    out.replace('\n', QString::fromUtf8("↵"));
+    out.replace('\r', "");
+    out.replace('\t', QString::fromUtf8("⇥"));
+    if (out.trimmed().isEmpty()) return QString::fromUtf8("␣");
+    return out;
+}
+
+QString shortDomainName(const QString &d) {
+    const int amp = d.indexOf('&');
+    QString out = (amp > 0) ? d.left(amp).trimmed() : d.trimmed();
+    if (out.size() > 18) out = out.left(18);
+    return out;
+}
+
+inline std::uint16_t f32ToF16Bits(float v) {
+    if (!std::isfinite(v)) return 0u;
+    std::uint32_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(float));
+    const std::uint32_t sign = (bits >> 16) & 0x8000u;
+    int exp = int((bits >> 23) & 0xFFu) - 127 + 15;
+    std::uint32_t mant = bits & 0x7FFFFFu;
+    if (exp <= 0) {
+        if (exp < -10) return static_cast<std::uint16_t>(sign);
+        mant |= 0x800000u;
+        const int shift = 14 - exp;
+        const std::uint32_t sub = (mant + (1u << (shift - 1))) >> shift;
+        return static_cast<std::uint16_t>(sign | sub);
+    }
+    if (exp >= 31) {
+        return static_cast<std::uint16_t>(sign | 0x7BFFu);  // clamp to max finite FP16
+    }
+    std::uint32_t halfMant = (mant + 0x1000u) >> 13;
+    if (halfMant == 0x400u) {
+        halfMant = 0u;
+        ++exp;
+        if (exp >= 31) return static_cast<std::uint16_t>(sign | 0x7BFFu);
+    }
+    return static_cast<std::uint16_t>(sign | (std::uint32_t(exp) << 10) | halfMant);
+}
+
+inline float f16BitsToF32(std::uint16_t h) {
+    const std::uint32_t sign = std::uint32_t(h & 0x8000u) << 16;
+    const std::uint32_t exp = (h >> 10) & 0x1Fu;
+    const std::uint32_t mant = h & 0x3FFu;
+    std::uint32_t bits = 0u;
+    if (exp == 0u) {
+        if (mant == 0u) {
+            bits = sign;
+        } else {
+            const float f = std::ldexp(float(mant), -24);
+            return (sign != 0u) ? -f : f;
+        }
+    } else if (exp == 31u) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out = 0.f;
+    std::memcpy(&out, &bits, sizeof(float));
+    return out;
+}
+
+}  // namespace
+
+AutobraneFlightItem::AutobraneFlightItem(QQuickItem *parent)
+    : QQuickPaintedItem(parent) {
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+    setAcceptHoverEvents(true);
+    setRenderTarget(QQuickPaintedItem::Image);
+    setAntialiasing(true);
+
+    initUnitGrids();
+    m_kernDen.assign(kCoarseGrid, 0.f);
+    m_coarseCan.assign(kCoarseGrid, 0.f);
+    m_coarseAct.assign(kCoarseGrid, 0.f);
+    m_curZCan.assign(kNGrid, 0.f);
+    m_curZAct.assign(kNGrid, 0.f);
+
+    m_peakDwellTimer.setSingleShot(true);
+    connect(&m_peakDwellTimer, &QTimer::timeout, this, &AutobraneFlightItem::firePeakDecodeNow);
+
+    m_timer.setInterval(16);  // ~60 FPS smooth morph, stack sweep, beacon pulse, and live flight
+    connect(&m_timer, &QTimer::timeout, this, &AutobraneFlightItem::tickAnimation);
+    m_timer.start();
+}
+
+AutobraneFlightItem::~AutobraneFlightItem() {
+    clearPeakDecodeState();
+    auto abortReply = [](QPointer<QNetworkReply> &r) {
+        if (r) {
+            r->disconnect();
+            r->abort();
+            r->deleteLater();
+            r = nullptr;
+        }
+    };
+    abortReply(m_extractReply);
+    abortReply(m_lockReply);
+    abortReply(m_branchReply);
+}
+
+void AutobraneFlightItem::initUnitGrids() {
+    m_vGridCoarse.resize(static_cast<std::size_t>(kCoarseGrid * 3));
+    for (int j = 0; j < kCoarseLat; ++j) {
+        const float lat = (-0.46f + (0.92f * float(j)) / float(kCoarseLat - 1)) * kPi;
+        const float cl = std::cos(lat), sl = std::sin(lat);
+        for (int i = 0; i < kCoarseLon; ++i) {
+            const float lon = (-1.f + (2.f * float(i)) / float(kCoarseLon - 1)) * kPi;
+            const int g = (j * kCoarseLon + i) * 3;
+            m_vGridCoarse[g] = cl * std::cos(lon);
+            m_vGridCoarse[g + 1] = cl * std::sin(lon);
+            m_vGridCoarse[g + 2] = sl;
+        }
+    }
+}
+
+#ifndef DIRECT_XENOBRANE_SOURCE
+void AutobraneFlightItem::setSource(TapScopeItem *src) {
+    if (m_source == src) return;
+    if (m_source) disconnect(m_source, nullptr, this, nullptr);
+    m_source = src;
+    if (m_source) {
+        connect(m_source, &TapScopeItem::xenobraneTapReady, this,
+                [this](const std::vector<float> &taps, int nTaps, int hDim, int tokId,
+                       const QString &tokText, int pos, bool inThinking, bool isPrefill) {
+                    ingestLiveTap(taps, nTaps, hDim, tokId, tokText, pos, inThinking, isPrefill);
+                });
+    }
+    emit sourceChanged();
+}
+#endif
+
+void AutobraneFlightItem::setPackPath(const QString &path) {
+    if (m_packPath == path) return;
+    m_packPath = path;
+    emit packPathChanged();
+    loadPackFile();
+}
+
+void AutobraneFlightItem::setApiBaseUrl(const QString &url) {
+    QString trimmed = url.trimmed();
+    while (trimmed.endsWith('/')) trimmed.chop(1);
+    if (m_apiBaseUrl == trimmed) return;
+    m_apiBaseUrl = trimmed;
+    emit apiBaseUrlChanged();
+    if (!m_apiBaseUrl.isEmpty() && lockedPinCount() > 0) {
+        syncSculptLocksToServer();
+    }
+}
+
+QString AutobraneFlightItem::resolvedApiBaseUrl() const {
+    if (!m_apiBaseUrl.isEmpty()) return m_apiBaseUrl;
+    QString ep = m_decodeEndpoint.trimmed();
+    const int idx = ep.indexOf(QStringLiteral("/v1/"));
+    if (idx > 0) return ep.left(idx);
+    while (ep.endsWith('/')) ep.chop(1);
+    return ep;
+}
+
+void AutobraneFlightItem::setDecodeEndpoint(const QString &url) {
+    const QString trimmed = url.trimmed();
+    if (m_decodeEndpoint == trimmed) return;
+    m_decodeEndpoint = trimmed;
+    if (m_decodeEndpoint.isEmpty()) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+    }
+    emit decodeEndpointChanged();
+    if (m_hoverActive && m_hoverSurfaceValid && !m_decodeEndpoint.isEmpty()) {
+        updateSurfaceHover();
+    }
+}
+
+void AutobraneFlightItem::setSelfIeEnabled(bool v) {
+    if (m_selfIeEnabled == v) return;
+    m_selfIeEnabled = v;
+    if (!m_selfIeEnabled) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+    }
+    emit viewChanged();
+    if (m_hoverActive && m_hoverSurfaceValid) {
+        updateSurfaceHover();
+    } else {
+        update();
+    }
+}
+
+void AutobraneFlightItem::setGenerationBusy(bool v) {
+    if (m_generationBusy == v) return;
+    m_generationBusy = v;
+    emit viewChanged();
+    if (!m_generationBusy) {
+        // Generation just completed: flush any throttled ribbon/frame updates immediately
+        if (m_tokenListDirty) {
+            m_tokenListDirty = false;
+            rebuildTokenList();
+        }
+        if (m_liveFrameDirty && m_liveFollow && !m_playingFlight) {
+            m_liveFrameDirty = false;
+            syncFrame(true);
+            update();
+        }
+        // If user is currently hovering an active peak, kick off SelfIE decode right away now that GPU is idle!
+        if (m_hoverActive && m_hoverSurfaceValid && m_selfIeEnabled && !m_decodeEndpoint.isEmpty()) {
+            updateSurfaceHover();
+        }
+    } else {
+        // Pause pending dwell timer while GPU is busy generating so we don't spam busy HTTP probes
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+    }
+}
+
+void AutobraneFlightItem::setModelKey(const QString &key) {
+    const QString k = key.trimmed();
+    if (m_modelKey == k) return;
+    m_modelKey = k;
+    emit modelKeyChanged();
+}
+
+void AutobraneFlightItem::setAccentColor(const QColor &c) {
+    if (m_accent == c) return;
+    m_accent = c;
+    m_backdrop.clear();
+    m_fbDirty = true;
+    emit accentColorChanged();
+    update();
+}
+
+void AutobraneFlightItem::setSecondaryColor(const QColor &c) {
+    if (m_secondary == c) return;
+    m_secondary = c;
+    m_fbDirty = true;
+    emit accentColorChanged();
+    update();
+}
+
+void AutobraneFlightItem::setBgColor(const QColor &c) {
+    if (m_bgColor == c) return;
+    m_bgColor = c;
+    m_backdrop.clear();
+    m_fbDirty = true;
+    emit accentColorChanged();
+    update();
+}
+
+bool AutobraneFlightItem::isLiveFit() const {
+    return m_pack && m_pack->isLiveFit;
+}
+
+int AutobraneFlightItem::numTaps() const {
+    return m_pack ? m_pack->numTaps : 8;
+}
+
+int AutobraneFlightItem::conceptCount() const {
+    return m_pack ? m_pack->numConcepts : 0;
+}
+
+QStringList AutobraneFlightItem::tapLabels() const {
+    if (m_pack) return m_pack->tapLabels;
+    return {"L5/52", "L12/52", "L18/52", "L25/52", "L31/52", "L38/52", "L44/52", "L51/52"};
+}
+
+QString AutobraneFlightItem::famTag() const {
+    return m_pack ? m_pack->famTag : QString("Xenobrane Cortical Stack");
+}
+
+QString AutobraneFlightItem::modeText() const {
+    return m_pack ? m_pack->modeText : QString("Unloaded");
+}
+
+QString AutobraneFlightItem::probeCosSummary() const {
+    if (!m_pack || m_pack->probeCos.empty()) return "";
+    const int nt = m_pack->numTaps;
+    if (nt <= 4) {
+        QStringList parts;
+        parts.reserve(nt);
+        for (int d = 0; d < nt; ++d) {
+            parts.push_back(QString("D%1:%2").arg(d).arg(m_pack->probeCos[d], 0, 'f', 2));
+        }
+        return parts.join(" · ");
+    }
+    int bestD = 0;
+    float bestCos = m_pack->probeCos[0];
+    for (int d = 1; d < nt; ++d) {
+        if (m_pack->probeCos[d] > bestCos) {
+            bestCos = m_pack->probeCos[d];
+            bestD = d;
+        }
+    }
+    const QString lbl = (bestD < m_pack->tapLabels.size())
+                            ? m_pack->tapLabels[bestD]
+                            : QString("L%1").arg(bestD);
+    return QString("%1L · peak %2 (%3)").arg(nt).arg(bestCos, 0, 'f', 2).arg(lbl);
+}
+
+void AutobraneFlightItem::reloadPack() { loadPackFile(); }
+
+void AutobraneFlightItem::loadPackFile() {
+    if (m_packPath.isEmpty() || !QFileInfo::exists(m_packPath)) {
+        m_pack.reset();
+        m_activeGhosts.clear();
+        m_hoverSurfaceValid = false;
+        m_hoverSpikes.clear();
+        m_statusText = "No Xenobrane pack found — click FIT PLATO'S KEY or run tools/fit_xenobrane.py";
+        m_fbDirty = true;
+        emit packChanged();
+        update();
+        return;
+    }
+
+    QFile f(m_packPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        m_statusText = "Failed to open Xenobrane pack: " + m_packPath;
+        emit packChanged();
+        return;
+    }
+    const QByteArray raw = f.readAll();
+    if (raw.size() < 32) {
+        m_statusText = "Invalid Xenobrane pack (too small)";
+        emit packChanged();
+        return;
+    }
+
+    const auto *p = reinterpret_cast<const std::uint8_t *>(raw.constData());
+    const auto *end = p + raw.size();
+    if (std::memcmp(p, "XBRN", 4) != 0) {
+        m_statusText = "Invalid Xenobrane magic (expected XBRN)";
+        emit packChanged();
+        return;
+    }
+
+    auto readU32 = [&](std::uint32_t &v) -> bool {
+        if (p + 4 > end) return false;
+        std::memcpy(&v, p, 4);
+        p += 4;
+        return true;
+    };
+    p += 4;
+    std::uint32_t ver = 0, nConcepts = 0, kDim = 0, nTaps = 0, hDim = 0, flags = 0, metaBytes = 0;
+    if (!readU32(ver) || !readU32(nConcepts) || !readU32(kDim) || !readU32(nTaps) ||
+        !readU32(hDim) || !readU32(flags) || !readU32(metaBytes) || ver != 1 ||
+        nConcepts == 0 || kDim != 64 || nTaps == 0 || nTaps > kMaxTaps || hDim == 0) {
+        m_statusText = "Unsupported XBRN header version or dimensions";
+        emit packChanged();
+        return;
+    }
+
+    auto pk = std::make_shared<XenoPack>();
+    pk->numConcepts = int(nConcepts);
+    pk->kDim = int(kDim);
+    pk->numTaps = int(nTaps);
+    pk->hiddenDim = int(hDim);
+    pk->isLiveFit = (flags & 1u) != 0u;
+
+    auto readBytes = [&](void *dst, std::size_t nBytes) -> bool {
+        if (p + nBytes > end) return false;
+        std::memcpy(dst, p, nBytes);
+        p += nBytes;
+        return true;
+    };
+
+    const std::size_t C = nConcepts;
+    const std::size_t K = kDim;
+    const std::size_t T = nTaps;
+    const std::size_t H = hDim;
+    pk->tapBlocks.resize(T);
+    pk->probeCos.resize(T);
+    pk->lon.resize(C);
+    pk->lat.resize(C);
+    pk->canopyH.resize(C);
+    pk->uXeno.resize(C * K);
+    pk->muX.resize(T * H);
+    pk->wPk.resize(T * H * K);
+    pk->muT.resize(T * K);
+
+    if (!readBytes(pk->tapBlocks.data(), T * sizeof(int)) ||
+        !readBytes(pk->probeCos.data(), T * sizeof(float)) ||
+        !readBytes(pk->lon.data(), C * sizeof(float)) ||
+        !readBytes(pk->lat.data(), C * sizeof(float)) ||
+        !readBytes(pk->canopyH.data(), C * sizeof(float)) ||
+        !readBytes(pk->uXeno.data(), C * K * sizeof(float)) ||
+        !readBytes(pk->muX.data(), T * H * sizeof(float)) ||
+        !readBytes(pk->wPk.data(), T * H * K * sizeof(float)) ||
+        !readBytes(pk->muT.data(), T * K * sizeof(float)) ||
+        p + metaBytes > end) {
+        m_statusText = "Truncated XBRN pack";
+        emit packChanged();
+        return;
+    }
+
+    const QJsonObject meta =
+        QJsonDocument::fromJson(QByteArray(reinterpret_cast<const char *>(p), int(metaBytes))).object();
+    pk->famTag = meta.value("fam_tag").toString("Xenobrane Consensus");
+    pk->modeText = meta.value("mode").toString(pk->isLiveFit ? "Live Plato's Key" : "Bootstrap");
+
+    // Optional tap_labels array (backward-compatible fallback to "D{d}·L{tapBlocks[d]}")
+    const QJsonArray lblArr = meta.value("tap_labels").toArray();
+    pk->tapLabels.reserve(int(T));
+    for (std::size_t d = 0; d < T; ++d) {
+        QString lbl;
+        if (int(d) < lblArr.size()) lbl = lblArr[int(d)].toString().trimmed();
+        if (lbl.isEmpty()) lbl = QString("D%1·L%2").arg(d).arg(pk->tapBlocks[d]);
+        pk->tapLabels.push_back(lbl);
+    }
+
+    // Optional domains array: [{"n","c","lon","lat"}]
+    std::unordered_map<std::string, int> domMap;
+    const QJsonArray domArr = meta.value("domains").toArray();
+    const bool hasExplicitDomains = !domArr.isEmpty();
+    if (hasExplicitDomains) {
+        pk->domains.reserve(static_cast<std::size_t>(domArr.size()));
+        for (int i = 0; i < domArr.size(); ++i) {
+            const auto dobj = domArr[i].toObject();
+            DomainMeta dm;
+            dm.name = dobj.value("n").toString(QString("Domain %1").arg(i));
+            // Enforce cohesive Meta Blue & Ice White gradation palette across all loaded packs
+            dm.color = QColor(kDomainPalette[i % 20]);
+            dm.lon = float(dobj.value("lon").toDouble(0.0));
+            dm.lat = float(dobj.value("lat").toDouble(0.0));
+            domMap[dm.name.toStdString()] = int(pk->domains.size());
+            pk->domains.push_back(dm);
+        }
+    }
+
+    const QJsonArray carr = meta.value("concepts").toArray();
+    pk->concepts.resize(C);
+    for (std::size_t i = 0; i < C; ++i) {
+        const auto obj = (int(i) < carr.size()) ? carr[int(i)].toObject() : QJsonObject{};
+        pk->concepts[i].name = obj.value("n").toString(QString("Concept %1").arg(i));
+        pk->concepts[i].fullName = obj.value("fn").toString(pk->concepts[i].name);
+        pk->concepts[i].domain = obj.value("d").toString("General");
+        pk->concepts[i].isXeno = obj.value("x").toInt(0) != 0;
+
+        const std::string dKey = pk->concepts[i].domain.toStdString();
+        auto it = domMap.find(dKey);
+        if (it == domMap.end()) {
+            const int idx = int(pk->domains.size());
+            DomainMeta dm;
+            dm.name = pk->concepts[i].domain;
+            dm.color = QColor(kDomainPalette[idx % 20]);
+            domMap[dKey] = idx;
+            pk->domains.push_back(dm);
+            pk->concepts[i].domainIdx = idx;
+        } else {
+            pk->concepts[i].domainIdx = it->second;
+        }
+    }
+
+    // Build 3D unit-sphere coordinates
+    pk->cU3.resize(C * 3);
+    for (std::size_t i = 0; i < C; ++i) {
+        const float lon = pk->lon[i] * kPi;
+        const float lat = pk->lat[i] * kLatScale;
+        const float cl = std::cos(lat);
+        pk->cU3[i * 3 + 0] = cl * std::cos(lon);
+        pk->cU3[i * 3 + 1] = cl * std::sin(lon);
+        pk->cU3[i * 3 + 2] = std::sin(lat);
+    }
+
+    // Synthesize spherical mean centroids for domains if pack metadata omitted explicit domains
+    if (!hasExplicitDomains && !pk->domains.empty()) {
+        const std::size_t nD = pk->domains.size();
+        std::vector<double> sx(nD, 0.0), sy(nD, 0.0), sz(nD, 0.0);
+        std::vector<int> cnt(nD, 0);
+        for (std::size_t i = 0; i < C; ++i) {
+            const int di = pk->concepts[i].domainIdx;
+            if (di >= 0 && std::size_t(di) < nD) {
+                sx[di] += pk->cU3[i * 3 + 0];
+                sy[di] += pk->cU3[i * 3 + 1];
+                sz[di] += pk->cU3[i * 3 + 2];
+                cnt[di]++;
+            }
+        }
+        for (std::size_t di = 0; di < nD; ++di) {
+            if (cnt[di] > 0) {
+                const double norm = std::max(1e-8, std::sqrt(sx[di] * sx[di] + sy[di] * sy[di] + sz[di] * sz[di]));
+                unitToLonLat(float(sx[di] / norm), float(sy[di] / norm), float(sz[di] / norm),
+                             pk->domains[di].lon, pk->domains[di].lat);
+            }
+        }
+    }
+
+    // Reset flight steps, sculpt handles, ghost fork & hover state when switching packs
+    clearPeakDecodeState();
+    m_tapPinv.assign(T, {});
+    m_liveFrameDirty = false;
+    m_tokenListDirty = false;
+    m_steps.clear();
+    m_flightTokens.clear();
+    m_lastIngestedPos = -1;
+    m_playingFlight = false;
+    m_playingOrbit = false;
+    m_playT = 0.0;
+    m_pinnedConceptId = -1;
+    m_sidebarHoverId = -1;
+    m_hoverSurfaceValid = false;
+    m_hoverSpikes.clear();
+    m_hoverConcepts.clear();
+    m_hoverText.clear();
+    m_sculptPins.clear();
+    m_extractedMatches.clear();
+    m_hasLastExtracted = false;
+    m_sculptPreviewActive = false;
+    m_draggingPinIdx = -1;
+    m_hoveredPinIdx = -1;
+    m_ghostRibbon.clear();
+    m_branchStepIdx = -1;
+    m_branchSummary.clear();
+    m_sculptStatus.clear();
+
+    // Precompute <=512 stratified landmark concept indices for fast O(512) token-ribbon attractor updates
+    m_attrLandmarks.clear();
+    if (C <= 512) {
+        m_attrLandmarks.resize(C);
+        std::iota(m_attrLandmarks.begin(), m_attrLandmarks.end(), 0);
+    } else {
+        m_attrLandmarks.reserve(512);
+        const double step = double(C) / 512.0;
+        for (int m = 0; m < 512; ++m) {
+            m_attrLandmarks.push_back(std::min(int(C) - 1, int(std::floor(m * step))));
+        }
+    }
+
+    m_pack = pk;
+    m_curRes.assign(C, 0.f);
+    m_rawSims.assign(C, 0.f);
+    m_tmpSims.assign(C, 0.f);
+    // Start right at the model's mid-depth semantic apex
+    m_depthT = std::clamp(double(semanticAnchorTap()), 0.0, double(std::max(0, pk->numTaps - 1)));
+    m_kernSig = -1.f;
+    m_canopyDirty = true;
+    m_fbDirty = true;
+
+    m_statusText = QString("%1 · %2 concepts · %3L · %4")
+                       .arg(QFileInfo(m_packPath).fileName())
+                       .arg(C)
+                       .arg(T)
+                       .arg(pk->isLiveFit ? "LIVE CORTICAL FIT" : "BOOTSTRAP");
+    rebuildCanopyGrid();
+    refreshSearchResults();
+    syncFrame(true);
+    emit flightTokensChanged();
+    emit packChanged();
+    emit viewChanged();
+    emit hoverChanged();
+    emit sculptPinsChanged();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::ensureKernel(float deg) {
+    if (!m_pack) return;
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    if (std::abs(m_kernSig - deg) < 1e-4f && static_cast<int>(m_kernOff.size()) == C + 1) {
+        return;
+    }
+    m_kernSig = deg;
+
+    const float rad = deg * kPi / 180.f;
+    const float kappa = 1.f / std::max(1e-5f, rad * rad);
+    const float thetaCut = std::min(0.65f, rad * 2.65f);
+    const float dCut = std::cos(thetaCut);
+    const int rLat = std::min(kCoarseLat >> 1, int(std::ceil(thetaCut / (0.92f * kPi / float(kCoarseLat - 1)))) + 1);
+
+    m_kernDen.assign(kCoarseGrid, 0.f);
+    m_kernOff.resize(static_cast<std::size_t>(C + 1));
+    m_kernCell.clear();
+    m_kernW.clear();
+    m_kernCell.reserve(static_cast<std::size_t>(C) * 28);
+    m_kernW.reserve(static_cast<std::size_t>(C) * 28);
+
+    const float dLonStep = (2.f * kPi) / float(kCoarseLon - 1);
+    for (int p = 0; p < C; ++p) {
+        m_kernOff[static_cast<std::size_t>(p)] = static_cast<int>(m_kernCell.size());
+        const float ux = pk.cU3[static_cast<std::size_t>(p) * 3 + 0];
+        const float uy = pk.cU3[static_cast<std::size_t>(p) * 3 + 1];
+        const float uz = pk.cU3[static_cast<std::size_t>(p) * 3 + 2];
+        const int j0 = std::clamp(int(std::round((pk.lat[p] + 1.f) * 0.5f * float(kCoarseLat - 1))), 0, kCoarseLat - 1);
+        const int i0 = std::clamp(int(std::round((pk.lon[p] + 1.f) * 0.5f * float(kCoarseLon - 1))), 0, kCoarseLon - 1);
+        const float cosL = std::max(0.18f, std::cos(pk.lat[p] * kLatScale));
+        const int rLon = int(std::ceil(thetaCut / (dLonStep * cosL))) + 1;
+        const bool fullWrap = (rLon * 2 + 1 >= kCoarseLon);
+        const int jMin = std::max(0, j0 - rLat);
+        const int jMax = std::min(kCoarseLat - 1, j0 + rLat);
+
+        for (int j = jMin; j <= jMax; ++j) {
+            const int row = j * kCoarseLon;
+            if (fullWrap) {
+                for (int i = 0; i < kCoarseLon; ++i) {
+                    const int g = row + i;
+                    const float d = ux * m_vGridCoarse[g * 3] + uy * m_vGridCoarse[g * 3 + 1] + uz * m_vGridCoarse[g * 3 + 2];
+                    if (d >= dCut) {
+                        const float w = std::exp(kappa * (d - 1.f));
+                        if (w > 0.012f) {
+                            m_kernCell.push_back(g);
+                            m_kernW.push_back(w);
+                            m_kernDen[static_cast<std::size_t>(g)] += w;
+                        }
+                    }
+                }
+            } else {
+                for (int di = -rLon; di <= rLon; ++di) {
+                    const int i = (i0 + di + kCoarseLon) % kCoarseLon;
+                    const int g = row + i;
+                    const float d = ux * m_vGridCoarse[g * 3] + uy * m_vGridCoarse[g * 3 + 1] + uz * m_vGridCoarse[g * 3 + 2];
+                    if (d >= dCut) {
+                        const float w = std::exp(kappa * (d - 1.f));
+                        if (w > 0.012f) {
+                            m_kernCell.push_back(g);
+                            m_kernW.push_back(w);
+                            m_kernDen[static_cast<std::size_t>(g)] += w;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    m_kernOff[static_cast<std::size_t>(C)] = static_cast<int>(m_kernCell.size());
+}
+
+void AutobraneFlightItem::evalCoarseField(const std::vector<float> &weights,
+                                          std::vector<float> &outCoarse) const {
+    if (!m_pack) return;
+    const int C = m_pack->numConcepts;
+    outCoarse.assign(kCoarseGrid, 0.f);
+    if (static_cast<int>(m_kernOff.size()) != C + 1) return;
+
+    const int *off = m_kernOff.data();
+    const int *cells = m_kernCell.data();
+    const float *kw = m_kernW.data();
+    float *out = outCoarse.data();
+
+    for (int p = 0; p < C; ++p) {
+        const float wp = weights[static_cast<std::size_t>(p)];
+        if (wp <= 1e-4f) continue;
+        const int a = off[p];
+        const int b = off[p + 1];
+        for (int m = a; m < b; ++m) {
+            out[cells[m]] += kw[m] * wp;
+        }
+    }
+
+    float mx = 1e-5f;
+    for (int g = 0; g < kCoarseGrid; ++g) {
+        const float v = out[g] / (m_kernDen[static_cast<std::size_t>(g)] + 0.08f);
+        out[g] = v;
+        if (v > mx) mx = v;
+    }
+    const float inv = 1.f / std::max(0.22f, mx);
+    for (int g = 0; g < kCoarseGrid; ++g) {
+        out[g] = std::min(1.08f, out[g] * inv);
+    }
+}
+
+void AutobraneFlightItem::sampleZ64(double tVal, double lVal, float outZ[64]) const {
+    if (!m_pack || m_steps.empty()) {
+        std::fill(outZ, outZ + 64, 0.f);
+        return;
+    }
+    const int nT = static_cast<int>(m_steps.size());
+    const int nL = m_pack->numTaps;
+    const double ct = std::clamp(tVal, 0.0, double(nT - 1));
+    const double cl = std::clamp(lVal, 0.0, double(std::max(0, nL - 1)));
+
+    const int t0 = std::clamp(int(std::floor(ct)), 0, nT - 1);
+    const int t1 = std::min(nT - 1, t0 + 1);
+    const float ut = float(ct - double(t0));
+
+    const int l0 = std::clamp(int(std::floor(cl)), 0, nL - 1);
+    const int l1 = std::min(nL - 1, l0 + 1);
+    const float ul = float(cl - double(l0));
+
+    const auto &z00 = m_steps[static_cast<std::size_t>(t0)].emaZ[static_cast<std::size_t>(l0)];
+    const auto &z10 = m_steps[static_cast<std::size_t>(t1)].emaZ[static_cast<std::size_t>(l0)];
+    const auto &z01 = m_steps[static_cast<std::size_t>(t0)].emaZ[static_cast<std::size_t>(l1)];
+    const auto &z11 = m_steps[static_cast<std::size_t>(t1)].emaZ[static_cast<std::size_t>(l1)];
+
+    float sq = 0.f;
+    for (int k = 0; k < 64; ++k) {
+        const float v0 = z00[k] * (1.f - ut) + z10[k] * ut;
+        const float v1 = z01[k] * (1.f - ut) + z11[k] * ut;
+        const float v = v0 * (1.f - ul) + v1 * ul;
+        outZ[k] = v;
+        sq += v * v;
+    }
+    const float inv = 1.f / std::max(1e-8f, std::sqrt(sq));
+    for (int k = 0; k < 64; ++k) outZ[k] *= inv;
+}
+
+void AutobraneFlightItem::evalZ64ToCoarse(const float z64[64], std::vector<float> &outCoarse,
+                                          bool captureTop10) {
+    if (!m_pack) return;
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    const float *uBase = pk.uXeno.data();
+    float *sims = captureTop10 ? m_rawSims.data() : m_tmpSims.data();
+
+    float meanR = 0.f;
+    for (int i = 0; i < C; ++i) {
+        const float *u = uBase + static_cast<std::size_t>(i) * 64;
+        float dot = 0.f;
+        for (int k = 0; k < 64; ++k) dot += u[k] * z64[k];
+        sims[i] = dot;
+        meanR += dot;
+    }
+    meanR /= float(C);
+
+    // Keep m_curRes storing the active layer's spike weights when captureTop10 is true;
+    // for ghost layers use a scratch buffer so hover-to-focus always sees active layer weights!
+    std::vector<float> ghostRes;
+    std::vector<float> &resBuf = captureTop10 ? m_curRes : ghostRes;
+    if (!captureTop10) resBuf.resize(static_cast<std::size_t>(C));
+
+    float maxEx = 0.08f;
+    for (int i = 0; i < C; ++i) {
+        const float ex = std::max(0.f, sims[i] - meanR);
+        resBuf[static_cast<std::size_t>(i)] = ex;
+        if (ex > maxEx) maxEx = ex;
+    }
+    const float invE = 1.f / maxEx;
+    for (int i = 0; i < C; ++i) {
+        const float v = resBuf[static_cast<std::size_t>(i)];
+        if (v > 1e-5f) {
+            const float u = v * invE;
+            resBuf[static_cast<std::size_t>(i)] = u * std::sqrt(u);
+        } else {
+            resBuf[static_cast<std::size_t>(i)] = 0.f;
+        }
+    }
+
+    evalCoarseField(resBuf, outCoarse);
+
+    if (captureTop10) {
+        const int nTop = std::min(10, C);
+        int topIdx[10]{};
+        float topVal[10];
+        for (int r = 0; r < nTop; ++r) topVal[r] = -9.f;
+        for (int i = 0; i < C; ++i) {
+            const float v = sims[i];
+            if (v > topVal[nTop - 1]) {
+                int pos = nTop - 1;
+                while (pos > 0 && v > topVal[pos - 1]) {
+                    topVal[pos] = topVal[pos - 1];
+                    topIdx[pos] = topIdx[pos - 1];
+                    --pos;
+                }
+                topVal[pos] = v;
+                topIdx[pos] = i;
+            }
+        }
+        m_top10.assign(topIdx, topIdx + nTop);
+    }
+}
+
+void AutobraneFlightItem::rebuildCanopyGrid() {
+    if (!m_pack) return;
+    ensureKernel(float(m_fmriSharpness));
+    evalCoarseField(m_pack->canopyH, m_coarseCan);
+    float mx = 1e-6f;
+    for (float v : m_coarseCan) mx = std::max(mx, v);
+    const float inv = 1.f / (mx + 1e-8f);
+    for (float &v : m_coarseCan) v *= inv;
+    upsampleBicubic(m_coarseCan, kCoarseLon, kCoarseLat, m_curZCan, kNLon, kNLat);
+    m_canopyDirty = false;
+}
+
+float AutobraneFlightItem::sampleGrid(const std::vector<float> &grid, float lonN, float latN) const {
+    const float fx = clampf(((lonN + 1.f) * 0.5f) * float(kNLon - 1), 0.f, float(kNLon) - 1.0001f);
+    const float fy = clampf(((latN + 1.f) * 0.5f) * float(kNLat - 1), 0.f, float(kNLat) - 1.0001f);
+    const int x0 = int(fx), y0 = int(fy);
+    const float tx = fx - float(x0), ty = fy - float(y0);
+    const int i00 = y0 * kNLon + x0;
+    return (1.f - ty) * ((1.f - tx) * grid[i00] + tx * grid[i00 + 1]) +
+           ty * ((1.f - tx) * grid[i00 + kNLon] + tx * grid[i00 + kNLon + 1]);
+}
+
+float AutobraneFlightItem::sampleCoarseGrid(const std::vector<float> &grid, float lonN, float latN) const {
+    if (static_cast<int>(grid.size()) < kCoarseGrid) return 0.f;
+    const float fx = clampf(((lonN + 1.f) * 0.5f) * float(kCoarseLon - 1), 0.f, float(kCoarseLon) - 1.0001f);
+    const float fy = clampf(((latN + 1.f) * 0.5f) * float(kCoarseLat - 1), 0.f, float(kCoarseLat) - 1.0001f);
+    const int x0 = int(fx), y0 = int(fy);
+    const float tx = fx - float(x0), ty = fy - float(y0);
+    const int i00 = y0 * kCoarseLon + x0;
+    return (1.f - ty) * ((1.f - tx) * grid[i00] + tx * grid[i00 + 1]) +
+           ty * ((1.f - tx) * grid[i00 + kCoarseLon] + tx * grid[i00 + kCoarseLon + 1]);
+}
+
+void AutobraneFlightItem::computeAttractorFromZ(const float *z64, float out3[3]) const {
+    if (!m_pack) {
+        out3[0] = 1.f; out3[1] = 0.f; out3[2] = 0.f;
+        return;
+    }
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    const int nScan = m_attrLandmarks.empty() ? C : static_cast<int>(m_attrLandmarks.size());
+    const int nTop = std::min(12, nScan);
+    int topIdx[12]{};
+    float topVal[12];
+    for (int m = 0; m < nTop; ++m) topVal[m] = -9.f;
+
+    for (int j = 0; j < nScan; ++j) {
+        const int i = m_attrLandmarks.empty() ? j : m_attrLandmarks[static_cast<std::size_t>(j)];
+        const float *u = pk.uXeno.data() + static_cast<std::size_t>(i) * 64;
+        float dot = 0.f;
+        for (int k = 0; k < 64; ++k) dot += u[k] * z64[k];
+        if (dot > topVal[nTop - 1]) {
+            int pos = nTop - 1;
+            while (pos > 0 && dot > topVal[pos - 1]) {
+                topVal[pos] = topVal[pos - 1];
+                topIdx[pos] = topIdx[pos - 1];
+                --pos;
+            }
+            topVal[pos] = dot;
+            topIdx[pos] = i;
+        }
+    }
+
+    float sx = 0.f, sy = 0.f, sz = 0.f;
+    for (int m = 0; m < nTop; ++m) {
+        const float w = std::exp((topVal[m] - topVal[0]) * 10.f);
+        const int id = topIdx[m];
+        sx += w * pk.cU3[static_cast<std::size_t>(id) * 3 + 0];
+        sy += w * pk.cU3[static_cast<std::size_t>(id) * 3 + 1];
+        sz += w * pk.cU3[static_cast<std::size_t>(id) * 3 + 2];
+    }
+    const float inv = 1.f / std::max(1e-8f, std::sqrt(sx * sx + sy * sy + sz * sz));
+    out3[0] = sx * inv;
+    out3[1] = sy * inv;
+    out3[2] = sz * inv;
+}
+
+void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int numTapsIn,
+                                        int hiddenDim, int tokenId, const QString &tokText,
+                                        int pos, bool inThinking, bool isPrefill) {
+    if (!m_pack || hiddenDim != m_pack->hiddenDim || numTapsIn < 1 ||
+        static_cast<int>(tapsNxH.size()) < numTapsIn * hiddenDim) {
+        return;
+    }
+
+    // Start a fresh thought-flight automatically when a new generation resets sequence pos
+    if (pos <= m_lastIngestedPos && m_steps.size() > 1) {
+        clearPeakDecodeState();
+        m_steps.clear();
+        m_playT = 0.0;
+        if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
+            m_ghostRibbon.clear();
+            m_branchStepIdx = -1;
+            m_branchSummary.clear();
+            emit sculptChanged();
+        }
+    }
+    m_lastIngestedPos = pos;
+
+    const auto &pk = *m_pack;
+    const int T = pk.numTaps;
+    const int H = pk.hiddenDim;
+    const float beta = float(m_emaBeta);
+
+    FlightStep step;
+    step.seq = m_nextStepSeq++;
+    step.tokenId = tokenId;
+    step.tokText = tokText.isEmpty() ? QString("#%1").arg(tokenId) : tokText;
+    step.pos = pos;
+    step.inThinking = inThinking;
+    step.isPrefill = isPrefill;
+    step.rawZ.resize(static_cast<std::size_t>(T));
+    step.emaZ.resize(static_cast<std::size_t>(T));
+    step.pos3.resize(static_cast<std::size_t>(T));
+    step.rawH16.resize(static_cast<std::size_t>(T));
+
+    // Project all T depth taps through closed-form Plato's Key W_PK[d]:
+    //   z_raw = unit( (unit(h) - mu_x[d]) @ W_pk[d] + mu_t[d] )
+    std::vector<float> hUnit(static_cast<std::size_t>(H));
+    for (int d = 0; d < T; ++d) {
+        int srcD = d;
+        if (numTapsIn != T) {
+            // Exact quartile alignment when e.g. an 8-tap server [4,9,14,19,24,29,34,39] feeds a 4-tap [9,19,29,39] pack
+            if (T == 4 && (numTapsIn % 4) == 0) {
+                srcD = std::clamp(((d + 1) * numTapsIn) / 4 - 1, 0, numTapsIn - 1);
+            } else {
+                srcD = std::clamp((T == 1) ? (numTapsIn - 1)
+                                           : int(std::round(double(d) * double(numTapsIn - 1) / double(T - 1))),
+                                  0, numTapsIn - 1);
+            }
+        }
+        const float *h = tapsNxH.data() + static_cast<std::size_t>(srcD) * H;
+        double n2 = 0.0;
+        for (int i = 0; i < H; ++i) {
+            const float hv = std::isfinite(h[i]) ? h[i] : 0.f;
+            hUnit[static_cast<std::size_t>(i)] = hv;
+            n2 += double(hv) * double(hv);
+        }
+        const float invN = 1.f / std::max(1e-8f, float(std::sqrt(n2)));
+        auto &h16 = step.rawH16[static_cast<std::size_t>(d)];
+        h16.resize(static_cast<std::size_t>(H));
+        const float *muX = pk.muX.data() + static_cast<std::size_t>(d) * H;
+        for (int i = 0; i < H; ++i) {
+            const float hu = hUnit[static_cast<std::size_t>(i)] * invN;
+            h16[static_cast<std::size_t>(i)] = f32ToF16Bits(hu);
+            hUnit[static_cast<std::size_t>(i)] = hu - muX[i];
+        }
+
+        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(d) * H * 64;
+        const float *muT = pk.muT.data() + static_cast<std::size_t>(d) * 64;
+        float z[64];
+        for (int k = 0; k < 64; ++k) z[k] = muT[k];
+        for (int i = 0; i < H; ++i) {
+            const float x = hUnit[static_cast<std::size_t>(i)];
+            const float *wRow = wPk + static_cast<std::size_t>(i) * 64;
+            for (int k = 0; k < 64; ++k) z[k] += x * wRow[k];
+        }
+        float zSq = 0.f;
+        for (int k = 0; k < 64; ++k) zSq += z[k] * z[k];
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        for (int k = 0; k < 64; ++k) step.rawZ[d][k] = z[k] * invZ;
+
+        if (m_steps.empty() || beta < 0.01f || static_cast<int>(m_steps.back().emaZ.size()) != T) {
+            step.emaZ[d] = step.rawZ[d];
+        } else {
+            const auto &prev = m_steps.back().emaZ[d];
+            float eSq = 0.f;
+            for (int k = 0; k < 64; ++k) {
+                const float v = beta * prev[k] + (1.f - beta) * step.rawZ[d][k];
+                step.emaZ[d][k] = v;
+                eSq += v * v;
+            }
+            const float invE = 1.f / std::max(1e-8f, std::sqrt(eSq));
+            for (int k = 0; k < 64; ++k) step.emaZ[d][k] *= invE;
+        }
+        computeAttractorFromZ(step.emaZ[d].data(), step.pos3[d].data());
+    }
+
+    m_steps.push_back(std::move(step));
+    if (static_cast<int>(m_steps.size()) > kMaxSteps) {
+        m_steps.pop_front();
+        m_playT = std::max(0.0, m_playT - 1.0);
+        if (m_branchStepIdx > 0) --m_branchStepIdx;
+        else if (m_branchStepIdx == 0) {
+            m_ghostRibbon.clear();
+            m_branchStepIdx = -1;
+        }
+    }
+
+    // Coalesce expensive 10K-concept kernel sync + 120-item QML token ribbon rebuilds during 70+ tok/s streaming!
+    // When reviewing an earlier token (!m_liveFollow), NEVER re-rasterize the 3D terrain on background token arrivals.
+    const bool firstStep = (m_steps.size() == 1);
+    if (firstStep || !m_lastTokenListTimer.isValid() || m_lastTokenListTimer.elapsed() >= 220) {
+        m_tokenListDirty = false;
+        rebuildTokenList();
+    } else {
+        m_tokenListDirty = true;
+    }
+
+    if (m_liveFollow && !m_playingFlight) {
+        m_playT = double(m_steps.size() - 1);
+        if (firstStep || !m_lastFrameSyncTimer.isValid() || m_lastFrameSyncTimer.elapsed() >= 65) {
+            m_liveFrameDirty = false;
+            syncFrame(true);
+            update();
+        } else {
+            m_liveFrameDirty = true;
+        }
+    } else if (firstStep) {
+        syncFrame(true);
+        update();
+    }
+}
+
+void AutobraneFlightItem::rebuildAllEma() {
+    if (!m_pack || m_steps.empty()) return;
+    const int T = m_pack->numTaps;
+    const float beta = float(m_emaBeta);
+    for (std::size_t t = 0; t < m_steps.size(); ++t) {
+        if (static_cast<int>(m_steps[t].rawZ.size()) != T) continue;
+        for (int d = 0; d < T; ++d) {
+            if (t == 0 || beta < 0.01f) {
+                m_steps[t].emaZ[d] = m_steps[t].rawZ[d];
+            } else {
+                const auto &prev = m_steps[t - 1].emaZ[d];
+                float eSq = 0.f;
+                for (int k = 0; k < 64; ++k) {
+                    const float v = beta * prev[k] + (1.f - beta) * m_steps[t].rawZ[d][k];
+                    m_steps[t].emaZ[d][k] = v;
+                    eSq += v * v;
+                }
+                const float invE = 1.f / std::max(1e-8f, std::sqrt(eSq));
+                for (int k = 0; k < 64; ++k) m_steps[t].emaZ[d][k] *= invE;
+            }
+            computeAttractorFromZ(m_steps[t].emaZ[d].data(), m_steps[t].pos3[d].data());
+        }
+    }
+}
+
+void AutobraneFlightItem::rebuildTokenList() {
+    QVariantList list;
+    const int n = static_cast<int>(m_steps.size());
+    const int start = std::max(0, n - 120);
+    list.reserve(n - start);
+    for (int i = start; i < n; ++i) {
+        QVariantMap m;
+        m["idx"] = i;
+        m["tok"] = cleanTokChip(m_steps[static_cast<std::size_t>(i)].tokText);
+        m["thinking"] = m_steps[static_cast<std::size_t>(i)].inThinking;
+        m["prefill"] = m_steps[static_cast<std::size_t>(i)].isPrefill;
+        list.push_back(m);
+    }
+    m_flightTokens = list;
+    m_lastTokenListTimer.restart();
+    emit flightTokensChanged();
+}
+
+void AutobraneFlightItem::refreshSearchResults() {
+    m_searchResults.clear();
+    const QString q = m_searchQuery.trimmed().toLower();
+    if (!m_pack || q.size() < 2) {
+        if (m_pinnedConceptId >= 0) {
+            m_pinnedConceptId = -1;
+            emit viewChanged();
+        }
+        emit searchChanged();
+        update();
+        return;
+    }
+
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    std::vector<int> prefixHits;
+    std::vector<int> nameHits;
+    std::vector<int> domainHits;
+    prefixHits.reserve(16);
+    nameHits.reserve(16);
+    domainHits.reserve(16);
+
+    for (int i = 0; i < C; ++i) {
+        const QString nm = pk.concepts[i].name.toLower();
+        const QString fn = pk.concepts[i].fullName.toLower();
+        if (nm.startsWith(q) || fn.startsWith(q)) {
+            if (prefixHits.size() < 16) prefixHits.push_back(i);
+        } else if (nm.contains(q) || fn.contains(q)) {
+            if (nameHits.size() < 16) nameHits.push_back(i);
+        } else if (domainHits.size() < 16 && pk.concepts[i].domain.toLower().contains(q)) {
+            domainHits.push_back(i);
+        }
+        if (prefixHits.size() >= 16) break;
+    }
+
+    std::vector<int> merged;
+    merged.reserve(16);
+    auto appendFrom = [&](const std::vector<int> &src) {
+        for (int id : src) {
+            if (merged.size() >= 16) break;
+            merged.push_back(id);
+        }
+    };
+    appendFrom(prefixHits);
+    appendFrom(nameHits);
+    appendFrom(domainHits);
+
+    const bool hasLive = !m_steps.empty();
+    for (int id : merged) {
+        const auto &c = pk.concepts[id];
+        QString colHex = "#38bdf8";
+        if (c.domainIdx >= 0 && std::size_t(c.domainIdx) < pk.domains.size()) {
+            colHex = pk.domains[static_cast<std::size_t>(c.domainIdx)].color.name();
+        }
+        QVariantMap item;
+        item["id"] = id;
+        item["name"] = c.name;
+        item["fullName"] = c.fullName;
+        item["domain"] = shortDomainName(c.domain);
+        item["color"] = colHex;
+        item["cos"] = hasLive ? double(m_rawSims[static_cast<std::size_t>(id)]) : 0.0;
+        m_searchResults.push_back(item);
+    }
+
+    const int nextPin = merged.empty() ? -1 : merged[0];
+    if (m_pinnedConceptId != nextPin) {
+        m_pinnedConceptId = nextPin;
+        emit viewChanged();
+    }
+    emit searchChanged();
+    update();
+}
+
+void AutobraneFlightItem::syncFrame(bool forceUi) {
+    if (!m_pack) return;
+    const auto &pk = *m_pack;
+    const int nL = pk.numTaps;
+    const double maxD = double(std::max(0, nL - 1));
+    const double clampedD = std::clamp(m_depthT, 0.0, maxD);
+    const int dRnd = std::clamp(int(std::round(clampedD)), 0, std::max(0, nL - 1));
+    const QString curLayerLbl = (dRnd < pk.tapLabels.size()) ? pk.tapLabels[dRnd] : QString("D%1").arg(dRnd);
+    const float rawGap = float(m_stackGap);
+    const float effGap = (m_fullStack && nL > 8) ? (rawGap * (8.f / float(nL))) : rawGap;
+
+    ensureKernel(float(m_fmriSharpness));
+    if (m_canopyDirty) rebuildCanopyGrid();
+
+    m_activeGhosts.clear();
+
+    // Helper: choose which layers to show in Full Stack (all layers for <=12, or nearest +/-4 + strided overview up to 12)
+    auto shouldDrawFullLayer = [&](int li) -> bool {
+        const float diff = std::abs(float(li) - float(clampedD));
+        if (diff < 0.22f) return false;
+        if (nL <= 12) return true;
+        if (diff <= 4.1f) return true;
+        const int stride = std::max(2, nL / 6);
+        return (li == 0 || li == nL - 1 || (li % stride) == 0);
+    };
+
+    if (m_steps.empty()) {
+        // Ambient idle state: showcase the frozen continent topography + full-model cortical stack preview
+        for (int g = 0; g < kNGrid; ++g) {
+            m_curZAct[g] = m_curZCan[g] * 0.46f;
+        }
+        // Live 0 ms terrain sculpt preview even while idle (for setting up global LOCK excitations/ablations!)
+        if (m_sculptPreviewActive && !m_sculptPins.empty()) {
+            const float invSig2 = 1.f / (2.f * 0.14f * 0.14f);
+            for (const auto &pin : m_sculptPins) {
+                if (std::abs(pin.strength) < 0.03f) continue;
+                const float s = clampf(pin.strength, float(kSculptMinStrength), float(kSculptMaxStrength));
+                const float amp = (s > 0.f) ? (0.24f * s) : (0.18f * s);
+                for (int j = 0; j < kNLat; ++j) {
+                    const float latN = -1.f + (2.f * float(j)) / float(kNLat - 1);
+                    const float dLat = latN - pin.lat;
+                    const float dLat2 = dLat * dLat;
+                    if (dLat2 > 0.25f) continue;
+                    const int row = j * kNLon;
+                    for (int i = 0; i < kNLon; ++i) {
+                        const float lonN = -1.f + (2.f * float(i)) / float(kNLon - 1);
+                        float dLon = std::abs(lonN - pin.lon);
+                        if (dLon > 1.f) dLon = 2.f - dLon;
+                        const float d2 = dLon * dLon + dLat2;
+                        if (d2 > 0.25f) continue;
+                        const float bump = amp * std::exp(-d2 * invSig2);
+                        m_curZAct[static_cast<std::size_t>(row + i)] =
+                            clampf(m_curZAct[static_cast<std::size_t>(row + i)] + bump, 0.f, 1.08f);
+                    }
+                }
+            }
+        }
+        if (nL > 1) {
+            std::vector<float> idleCoarse(kCoarseGrid);
+            for (int g = 0; g < kCoarseGrid; ++g) idleCoarse[g] = m_coarseCan[g] * 0.52f;
+            if (m_fullStack) {
+                for (int li = 0; li < nL; ++li) {
+                    if (!shouldDrawFullLayer(li)) continue;
+                    const float diff = float(li) - float(clampedD);
+                    const bool isUp = diff > 0.f;
+                    const float fade = std::max(0.24f, 0.62f - std::abs(diff) * 0.055f);
+                    GhostLayer gl;
+                    gl.layerIdx = li;
+                    gl.yOff = diff * effGap;
+                    gl.hScale = kGhostHScale;
+                    gl.r = isUp ? 198 : 24;
+                    gl.g = isUp ? 232 : 128;
+                    gl.b = isUp ? 255 : 255;
+                    gl.alpha = int(fade * 255.f);
+                    gl.label = pk.tapLabels[li];
+                    gl.coarse = idleCoarse;
+                    m_activeGhosts.push_back(std::move(gl));
+                }
+            } else if (m_showAdjGhosts) {
+                if (clampedD > 0.05) {
+                    const double lDn = std::max(0.0, clampedD - 1.0);
+                    const float fadeDn = float(std::min(1.0, clampedD)) * 0.46f;
+                    GhostLayer gl;
+                    gl.layerIdx = std::clamp(int(std::round(lDn)), 0, nL - 1);
+                    gl.yOff = -rawGap;
+                    gl.hScale = kGhostHScale;
+                    gl.r = 24; gl.g = 128; gl.b = 255;
+                    gl.alpha = int(fadeDn * 255.f);
+                    gl.label = pk.tapLabels[gl.layerIdx];
+                    gl.coarse = idleCoarse;
+                    m_activeGhosts.push_back(std::move(gl));
+                }
+                if (clampedD < maxD - 0.05) {
+                    const double lUp = std::min(maxD, clampedD + 1.0);
+                    const float fadeUp = float(std::min(1.0, maxD - clampedD)) * 0.50f;
+                    GhostLayer gl;
+                    gl.layerIdx = std::clamp(int(std::round(lUp)), 0, nL - 1);
+                    gl.yOff = +rawGap;
+                    gl.hScale = kGhostHScale;
+                    gl.r = 198; gl.g = 232; gl.b = 255;
+                    gl.alpha = int(fadeUp * 255.f);
+                    gl.label = pk.tapLabels[gl.layerIdx];
+                    gl.coarse = idleCoarse;
+                    m_activeGhosts.push_back(std::move(gl));
+                }
+            }
+        }
+
+        m_top10.clear();
+        m_topConcepts.clear();
+        m_hudTitle = QString("Xenobrane Cortical Stack · %1 · %2 (%3/%4) · Hover brane to inspect %5 concepts")
+                         .arg(pk.isLiveFit ? "Live Plato's Key" : "Bootstrap")
+                         .arg(curLayerLbl)
+                         .arg(dRnd + 1)
+                         .arg(nL)
+                         .arg(pk.numConcepts);
+        m_stepLabel = QString("Idle · %1 (%2/%3)").arg(curLayerLbl).arg(dRnd + 1).arg(nL);
+        m_fbDirty = true;
+        if (forceUi) emit flightChanged();
+        return;
+    }
+
+    const int nT = static_cast<int>(m_steps.size());
+    const double clampedT = std::clamp(m_playT, 0.0, double(nT - 1));
+    const int t0 = std::clamp(int(std::floor(clampedT)), 0, nT - 1);
+    const int t1 = std::min(nT - 1, t0 + 1);
+    const float ut = float(clampedT - double(t0));
+
+    const int d0 = std::clamp(int(std::floor(clampedD)), 0, std::max(0, nL - 1));
+    const int d1 = std::min(std::max(0, nL - 1), d0 + 1);
+    const float ud = float(clampedD - double(d0));
+
+    // 1. Active scrubbed layer L(d) -> coarse 64x32 + bicubic 120x60 solid 3D brane + Top-10
+    float curZ[64];
+    sampleZ64(clampedT, clampedD, curZ);
+    if (m_sculptPreviewActive && !m_sculptPins.empty()) {
+        for (const auto &pin : m_sculptPins) {
+            if (std::abs(pin.strength) < 0.03f) continue;
+            const float s = clampf(pin.strength, float(kSculptMinStrength), float(kSculptMaxStrength));
+            if (s > 0.f) {
+                const float w = 0.25f * s;
+                for (int k = 0; k < 64; ++k) curZ[k] += w * pin.z64[static_cast<std::size_t>(k)];
+            } else {
+                float dot = 0.f;
+                for (int k = 0; k < 64; ++k) dot += curZ[k] * pin.z64[static_cast<std::size_t>(k)];
+                const float beta = clampf(-s, 0.f, 1.85f);
+                const float proj = std::max(0.f, dot) * beta + 0.14f * (-s);
+                for (int k = 0; k < 64; ++k) curZ[k] -= proj * pin.z64[static_cast<std::size_t>(k)];
+            }
+        }
+        float zSq = 0.f;
+        for (int k = 0; k < 64; ++k) zSq += curZ[k] * curZ[k];
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        for (int k = 0; k < 64; ++k) curZ[k] *= invZ;
+    }
+    evalZ64ToCoarse(curZ, m_coarseAct, true);
+    upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat);
+
+    // 2. Adjacent moving Higher (L+1) & Lower (L-1) Ghost Branes — OR Full Exploded Cortical Stack!
+    if (nL > 1) {
+        float ghostZ[64];
+        if (m_fullStack) {
+            for (int li = 0; li < nL; ++li) {
+                if (!shouldDrawFullLayer(li)) continue;
+                const float diff = float(li) - float(clampedD);
+                GhostLayer gl;
+                gl.layerIdx = li;
+                gl.yOff = diff * effGap;
+                gl.hScale = kGhostHScale;
+                const bool isUp = diff > 0.f;
+                const float fade = std::max(0.24f, 0.70f - std::abs(diff) * 0.06f);
+                gl.r = isUp ? 198 : 24;
+                gl.g = isUp ? 232 : 128;
+                gl.b = isUp ? 255 : 255;
+                gl.alpha = int(fade * 255.f);
+                gl.label = pk.tapLabels[li];
+                sampleZ64(clampedT, double(li), ghostZ);
+                evalZ64ToCoarse(ghostZ, gl.coarse, false);
+                m_activeGhosts.push_back(std::move(gl));
+            }
+        } else if (m_showAdjGhosts) {
+            if (clampedD > 0.05) {
+                const double lDn = std::max(0.0, clampedD - 1.0);
+                const float fadeDn = float(std::min(1.0, clampedD)) * 0.62f;
+                GhostLayer gl;
+                gl.layerIdx = std::clamp(int(std::round(lDn)), 0, nL - 1);
+                gl.yOff = -rawGap;
+                gl.hScale = kGhostHScale;
+                gl.r = 24; gl.g = 128; gl.b = 255;
+                gl.alpha = int(fadeDn * 255.f);
+                gl.label = pk.tapLabels[gl.layerIdx];
+                sampleZ64(clampedT, lDn, ghostZ);
+                evalZ64ToCoarse(ghostZ, gl.coarse, false);
+                m_activeGhosts.push_back(std::move(gl));
+            }
+            if (clampedD < maxD - 0.05) {
+                const double lUp = std::min(maxD, clampedD + 1.0);
+                const float fadeUp = float(std::min(1.0, maxD - clampedD)) * 0.66f;
+                GhostLayer gl;
+                gl.layerIdx = std::clamp(int(std::round(lUp)), 0, nL - 1);
+                gl.yOff = +rawGap;
+                gl.hScale = kGhostHScale;
+                gl.r = 198; gl.g = 232; gl.b = 255;
+                gl.alpha = int(fadeUp * 255.f);
+                gl.label = pk.tapLabels[gl.layerIdx];
+                sampleZ64(clampedT, lUp, ghostZ);
+                evalZ64ToCoarse(ghostZ, gl.coarse, false);
+                m_activeGhosts.push_back(std::move(gl));
+            }
+        }
+    }
+
+    // Bilinear beacon position
+    float bx = 0.f, by = 0.f, bz = 0.f;
+    for (int a = 0; a < 3; ++a) {
+        const float v0 = m_steps[t0].pos3[d0][a] * (1.f - ut) + m_steps[t1].pos3[d0][a] * ut;
+        const float v1 = m_steps[t0].pos3[d1][a] * (1.f - ut) + m_steps[t1].pos3[d1][a] * ut;
+        const float v = v0 * (1.f - ud) + v1 * ud;
+        if (a == 0) bx = v; else if (a == 1) by = v; else bz = v;
+    }
+    const float bInv = 1.f / std::max(1e-8f, std::sqrt(bx * bx + by * by + bz * bz));
+    m_curBeaconU3 = {bx * bInv, by * bInv, bz * bInv};
+
+    // Top-10 Live Neuralese Mind Reader
+    QVariantList topList;
+    if (!m_top10.empty()) {
+        const float denom = std::max(0.25f, m_rawSims[m_top10[0]]);
+        for (int rank = 0; rank < static_cast<int>(m_top10.size()); ++rank) {
+            const int id = m_top10[rank];
+            const float v = m_rawSims[id];
+            const auto &c = pk.concepts[id];
+            QString barCol = (rank < 3 ? "#FFFFFF" : (rank < 6 ? "#60B8FF" : "#0866FF"));
+            if (c.domainIdx >= 0 && std::size_t(c.domainIdx) < pk.domains.size()) {
+                barCol = pk.domains[static_cast<std::size_t>(c.domainIdx)].color.name();
+            }
+            QVariantMap m;
+            m["id"] = id;
+            m["rank"] = rank + 1;
+            m["name"] = c.name;
+            m["domain"] = shortDomainName(c.domain);
+            m["cos"] = double(v);
+            m["pct"] = double(clampf(v / denom, 0.04f, 1.0f));
+            m["color"] = barCol;
+            topList.push_back(m);
+        }
+    }
+    m_topConcepts = topList;
+
+    const QString tokClean = cleanTokChip(m_steps[t0].tokText);
+    const QString phaseTag = m_steps[t0].isPrefill ? "PREFILL" : (m_steps[t0].inThinking ? "THINK" : "ANS");
+    m_stepLabel = QString("Tok %1/%2 \"%3\" · %4 · %5")
+                      .arg(t0 + 1).arg(nT).arg(tokClean).arg(curLayerLbl).arg(phaseTag);
+    if (!m_top10.empty()) {
+        m_hudTitle = QString("[%1 %2] \"%3\" → Peak: %4 (cos=%5)")
+                         .arg(curLayerLbl, phaseTag, tokClean, pk.concepts[m_top10[0]].name)
+                         .arg(m_rawSims[m_top10[0]], 0, 'f', 2);
+    }
+
+    m_fbDirty = true;
+    m_liveFrameDirty = false;
+    m_lastFrameSyncTimer.restart();
+    if (forceUi) emit flightChanged();
+}
+
+void AutobraneFlightItem::setWrapGlobe(bool v) {
+    const double tgt = v ? 1.0 : 0.0;
+    if (std::abs(m_wrapTarget - tgt) < 0.01) return;
+    m_wrapTarget = tgt;
+    if (v) {
+        m_pitch = 0.25;
+        m_zoom = 1.18;
+        m_autoSpin = true;
+    } else {
+        m_yaw = -0.20;
+        m_pitch = m_fullStack ? 0.28 : 0.44;
+        m_zoom = m_fullStack ? (numTaps() >= 6 ? 0.82 : 0.92) : 0.98;
+        m_autoSpin = false;
+    }
+    m_fbDirty = true;
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::toggleWrapGlobe() { setWrapGlobe(!wrapGlobe()); }
+
+void AutobraneFlightItem::setCameraPreset(const QString &preset) {
+    if (preset == "side_stack") {
+        m_yaw = -0.20;
+        m_pitch = 0.28;
+        m_zoom = (m_fullStack && numTaps() >= 6) ? 0.82 : 0.94;
+    } else if (preset == "panoramic" || preset == "iso") {
+        m_yaw = -0.22; m_pitch = 0.72; m_zoom = 1.02;
+    } else if (preset == "top") {
+        m_yaw = 0.0; m_pitch = 1.48; m_zoom = 1.04;
+    } else {
+        m_yaw = 0.0; m_pitch = 0.16; m_zoom = 1.10;
+    }
+    m_fbDirty = true;
+    update();
+}
+
+void AutobraneFlightItem::setDepthT(double v) {
+    const double maxD = double(std::max(0, numTaps() - 1));
+    v = std::clamp(v, 0.0, maxD);
+    const bool stoppedMotion = m_sweepingLayers || m_playingOrbit;
+    if (stoppedMotion) {
+        m_sweepingLayers = false;
+        m_playingOrbit = false;
+    }
+    if (std::abs(m_depthT - v) < 1e-4 && !stoppedMotion) return;
+    m_depthT = v;
+    syncFrame(true);
+    update();
+}
+
+void AutobraneFlightItem::stepDepth(double delta) {
+    if (numTaps() <= 1) return;
+    setDepthT(m_depthT + delta);
+}
+
+void AutobraneFlightItem::setEmaBeta(double v) {
+    v = std::clamp(v, 0.0, 0.85);
+    if (std::abs(m_emaBeta - v) < 1e-4) return;
+    m_emaBeta = v;
+    rebuildAllEma();
+    syncFrame(true);
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::setFmriSharpness(double v) {
+    v = std::clamp(v, 3.0, 24.0);
+    if (std::abs(m_fmriSharpness - v) < 1e-4) return;
+    m_fmriSharpness = v;
+    m_canopyDirty = true;
+    syncFrame(false);
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::setFlightSpeed(double v) {
+    v = std::clamp(v, 0.2, 3.5);
+    if (std::abs(m_flightSpeed - v) < 1e-4) return;
+    m_flightSpeed = v;
+    emit viewChanged();
+}
+
+void AutobraneFlightItem::setWireBoldness(double v) {
+    v = std::clamp(v, 0.3, 3.5);
+    if (std::abs(m_wireBoldness - v) < 1e-4) return;
+    m_wireBoldness = v;
+    m_fbDirty = true;
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::setShowAdjGhosts(bool v) {
+    if (m_showAdjGhosts == v) return;
+    m_showAdjGhosts = v;
+    syncFrame(false);
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::setFullStack(bool v) {
+    if (m_fullStack == v) return;
+    m_fullStack = v;
+    if (m_fullStack) {
+        // Fan out dramatically like the Cortical Stack reference view so all wireframes are legible
+        if (m_stackGap < 0.44) {
+            m_stackGap = 0.48;
+        }
+        if (!wrapGlobe()) {
+            if (m_pitch > 0.40 || m_pitch < 0.14) m_pitch = 0.28;
+            if (std::abs(m_yaw) < 0.05) m_yaw = -0.20;
+            const double idealZoom = (numTaps() >= 6) ? 0.82 : 0.92;
+            if (m_zoom > idealZoom + 0.04) m_zoom = idealZoom;
+        }
+    }
+    syncFrame(false);
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::setStackGap(double v) {
+    v = std::clamp(v, 0.08, 0.72);
+    if (std::abs(m_stackGap - v) < 1e-4) return;
+    m_stackGap = v;
+    syncFrame(false);
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::setShowRibbon(bool v) {
+    if (m_showRibbon != v) { m_showRibbon = v; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setShowOrbit(bool v) {
+    if (m_showOrbit != v) { m_showOrbit = v; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setShowWire(bool v) {
+    if (m_showWire != v) { m_showWire = v; m_fbDirty = true; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setShowDomainLabels(bool v) {
+    if (m_showDomainLabels != v) { m_showDomainLabels = v; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setShowPeakLabels(bool v) {
+    if (m_showPeakLabels != v) { m_showPeakLabels = v; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setAutoSpin(bool v) {
+    if (m_autoSpin != v) { m_autoSpin = v; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setLoopPlayback(bool v) {
+    if (m_loopPlayback != v) { m_loopPlayback = v; emit viewChanged(); }
+}
+
+void AutobraneFlightItem::setHoveredConceptId(int conceptId) {
+    const int C = conceptCount();
+    const int next = (conceptId >= 0 && conceptId < C) ? conceptId : -1;
+    if (m_sidebarHoverId == next) return;
+    m_sidebarHoverId = next;
+    emit hoverChanged();
+    update();
+}
+
+void AutobraneFlightItem::setLiveFollow(bool v) {
+    if (m_liveFollow == v) return;
+    m_liveFollow = v;
+    if (m_liveFollow && !m_steps.empty()) {
+        m_playingFlight = false;
+        m_playT = double(m_steps.size() - 1);
+        syncFrame(true);
+    } else {
+        emit flightChanged();
+    }
+    update();
+}
+
+void AutobraneFlightItem::setPlayT(double v) {
+    if (m_steps.empty()) return;
+    v = std::clamp(v, 0.0, double(m_steps.size() - 1));
+    if (std::abs(m_playT - v) < 1e-4) return;
+    m_playT = v;
+    m_liveFollow = (v >= double(m_steps.size()) - 1.05);
+    syncFrame(true);
+    update();
+}
+
+void AutobraneFlightItem::setSearchQuery(const QString &query) {
+    if (m_searchQuery == query) return;
+    m_searchQuery = query;
+    refreshSearchResults();
+}
+
+void AutobraneFlightItem::setPinnedConceptId(int conceptId) {
+    const int C = conceptCount();
+    const int next = (conceptId >= 0 && conceptId < C) ? conceptId : -1;
+    if (m_pinnedConceptId == next) return;
+    m_pinnedConceptId = next;
+    emit viewChanged();
+    update();
+}
+
+void AutobraneFlightItem::clearSearch() {
+    m_searchQuery.clear();
+    m_searchResults.clear();
+    if (!m_extractedMatches.isEmpty()) {
+        m_extractedMatches.clear();
+        m_hasLastExtracted = false;
+        emit sculptChanged();
+    }
+    if (m_pinnedConceptId != -1) {
+        m_pinnedConceptId = -1;
+        emit viewChanged();
+    }
+    emit searchChanged();
+    update();
+}
+
+void AutobraneFlightItem::togglePlayFlight() {
+    if (m_steps.size() < 2) return;
+    m_playingFlight = !m_playingFlight;
+    if (m_playingFlight) {
+        m_playingOrbit = false;
+        m_sweepingLayers = false;
+        m_liveFollow = false;
+        if (m_playT >= double(m_steps.size()) - 1.05) m_playT = 0.0;
+    }
+    emit flightChanged();
+    update();
+}
+
+void AutobraneFlightItem::togglePlayOrbit() {
+    if (m_steps.empty() || numTaps() < 2) return;
+    m_playingOrbit = !m_playingOrbit;
+    if (m_playingOrbit) {
+        m_playingFlight = false;
+        m_sweepingLayers = false;
+        if (m_depthT >= double(numTaps() - 1) - 0.05) m_depthT = 0.0;
+    }
+    emit flightChanged();
+    update();
+}
+
+void AutobraneFlightItem::toggleSweepLayers() {
+    if (numTaps() < 2) return;
+    m_sweepingLayers = !m_sweepingLayers;
+    if (m_sweepingLayers) {
+        m_playingOrbit = false;
+    }
+    emit flightChanged();
+    update();
+}
+
+void AutobraneFlightItem::jumpToToken(int idx) {
+    if (m_steps.empty()) return;
+    m_playingFlight = false;
+    m_playT = std::clamp(double(idx), 0.0, double(m_steps.size() - 1));
+    m_liveFollow = (idx >= static_cast<int>(m_steps.size()) - 1);
+    syncFrame(true);
+    update();
+}
+
+void AutobraneFlightItem::clearFlight() {
+    clearPeakDecodeState();
+    m_liveFrameDirty = false;
+    m_tokenListDirty = false;
+    m_steps.clear();
+    m_lastIngestedPos = -1;
+    m_playingFlight = false;
+    m_playingOrbit = false;
+    m_playT = 0.0;
+    m_flightTokens.clear();
+    m_ghostRibbon.clear();
+    m_branchStepIdx = -1;
+    m_branchSummary.clear();
+    emit flightTokensChanged();
+    emit sculptChanged();
+    syncFrame(true);
+    update();
+}
+
+void AutobraneFlightItem::tickAnimation() {
+    if (!isVisible()) return;
+    constexpr double dt = 0.016;
+    m_animSec += dt;
+    bool needUpdate = false;
+    bool dirtyFrame = false;
+
+    const double maxD = double(std::max(0, numTaps() - 1));
+
+    // Coalesce background token ribbon updates (~4.5 Hz during streaming)
+    if (m_tokenListDirty && (!m_lastTokenListTimer.isValid() || m_lastTokenListTimer.elapsed() >= 220)) {
+        m_tokenListDirty = false;
+        rebuildTokenList();
+    }
+
+    // Coalesce live-follow 3D brane updates (~15 Hz during streaming; skipped entirely when reviewing earlier tokens!)
+    if (m_liveFrameDirty && m_liveFollow && !m_playingFlight &&
+        (!m_lastFrameSyncTimer.isValid() || m_lastFrameSyncTimer.elapsed() >= 65)) {
+        m_liveFrameDirty = false;
+        dirtyFrame = true;
+    }
+
+    if (m_playingFlight && m_steps.size() > 1) {
+        m_playT += dt * 2.4 * m_flightSpeed;
+        if (m_playT >= double(m_steps.size() - 1)) {
+            if (m_loopPlayback) m_playT = 0.0;
+            else {
+                m_playT = double(m_steps.size() - 1);
+                m_playingFlight = false;
+            }
+        }
+        dirtyFrame = true;
+    }
+    if (m_playingOrbit && !m_steps.empty() && maxD > 0.0) {
+        m_depthT += dt * 1.1 * m_flightSpeed;
+        if (m_depthT >= maxD) {
+            if (m_loopPlayback) m_depthT = 0.0;
+            else {
+                m_depthT = maxD;
+                m_playingOrbit = false;
+            }
+        }
+        dirtyFrame = true;
+    }
+    if (m_sweepingLayers && maxD > 0.0) {
+        m_depthT += dt * 1.15 * m_flightSpeed * m_sweepDir;
+        if (m_depthT >= maxD) {
+            m_depthT = maxD;
+            m_sweepDir = -1.0;
+        } else if (m_depthT <= 0.0) {
+            m_depthT = 0.0;
+            m_sweepDir = 1.0;
+        }
+        dirtyFrame = true;
+    }
+    if (dirtyFrame) {
+        syncFrame(true);
+        needUpdate = true;
+    }
+    if (std::abs(m_wrapAmt - m_wrapTarget) > 0.001) {
+        const double s = m_wrapTarget > m_wrapAmt ? 1.0 : -1.0;
+        m_wrapAmt = std::clamp(m_wrapAmt + s * dt * 2.6, 0.0, 1.0);
+        m_fbDirty = true;
+        needUpdate = true;
+    }
+    if (m_autoSpin && !m_dragging) {
+        m_yaw += dt * 0.24;
+        m_fbDirty = true;
+        needUpdate = true;
+    }
+    if (!needUpdate) {
+        const bool hasPulse = (m_pinnedConceptId >= 0 || m_hoverSurfaceValid || m_sidebarHoverId >= 0 ||
+                               !m_sculptPins.empty() || (m_showRibbon && !m_steps.empty()));
+        // Keep pulsing rings smooth at ~30 FPS (or ~20 FPS while generating) without saturating CPU!
+        if (hasPulse) {
+            const int tickPhase = int(std::round(m_animSec / dt));
+            const int stride = m_generationBusy ? 3 : 2;
+            if ((tickPhase % stride) == 0) needUpdate = true;
+        }
+    }
+    if (needUpdate) update();
+}
+
+void AutobraneFlightItem::mapWorldPos(float lonN, float latN, float h, float yOff, float hScale,
+                                      float wAmt, float &wx, float &wy, float &wz) const {
+    const float fx = lonN * kSX;
+    const float fy = kYBase + yOff + h * hScale;
+    const float fz = latN * kSZ;
+    if (wAmt < 1e-4f) {
+        wx = fx; wy = fy; wz = fz;
+        return;
+    }
+    const float lon = lonN * kPi;
+    const float lat = latN * kLatScale;
+    const float cl = std::cos(lat);
+    const float rad = std::max(0.16f, 0.72f + yOff * 0.42f + h * (hScale * 0.62f));
+    const float sx = rad * cl * std::cos(lon);
+    const float sy = rad * std::sin(lat);
+    const float sz = rad * cl * std::sin(lon);
+    if (wAmt > 0.9999f) {
+        wx = sx; wy = sy; wz = sz;
+        return;
+    }
+    wx = fx + (sx - fx) * wAmt;
+    wy = fy + (sy - fy) * wAmt;
+    wz = fz + (sz - fz) * wAmt;
+}
+
+void AutobraneFlightItem::rotWorld(float wx, float wy, float wz, float &rx, float &ry, float &rz) const {
+    const float cy = std::cos(float(m_yaw)), sy = std::sin(float(m_yaw));
+    const float cp = std::cos(float(m_pitch)), sp = std::sin(float(m_pitch));
+    const float x1 = wx * cy - wz * sy;
+    const float z1 = wx * sy + wz * cy;
+    rx = x1;
+    ry = wy * cp - z1 * sp;
+    rz = wy * sp + z1 * cp;
+}
+
+bool AutobraneFlightItem::projectPt(float rx, float ry, float rz, float W, float H, float wAmt,
+                                    float &sx, float &sy, float &zDepth) const {
+    if (rz > 4.9f) return false;
+    const float persp = 5.4f / (5.4f - rz);
+    const float sc = std::min(W, H) * 0.305f * float(m_zoom) * persp;
+    const float cyOff = 0.53f + (0.50f - 0.53f) * wAmt;
+    sx = W * 0.5f + rx * sc;
+    sy = H * cyOff - ry * sc;
+    zDepth = rz;  // Larger rz = closer to viewer
+    return true;
+}
+
+void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
+    // Blit cached deep-space radial gradient backdrop (recomputed only on resize)
+    auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
+    const std::size_t nPix = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
+    if (m_backdrop.size() != nPix) {
+        m_backdrop.resize(nPix);
+        const float cx = W * 0.5f, cy = H * 0.44f;
+        const float invR = 1.f / std::max(1.f, std::min(W, H) * 0.72f);
+        const float er = float(m_bgColor.red());
+        const float eg = float(m_bgColor.green());
+        const float eb = float(m_bgColor.blue());
+        const float cr = std::min(255.f, er + float(m_accent.red()) * 0.14f + 6.f);
+        const float cg = std::min(255.f, eg + float(m_accent.green()) * 0.14f + 6.f);
+        const float cb = std::min(255.f, eb + float(m_accent.blue()) * 0.14f + 10.f);
+        for (int y = 0; y < H; ++y) {
+            std::uint32_t *row = m_backdrop.data() + static_cast<std::size_t>(y) * W;
+            const float dy = (y - cy) * invR;
+            for (int x = 0; x < W; ++x) {
+                const float dx = (x - cx) * invR;
+                const float d = std::min(1.f, std::sqrt(dx * dx + dy * dy));
+                const int r = int(cr + (er - cr) * d);
+                const int g = int(cg + (eg - cg) * d);
+                const int b = int(cb + (eb - cb) * d);
+                row[x] = 0xFF000000u | (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(b);
+            }
+        }
+    }
+    std::memcpy(bits, m_backdrop.data(), nPix * sizeof(std::uint32_t));
+    std::fill(m_zbuf.begin(), m_zbuf.end(), -1e9f);
+    std::fill(m_pickValid.begin(), m_pickValid.end(), std::uint8_t(0));
+    if (!m_pack) return;
+
+    struct Vtx {
+        float sx, sy, rz;
+        float r, g, b, h;
+        float lonN, latN;
+        bool ok;
+    };
+    std::vector<Vtx> verts(kNGrid);
+
+    const float dx = 2.f / float(kNLon - 1);
+    const float dy = 2.f / float(kNLat - 1);
+    const float cyaw = std::cos(float(m_yaw)), syaw = std::sin(float(m_yaw));
+    const float cpitch = std::cos(float(m_pitch)), spitch = std::sin(float(m_pitch));
+    constexpr float kSphH = kActiveHScale * 0.62f;
+
+    for (int j = 0; j < kNLat; ++j) {
+        const float latN = -1.f + 2.f * float(j) / float(kNLat - 1);
+        const int jm = std::max(0, j - 1), jp = std::min(kNLat - 1, j + 1);
+        const float lat = latN * kLatScale;
+        const float cl = std::cos(lat), sl = std::sin(lat);
+
+        for (int i = 0; i < kNLon; ++i) {
+            const float lonN = -1.f + 2.f * float(i) / float(kNLon - 1);
+            const int im = std::max(0, i - 1), ip = std::min(kNLon - 1, i + 1);
+            const int g = j * kNLon + i;
+            const float zb = m_curZAct[g];
+            const float dLon = (m_curZAct[j * kNLon + ip] - m_curZAct[j * kNLon + im]) / (float(ip - im) * dx);
+            const float dLat = (m_curZAct[jp * kNLon + i] - m_curZAct[jm * kNLon + i]) / (float(jp - jm) * dy);
+
+            float wx, wy, wz;
+            mapWorldPos(lonN, latN, zb, 0.f, kActiveHScale, wEase, wx, wy, wz);
+
+            const float nFx = -(dLon * kActiveHScale / kSX), nFy = 1.f, nFz = -(dLat * kActiveHScale / kSZ);
+            const float invNF = 1.f / std::sqrt(nFx * nFx + nFy * nFy + nFz * nFz);
+            float nX = nFx * invNF, nY = nFy * invNF, nZ = nFz * invNF;
+
+            if (wEase > 1e-4f) {
+                const float lon = lonN * kPi;
+                const float co = std::cos(lon), so = std::sin(lon);
+                const float eRx = cl * co, eRy = sl, eRz = cl * so;
+                const float eLonX = -so, eLonZ = co;
+                const float eLatX = -sl * co, eLatY = cl, eLatZ = -sl * so;
+                const float rad = 0.72f + zb * kSphH;
+                const float kLon = dLon * (kSphH / kPi) / std::max(0.16f, rad * cl);
+                const float kLat = dLat * (kSphH / kLatScale) / rad;
+                float nSx = eRx - kLon * eLonX - kLat * eLatX;
+                float nSy = eRy - kLat * eLatY;
+                float nSz = eRz - kLon * eLonZ - kLat * eLatZ;
+                const float invNS = 1.f / std::max(1e-6f, std::sqrt(nSx * nSx + nSy * nSy + nSz * nSz));
+                nSx *= invNS; nSy *= invNS; nSz *= invNS;
+                nX = nX + (nSx - nX) * wEase;
+                nY = nY + (nSy - nY) * wEase;
+                nZ = nZ + (nSz - nZ) * wEase;
+            }
+
+            const float x1 = wx * cyaw - wz * syaw;
+            const float z1 = wx * syaw + wz * cyaw;
+            const float ry = wy * cpitch - z1 * spitch;
+            const float rz = wy * spitch + z1 * cpitch;
+
+            const float nx1 = nX * cyaw - nZ * syaw;
+            const float nz1 = nX * syaw + nZ * cyaw;
+            const float nry = nY * cpitch - nz1 * spitch;
+            const float nrz = nY * spitch + nz1 * cpitch;
+
+            Vtx &v = verts[g];
+            v.ok = projectPt(x1, ry, rz, float(W), float(H), wEase, v.sx, v.sy, v.rz);
+            v.h = zb;
+            v.lonN = lonN;
+            v.latN = latN;
+            shadeVertex(zb, nx1, nry, nrz, m_bgColor, m_accent, m_secondary, v.r, v.g, v.b);
+        }
+    }
+
+    auto drawTri = [&](const Vtx &a, const Vtx &b, const Vtx &c) {
+        if (!a.ok || !b.ok || !c.ok) return;
+        const float minX = std::min({a.sx, b.sx, c.sx});
+        const float maxX = std::max({a.sx, b.sx, c.sx});
+        const float minY = std::min({a.sy, b.sy, c.sy});
+        const float maxY = std::max({a.sy, b.sy, c.sy});
+        const int x0 = std::max(0, int(std::floor(minX)));
+        const int x1 = std::min(W - 1, int(std::ceil(maxX)));
+        const int y0 = std::max(0, int(std::floor(minY)));
+        const int y1 = std::min(H - 1, int(std::ceil(maxY)));
+        if (x0 > x1 || y0 > y1) return;
+
+        const float area = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
+        if (std::abs(area) < 1e-4f) return;
+        const float invArea = 1.f / area;
+
+        const float dw0dx = (b.sy - c.sy) * invArea;
+        const float dw0dy = (c.sx - b.sx) * invArea;
+        const float dw1dx = (c.sy - a.sy) * invArea;
+        const float dw1dy = (a.sx - c.sx) * invArea;
+
+        const float px0 = float(x0) + 0.5f;
+        const float py0 = float(y0) + 0.5f;
+        float w0Row = ((b.sx - px0) * (c.sy - py0) - (b.sy - py0) * (c.sx - px0)) * invArea;
+        float w1Row = ((c.sx - px0) * (a.sy - py0) - (c.sy - py0) * (a.sx - px0)) * invArea;
+
+        for (int y = y0; y <= y1; ++y) {
+            const std::size_t rowOff = static_cast<std::size_t>(y) * static_cast<std::size_t>(W);
+            std::uint32_t *row = bits + rowOff;
+            float *zrow = m_zbuf.data() + rowOff;
+            float *plonRow = m_pickLon.data() + rowOff;
+            float *platRow = m_pickLat.data() + rowOff;
+            std::uint8_t *pvalRow = m_pickValid.data() + rowOff;
+            float w0 = w0Row;
+            float w1 = w1Row;
+            for (int x = x0; x <= x1; ++x, w0 += dw0dx, w1 += dw1dx) {
+                if (w0 < -1e-4f || w1 < -1e-4f) continue;
+                const float w2 = 1.f - w0 - w1;
+                if (w2 < -1e-4f) continue;
+
+                const float z = w0 * a.rz + w1 * b.rz + w2 * c.rz;
+                if (z <= zrow[x]) continue;
+                zrow[x] = z;
+                plonRow[x] = w0 * a.lonN + w1 * b.lonN + w2 * c.lonN;
+                platRow[x] = w0 * a.latN + w1 * b.latN + w2 * c.latN;
+                pvalRow[x] = 1;
+
+                const float ph = w0 * a.h + w1 * b.h + w2 * c.h;
+                const float sPh = ph * 10.f + 0.5f;
+                const float frac = sPh - float(int(sPh));
+                const float cl = 1.f - smoothstepf(0.f, 0.055f, std::abs(frac - 0.5f));
+                const float dark = 1.f - 0.26f * cl;
+                const int cr = int(clampf((w0 * a.r + w1 * b.r + w2 * c.r) * dark, 0.f, 1.f) * 255.f);
+                const int cg = int(clampf((w0 * a.g + w1 * b.g + w2 * c.g) * dark, 0.f, 1.f) * 255.f);
+                const int cb = int(clampf((w0 * a.b + w1 * b.b + w2 * c.b) * dark, 0.f, 1.f) * 255.f);
+                row[x] = 0xFF000000u | (std::uint32_t(cr) << 16) | (std::uint32_t(cg) << 8) | std::uint32_t(cb);
+            }
+            w0Row += dw0dy;
+            w1Row += dw1dy;
+        }
+    };
+
+    for (int j = 0; j < kNLat - 1; ++j) {
+        for (int i = 0; i < kNLon - 1; ++i) {
+            const int a = j * kNLon + i;
+            const int b = a + 1;
+            const int c = a + kNLon;
+            const int d = c + 1;
+            drawTri(verts[a], verts[c], verts[b]);
+            drawTri(verts[b], verts[c], verts[d]);
+        }
+    }
+}
+
+void AutobraneFlightItem::rasterizeWireMesh(const std::vector<float> &coarseGrid, float yOff,
+                                            float hScale, int cr, int cg, int cb, int baseAlpha,
+                                            float widthScale, bool xRayWhenOccluded, float zBias,
+                                            int W, int H, float wEase) {
+    if (!m_pack || static_cast<int>(coarseGrid.size()) < kCoarseGrid || baseAlpha <= 2) return;
+    auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
+    const float boldFactor = float(std::clamp(0.45 + 0.45 * m_wireBoldness * double(widthScale), 0.25, 2.2));
+    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor), 14, 225);
+    const bool thick = (m_wireBoldness * double(widthScale)) >= 1.85;
+    const int xRayAlpha = xRayWhenOccluded
+                              ? std::clamp(int(float(alpha) * (0.12f + 0.28f * wEase)), 0, 110)
+                              : 0;
+
+    struct WVtx {
+        float sx, sy, zd;
+        bool ok;
+    };
+    std::array<WVtx, kWLon * kWLat> wv{};
+
+    for (int jw = 0; jw < kWLat; ++jw) {
+        const int j = int(std::round(double(jw) * (kCoarseLat - 1) / (kWLat - 1)));
+        const float latN = -1.f + 2.f * float(j) / float(kCoarseLat - 1);
+        for (int iw = 0; iw < kWLon; ++iw) {
+            const int i = int(std::round(double(iw) * (kCoarseLon - 1) / (kWLon - 1)));
+            const float lonN = -1.f + 2.f * float(i) / float(kCoarseLon - 1);
+            const float h = coarseGrid[static_cast<std::size_t>(j * kCoarseLon + i)];
+            float wx, wy, wz, rx, ry, rz;
+            mapWorldPos(lonN, latN, h, yOff, hScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            WVtx &v = wv[static_cast<std::size_t>(jw * kWLon + iw)];
+            v.ok = projectPt(rx, ry, rz, float(W), float(H), wEase, v.sx, v.sy, v.zd);
+        }
+    }
+
+    auto drawEdge = [&](const WVtx &v0, const WVtx &v1) {
+        if (!v0.ok || !v1.ok) return;
+        const float dx = v1.sx - v0.sx;
+        const float dy = v1.sy - v0.sy;
+        const int steps = std::max(1, int(std::ceil(std::max(std::abs(dx), std::abs(dy)))));
+        if (steps > W + H) return;
+        const float inv = 1.f / float(steps);
+        for (int s = 0; s <= steps; ++s) {
+            const float t = float(s) * inv;
+            const int x = int(v0.sx + dx * t + 0.5f);
+            const int y = int(v0.sy + dy * t + 0.5f);
+            if (x < 0 || x >= W || y < 0 || y >= H) continue;
+            const float z = v0.zd + (v1.zd - v0.zd) * t + zBias;
+            const int idx = y * W + x;
+            if (z >= m_zbuf[static_cast<std::size_t>(idx)]) {
+                blendPixel(&bits[idx], cr, cg, cb, alpha);
+                if (thick && x + 1 < W) {
+                    blendPixel(&bits[idx + 1], cr, cg, cb, alpha / 2);
+                }
+            } else if (xRayAlpha > 4 && (wEase < 0.08f || z > -0.05f)) {
+                blendPixel(&bits[idx], cr, cg, cb, xRayAlpha);
+            }
+        }
+    };
+
+    for (int jw = 0; jw < kWLat; ++jw) {
+        const int row = jw * kWLon;
+        for (int iw = 0; iw < kWLon - 1; ++iw) {
+            drawEdge(wv[static_cast<std::size_t>(row + iw)],
+                     wv[static_cast<std::size_t>(row + iw + 1)]);
+        }
+    }
+    for (int iw = 0; iw < kWLon; ++iw) {
+        for (int jw = 0; jw < kWLat - 1; ++jw) {
+            drawEdge(wv[static_cast<std::size_t>(jw * kWLon + iw)],
+                     wv[static_cast<std::size_t>((jw + 1) * kWLon + iw)]);
+        }
+    }
+}
+
+void AutobraneFlightItem::clearPeakDecodeState() {
+    ++m_flightGen;
+    m_peakDwellTimer.stop();
+    if (m_peakReply) {
+        QNetworkReply *r = m_peakReply.data();
+        m_peakReply = nullptr;
+        r->disconnect(this);
+        r->abort();
+        r->deleteLater();
+    }
+    m_peakDecodeCache.clear();
+    m_activePeakKey.clear();
+    m_dwellTargetKey.clear();
+    m_inFlightPeakKey.clear();
+    m_pendingPeakStep = -1;
+    m_pendingPeakPrimaryId = -1;
+    m_pendingPeakCluster.clear();
+}
+
+void AutobraneFlightItem::ensureTapPinv(int tapIdx) {
+    if (!m_pack || tapIdx < 0 || tapIdx >= m_pack->numTaps) return;
+    if (static_cast<int>(m_tapPinv.size()) != m_pack->numTaps) {
+        m_tapPinv.assign(static_cast<std::size_t>(m_pack->numTaps), {});
+    }
+    const int H = m_pack->hiddenDim;
+    auto &pinv = m_tapPinv[static_cast<std::size_t>(tapIdx)];
+    if (static_cast<int>(pinv.size()) == 64 * H) return;
+
+    const float *wPk = m_pack->wPk.data() + static_cast<std::size_t>(tapIdx) * H * 64;
+    // Build regularized Gram G = W^T W + lambda I (64 x 64 SPD) in double precision
+    double G[64][64]{};
+    for (int i = 0; i < H; ++i) {
+        const float *row = wPk + static_cast<std::size_t>(i) * 64;
+        for (int a = 0; a < 64; ++a) {
+            const double ra = double(row[a]);
+            for (int b = a; b < 64; ++b) {
+                G[a][b] += ra * double(row[b]);
+            }
+        }
+    }
+    for (int a = 0; a < 64; ++a) {
+        G[a][a] += 1e-3;
+        for (int b = 0; b < a; ++b) G[a][b] = G[b][a];
+    }
+
+    // Gauss-Jordan inversion with partial pivoting -> invG = G^{-1}
+    double invG[64][64]{};
+    for (int a = 0; a < 64; ++a) invG[a][a] = 1.0;
+
+    for (int col = 0; col < 64; ++col) {
+        int piv = col;
+        double bestAbs = std::abs(G[col][col]);
+        for (int r = col + 1; r < 64; ++r) {
+            const double a = std::abs(G[r][col]);
+            if (a > bestAbs) {
+                bestAbs = a;
+                piv = r;
+            }
+        }
+        if (piv != col) {
+            for (int c = 0; c < 64; ++c) {
+                std::swap(G[col][c], G[piv][c]);
+                std::swap(invG[col][c], invG[piv][c]);
+            }
+        }
+        const double invDiag = 1.0 / std::max(1e-12, std::abs(G[col][col])) * (G[col][col] >= 0.0 ? 1.0 : -1.0);
+        for (int c = 0; c < 64; ++c) {
+            G[col][c] *= invDiag;
+            invG[col][c] *= invDiag;
+        }
+        for (int r = 0; r < 64; ++r) {
+            if (r == col) continue;
+            const double f = G[r][col];
+            if (std::abs(f) < 1e-15) continue;
+            for (int c = 0; c < 64; ++c) {
+                G[r][c] -= f * G[col][c];
+                invG[r][c] -= f * invG[col][c];
+            }
+        }
+    }
+
+    // P = invG @ W^T  [64 x H], row-major [k][i]
+    pinv.resize(static_cast<std::size_t>(64 * H));
+    for (int k = 0; k < 64; ++k) {
+        float *dst = pinv.data() + static_cast<std::size_t>(k) * H;
+        for (int i = 0; i < H; ++i) {
+            const float *wRow = wPk + static_cast<std::size_t>(i) * 64;
+            double s = 0.0;
+            for (int j = 0; j < 64; ++j) s += invG[k][j] * double(wRow[j]);
+            dst[i] = float(s);
+        }
+    }
+}
+
+int AutobraneFlightItem::semanticAnchorTap() const {
+    if (!m_pack || m_pack->tapBlocks.empty()) return 0;
+    // Choose the tap closest to layer 25 (the model's mid-layer semantic apex)
+    // so late unembedding layers (L31..L51) and sub-peaks land squarely in inject_block=10's semantic basis.
+    int best = 0;
+    int bestDist = 9999;
+    for (int d = 0; d < static_cast<int>(m_pack->tapBlocks.size()); ++d) {
+        const int b = m_pack->tapBlocks[static_cast<std::size_t>(d)];
+        const int dist = (b <= 28) ? std::abs(b - 25) : (1000 + std::abs(b - 25));
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = d;
+        }
+    }
+    return best;
+}
+
+bool AutobraneFlightItem::isHoverSubPeak(int primaryId, const std::vector<LocalSpikeHit> &cluster,
+                                         float localSpikeH) const {
+    (void)localSpikeH;
+    if (!m_pack || m_top10.empty()) return false;
+    const int top0 = m_top10[0];
+    if (primaryId == top0) return false;
+    const int nCheck = std::min(3, static_cast<int>(cluster.size()));
+    for (int k = 0; k < nCheck; ++k) {
+        if (cluster[static_cast<std::size_t>(k)].conceptId == top0) return false;
+    }
+    // Only points on the immediate global #1 summit cone (~12 deg) decode the global residual;
+    // every other tall mountain across the map (even 74% or 90% tall) is decoded as its own localized sub-peak!
+    if (primaryId >= 0 && primaryId < m_pack->numConcepts && top0 >= 0 && top0 < m_pack->numConcepts) {
+        const float *u3 = m_pack->cU3.data();
+        const float dot = u3[static_cast<std::size_t>(primaryId) * 3 + 0] * u3[static_cast<std::size_t>(top0) * 3 + 0] +
+                          u3[static_cast<std::size_t>(primaryId) * 3 + 1] * u3[static_cast<std::size_t>(top0) * 3 + 1] +
+                          u3[static_cast<std::size_t>(primaryId) * 3 + 2] * u3[static_cast<std::size_t>(top0) * 3 + 2];
+        if (dot >= 0.978f) return false;
+    }
+    return true;
+}
+
+QString AutobraneFlightItem::makePeakDecodeKey(int stepIdx, int dIdx, int primaryId, bool isSubPeak) const {
+    const int seq = (stepIdx >= 0 && stepIdx < static_cast<int>(m_steps.size()))
+                        ? m_steps[static_cast<std::size_t>(stepIdx)].seq
+                        : -1;
+    const int emaBucket = int(std::round(m_emaBeta * 20.0));
+    return QString("%1:%2:%3:%4:%5")
+        .arg(seq)
+        .arg(dIdx)
+        .arg(isSubPeak ? primaryId : -1)
+        .arg(isSubPeak ? 1 : 0)
+        .arg(emaBucket);
+}
+
+std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
+    int stepIdx, int dIdx, bool isSubPeak, const std::vector<LocalSpikeHit> &cluster, bool *outBridged) {
+    if (outBridged) *outBridged = false;
+    if (!m_pack || m_steps.empty()) return {};
+    const auto &pk = *m_pack;
+    const int H = pk.hiddenDim;
+    stepIdx = std::clamp(stepIdx, 0, static_cast<int>(m_steps.size()) - 1);
+    dIdx = std::clamp(dIdx, 0, std::max(0, pk.numTaps - 1));
+
+    auto computeTapEma = [&](int tapD) -> std::vector<float> {
+        const float beta = float(m_emaBeta);
+        const int tStart = (beta < 0.01f) ? stepIdx : std::max(0, stepIdx - 24);
+        std::vector<float> hEma(static_cast<std::size_t>(H), 0.f);
+        bool hasEma = false;
+        for (int t = tStart; t <= stepIdx; ++t) {
+            const auto &st = m_steps[static_cast<std::size_t>(t)];
+            if (tapD >= static_cast<int>(st.rawH16.size()) ||
+                static_cast<int>(st.rawH16[static_cast<std::size_t>(tapD)].size()) != H) {
+                continue;
+            }
+            const auto &h16 = st.rawH16[static_cast<std::size_t>(tapD)];
+            if (!hasEma || beta < 0.01f) {
+                for (int i = 0; i < H; ++i) {
+                    hEma[static_cast<std::size_t>(i)] = f16BitsToF32(h16[static_cast<std::size_t>(i)]);
+                }
+                hasEma = true;
+            } else {
+                double sq = 0.0;
+                for (int i = 0; i < H; ++i) {
+                    const float v = beta * hEma[static_cast<std::size_t>(i)] +
+                                    (1.f - beta) * f16BitsToF32(h16[static_cast<std::size_t>(i)]);
+                    hEma[static_cast<std::size_t>(i)] = v;
+                    sq += double(v) * double(v);
+                }
+                const float inv = 1.f / std::max(1e-8f, float(std::sqrt(sq)));
+                for (int i = 0; i < H; ++i) hEma[static_cast<std::size_t>(i)] *= inv;
+            }
+        }
+        return hasEma ? hEma : std::vector<float>{};
+    };
+
+    auto liftZ64ToTap = [&](const float z64[64], int targetTap) -> std::vector<float> {
+        ensureTapPinv(targetTap);
+        if (targetTap >= static_cast<int>(m_tapPinv.size()) ||
+            static_cast<int>(m_tapPinv[static_cast<std::size_t>(targetTap)].size()) != 64 * H) {
+            return {};
+        }
+        const float *muX = pk.muX.data() + static_cast<std::size_t>(targetTap) * H;
+        const float *muT = pk.muT.data() + static_cast<std::size_t>(targetTap) * 64;
+        const float *pinv = m_tapPinv[static_cast<std::size_t>(targetTap)].data();
+        float zc[64];
+        for (int k = 0; k < 64; ++k) zc[k] = z64[k] - muT[k];
+        std::vector<float> hLift(static_cast<std::size_t>(H));
+        for (int i = 0; i < H; ++i) hLift[static_cast<std::size_t>(i)] = muX[i];
+        for (int k = 0; k < 64; ++k) {
+            const float zk = zc[k];
+            const float *pRow = pinv + static_cast<std::size_t>(k) * H;
+            for (int i = 0; i < H; ++i) hLift[static_cast<std::size_t>(i)] += zk * pRow[i];
+        }
+        double liftSq = 0.0;
+        for (int i = 0; i < H; ++i) {
+            liftSq += double(hLift[static_cast<std::size_t>(i)]) * double(hLift[static_cast<std::size_t>(i)]);
+        }
+        const float invL = 1.f / std::max(1e-8f, float(std::sqrt(liftSq)));
+        for (int i = 0; i < H; ++i) hLift[static_cast<std::size_t>(i)] *= invL;
+        return hLift;
+    };
+
+    std::vector<float> hEma = computeTapEma(dIdx);
+    if (static_cast<int>(hEma.size()) != H) return {};
+
+    const int dAnchor = semanticAnchorTap();
+    const int srcBlock = (dIdx < static_cast<int>(pk.tapBlocks.size()))
+                             ? pk.tapBlocks[static_cast<std::size_t>(dIdx)]
+                             : dIdx;
+
+    // Primary peak on early/mid semantic layers (L <= 28): exact full H=6656 native residual!
+    if (!isSubPeak || cluster.empty()) {
+        if (srcBlock <= 28 || dIdx == dAnchor) {
+            return hEma;
+        }
+        // Late unembedding layers (L31..L51): bridge through Plato's Key into semantic anchor (L25)
+        // so inject_block=10 decodes the late layer's exact semantic content instead of logit-basis noise!
+        const float *muXSrc = pk.muX.data() + static_cast<std::size_t>(dIdx) * H;
+        const float *wPkSrc = pk.wPk.data() + static_cast<std::size_t>(dIdx) * H * 64;
+        const float *muTSrc = pk.muT.data() + static_cast<std::size_t>(dIdx) * 64;
+        float z64[64];
+        for (int k = 0; k < 64; ++k) z64[k] = muTSrc[k];
+        for (int i = 0; i < H; ++i) {
+            const float x = hEma[static_cast<std::size_t>(i)] - muXSrc[i];
+            const float *wRow = wPkSrc + static_cast<std::size_t>(i) * 64;
+            for (int k = 0; k < 64; ++k) z64[k] += x * wRow[k];
+        }
+        float zSq = 0.f;
+        for (int k = 0; k < 64; ++k) zSq += z64[k] * z64[k];
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        for (int k = 0; k < 64; ++k) z64[k] *= invZ;
+
+        std::vector<float> hBridge = liftZ64ToTap(z64, dAnchor);
+        if (static_cast<int>(hBridge.size()) == H) {
+            if (outBridged) *outBridged = true;
+            return hBridge;
+        }
+        return hEma;
+    }
+
+    // Secondary sub-peak: lift hovered local cluster's 64-D Xenobrane direction into semantic anchor (L19) via W_PK^+
+    float zLoc[64]{};
+    float wSum = 0.f;
+    const int nUse = std::min(4, static_cast<int>(cluster.size()));
+    for (int m = 0; m < nUse; ++m) {
+        const int cid = cluster[static_cast<std::size_t>(m)].conceptId;
+        if (cid < 0 || cid >= pk.numConcepts) continue;
+        const float w = std::max(1e-4f, cluster[static_cast<std::size_t>(m)].score);
+        const float *u = pk.uXeno.data() + static_cast<std::size_t>(cid) * 64;
+        for (int k = 0; k < 64; ++k) zLoc[k] += w * u[k];
+        wSum += w;
+    }
+    if (wSum <= 1e-6f) return hEma;
+
+    float zSq = 0.f;
+    for (int k = 0; k < 64; ++k) zSq += zLoc[k] * zLoc[k];
+    const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+    for (int k = 0; k < 64; ++k) zLoc[k] *= invZ;
+
+    const int liftTap = (srcBlock <= 28) ? dIdx : dAnchor;
+    std::vector<float> hLift = liftZ64ToTap(zLoc, liftTap);
+    if (static_cast<int>(hLift.size()) != H) return hEma;
+
+    std::vector<float> hCtx = (liftTap == dIdx) ? hEma : computeTapEma(liftTap);
+    if (static_cast<int>(hCtx.size()) != H) return hLift;
+
+    // Blend lifted sub-peak residual with semantic-basis live context so distinct mountains decode distinct concepts
+    std::vector<float> out(static_cast<std::size_t>(H));
+    double outSq = 0.0;
+    for (int i = 0; i < H; ++i) {
+        const float v = 0.85f * hLift[static_cast<std::size_t>(i)] + 0.15f * hCtx[static_cast<std::size_t>(i)];
+        out[static_cast<std::size_t>(i)] = v;
+        outSq += double(v) * double(v);
+    }
+    const float invO = 1.f / std::max(1e-8f, float(std::sqrt(outSq)));
+    for (int i = 0; i < H; ++i) out[static_cast<std::size_t>(i)] *= invO;
+    if (outBridged && liftTap != dIdx) *outBridged = true;
+    return out;
+}
+
+void AutobraneFlightItem::schedulePeakDecode(int stepIdx, int dIdx, int primaryId, float localSpikeH,
+                                             const std::vector<LocalSpikeHit> &cluster, bool immediate) {
+    if (!m_pack || !m_selfIeEnabled || m_decodeEndpoint.isEmpty() || m_steps.empty() ||
+        localSpikeH < kSelfIeSpikeThreshold || cluster.empty() ||
+        m_playingFlight || m_playingOrbit || m_sweepingLayers) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        return;
+    }
+
+    const bool isSub = isHoverSubPeak(primaryId, cluster, localSpikeH);
+    const QString key = makePeakDecodeKey(stepIdx, dIdx, primaryId, isSub);
+    m_activePeakKey = key;
+    m_pendingPeakStep = stepIdx;
+    m_pendingPeakDepth = dIdx;
+    m_pendingPeakPrimaryId = primaryId;
+    m_pendingPeakSub = isSub;
+    m_pendingPeakCluster = cluster;
+
+    const auto it = m_peakDecodeCache.constFind(key);
+    if (it != m_peakDecodeCache.constEnd()) {
+        if (!it->conceptText.isEmpty() || it->pending) {
+            m_peakDwellTimer.stop();
+            m_dwellTargetKey.clear();
+            return;
+        }
+        // Previous attempt returned busy/failed -> allow retry on dwell or click
+        if (!immediate && m_dwellTargetKey == key && m_peakDwellTimer.isActive()) {
+            return;
+        }
+    }
+
+    // Do not spam HTTP SelfIE probes while the model is actively generating; auto-fires when generation finishes!
+    if (m_generationBusy) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        return;
+    }
+
+    if (m_inFlightPeakKey == key && m_peakReply) {
+        m_peakDwellTimer.stop();
+        return;
+    }
+
+    if (immediate) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey = key;
+        firePeakDecodeNow();
+        return;
+    }
+
+    // Keep countdown intact when hovering within the same peak key (avoid jitter starvation!)
+    if (m_dwellTargetKey != key || !m_peakDwellTimer.isActive()) {
+        m_dwellTargetKey = key;
+        m_peakDwellTimer.start(140);
+    }
+}
+
+void AutobraneFlightItem::firePeakDecodeNow() {
+    if (!m_pack || !m_selfIeEnabled || m_decodeEndpoint.isEmpty() || m_steps.empty() ||
+        m_pendingPeakStep < 0 || m_pendingPeakStep >= static_cast<int>(m_steps.size()) ||
+        m_activePeakKey.isEmpty()) {
+        return;
+    }
+
+    const QString key = m_activePeakKey;
+    const int stepIdx = m_pendingPeakStep;
+    const int dIdx = std::clamp(m_pendingPeakDepth, 0, std::max(0, m_pack->numTaps - 1));
+    const bool isSub = m_pendingPeakSub;
+
+    if (m_inFlightPeakKey == key && m_peakReply) return;
+
+    bool isBridged = false;
+    const std::vector<float> vec = buildPeakResidualVector(stepIdx, dIdx, isSub, m_pendingPeakCluster, &isBridged);
+    if (static_cast<int>(vec.size()) != m_pack->hiddenDim) return;
+
+    // Encode [H] FP32 Base64 for Autobrane /v1/autobrane/decode_peak
+    QByteArray rawBytes(reinterpret_cast<const char *>(vec.data()),
+                        static_cast<int>(vec.size() * sizeof(float)));
+
+    QJsonObject payload;
+    if (!m_modelKey.isEmpty()) payload["model"] = m_modelKey;
+    payload["residual_b64"] = QString::fromLatin1(rawBytes.toBase64());
+    payload["inject_block"] = -1;
+    payload["max_tokens"] = 8;
+    payload["wait"] = false;
+    if (dIdx < static_cast<int>(m_pack->tapBlocks.size())) {
+        payload["source_block"] = m_pack->tapBlocks[static_cast<std::size_t>(dIdx)];
+    }
+
+    if (m_peakReply) {
+        QNetworkReply *old = m_peakReply.data();
+        m_peakReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
+
+    PeakDecodeEntry entry;
+    entry.isSubPeak = isSub;
+    entry.isBridged = isBridged;
+    entry.pending = true;
+    m_peakDecodeCache.insert(key, entry);
+    m_inFlightPeakKey = key;
+
+    QNetworkRequest req{QUrl(m_decodeEndpoint)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setTransferTimeout(6000);
+
+    const std::uint64_t reqGen = m_flightGen;
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    m_peakReply = reply;
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, isSub, isBridged, reqGen]() {
+        const bool isCurrentReply = (m_peakReply == reply);
+        if (isCurrentReply) {
+            m_peakReply = nullptr;
+            m_inFlightPeakKey.clear();
+        }
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        reply->deleteLater();
+
+        if (reqGen != m_flightGen) {
+            emit hoverChanged();
+            return;
+        }
+
+        PeakDecodeEntry res;
+        res.isSubPeak = isSub;
+        res.isBridged = isBridged;
+        res.pending = false;
+
+        if (netErr == QNetworkReply::NoError && !body.isEmpty()) {
+            const QJsonObject obj = QJsonDocument::fromJson(body).object();
+            if (obj.value("ok").toBool(false)) {
+                res.conceptText = obj.value("text").toString(obj.value("concept").toString()).trimmed();
+                res.raw = obj.value("raw").toString(res.conceptText).trimmed();
+                res.latencyMs = obj.value("latency_ms")
+                                    .toDouble(obj.value("prefill_ms").toDouble(0.0) +
+                                              obj.value("decode_ms").toDouble(0.0));
+                if (res.conceptText.isEmpty()) res.failed = true;
+            } else if (obj.value("busy").toBool(false)) {
+                res.busy = true;
+            } else {
+                res.failed = true;
+            }
+        } else {
+            res.failed = true;
+        }
+
+        m_peakDecodeCache.insert(key, res);
+        if (key == m_activePeakKey) {
+            refreshHoverTextFromPeakCache();
+        }
+        emit hoverChanged();
+        update();
+    });
+
+    emit hoverChanged();
+    update();
+}
+
+void AutobraneFlightItem::refreshHoverTextFromPeakCache() {
+    if (!m_pack || !m_hoverSurfaceValid || m_hoverSpikes.empty() || m_steps.empty()) return;
+    if (m_activePeakKey.isEmpty()) return;
+    const auto it = m_peakDecodeCache.constFind(m_activePeakKey);
+    if (it == m_peakDecodeCache.constEnd() || it->conceptText.isEmpty()) return;
+
+    const auto &pk = *m_pack;
+    const auto &top = m_hoverSpikes[0];
+    const auto &c = pk.concepts[static_cast<std::size_t>(top.conceptId)];
+    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
+    const QString layerLbl = (dIdx < pk.tapLabels.size()) ? pk.tapLabels[dIdx] : QString("D%1").arg(dIdx);
+    const int spikePct = int(std::round(clampf(std::max(m_hoverH, top.height), 0.f, 1.f) * 100.f));
+    m_hoverText = QString("SelfIE: %1  ·  %2  ·  spike %3%  (near: %4)")
+                      .arg(it->conceptText, layerLbl)
+                      .arg(spikePct)
+                      .arg(c.name);
+}
+
+// ── Interactive Concept Sculpting, Locked Excitations/Ablations & Counterfactual Branch-Steer ───
+
+QVariantList AutobraneFlightItem::sculptPins() const {
+    QVariantList out;
+    out.reserve(static_cast<int>(m_sculptPins.size()));
+    for (const auto &p : m_sculptPins) {
+        QVariantMap m;
+        m["id"] = p.id;
+        m["label"] = p.label;
+        m["origin"] = p.origin.isEmpty() ? QStringLiteral("local") : p.origin;
+        m["conceptId"] = p.conceptId;
+        m["strength"] = double(p.strength);
+        m["locked"] = p.locked;
+        m["directionalAblate"] = p.directionalAblate || (p.strength < 0.f);
+        m["layerStart"] = p.layerStart;
+        m["layerEnd"] = p.layerEnd;
+        m["native"] = p.hasNativeVec;
+        m["color"] = p.color.name();
+        out.push_back(m);
+    }
+    return out;
+}
+
+int AutobraneFlightItem::lockedPinCount() const {
+    int n = 0;
+    for (const auto &p : m_sculptPins) {
+        if (p.locked && std::abs(p.strength) >= 0.05f) ++n;
+    }
+    return n;
+}
+
+void AutobraneFlightItem::setSculptMode(const QString &mode) {
+    const QString norm = (mode.trimmed().toLower() == QStringLiteral("impulse"))
+                             ? QStringLiteral("impulse")
+                             : QStringLiteral("sustained");
+    if (m_sculptMode == norm) return;
+    m_sculptMode = norm;
+    emit sculptChanged();
+}
+
+std::vector<float> AutobraneFlightItem::buildContrastiveVecFromZ64(const float z64[64]) {
+    if (!m_pack) return {};
+    const auto &pk = *m_pack;
+    const int dAnchor = semanticAnchorTap();
+    ensureTapPinv(dAnchor);
+    const int H = pk.hiddenDim;
+    if (dAnchor < 0 || dAnchor >= static_cast<int>(m_tapPinv.size()) ||
+        static_cast<int>(m_tapPinv[static_cast<std::size_t>(dAnchor)].size()) != 64 * H) {
+        return {};
+    }
+    const float *muT = pk.muT.data() + static_cast<std::size_t>(dAnchor) * 64;
+    const float *pinv = m_tapPinv[static_cast<std::size_t>(dAnchor)].data();
+    float zc[64];
+    for (int k = 0; k < 64; ++k) zc[k] = z64[k] - muT[k];
+
+    // Pure zero-centered contrastive direction: delta_h = (z - mu_T) @ W_PK^+
+    std::vector<float> out(static_cast<std::size_t>(H), 0.f);
+    for (int k = 0; k < 64; ++k) {
+        const float zk = zc[k];
+        const float *pRow = pinv + static_cast<std::size_t>(k) * H;
+        for (int i = 0; i < H; ++i) {
+            out[static_cast<std::size_t>(i)] += zk * pRow[i];
+        }
+    }
+    double sq = 0.0;
+    for (int i = 0; i < H; ++i) {
+        sq += double(out[static_cast<std::size_t>(i)]) * double(out[static_cast<std::size_t>(i)]);
+    }
+    const double rms = std::sqrt(sq / double(H) + 1e-12);
+    if (rms < 1e-7) return {};
+    const float invRms = float(1.0 / rms);
+    for (float &v : out) v *= invRms;
+    return out;
+}
+
+QJsonObject AutobraneFlightItem::serializeSculptPinJson(const SculptPin &pin) const {
+    QJsonObject obj;
+    obj["id"] = pin.id;
+    obj["label"] = pin.label;
+    obj["concept_id"] = pin.conceptId;
+    obj["strength"] = double(std::abs(pin.strength));
+    obj["directional_ablate"] = pin.directionalAblate || (pin.strength < 0.f);
+    obj["layer_start"] = pin.layerStart;
+    obj["layer_end"] = pin.layerEnd;
+    obj["origin"] = pin.origin.isEmpty() ? QStringLiteral("local") : pin.origin;
+    if (!pin.steerVec.empty()) {
+        QByteArray raw(reinterpret_cast<const char *>(pin.steerVec.data()),
+                       static_cast<int>(pin.steerVec.size() * sizeof(float)));
+        obj["vector_b64"] = QString::fromLatin1(raw.toBase64());
+    }
+    return obj;
+}
+
+void AutobraneFlightItem::extractConceptQuery(const QString &queryText) {
+    const QString q = queryText.trimmed();
+    if (!m_pack || q.isEmpty()) return;
+    const QString base = resolvedApiBaseUrl();
+    if (base.isEmpty()) {
+        m_sculptStatus = QStringLiteral("Server offline — click + on any search result for instant W_PK^+ sculpt");
+        emit sculptChanged();
+        return;
+    }
+
+    if (m_extractReply) {
+        QNetworkReply *old = m_extractReply.data();
+        m_extractReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
+
+    const auto &pk = *m_pack;
+    const int dAnchor = semanticAnchorTap();
+    const int anchorBlock = (dAnchor >= 0 && dAnchor < static_cast<int>(pk.tapBlocks.size()))
+                                ? pk.tapBlocks[static_cast<std::size_t>(dAnchor)]
+                                : 16;
+
+    QJsonObject payload;
+    if (!m_modelKey.isEmpty()) payload["model"] = m_modelKey;
+    payload["prompts"] = QJsonArray{q};
+    payload["layers"] = QJsonArray{anchorBlock};
+    payload["pool"] = QStringLiteral("mean");
+    payload["readout"] = QStringLiteral("final");
+
+    QNetworkRequest req{QUrl(base + QStringLiteral("/v1/autobrane/extract"))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setTransferTimeout(15000);
+
+    m_sculptStatus = QString("Extracting \"%1\" at L%2…").arg(q.left(28)).arg(anchorBlock);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    m_extractReply = reply;
+    emit sculptChanged();
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, q, dAnchor]() {
+        if (m_extractReply == reply) m_extractReply = nullptr;
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        reply->deleteLater();
+
+        if (!m_pack || netErr != QNetworkReply::NoError || body.isEmpty()) {
+            m_sculptStatus = QString("Extract failed (%1)").arg(
+                netErr == QNetworkReply::NoError ? QStringLiteral("empty response") : QStringLiteral("server busy/offline"));
+            emit sculptChanged();
+            return;
+        }
+
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        const int H = m_pack->hiddenDim;
+        std::vector<float> h(static_cast<std::size_t>(H), 0.f);
+        double n2 = 0.0;
+        if (obj.contains("data_b64")) {
+            const QByteArray raw = QByteArray::fromBase64(obj.value("data_b64").toString().toLatin1());
+            if (raw.size() < static_cast<int>(sizeof(float)) * H) {
+                m_sculptStatus = QStringLiteral("Extract payload dimension mismatch");
+                emit sculptChanged();
+                return;
+            }
+            const auto *src32 = reinterpret_cast<const float *>(raw.constData());
+            for (int i = 0; i < H; ++i) {
+                const float fv = std::isfinite(src32[i]) ? src32[i] : 0.f;
+                h[static_cast<std::size_t>(i)] = fv;
+                n2 += double(fv) * double(fv);
+            }
+        } else {
+            const QByteArray raw = QByteArray::fromBase64(obj.value("taps_f16_b64").toString().toLatin1());
+            if (raw.size() < static_cast<int>(sizeof(std::uint16_t)) * H) {
+                m_sculptStatus = QStringLiteral("Extract payload dimension mismatch");
+                emit sculptChanged();
+                return;
+            }
+            const auto *src16 = reinterpret_cast<const std::uint16_t *>(raw.constData());
+            for (int i = 0; i < H; ++i) {
+                const float v = f16BitsToF32(src16[i]);
+                const float fv = std::isfinite(v) ? v : 0.f;
+                h[static_cast<std::size_t>(i)] = fv;
+                n2 += double(fv) * double(fv);
+            }
+        }
+        const float invN = 1.f / std::max(1e-8f, float(std::sqrt(n2)));
+
+        const auto &pk = *m_pack;
+        const float *muX = pk.muX.data() + static_cast<std::size_t>(dAnchor) * H;
+        std::vector<float> hCentered(static_cast<std::size_t>(H));
+        double cSq = 0.0;
+        for (int i = 0; i < H; ++i) {
+            const float d = h[static_cast<std::size_t>(i)] * invN - muX[i];
+            hCentered[static_cast<std::size_t>(i)] = d;
+            cSq += double(d) * double(d);
+        }
+
+        // 2. Project into 64-D Xenobrane via Plato's Key W_PK[dAnchor]
+        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(dAnchor) * H * 64;
+        const float *muT = pk.muT.data() + static_cast<std::size_t>(dAnchor) * 64;
+        std::array<float, 64> z64{};
+        for (int k = 0; k < 64; ++k) z64[static_cast<std::size_t>(k)] = muT[k];
+        for (int i = 0; i < H; ++i) {
+            const float x = hCentered[static_cast<std::size_t>(i)];
+            const float *wRow = wPk + static_cast<std::size_t>(i) * 64;
+            for (int k = 0; k < 64; ++k) z64[static_cast<std::size_t>(k)] += x * wRow[k];
+        }
+        float zSq = 0.f;
+        for (int k = 0; k < 64; ++k) zSq += z64[static_cast<std::size_t>(k)] * z64[static_cast<std::size_t>(k)];
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        for (int k = 0; k < 64; ++k) z64[static_cast<std::size_t>(k)] *= invZ;
+
+        // Normalize contrastive steering direction to exact unit-RMS
+        const double rms = std::sqrt(cSq / double(H) + 1e-12);
+        const float invRms = float(1.0 / std::max(1e-7, rms));
+        for (float &v : hCentered) v *= invRms;
+
+        // 3. Find Top-7 nearest concepts in the 10K map + exact 3D brane coordinates
+        const int C = pk.numConcepts;
+        const int nTop = std::min(7, C);
+        int topIdx[7]{};
+        float topVal[7];
+        for (int r = 0; r < nTop; ++r) topVal[r] = -9.f;
+        for (int i = 0; i < C; ++i) {
+            const float *u = pk.uXeno.data() + static_cast<std::size_t>(i) * 64;
+            float dot = 0.f;
+            for (int k = 0; k < 64; ++k) dot += u[k] * z64[static_cast<std::size_t>(k)];
+            if (dot > topVal[nTop - 1]) {
+                int pos = nTop - 1;
+                while (pos > 0 && dot > topVal[pos - 1]) {
+                    topVal[pos] = topVal[pos - 1];
+                    topIdx[pos] = topIdx[pos - 1];
+                    --pos;
+                }
+                topVal[pos] = dot;
+                topIdx[pos] = i;
+            }
+        }
+
+        float u3[3];
+        computeAttractorFromZ(z64.data(), u3);
+        float lon = 0.f, lat = 0.f;
+        unitToLonLat(u3[0], u3[1], u3[2], lon, lat);
+
+        m_hasLastExtracted = true;
+        m_lastExtractedLabel = q.left(34);
+        m_lastExtractedLon = lon;
+        m_lastExtractedLat = lat;
+        m_lastExtractedZ64 = z64;
+        m_lastExtractedVec = std::move(hCentered);
+
+        m_extractedMatches.clear();
+        {
+            QVariantMap exact;
+            exact["id"] = -1;
+            exact["isExtracted"] = true;
+            exact["name"] = m_lastExtractedLabel;
+            exact["domain"] = QStringLiteral("Exact 6656-D");
+            exact["color"] = QStringLiteral("#38a3ff");
+            exact["cos"] = 1.0;
+            m_extractedMatches.push_back(exact);
+        }
+        for (int r = 0; r < nTop; ++r) {
+            const int cid = topIdx[r];
+            const auto &c = pk.concepts[static_cast<std::size_t>(cid)];
+            QString colHex = QStringLiteral("#38bdf8");
+            if (c.domainIdx >= 0 && std::size_t(c.domainIdx) < pk.domains.size()) {
+                colHex = pk.domains[static_cast<std::size_t>(c.domainIdx)].color.name();
+            }
+            QVariantMap m;
+            m["id"] = cid;
+            m["isExtracted"] = false;
+            m["name"] = c.name;
+            m["domain"] = shortDomainName(c.domain);
+            m["color"] = colHex;
+            m["cos"] = double(topVal[r]);
+            m_extractedMatches.push_back(m);
+        }
+
+        // Automatically drop/highlight a draggable 3D sculpt handle right at this extracted concept!
+        addSculptPinFromExtracted(1.0);
+        if (nTop > 0) {
+            m_sculptStatus = QString("Mapped \"%1\" (near: %2 %3%4) · drag 3D orb ↑/↓")
+                                 .arg(m_lastExtractedLabel, pk.concepts[static_cast<std::size_t>(topIdx[0])].name,
+                                      topVal[0] >= 0.f ? "+" : "")
+                                 .arg(topVal[0], 0, 'f', 2);
+        } else {
+            m_sculptStatus = QString("Mapped \"%1\" · drag 3D orb ↑/↓").arg(m_lastExtractedLabel);
+        }
+        emit sculptChanged();
+        update();
+    });
+}
+
+void AutobraneFlightItem::addSculptPinFromExtracted(double initialStrength) {
+    if (!m_pack || !m_hasLastExtracted || static_cast<int>(m_lastExtractedVec.size()) != m_pack->hiddenDim) return;
+    const float str = float(std::clamp(initialStrength, kSculptMinStrength, kSculptMaxStrength));
+
+    for (auto &p : m_sculptPins) {
+        if (p.conceptId == -1 && p.label.compare(m_lastExtractedLabel, Qt::CaseInsensitive) == 0) {
+            p.lon = m_lastExtractedLon;
+            p.lat = m_lastExtractedLat;
+            p.z64 = m_lastExtractedZ64;
+            p.steerVec = m_lastExtractedVec;
+            p.strength = str;
+            p.hasNativeVec = true;
+            m_sculptPreviewActive = true;
+            syncFrame(true);
+            if (p.locked) syncSculptLocksToServer();
+            emit sculptPinsChanged();
+            emit sculptChanged();
+            update();
+            return;
+        }
+    }
+
+    SculptPin pin;
+    pin.id = QString("q_%1").arg(m_nextSculptId++);
+    pin.label = m_lastExtractedLabel;
+    pin.conceptId = -1;
+    pin.lon = m_lastExtractedLon;
+    pin.lat = m_lastExtractedLat;
+    pin.color = QColor("#38a3ff");
+    pin.strength = str;
+    pin.locked = false;
+    pin.hasNativeVec = true;
+    pin.z64 = m_lastExtractedZ64;
+    pin.steerVec = m_lastExtractedVec;
+    m_sculptPins.push_back(std::move(pin));
+    m_sculptPreviewActive = true;
+    syncFrame(true);
+    emit sculptPinsChanged();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::addSculptPinFromConcept(int conceptId, double initialStrength) {
+    if (!m_pack || conceptId < 0 || conceptId >= m_pack->numConcepts) return;
+    const auto &pk = *m_pack;
+    const float str = float(std::clamp(initialStrength, kSculptMinStrength, kSculptMaxStrength));
+
+    for (auto &p : m_sculptPins) {
+        if (p.conceptId == conceptId) {
+            p.strength = str;
+            m_sculptPreviewActive = true;
+            syncFrame(true);
+            if (p.locked) syncSculptLocksToServer();
+            emit sculptPinsChanged();
+            emit sculptChanged();
+            update();
+            return;
+        }
+    }
+
+    std::array<float, 64> z64{};
+    const float *u = pk.uXeno.data() + static_cast<std::size_t>(conceptId) * 64;
+    std::memcpy(z64.data(), u, 64 * sizeof(float));
+
+    std::vector<float> steerVec = buildContrastiveVecFromZ64(z64.data());
+    if (static_cast<int>(steerVec.size()) != pk.hiddenDim) return;
+
+    const auto &c = pk.concepts[static_cast<std::size_t>(conceptId)];
+    QColor col("#38a3ff");
+    if (c.domainIdx >= 0 && std::size_t(c.domainIdx) < pk.domains.size()) {
+        col = pk.domains[static_cast<std::size_t>(c.domainIdx)].color;
+    }
+
+    SculptPin pin;
+    pin.id = QString("c_%1").arg(conceptId);
+    pin.label = c.name.left(30);
+    pin.conceptId = conceptId;
+    pin.lon = pk.lon[static_cast<std::size_t>(conceptId)];
+    pin.lat = pk.lat[static_cast<std::size_t>(conceptId)];
+    pin.color = col;
+    pin.strength = str;
+    pin.locked = false;
+    pin.hasNativeVec = false;
+    pin.z64 = z64;
+    pin.steerVec = std::move(steerVec);
+    m_sculptPins.push_back(std::move(pin));
+    m_sculptPreviewActive = true;
+    m_sculptStatus = QString("Sculpt handle on \"%1\" (W_PK^+) · drag 3D orb ↑/↓").arg(c.name.left(28));
+    syncFrame(true);
+    emit sculptPinsChanged();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::setSculptPinStrength(const QString &pinId, double strength, bool commitLock) {
+    const float next = float(std::clamp(strength, kSculptMinStrength, kSculptMaxStrength));
+    for (auto &p : m_sculptPins) {
+        if (p.id == pinId) {
+            const bool changed = std::abs(p.strength - next) >= 1e-4f;
+            if (changed) {
+                p.strength = next;
+                m_sculptPreviewActive = true;
+                syncFrame(false);
+                emit sculptPinStrengthChanged(p.id, double(p.strength));
+                update();
+            }
+            if (commitLock && p.locked) {
+                syncSculptLocksToServer(/*forceClear=*/lockedPinCount() == 0);
+                emit sculptChanged();
+            }
+            return;
+        }
+    }
+}
+
+void AutobraneFlightItem::toggleSculptPinLock(const QString &pinId) {
+    for (auto &p : m_sculptPins) {
+        if (p.id == pinId) {
+            p.locked = !p.locked;
+            if (p.locked && std::abs(p.strength) < 0.08f) {
+                p.strength = 1.0f;
+                m_sculptPreviewActive = true;
+                syncFrame(false);
+            }
+            syncSculptLocksToServer(/*forceClear=*/lockedPinCount() == 0);
+            emit sculptPinsChanged();
+            emit sculptChanged();
+            update();
+            return;
+        }
+    }
+}
+
+void AutobraneFlightItem::removeSculptPin(const QString &pinId) {
+    bool removedLocked = false;
+    for (auto it = m_sculptPins.begin(); it != m_sculptPins.end(); ++it) {
+        if (it->id == pinId) {
+            removedLocked = it->locked;
+            m_sculptPins.erase(it);
+            break;
+        }
+    }
+    m_draggingPinIdx = -1;
+    m_hoveredPinIdx = -1;
+    m_sculptPreviewActive = !m_sculptPins.empty();
+    if (removedLocked) {
+        syncSculptLocksToServer(/*forceClear=*/lockedPinCount() == 0);
+    }
+    syncFrame(true);
+    emit sculptPinsChanged();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::clearSculptPins() {
+    const bool hadLocks = (lockedPinCount() > 0);
+    m_sculptPins.clear();
+    m_draggingPinIdx = -1;
+    m_hoveredPinIdx = -1;
+    m_sculptPreviewActive = false;
+    m_sculptStatus.clear();
+    if (hadLocks) {
+        syncSculptLocksToServer(/*forceClear=*/true);
+    }
+    syncFrame(true);
+    emit sculptPinsChanged();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::clearGhostFork() {
+    if (m_ghostRibbon.empty() && m_branchStepIdx < 0) return;
+    m_ghostRibbon.clear();
+    m_branchStepIdx = -1;
+    m_branchSummary.clear();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::syncSculptLocksToServer(bool forceClear) {
+    const QString base = resolvedApiBaseUrl();
+    if (base.isEmpty()) return;
+
+    if (m_lockReply) {
+        QNetworkReply *old = m_lockReply.data();
+        m_lockReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
+
+    QJsonObject payload;
+    if (!m_modelKey.isEmpty()) payload["model"] = m_modelKey;
+    QJsonArray pinsArr;
+    for (const auto &p : m_sculptPins) {
+        if (p.locked && std::abs(p.strength) >= 0.05f) {
+            pinsArr.push_back(serializeSculptPinJson(p));
+        }
+    }
+    if (forceClear || pinsArr.isEmpty()) {
+        payload["clear"] = true;
+    } else {
+        payload["locks"] = pinsArr;
+    }
+
+    QNetworkRequest req{QUrl(base + QStringLiteral("/v1/autobrane/sculpt_locks"))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setTransferTimeout(10000);
+
+    const int nLocked = pinsArr.size();
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    m_lockReply = reply;
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, nLocked]() {
+        if (m_lockReply == reply) m_lockReply = nullptr;
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        reply->deleteLater();
+        if (netErr == QNetworkReply::NoError && !body.isEmpty()) {
+            const QJsonObject obj = QJsonDocument::fromJson(body).object();
+            if (obj.value("ok").toBool(false)) {
+                m_sculptStatus = (nLocked == 0)
+                                     ? QStringLiteral("All global concept locks cleared")
+                                     : QString("LOCKED %1 concept%2 globally (live on GPU)")
+                                           .arg(nLocked)
+                                           .arg(nLocked == 1 ? "" : "s");
+            }
+        } else {
+            m_sculptStatus = QStringLiteral("Failed to sync global locks to server");
+        }
+        emit sculptChanged();
+    });
+}
+
+void AutobraneFlightItem::ingestServerSculptLocks(const QVariantList &locks) {
+    // Keep unlocked local draft pins; replace locked/server-reported pins cleanly so Xenobrane-ported pins appear.
+    std::vector<SculptPin> kept;
+    for (const auto &p : m_sculptPins) {
+        if (!p.locked && p.origin == QLatin1String("local")) {
+            kept.push_back(p);
+        }
+    }
+    for (const QVariant &v : locks) {
+        const QVariantMap lm = v.toMap();
+        SculptPin sp;
+        sp.id = lm.value(QStringLiteral("id")).toString();
+        if (sp.id.isEmpty()) sp.id = QString("srv_%1").arg(m_nextSculptId++);
+        sp.label = lm.value(QStringLiteral("label"), sp.id).toString();
+        sp.origin = lm.value(QStringLiteral("origin"), QStringLiteral("local")).toString();
+        sp.conceptId = lm.value(QStringLiteral("concept_id"), -1).toInt();
+        sp.directionalAblate = lm.value(QStringLiteral("directional_ablate"), false).toBool();
+        const float mag = float(lm.value(QStringLiteral("strength"), 1.0).toDouble());
+        sp.strength = sp.directionalAblate ? -std::abs(mag) : mag;
+        sp.layerStart = lm.value(QStringLiteral("layer_start"), 0).toInt();
+        sp.layerEnd = lm.value(QStringLiteral("layer_end"), -1).toInt();
+        sp.locked = true;
+        sp.color = sp.origin.startsWith(QStringLiteral("xenobrane:"))
+                       ? QColor(QStringLiteral("#F59E0B"))
+                       : m_accent;
+        if (m_pack && sp.conceptId >= 0 && sp.conceptId < m_pack->numConcepts) {
+            sp.lon = m_pack->lon[static_cast<std::size_t>(sp.conceptId)];
+            sp.lat = m_pack->lat[static_cast<std::size_t>(sp.conceptId)];
+            const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(sp.conceptId) * 64;
+            std::memcpy(sp.z64.data(), u, 64 * sizeof(float));
+        }
+        kept.push_back(std::move(sp));
+    }
+    m_sculptPins = std::move(kept);
+    emit sculptPinsChanged();
+    emit sculptChanged();
+    update();
+}
+
+void AutobraneFlightItem::refreshSculptLocksFromServer() {
+    const QString base = resolvedApiBaseUrl();
+    if (base.isEmpty()) return;
+    QString url = base + QStringLiteral("/v1/autobrane/sculpt_locks");
+    if (!m_modelKey.isEmpty()) url += QStringLiteral("?model=") + m_modelKey;
+    QNetworkRequest req{QUrl(url)};
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestServerSculptLocks(
+                doc.object().value(QStringLiteral("locks")).toArray().toVariantList());
+        }
+    });
+}
+
+void AutobraneFlightItem::runBranchFromCurrentToken() {
+    if (!m_pack || m_steps.empty() || m_branchReply) return;
+    const QString base = resolvedApiBaseUrl();
+    if (base.isEmpty()) {
+        m_sculptStatus = QStringLiteral("Cannot branch: server is offline or model unloaded");
+        emit sculptChanged();
+        return;
+    }
+
+    const int nT = static_cast<int>(m_steps.size());
+    const int curIdx = std::clamp(int(std::round(m_playT)), 0, nT - 1);
+    const int branchPos = m_steps[static_cast<std::size_t>(curIdx)].pos;
+
+    // 1. Snapshot original trajectory into translucent Ghost Fork Ribbon before truncating
+    m_ghostRibbon.clear();
+    m_ghostRibbon.reserve(static_cast<std::size_t>(nT));
+    for (int i = 0; i < nT; ++i) {
+        m_ghostRibbon.push_back(m_steps[static_cast<std::size_t>(i)].pos3);
+    }
+    m_branchStepIdx = curIdx;
+
+    // 2. Truncate flight to [0..curIdx] and prepare for seamless ITAP continuation at pos = branchPos + 1
+    clearPeakDecodeState();
+    while (static_cast<int>(m_steps.size()) > curIdx + 1) {
+        m_steps.pop_back();
+    }
+    m_lastIngestedPos = branchPos;
+    m_playT = double(curIdx);
+    m_liveFollow = true;
+    m_playingFlight = false;
+    m_sculptPreviewActive = false;  // Let real post-branch activations paint the terrain!
+    rebuildTokenList();
+    syncFrame(true);
+
+    // 3. Serialize ONLY unlocked non-zero pins (locked pins are already active in server base_specs!)
+    QJsonArray pinsArr;
+    QStringList descParts;
+    for (const auto &p : m_sculptPins) {
+        if (std::abs(p.strength) < 0.05f || p.steerVec.empty()) continue;
+        if (!p.locked) {
+            pinsArr.push_back(serializeSculptPinJson(p));
+        }
+        descParts.push_back(QString("%1%2 %3%4")
+                                .arg(p.strength >= 0.f ? "+" : "")
+                                .arg(p.strength, 0, 'f', 1)
+                                .arg(p.label.left(18))
+                                .arg(p.locked ? " [LOCK]" : ""));
+    }
+    m_branchSummary = descParts.isEmpty() ? QStringLiteral("resample") : descParts.join(", ");
+
+    QJsonObject payload;
+    if (!m_modelKey.isEmpty()) payload["model"] = m_modelKey;
+    payload["branch_at_pos"] = branchPos;
+    payload["mode"] = m_sculptMode;
+    payload["max_tokens"] = 512;
+    payload["suppress_prefill_taps"] = true;
+    payload["pins"] = pinsArr;
+
+    QNetworkRequest req{QUrl(base + QStringLiteral("/v1/autobrane/branch_steer"))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setTransferTimeout(180000);
+
+    m_sculptStatus = QString("Branching from tok %1 (pos %2) · %3…")
+                         .arg(curIdx + 1)
+                         .arg(branchPos)
+                         .arg(m_branchSummary.left(42));
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    m_branchReply = reply;
+    emit sculptChanged();
+    update();
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, curIdx]() {
+        if (m_branchReply == reply) m_branchReply = nullptr;
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        reply->deleteLater();
+
+        if (netErr == QNetworkReply::NoError && !body.isEmpty()) {
+            const QJsonObject obj = QJsonDocument::fromJson(body).object();
+            if (obj.value("ok").toBool(false)) {
+                const int genN = obj.value("generated_tokens").toInt(0);
+                const double tps = obj.value("decode_tps").toDouble(0.0);
+                m_sculptStatus = QString("Forked +%1 tok from tok %2 (%3 tok/s) · %4")
+                                     .arg(genN)
+                                     .arg(curIdx + 1)
+                                     .arg(tps, 0, 'f', 1)
+                                     .arg(m_branchSummary.left(34));
+            } else {
+                m_sculptStatus = QString("Branch error: %1").arg(obj.value("error").toString("unknown"));
+            }
+        } else {
+            m_sculptStatus = QString("Branch request failed (HTTP/network error)");
+        }
+        emit sculptChanged();
+        update();
+    });
+}
+
+int AutobraneFlightItem::hitTestSculptHandle(const QPointF &pos) const {
+    int best = -1;
+    double bestDist = 18.0;
+    for (int i = 0; i < static_cast<int>(m_sculptPins.size()); ++i) {
+        const auto &p = m_sculptPins[static_cast<std::size_t>(i)];
+        if (!p.handleVisible) continue;
+        const double d = std::hypot(pos.x() - p.handleScr.x(), pos.y() - p.handleScr.y());
+        if (d < bestDist) {
+            bestDist = d;
+            best = i;
+        } else if (p.pillRect.adjusted(-3, -2, 3, 2).contains(pos) && best < 0) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, float wEase) {
+    if (!m_pack || m_sculptPins.empty()) return;
+    QFont pf("monospace", 8, QFont::Bold);
+    QFontMetrics pfm(pf);
+
+    for (int i = 0; i < static_cast<int>(m_sculptPins.size()); ++i) {
+        auto &pin = m_sculptPins[static_cast<std::size_t>(i)];
+        pin.handleVisible = false;
+
+        const float hSurf = sampleGrid(m_curZAct, pin.lon, pin.lat);
+        // Orb floats above surface and moves vertically with strength so dragging up/down feels direct!
+        const float hOrb = hSurf + 0.20f + 0.12f * clampf(pin.strength, -1.2f, 2.5f);
+
+        float bwx, bwy, bwz, brx, bry, brz, bsx, bsy, bzd;
+        mapWorldPos(pin.lon, pin.lat, hSurf + 0.015f, 0.f, kActiveHScale, wEase, bwx, bwy, bwz);
+        rotWorld(bwx, bwy, bwz, brx, bry, brz);
+        if (wEase > 0.55f && brz < -0.10f) continue;
+        if (!projectPt(brx, bry, brz, float(W), float(H), wEase, bsx, bsy, bzd)) continue;
+
+        float hwx, hwy, hwz, hrx, hry, hrz, hsx, hsy, hzd;
+        mapWorldPos(pin.lon, pin.lat, hOrb, 0.f, kActiveHScale, wEase, hwx, hwy, hwz);
+        rotWorld(hwx, hwy, hwz, hrx, hry, hrz);
+        if (!projectPt(hrx, hry, hrz, float(W), float(H), wEase, hsx, hsy, hzd)) continue;
+
+        const QPointF basePt(bsx, bsy);
+        const QPointF orbPt(hsx, hsy);
+        const bool isPos = (pin.strength > 0.04f);
+        const bool isNeg = (pin.strength < -0.04f);
+        const bool isActive = (m_draggingPinIdx == i || m_hoveredPinIdx == i);
+
+        QColor col = isPos ? (pin.locked ? QColor("#FFFFFF") : QColor("#7CC4FF"))
+                           : (isNeg ? (pin.locked ? QColor("#0866FF") : QColor("#2B87FF"))
+                                    : QColor("#9AB5D8"));
+
+        // 1. Base footprint ring on brane terrain
+        const double baseR = isNeg ? 10.5 : 8.5;
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(QPen(col, isActive ? 2.2 : 1.5, isNeg ? Qt::DashLine : Qt::SolidLine));
+        painter->drawEllipse(basePt, baseR, baseR * 0.62);
+
+        // 2. Vertical glowing sculpt energy stem
+        const double beamW = 2.0 + 1.4 * std::min(2.0, double(std::abs(pin.strength)));
+        QColor glowCol = col;
+        glowCol.setAlpha(95);
+        painter->setPen(QPen(glowCol, beamW + 4.0, Qt::SolidLine, Qt::RoundCap));
+        painter->drawLine(basePt, orbPt);
+        painter->setPen(QPen(col, beamW, Qt::SolidLine, Qt::RoundCap));
+        painter->drawLine(basePt, orbPt);
+
+        // 3. Draggable 3D orb handle + pulsing lock/hover halo
+        const double orbR = isActive ? 8.8 : 7.4;
+        if (pin.locked || isActive) {
+            const double pulse = orbR + 3.2 + 1.8 * std::sin(m_animSec * 7.0 + i);
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(col, pin.locked ? 2.0 : 1.5));
+            painter->drawEllipse(orbPt, pulse, pulse);
+        }
+        painter->setBrush(QColor(7, 17, 34, 245));
+        painter->setPen(QPen(col, isActive ? 2.6 : 2.0));
+        painter->drawEllipse(orbPt, orbR, orbR);
+
+        // Crisp directional glyph inside handle orb
+        painter->setFont(pf);
+        painter->setPen(col);
+        const QString glyph = isPos ? QString::fromUtf8("▲")
+                                    : (isNeg ? QString::fromUtf8("▼") : QString::fromUtf8("≡"));
+        painter->drawText(QRectF(orbPt.x() - orbR, orbPt.y() - orbR, orbR * 2.0, orbR * 2.0),
+                          Qt::AlignCenter, glyph);
+
+        // 4. Floating tag pill beside handle orb
+        const QString strTxt = QString("%1%2")
+                                   .arg(pin.strength >= 0.f ? "+" : "")
+                                   .arg(pin.strength, 0, 'f', 1);
+        const QString tag = QString("%1 %2%3%4")
+                                .arg(isNeg ? QString::fromUtf8("⊘") : (isPos ? QString::fromUtf8("▲") : QStringLiteral("·")))
+                                .arg(strTxt)
+                                .arg(QStringLiteral(" ") + pin.label.left(20))
+                                .arg(pin.locked ? QStringLiteral(" [LOCK]") : QString());
+        const double tw = pfm.horizontalAdvance(tag) + 12.0;
+        const double th = 18.0;
+        double px = orbPt.x() + 13.0;
+        if (px + tw > W - 10.0) px = orbPt.x() - tw - 13.0;
+        const QRectF pill(std::clamp(px, 8.0, std::max(8.0, double(W) - tw - 8.0)),
+                          std::clamp(orbPt.y() - th * 0.5, 48.0, std::max(48.0, double(H) - th - 10.0)),
+                          tw, th);
+        painter->setBrush(QColor(7, 17, 34, 244));
+        painter->setPen(QPen(col, (pin.locked || isActive) ? 1.8 : 1.2));
+        painter->drawRoundedRect(pill, 4.0, 4.0);
+        painter->setPen(isActive ? QColor("#ffffff") : col);
+        painter->drawText(pill, Qt::AlignCenter, tag);
+
+        pin.baseScr = basePt;
+        pin.handleScr = orbPt;
+        pin.pillRect = pill;
+        pin.handleVisible = true;
+    }
+}
+
+void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
+    const bool prevValid = m_hoverSurfaceValid;
+    const QString prevText = m_hoverText;
+    const int prevLayerTag = m_hoveredLayerTag;
+    const int prevPinIdx = m_hoveredPinIdx;
+
+    m_hoveredPinIdx = -1;
+    if (m_hoverActive && !m_dragging && !m_rightDragging && m_draggingPinIdx < 0) {
+        m_hoveredPinIdx = hitTestSculptHandle(m_hoverPos);
+    }
+    if (m_hoveredPinIdx >= 0 && m_hoveredPinIdx < static_cast<int>(m_sculptPins.size())) {
+        const auto &pin = m_sculptPins[static_cast<std::size_t>(m_hoveredPinIdx)];
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        m_hoveredLayerTag = -1;
+        m_hoverSurfaceValid = false;
+        m_hoverSpikes.clear();
+        m_hoverConcepts.clear();
+        m_hoverText = QString("Drag ↑ excite / ↓ ablate: %1 (%2%3)%4")
+                          .arg(pin.label, pin.strength >= 0.f ? "+" : "")
+                          .arg(pin.strength, 0, 'f', 1)
+                          .arg(pin.locked ? QStringLiteral(" [LOCKED]") : QString());
+        setCursor(Qt::SizeVerCursor);
+        if (prevValid != m_hoverSurfaceValid || prevText != m_hoverText ||
+            prevLayerTag != m_hoveredLayerTag || prevPinIdx != m_hoveredPinIdx) {
+            emit hoverChanged();
+            if (triggerRepaint) update();
+        }
+        return;
+    }
+
+    m_hoveredLayerTag = -1;
+    if (m_hoverActive && !m_dragging && !m_rightDragging && m_draggingPinIdx < 0) {
+        for (const auto &lt : m_layerTagHits) {
+            if (lt.rect.adjusted(-3, -2, 3, 2).contains(m_hoverPos)) {
+                m_hoveredLayerTag = lt.layerIdx;
+                break;
+            }
+        }
+    }
+
+    if (m_hoveredLayerTag >= 0) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        m_hoverSurfaceValid = false;
+        m_hoverSpikes.clear();
+        m_hoverConcepts.clear();
+        if (m_pack && m_hoveredLayerTag < m_pack->tapLabels.size()) {
+            m_hoverText = QString("Click to focus layer %1").arg(m_pack->tapLabels[m_hoveredLayerTag]);
+        }
+        setCursor(Qt::PointingHandCursor);
+        if (prevValid != m_hoverSurfaceValid || prevText != m_hoverText || prevLayerTag != m_hoveredLayerTag) {
+            emit hoverChanged();
+            if (triggerRepaint) update();
+        }
+        return;
+    }
+
+    const int W = m_fb.width();
+    const int H = m_fb.height();
+    if (!m_pack || !m_hoverActive || m_dragging || m_rightDragging || W <= 0 || H <= 0 ||
+        static_cast<int>(m_pickValid.size()) != W * H) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        m_hoverSurfaceValid = false;
+        m_hoverSpikes.clear();
+        m_hoverConcepts.clear();
+        m_hoverText.clear();
+        if (m_hoverActive && !m_dragging) setCursor(Qt::ArrowCursor);
+        if (prevValid || !prevText.isEmpty() || prevLayerTag >= 0) {
+            emit hoverChanged();
+            if (triggerRepaint) update();
+        }
+        return;
+    }
+
+    const int mx = std::clamp(int(std::round(m_hoverPos.x())), 0, W - 1);
+    const int my = std::clamp(int(std::round(m_hoverPos.y())), 0, H - 1);
+
+    int hitIdx = -1;
+    if (m_pickValid[static_cast<std::size_t>(my * W + mx)]) {
+        hitIdx = my * W + mx;
+    } else {
+        // Gentle 6px spiral search so hovering the sharp needle tip of a spike snaps cleanly
+        for (int r = 1; r <= 6 && hitIdx < 0; ++r) {
+            for (int dy = -r; dy <= r && hitIdx < 0; ++dy) {
+                for (int dx = -r; dx <= r; ++dx) {
+                    if (std::abs(dx) != r && std::abs(dy) != r) continue;
+                    const int nx = mx + dx, ny = my + dy;
+                    if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+                    const int idx = ny * W + nx;
+                    if (m_pickValid[static_cast<std::size_t>(idx)]) {
+                        hitIdx = idx;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (hitIdx < 0) {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        m_hoverSurfaceValid = false;
+        m_hoverSpikes.clear();
+        m_hoverConcepts.clear();
+        m_hoverText.clear();
+        setCursor(Qt::ArrowCursor);
+        if (prevValid || !prevText.isEmpty() || prevLayerTag >= 0) {
+            emit hoverChanged();
+            if (triggerRepaint) update();
+        }
+        return;
+    }
+
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    const bool hasLive = !m_steps.empty();
+
+    m_hoverLon = m_pickLon[static_cast<std::size_t>(hitIdx)];
+    m_hoverLat = m_pickLat[static_cast<std::size_t>(hitIdx)];
+    m_hoverH = sampleGrid(m_curZAct, m_hoverLon, m_hoverLat);
+
+    const float lonR = m_hoverLon * kPi;
+    const float latR = m_hoverLat * kLatScale;
+    const float cl = std::cos(latR);
+    const float hx = cl * std::cos(lonR);
+    const float hy = cl * std::sin(lonR);
+    const float hz = std::sin(latR);
+
+    const float rad = float(m_fmriSharpness) * kPi / 180.f;
+    const float kappa = 1.f / std::max(1e-5f, rad * rad);
+    // On an elevated spike, soften spatial falloff slightly so the hottest concept driving that peak wins #1!
+    const float spikeBias = (hasLive && m_hoverH > 0.20f) ? 0.50f : 1.0f;
+    const float effKappa = kappa * spikeBias;
+    const float thetaCut = std::clamp(rad * 1.65f, 0.13f, 0.55f);
+    const float dCut = std::cos(thetaCut);
+
+    constexpr int kLocalMax = 5;
+    LocalSpikeHit best[kLocalMax];
+    int nFound = 0;
+    int closestId = 0;
+    float closestDot = -2.f;
+
+    const float *u3 = pk.cU3.data();
+    for (int i = 0; i < C; ++i) {
+        const float d = hx * u3[i * 3 + 0] + hy * u3[i * 3 + 1] + hz * u3[i * 3 + 2];
+        if (d > closestDot) {
+            closestDot = d;
+            closestId = i;
+        }
+        if (d < dCut) continue;
+
+        const float wGeo = std::exp(effKappa * (d - 1.f));
+        float score = 0.f;
+        float cVal = 0.f;
+        if (hasLive) {
+            cVal = m_rawSims[static_cast<std::size_t>(i)];
+            const float act = m_curRes[static_cast<std::size_t>(i)];
+            // Spike-contribution weighting: peaks lock onto highest-resonance concepts driving the spike; valleys pick nearest neighbors
+            score = wGeo * (act + 0.015f * std::max(0.02f, cVal + 0.30f));
+        } else {
+            cVal = pk.canopyH[static_cast<std::size_t>(i)];
+            score = wGeo * (0.20f + cVal);
+        }
+
+        if (nFound < kLocalMax || score > best[nFound - 1].score) {
+            int pos = std::min(nFound, kLocalMax - 1);
+            if (nFound < kLocalMax) ++nFound;
+            while (pos > 0 && score > best[pos - 1].score) {
+                best[pos] = best[pos - 1];
+                --pos;
+            }
+            best[pos] = LocalSpikeHit{i, cVal, score, sampleGrid(m_curZAct, pk.lon[i], pk.lat[i])};
+        }
+    }
+
+    if (nFound == 0 && C > 0) {
+        const float cVal = hasLive ? m_rawSims[static_cast<std::size_t>(closestId)]
+                                   : pk.canopyH[static_cast<std::size_t>(closestId)];
+        best[0] = LocalSpikeHit{closestId, cVal, 1.f, sampleGrid(m_curZAct, pk.lon[closestId], pk.lat[closestId])};
+        nFound = 1;
+    }
+
+    m_hoverSpikes.assign(best, best + nFound);
+    m_hoverSurfaceValid = !m_hoverSpikes.empty();
+    setCursor(m_hoverSurfaceValid ? Qt::CrossCursor : Qt::ArrowCursor);
+
+    m_hoverConcepts.clear();
+    for (const auto &sh : m_hoverSpikes) {
+        const auto &c = pk.concepts[static_cast<std::size_t>(sh.conceptId)];
+        QString colHex = "#38bdf8";
+        if (c.domainIdx >= 0 && std::size_t(c.domainIdx) < pk.domains.size()) {
+            colHex = pk.domains[static_cast<std::size_t>(c.domainIdx)].color.name();
+        }
+        QVariantMap item;
+        item["id"] = sh.conceptId;
+        item["name"] = c.name;
+        item["fullName"] = c.fullName;
+        item["domain"] = shortDomainName(c.domain);
+        item["color"] = colHex;
+        item["cos"] = double(sh.cosVal);
+        m_hoverConcepts.push_back(item);
+    }
+
+    if (m_hoverSurfaceValid) {
+        const auto &top = m_hoverSpikes[0];
+        const auto &c = pk.concepts[static_cast<std::size_t>(top.conceptId)];
+        const float localPeakH = std::max(m_hoverH, top.height);
+        if (hasLive) {
+            m_hoverText = QString("%1  ·  %2  ·  cos %3%4  ·  spike %5%")
+                              .arg(c.fullName, c.domain, top.cosVal >= 0.f ? "+" : "")
+                              .arg(top.cosVal, 0, 'f', 3)
+                              .arg(int(std::round(clampf(localPeakH, 0.f, 1.f) * 100.f)));
+            const int stepIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
+            const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
+            schedulePeakDecode(stepIdx, dIdx, top.conceptId, localPeakH, m_hoverSpikes, /*immediate=*/false);
+            refreshHoverTextFromPeakCache();
+        } else {
+            m_peakDwellTimer.stop();
+            m_dwellTargetKey.clear();
+            m_activePeakKey.clear();
+            m_hoverText = QString("%1  ·  %2  ·  density %3%")
+                              .arg(c.fullName, c.domain)
+                              .arg(int(std::round(clampf(top.cosVal, 0.f, 1.f) * 100.f)));
+        }
+    } else {
+        m_peakDwellTimer.stop();
+        m_dwellTargetKey.clear();
+        m_activePeakKey.clear();
+        m_hoverText.clear();
+    }
+
+    if (prevValid != m_hoverSurfaceValid || prevText != m_hoverText || prevLayerTag != m_hoveredLayerTag) {
+        emit hoverChanged();
+    }
+    if (triggerRepaint) {
+        update();
+    }
+}
+
+void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H,
+                                                 const QPointF &anchorPt, int primaryId,
+                                                 const std::vector<LocalSpikeHit> &cluster,
+                                                 float localSpikeH, bool fromCanvas) {
+    if (!m_pack || primaryId < 0 || primaryId >= m_pack->numConcepts) return;
+    const auto &pk = *m_pack;
+    const auto &c0 = pk.concepts[static_cast<std::size_t>(primaryId)];
+    const bool hasLive = !m_steps.empty();
+    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
+    const QString layerLbl = (dIdx < pk.tapLabels.size()) ? pk.tapLabels[dIdx] : QString("D%1").arg(dIdx);
+
+    QColor domCol("#60B8FF");
+    if (c0.domainIdx >= 0 && std::size_t(c0.domainIdx) < pk.domains.size()) {
+        domCol = pk.domains[static_cast<std::size_t>(c0.domainIdx)].color;
+    }
+
+    // Check Localized Patchscopes / SelfIE state when hovering an active peak (>= 35%) on the live canvas
+    const bool isSelfIePeak =
+        fromCanvas && hasLive && m_selfIeEnabled && !m_decodeEndpoint.isEmpty() &&
+        localSpikeH >= kSelfIeSpikeThreshold && !cluster.empty();
+    const PeakDecodeEntry *selfIe = nullptr;
+    bool selfIePending = false;
+    bool selfIeBusy = false;
+    bool selfIeSubPeak = false;
+    if (isSelfIePeak) {
+        const int stepIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
+        selfIeSubPeak = isHoverSubPeak(primaryId, cluster, localSpikeH);
+        const QString pKey = makePeakDecodeKey(stepIdx, dIdx, primaryId, selfIeSubPeak);
+        const auto it = m_peakDecodeCache.constFind(pKey);
+        if (it != m_peakDecodeCache.constEnd()) {
+            selfIe = &(*it);
+            selfIePending = it->pending;
+            selfIeBusy = it->busy || (m_generationBusy && it->conceptText.isEmpty());
+        } else if (m_generationBusy) {
+            selfIeBusy = true;
+        } else if (m_peakDwellTimer.isActive() && m_dwellTargetKey == pKey) {
+            selfIePending = true;
+        }
+    }
+
+    QFont titleFont("monospace", 9, QFont::Bold);
+    QFont heroFont("monospace", 10, QFont::Bold);
+    QFont subFont("monospace", 8, QFont::Normal);
+    QFont tinyFont("monospace", 7, QFont::DemiBold);
+    QFontMetrics tfm(titleFont);
+    QFontMetrics hfm(heroFont);
+    QFontMetrics sfm(subFont);
+    QFontMetrics tinyFm(tinyFont);
+
+    const bool hasDecodedConcept = (selfIe && !selfIe->conceptText.isEmpty());
+    if (hasDecodedConcept) {
+        const QColor accentCol = selfIe->isSubPeak ? QColor("#60B8FF") : QColor("#FFFFFF");
+        const QString eyebrow = selfIe->isSubPeak ? QString("SUB-PEAK · SelfIE") : QString("MODEL PEAK · SelfIE");
+        const QString latTxt = selfIe->latencyMs > 0.5
+                                   ? QString("%1 ms").arg(int(std::round(selfIe->latencyMs)))
+                                   : QString("cached");
+        const QString conceptRaw = selfIe->conceptText.left(68);
+        const QString modeTag = selfIe->isSubPeak
+                                    ? QString("lifted sub-peak")
+                                    : (selfIe->isBridged ? QString("bridged via L25") : QString("full 6656-D"));
+        const QString metaTxt = QString("%1  ·  spike %2%  ·  %3")
+                                    .arg(layerLbl)
+                                    .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
+                                    .arg(modeTag);
+
+        const double maxCardW = 340.0;
+        double cardW = std::max({tinyFm.horizontalAdvance(eyebrow) + tinyFm.horizontalAdvance(latTxt) + 34.0,
+                                 sfm.horizontalAdvance(metaTxt) + 26.0,
+                                 std::min(maxCardW, double(hfm.horizontalAdvance(conceptRaw)) + 26.0)});
+        cardW = std::clamp(cardW, 240.0, maxCardW);
+
+        // Compute wrapped headline height (up to 2 crisp lines)
+        const QRectF textBound =
+            hfm.boundingRect(QRect(0, 0, int(cardW - 22.0), 40), Qt::TextWordWrap | Qt::AlignLeft, conceptRaw);
+        const double heroH = std::clamp(double(textBound.height()) + 2.0, 17.0, 34.0);
+        const int nAtlas = std::min(3, static_cast<int>(cluster.size()));
+        const double cardH = 14.0 + 6.0 + heroH + 16.0 + 10.0 +
+                             (nAtlas > 0 ? (20.0 + nAtlas * 15.0) : 0.0) + 16.0;
+
+        double bx = anchorPt.x() + 18.0;
+        double by = anchorPt.y() - cardH * 0.45;
+        if (bx + cardW > W - 12.0) bx = anchorPt.x() - cardW - 18.0;
+        bx = std::clamp(bx, 12.0, std::max(12.0, double(W) - cardW - 12.0));
+        by = std::clamp(by, 56.0, std::max(56.0, double(H) - cardH - 18.0));
+
+        const QRectF card(bx, by, cardW, cardH);
+        painter->setPen(QPen(accentCol, 1.4));
+        painter->setBrush(QColor(7, 17, 34, 244));
+        painter->drawRoundedRect(card, 6.0, 6.0);
+
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(accentCol);
+        painter->drawRoundedRect(QRectF(bx + 1.0, by + 5.0, 3.0, cardH - 10.0), 1.5, 1.5);
+
+        // Row 0: Eyebrow + decode latency
+        double y = by + 6.0;
+        painter->setFont(tinyFont);
+        painter->setPen(accentCol);
+        painter->drawText(QRectF(bx + 10.0, y, cardW - 72.0, 12.0), Qt::AlignVCenter | Qt::AlignLeft, eyebrow);
+        painter->setPen(QColor("#8AA8D0"));
+        painter->drawText(QRectF(bx + cardW - 60.0, y, 50.0, 12.0), Qt::AlignVCenter | Qt::AlignRight, latTxt);
+
+        // Row 1: Exact Model-Decoded Concept Headline
+        y += 14.0;
+        painter->setFont(heroFont);
+        painter->setPen(QColor("#FFFFFF"));
+        painter->drawText(QRectF(bx + 10.0, y, cardW - 20.0, heroH),
+                          Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, conceptRaw);
+
+        // Row 2: Layer · Spike % · Residual mode
+        y += heroH + 3.0;
+        painter->setFont(subFont);
+        painter->setPen(QColor("#A9C6EB"));
+        painter->drawText(QRectF(bx + 10.0, y, cardW - 18.0, 13.0), Qt::AlignVCenter | Qt::AlignLeft, metaTxt);
+
+        // Spike intensity micro-bar
+        y += 15.0;
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor("#102446"));
+        painter->drawRoundedRect(QRectF(bx + 10.0, y, cardW - 20.0, 3.0), 1.5, 1.5);
+        painter->setBrush(QColor("#0866FF"));
+        painter->drawRoundedRect(
+            QRectF(bx + 10.0, y, std::max(4.0, (cardW - 20.0) * clampf(localSpikeH, 0.f, 1.f)), 3.0), 1.5, 1.5);
+
+        // Nearby 10K Atlas context section
+        if (nAtlas > 0) {
+            y += 8.0;
+            painter->setPen(QPen(QColor("#1A3561"), 1.0));
+            painter->drawLine(QPointF(bx + 10.0, y), QPointF(bx + cardW - 10.0, y));
+            y += 3.0;
+            painter->setFont(tinyFont);
+            painter->setPen(QColor("#7D9DC7"));
+            painter->drawText(QRectF(bx + 10.0, y, cardW - 20.0, 11.0), Qt::AlignVCenter | Qt::AlignLeft,
+                              "NEARBY 10K ATLAS");
+            y += 12.0;
+            painter->setFont(subFont);
+            for (int k = 0; k < nAtlas; ++k) {
+                const auto &sh = cluster[static_cast<std::size_t>(k)];
+                const auto &ck = pk.concepts[static_cast<std::size_t>(sh.conceptId)];
+                QColor subCol("#B8D4F5");
+                if (ck.domainIdx >= 0 && std::size_t(ck.domainIdx) < pk.domains.size()) {
+                    subCol = pk.domains[static_cast<std::size_t>(ck.domainIdx)].color;
+                }
+                const QString sScore = QString("%1%2").arg(sh.cosVal >= 0.f ? "+" : "").arg(sh.cosVal, 0, 'f', 3);
+                painter->setPen(QColor("#D6E7FF"));
+                const QString rowTxt = QString("%1. %2").arg(k + 1).arg(ck.name);
+                painter->drawText(QRectF(bx + 10.0, y, cardW - 64.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft,
+                                  sfm.elidedText(rowTxt, Qt::ElideRight, int(cardW - 64.0)));
+                painter->setPen(subCol);
+                painter->drawText(QRectF(bx + cardW - 54.0, y, 46.0, 14.0), Qt::AlignVCenter | Qt::AlignRight, sScore);
+                y += 15.0;
+            }
+        }
+
+        painter->setFont(tinyFont);
+        painter->setPen(QColor("#7D9DC7"));
+        const QString hint = (m_pinnedConceptId == primaryId)
+                                 ? QString::fromUtf8("★ Pinned · Shift+Click to sculpt ▲/▼")
+                                 : QString::fromUtf8("Click: pin ★ · Shift+Click: sculpt ▲/▼");
+        painter->drawText(QRectF(bx + 10.0, by + cardH - 14.0, cardW - 20.0, 12.0),
+                          Qt::AlignVCenter | Qt::AlignLeft, hint);
+        return;
+    }
+
+    // Standard 0 ms 10K Atlas Card (used on quiet terrain < 35%, sidebar hover, or while SelfIE is decoding/busy)
+    const float primaryVal = hasLive ? m_rawSims[static_cast<std::size_t>(primaryId)]
+                                     : pk.canopyH[static_cast<std::size_t>(primaryId)];
+    const int nSub = fromCanvas ? std::min(3, std::max(0, static_cast<int>(cluster.size()) - 1)) : 0;
+    const bool showSelfIeStrip = isSelfIePeak && (selfIePending || selfIeBusy);
+
+    const QString titleTxt = c0.fullName.left(34);
+    const QString scoreTxt = hasLive
+                                 ? QString("%1%2").arg(primaryVal >= 0.f ? "+" : "").arg(primaryVal, 0, 'f', 3)
+                                 : QString("%1%").arg(int(std::round(clampf(primaryVal, 0.f, 1.f) * 100.f)));
+    const QString metaTxt = QString("%1  ·  %2  ·  spike %3%")
+                                .arg(shortDomainName(c0.domain), layerLbl)
+                                .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)));
+
+    double cardW = std::max(tfm.horizontalAdvance(titleTxt) + tfm.horizontalAdvance(scoreTxt) + 28.0,
+                            sfm.horizontalAdvance(metaTxt) + 24.0);
+    cardW = std::clamp(cardW, 215.0, 320.0);
+    const double stripH = showSelfIeStrip ? 15.0 : 0.0;
+    const double cardH = stripH + 44.0 + (nSub > 0 ? (10.0 + nSub * 15.0) : 0.0) + (fromCanvas ? 15.0 : 4.0);
+
+    // Position smartly beside cursor/peak without clipping outside viewport
+    double bx = anchorPt.x() + 18.0;
+    double by = anchorPt.y() - cardH * 0.45;
+    if (bx + cardW > W - 12.0) bx = anchorPt.x() - cardW - 18.0;
+    bx = std::clamp(bx, 12.0, std::max(12.0, double(W) - cardW - 12.0));
+    by = std::clamp(by, 56.0, std::max(56.0, double(H) - cardH - 18.0));
+
+    const QRectF card(bx, by, cardW, cardH);
+
+    // Frosted Meta Navy glass card + crisp Meta Blue/White accent edge
+    painter->setPen(QPen(domCol, 1.3));
+    painter->setBrush(QColor(7, 17, 34, 242));
+    painter->drawRoundedRect(card, 6.0, 6.0);
+
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(domCol);
+    painter->drawRoundedRect(QRectF(bx + 1.0, by + 5.0, 3.0, cardH - 10.0), 1.5, 1.5);
+
+    double y = by + 7.0;
+    if (showSelfIeStrip) {
+        const QColor stCol = selfIeBusy ? QColor("#93C5FD") : QColor("#FFFFFF");
+        const QString stTxt = selfIeBusy
+                                  ? QString("SELFIE · GPU busy (showing 10K atlas)")
+                                  : (selfIeSubPeak ? QString("SELFIE · decoding sub-peak...")
+                                                   : QString("SELFIE · decoding active peak..."));
+        painter->setFont(tinyFont);
+        painter->setPen(stCol);
+        painter->drawText(QRectF(bx + 10.0, y - 1.0, cardW - 20.0, 12.0), Qt::AlignVCenter | Qt::AlignLeft, stTxt);
+        y += stripH;
+    }
+
+    // Row 1: Primary concept name + live cosine / density score
+    painter->setFont(titleFont);
+    painter->setPen(QColor("#F0F6FF"));
+    painter->drawText(QRectF(bx + 10.0, y, cardW - 66.0, 15.0), Qt::AlignVCenter | Qt::AlignLeft,
+                      tfm.elidedText(titleTxt, Qt::ElideRight, int(cardW - 66.0)));
+    painter->setPen(domCol);
+    painter->drawText(QRectF(bx + cardW - 56.0, y, 48.0, 15.0), Qt::AlignVCenter | Qt::AlignRight, scoreTxt);
+
+    // Row 2: Domain · Active Layer · Spike %
+    y += 16.0;
+    painter->setFont(subFont);
+    painter->setPen(QColor("#A9C6EB"));
+    painter->drawText(QRectF(bx + 10.0, y, cardW - 18.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft, metaTxt);
+
+    // Spike intensity micro-bar
+    y += 15.0;
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor("#102446"));
+    painter->drawRoundedRect(QRectF(bx + 10.0, y, cardW - 20.0, 3.0), 1.5, 1.5);
+    painter->setBrush(domCol);
+    painter->drawRoundedRect(QRectF(bx + 10.0, y, std::max(4.0, (cardW - 20.0) * clampf(localSpikeH, 0.f, 1.f)), 3.0), 1.5, 1.5);
+
+    // Runner-up concepts sharing this spike
+    if (nSub > 0) {
+        y += 8.0;
+        painter->setPen(QPen(QColor("#1A3561"), 1.0));
+        painter->drawLine(QPointF(bx + 10.0, y), QPointF(bx + cardW - 10.0, y));
+        y += 4.0;
+        painter->setFont(subFont);
+        for (int k = 1; k <= nSub; ++k) {
+            const auto &sh = cluster[static_cast<std::size_t>(k)];
+            const auto &ck = pk.concepts[static_cast<std::size_t>(sh.conceptId)];
+            QColor subCol("#B8D4F5");
+            if (ck.domainIdx >= 0 && std::size_t(ck.domainIdx) < pk.domains.size()) {
+                subCol = pk.domains[static_cast<std::size_t>(ck.domainIdx)].color;
+            }
+            const QString sScore = hasLive
+                                       ? QString("%1%2").arg(sh.cosVal >= 0.f ? "+" : "").arg(sh.cosVal, 0, 'f', 3)
+                                       : QString("%1%").arg(int(std::round(clampf(sh.cosVal, 0.f, 1.f) * 100.f)));
+            painter->setPen(QColor("#D6E7FF"));
+            const QString rowTxt = QString("%1. %2").arg(k + 1).arg(ck.name);
+            painter->drawText(QRectF(bx + 10.0, y, cardW - 64.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft,
+                              sfm.elidedText(rowTxt, Qt::ElideRight, int(cardW - 64.0)));
+            painter->setPen(subCol);
+            painter->drawText(QRectF(bx + cardW - 54.0, y, 46.0, 14.0), Qt::AlignVCenter | Qt::AlignRight, sScore);
+            y += 15.0;
+        }
+    }
+
+    if (fromCanvas) {
+        painter->setFont(tinyFont);
+        painter->setPen(QColor("#7D9DC7"));
+        const QString hint = (m_pinnedConceptId == primaryId)
+                                 ? QString::fromUtf8("★ Pinned · Shift+Click to sculpt ▲/▼")
+                                 : QString::fromUtf8("Click: pin ★ · Shift+Click: sculpt ▲/▼");
+        painter->drawText(QRectF(bx + 10.0, by + cardH - 14.0, cardW - 20.0, 12.0),
+                          Qt::AlignVCenter | Qt::AlignLeft, hint);
+    }
+}
+
+void AutobraneFlightItem::paint(QPainter *painter) {
+    if (m_liveFrameDirty && m_liveFollow && !m_playingFlight) {
+        m_liveFrameDirty = false;
+        syncFrame(false);
+    }
+    const int W = std::max(1, int(std::round(width())));
+    const int H = std::max(1, int(std::round(height())));
+    if (m_fb.width() != W || m_fb.height() != H) {
+        m_fb = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
+        const std::size_t nPix = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
+        m_zbuf.resize(nPix);
+        m_pickLon.resize(nPix);
+        m_pickLat.resize(nPix);
+        m_pickValid.resize(nPix);
+        m_fbDirty = true;
+    }
+
+    const float wEase = float(m_wrapAmt * m_wrapAmt * (3.0 - 2.0 * m_wrapAmt));
+
+    if (m_fbDirty) {
+        // PASS 2 (writes Z-buffer + Active-Brane Pick Buffer): Active Solid Sculpted 3D Brane
+        rasterizeTerrain(W, H, wEase);
+
+        if (m_pack) {
+            // PASS 1 (Z-tested + inner-shell X-ray): Lower Ghost Branes (yOff < 0, warm coral/rose)
+            std::vector<const GhostLayer *> lowerGhosts;
+            std::vector<const GhostLayer *> upperGhosts;
+            for (const auto &g : m_activeGhosts) {
+                if (g.yOff < 0.f) lowerGhosts.push_back(&g);
+                else if (g.yOff > 0.f) upperGhosts.push_back(&g);
+            }
+            std::sort(lowerGhosts.begin(), lowerGhosts.end(),
+                      [](const GhostLayer *a, const GhostLayer *b) { return a->yOff < b->yOff; });
+            std::sort(upperGhosts.begin(), upperGhosts.end(),
+                      [](const GhostLayer *a, const GhostLayer *b) { return a->yOff < b->yOff; });
+
+            for (const auto *g : lowerGhosts) {
+                rasterizeWireMesh(g->coarse, g->yOff, g->hScale, g->r, g->g, g->b, g->alpha,
+                                  1.05f, true, 0.015f, W, H, wEase);
+            }
+
+            // PASS 3: Frozen Continent Canopy Wireframe (yOff = +0.12, hScale = 0.44, subtle Meta Cerulean)
+            if (m_showWire) {
+                rasterizeWireMesh(m_coarseCan, kCanopyYOff, kCanopyHScale, 110, 188, 255, 58,
+                                  0.92f, false, 0.03f, W, H, wEase);
+            }
+
+            // PASS 4: Higher Ghost Branes (yOff > 0, crisp Ice White-Blue)
+            for (const auto *g : upperGhosts) {
+                rasterizeWireMesh(g->coarse, g->yOff, g->hScale, g->r, g->g, g->b, g->alpha,
+                                  1.05f, false, 0.02f, W, H, wEase);
+            }
+        }
+        m_fbDirty = false;
+        if (m_hoverActive && !m_dragging && !m_rightDragging) {
+            updateSurfaceHover(/*triggerRepaint=*/false);
+        }
+    }
+
+    painter->drawImage(0, 0, m_fb);
+
+    if (!m_pack) {
+        painter->setPen(QColor("#8AA8D0"));
+        painter->setFont(QFont("monospace", 11));
+        painter->drawText(QRectF(0, 0, W, H), Qt::AlignCenter, m_statusText);
+        return;
+    }
+
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    const auto &pk = *m_pack;
+    const int nT = static_cast<int>(m_steps.size());
+    const int nL = pk.numTaps;
+    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, nL - 1));
+    const int tCur = nT > 0 ? std::clamp(int(std::floor(m_playT)), 0, nT - 1) : -1;
+    const float rawGap = float(m_stackGap);
+    const float effGap = (m_fullStack && nL > 8) ? (rawGap * (8.f / float(nL))) : rawGap;
+
+    // PASS 5.0: Clickable Left-Edge Layer Tags on Floating Cortical Wireframe Stack (Flat / Side Stack)
+    m_layerTagHits.clear();
+    if (wEase < 0.35f && !m_activeGhosts.empty()) {
+        QFont tagFont("monospace", 8, QFont::Bold);
+        painter->setFont(tagFont);
+        QFontMetrics tfm(tagFont);
+
+        auto drawLayerEdgeTag = [&](int lIdx, float yOff, float hScale, bool isActive, bool isUp, const QString &overrideLbl = {}) {
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(-1.05f, 0.0f, 0.18f, yOff, hScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) return;
+            if (sx < 8 || sx > W - 52 || sy < 50 || sy > H - 24) return;
+
+            const QString lbl = !overrideLbl.isEmpty()
+                                    ? overrideLbl
+                                    : ((lIdx >= 0 && lIdx < pk.tapLabels.size())
+                                           ? pk.tapLabels[lIdx]
+                                           : QString("L%1").arg(lIdx));
+            const double tw = tfm.horizontalAdvance(lbl) + 10.0;
+            const QRectF r(sx - tw - 4.0, sy - 8.0, tw, 16.0);
+            const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
+            const QColor col = isActive ? QColor("#FFFFFF")
+                                        : (isUp ? QColor("#BCE2FF") : QColor("#38A3FF"));
+            painter->setBrush(isActive ? QColor(8, 102, 255, 224)
+                                       : (isHov ? QColor(16, 40, 82, 235) : QColor(7, 17, 34, 206)));
+            painter->setPen(QPen(col, (isActive || isHov) ? 1.4 : 0.8));
+            painter->drawRoundedRect(r, 3.0, 3.0);
+            painter->setPen(isActive ? QColor("#FFFFFF") : col);
+            painter->drawText(r, Qt::AlignCenter, lbl);
+            if (!isActive) m_layerTagHits.push_back(LayerTagHit{r, lIdx});
+        };
+
+        for (const auto &g : m_activeGhosts) {
+            drawLayerEdgeTag(g.layerIdx, g.yOff, g.hScale, false, g.yOff > 0.f);
+        }
+        const bool isFractional = std::abs(m_depthT - std::round(m_depthT)) > 0.15;
+        const QString activeTag = isFractional ? QString("ACTIVE · %1").arg(m_depthT, 0, 'f', 1) : QString();
+        drawLayerEdgeTag(dIdx, 0.f, kActiveHScale, true, false, activeTag);
+    }
+
+    // PASS 5A: Optional 20-Domain Continent Labels (OFF by default for clean active brane)
+    if (m_showDomainLabels && !pk.domains.empty()) {
+        QFont domFont("monospace", 8, QFont::Bold);
+        painter->setFont(domFont);
+        QFontMetrics dfm(domFont);
+        std::vector<QRectF> domPlaced;
+        domPlaced.reserve(pk.domains.size());
+        for (const auto &dm : pk.domains) {
+            const float hC = sampleGrid(m_curZCan, dm.lon, dm.lat);
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(dm.lon, dm.lat, hC, kCanopyYOff + 0.02f, kCanopyHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < -0.10f) continue;
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (sx < 16 || sx > W - 16 || sy < 56 || sy > H - 48) continue;
+
+            const QString lbl = shortDomainName(dm.name);
+            const double tw = dfm.horizontalAdvance(lbl) + 8.0;
+            const double th = 13.0;
+            const QRectF box(sx - tw * 0.5, sy - th * 0.5, tw, th);
+            bool overlaps = false;
+            for (const auto &ex : domPlaced) {
+                if (box.adjusted(-3, -2, 3, 2).intersects(ex)) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (overlaps) continue;
+            domPlaced.push_back(box);
+
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(QColor(7, 17, 34, 190));
+            painter->drawRoundedRect(box, 2.5, 2.5);
+            painter->setPen(dm.color);
+            painter->drawText(box, Qt::AlignCenter, lbl);
+        }
+    }
+
+    // PASS 5B: Luminous White-Blue Token Flight Ribbon + Counterfactual Ghost Fork Ribbon + Spacecraft Beacon
+    if (m_showRibbon && nT > 0) {
+        // 5B-0: Translucent Counterfactual Ghost Tail (pre-branch original trajectory)
+        if (!m_ghostRibbon.empty() && m_branchStepIdx >= 0 &&
+            m_branchStepIdx < static_cast<int>(m_ghostRibbon.size())) {
+            bool hasPrevG = false;
+            QPointF prevG;
+            float prevLonG = 0.f;
+            QPointF lastGhostPt;
+            bool hasLastG = false;
+            QPen ghostPen(QColor(160, 200, 240, 132), 1.8, Qt::CustomDashLine, Qt::RoundCap);
+            ghostPen.setDashPattern({4.0, 4.0});
+            for (int gt = m_branchStepIdx; gt < static_cast<int>(m_ghostRibbon.size()); ++gt) {
+                const auto &gLayers = m_ghostRibbon[static_cast<std::size_t>(gt)];
+                if (dIdx >= static_cast<int>(gLayers.size())) continue;
+                const auto &u3 = gLayers[static_cast<std::size_t>(dIdx)];
+                float ln, lt;
+                unitToLonLat(u3[0], u3[1], u3[2], ln, lt);
+                const float hS = sampleGrid(m_curZAct, ln, lt);
+                float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+                mapWorldPos(ln, lt, hS + 0.035f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+                rotWorld(wx, wy, wz, rx, ry, rz);
+                if (wEase > 0.55f && rz < -0.05f) { hasPrevG = false; continue; }
+                if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) { hasPrevG = false; continue; }
+                const QPointF gp(sx, sy);
+                if (hasPrevG && (wEase > 0.5f || std::abs(ln - prevLonG) < 0.95f)) {
+                    painter->setPen(ghostPen);
+                    painter->drawLine(prevG, gp);
+                }
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor(160, 200, 240, 112));
+                painter->drawEllipse(gp, 1.8, 1.8);
+                prevG = gp;
+                prevLonG = ln;
+                hasPrevG = true;
+                lastGhostPt = gp;
+                hasLastG = true;
+            }
+            if (hasLastG && lastGhostPt.x() > 16 && lastGhostPt.x() < W - 76 &&
+                lastGhostPt.y() > 54 && lastGhostPt.y() < H - 30) {
+                QFont gf("monospace", 7, QFont::Bold);
+                painter->setFont(gf);
+                QFontMetrics gfm(gf);
+                const QString gLbl = QStringLiteral("ORIG TRAIL");
+                const QRectF gRect(lastGhostPt.x() + 6.0, lastGhostPt.y() - 7.0,
+                                   gfm.horizontalAdvance(gLbl) + 8.0, 14.0);
+                painter->setBrush(QColor(7, 17, 34, 205));
+                painter->setPen(QPen(QColor(160, 200, 240, 148), 0.9));
+                painter->drawRoundedRect(gRect, 3.0, 3.0);
+                painter->setPen(QColor(214, 232, 255, 220));
+                painter->drawText(gRect, Qt::AlignCenter, gLbl);
+            }
+        }
+
+        const bool hasFork = (!m_ghostRibbon.empty() && m_branchStepIdx >= 0);
+        bool hasPrev = false;
+        QPointF prevP;
+        float prevLon = 0.f;
+        for (int t = 0; t <= tCur; ++t) {
+            const auto &u3 = m_steps[t].pos3[dIdx];
+            float ln, lt;
+            unitToLonLat(u3[0], u3[1], u3[2], ln, lt);
+            const float hS = sampleGrid(m_curZAct, ln, lt);
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(ln, lt, hS + 0.04f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < -0.05f) { hasPrev = false; continue; }
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) { hasPrev = false; continue; }
+
+            const QPointF pp(sx, sy);
+            const bool isBranchedSeg = (hasFork && t > m_branchStepIdx);
+            if (hasPrev && (wEase > 0.5f || std::abs(ln - prevLon) < 0.95f)) {
+                const float age = float(t + 1) / float(tCur + 1);
+                QColor col = isBranchedSeg
+                                 ? QColor(56, 189, 255, int((0.46f + 0.54f * age) * 255.f))
+                                 : QColor(240, 248, 255, int((0.26f + 0.74f * age) * 255.f));
+                painter->setPen(QPen(col, (isBranchedSeg ? 2.0 : 1.4) + 2.0 * age, Qt::SolidLine, Qt::RoundCap));
+                painter->drawLine(prevP, pp);
+            }
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(isBranchedSeg ? QColor(8, 102, 255, 235) : QColor(255, 255, 255, 200));
+            painter->drawEllipse(pp, isBranchedSeg ? 2.7 : 2.2, isBranchedSeg ? 2.7 : 2.2);
+
+            // Glowing FORK diamond right at the counterfactual branch point
+            if (hasFork && t == m_branchStepIdx) {
+                const QPolygonF dia = {
+                    QPointF(pp.x(), pp.y() - 6.5),
+                    QPointF(pp.x() + 6.5, pp.y()),
+                    QPointF(pp.x(), pp.y() + 6.5),
+                    QPointF(pp.x() - 6.5, pp.y())
+                };
+                painter->setBrush(QColor("#0866FF"));
+                painter->setPen(QPen(QColor("#FFFFFF"), 1.6));
+                painter->drawPolygon(dia);
+
+                QFont ff("monospace", 7, QFont::Bold);
+                painter->setFont(ff);
+                QFontMetrics ffm(ff);
+                const QString fLbl = QString::fromUtf8("⑂ FORK");
+                const QRectF fRect(pp.x() + 8.0, pp.y() - 8.0, ffm.horizontalAdvance(fLbl) + 8.0, 15.0);
+                painter->setBrush(QColor(7, 17, 34, 236));
+                painter->setPen(QPen(QColor("#38A3FF"), 1.1));
+                painter->drawRoundedRect(fRect, 3.0, 3.0);
+                painter->setPen(QColor("#FFFFFF"));
+                painter->drawText(fRect, Qt::AlignCenter, fLbl);
+            }
+            prevP = pp;
+            prevLon = ln;
+            hasPrev = true;
+        }
+
+        // Connect to fractional continuous spacecraft beacon
+        float bln, blt;
+        unitToLonLat(m_curBeaconU3[0], m_curBeaconU3[1], m_curBeaconU3[2], bln, blt);
+        const float bhS = sampleGrid(m_curZAct, bln, blt);
+        float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+        mapWorldPos(bln, blt, bhS + 0.06f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+        rotWorld(wx, wy, wz, rx, ry, rz);
+        if ((wEase < 0.55f || rz > -0.05f) && projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
+            const QPointF bp(sx, sy);
+            const bool beaconBranched = (hasFork && tCur > m_branchStepIdx);
+            if (hasPrev && (wEase > 0.5f || std::abs(bln - prevLon) < 0.95f)) {
+                painter->setPen(QPen(beaconBranched ? QColor("#38A3FF") : QColor("#FFFFFF"), 2.8,
+                                     Qt::SolidLine, Qt::RoundCap));
+                painter->drawLine(prevP, bp);
+            }
+            const double pulse = 7.5 + 2.6 * std::sin(m_animSec * 8.0);
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(beaconBranched ? QColor(56, 163, 255, 210) : QColor(255, 255, 255, 195), 2.0));
+            painter->drawEllipse(bp, pulse, pulse);
+            painter->setBrush(Qt::white);
+            painter->setPen(QPen(QColor("#0866FF"), 2.2));
+            painter->drawEllipse(bp, 4.4, 4.4);
+        }
+    }
+
+    // PASS 5C: 3D Vertical Depth-Evolution Pillar connecting ALL layers (L0 .. L_{numTaps-1})
+    if (m_showOrbit && tCur >= 0 && nL > 0) {
+        struct PillarNode {
+            QPointF pt;
+            int layer = 0;
+            float diff = 0.f;
+            float lon = 0.f;
+            bool ok = false;
+        };
+        std::vector<PillarNode> nodes(static_cast<std::size_t>(nL));
+
+        for (int l = 0; l < nL; ++l) {
+            const auto &u3 = m_steps[tCur].pos3[static_cast<std::size_t>(l)];
+            float ln, lt;
+            unitToLonLat(u3[0], u3[1], u3[2], ln, lt);
+            const float diff = float(l) - float(m_depthT);
+            const float dy = diff * (m_fullStack ? effGap : (std::abs(diff) <= 1.05f ? rawGap : rawGap * 0.72f));
+            float hUse = 0.48f;
+            float hsUse = kGhostHScale;
+            if (l == dIdx) {
+                hUse = sampleGrid(m_curZAct, ln, lt) + 0.05f;
+                hsUse = kActiveHScale;
+            } else {
+                for (const auto &g : m_activeGhosts) {
+                    if (g.layerIdx == l) {
+                        hUse = sampleCoarseGrid(g.coarse, ln, lt) + 0.04f;
+                        break;
+                    }
+                }
+            }
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(ln, lt, hUse, dy, hsUse, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if ((wEase > 0.55f && rz < -0.10f) ||
+                !projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
+                continue;
+            }
+            nodes[static_cast<std::size_t>(l)] = PillarNode{QPointF(sx, sy), l, diff, ln, true};
+        }
+
+        // Glowing dashed Meta Sky-White vertical spine
+        QPen glowPen(QColor(8, 102, 255, 92), 5.2, Qt::SolidLine, Qt::RoundCap);
+        QPen dashPen(QColor(220, 240, 255, 238), 2.4, Qt::CustomDashLine, Qt::RoundCap);
+        dashPen.setDashPattern({4.0, 3.0});
+        for (int l = 1; l < nL; ++l) {
+            const auto &a = nodes[static_cast<std::size_t>(l - 1)];
+            const auto &b = nodes[static_cast<std::size_t>(l)];
+            if (!a.ok || !b.ok) continue;
+            if (wEase <= 0.5f && std::abs(a.lon - b.lon) >= 0.95f) continue;
+            painter->setPen(glowPen);
+            painter->drawLine(a.pt, b.pt);
+            painter->setPen(dashPen);
+            painter->drawLine(a.pt, b.pt);
+        }
+
+        // Layer nodes + badges (Meta Blue below, Pure White active, Ice White-Blue above)
+        for (const auto &nd : nodes) {
+            if (!nd.ok) continue;
+            const bool isCur = (nd.layer == dIdx);
+            const bool isUp = (float(nd.layer) > float(m_depthT));
+            if (isCur) {
+                painter->setBrush(Qt::white);
+                painter->setPen(QPen(QColor("#0866FF"), 2.2));
+                painter->drawEllipse(nd.pt, 5.2, 5.2);
+            } else {
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(isUp ? QColor("#BCE2FF") : QColor("#1E78FF"));
+                painter->drawEllipse(nd.pt, 3.4, 3.4);
+            }
+
+            if (isCur || (!m_fullStack && std::abs(nd.diff) <= 1.05f) || (m_fullStack && (nd.layer == 0 || nd.layer == nL - 1))) {
+                QFont nf("monospace", isCur ? 9 : 8, isCur ? QFont::Bold : QFont::DemiBold);
+                painter->setFont(nf);
+                const QString lbl = (nd.layer < pk.tapLabels.size())
+                                        ? pk.tapLabels[nd.layer]
+                                        : QString("L%1").arg(nd.layer);
+                const QColor badgeCol = isCur ? QColor("#FFFFFF")
+                                              : (isUp ? QColor("#BCE2FF") : QColor("#60B8FF"));
+                QFontMetrics nfm(nf);
+                const QRectF bRect(nd.pt.x() + 7.0, nd.pt.y() - 7.0, nfm.horizontalAdvance(lbl) + 8.0, 14.0);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor(7, 17, 34, 210));
+                painter->drawRoundedRect(bRect, 2.5, 2.5);
+                painter->setPen(badgeCol);
+                painter->drawText(bRect, Qt::AlignCenter, lbl);
+            }
+        }
+    }
+
+    // PASS 5D: Optional Static Top-5 Peak Callout Badges (OFF by default — hover active brane to inspect spikes cleanly!)
+    std::vector<QRectF> placed;
+    bool hasPinnedProj = false;
+    QPointF pinnedPt;
+    QRectF pinnedBox;
+    QString pinnedTag;
+    if (m_pinnedConceptId >= 0 && m_pinnedConceptId < pk.numConcepts) {
+        const int pid = m_pinnedConceptId;
+        const float hA = sampleGrid(m_curZAct, pk.lon[pid], pk.lat[pid]);
+        float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+        mapWorldPos(pk.lon[pid], pk.lat[pid], hA + 0.06f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+        rotWorld(wx, wy, wz, rx, ry, rz);
+        if ((wEase < 0.55f || rz > -0.05f) &&
+            projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
+            pinnedPt = QPointF(sx, sy);
+            QFont pf("monospace", 9, QFont::Bold);
+            QFontMetrics pfm(pf);
+            pinnedTag = QString::fromUtf8("★ ") + pk.concepts[pid].name.left(28);
+            pinnedBox = QRectF(sx + 13.0, sy - 9.0, pfm.horizontalAdvance(pinnedTag) + 12.0, 18.0);
+            placed.push_back(pinnedBox);
+            hasPinnedProj = true;
+        }
+    }
+
+    if (m_showPeakLabels && !m_top10.empty()) {
+        QFont lblFont("monospace", 8, QFont::DemiBold);
+        painter->setFont(lblFont);
+        QFontMetrics fm(lblFont);
+
+        for (int rank = 0; rank < std::min(5, static_cast<int>(m_top10.size())); ++rank) {
+            const int id = m_top10[rank];
+            const float hS = sampleGrid(m_curZAct, pk.lon[id], pk.lat[id]);
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(pk.lon[id], pk.lat[id], hS + 0.03f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < 0.05f) continue;
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+
+            QColor pinCol = rank < 3 ? QColor("#FFFFFF") : QColor("#60B8FF");
+            const int di = pk.concepts[id].domainIdx;
+            if (di >= 0 && std::size_t(di) < pk.domains.size()) {
+                pinCol = pk.domains[static_cast<std::size_t>(di)].color;
+            }
+            painter->setPen(QPen(pinCol, 1.4));
+            painter->setBrush(Qt::white);
+            painter->drawEllipse(QPointF(sx, sy), rank == 0 ? 4.2 : 3.2, rank == 0 ? 4.2 : 3.2);
+
+            if (sx < 14 || sx > W - 150 || sy < 54 || sy > H - 46) continue;
+            const QString txt = QString("%1. %2").arg(rank + 1).arg(pk.concepts[id].name.left(24));
+            const double tw = fm.horizontalAdvance(txt) + 10.0;
+            const double th = 16.0;
+            const double yOffsets[3] = {-8.0, -26.0, 10.0};
+            QRectF chosen;
+            bool okPlace = false;
+            for (double yo : yOffsets) {
+                const QRectF cand(sx + 8.0, sy + yo, tw, th);
+                bool overlaps = false;
+                for (const auto &ex : placed) {
+                    if (cand.adjusted(-4, -3, 4, 3).intersects(ex)) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if (!overlaps) {
+                    chosen = cand;
+                    okPlace = true;
+                    break;
+                }
+            }
+            if (!okPlace) continue;
+            placed.push_back(chosen);
+
+            painter->setBrush(QColor(7, 17, 34, 236));
+            painter->setPen(QPen(pinCol, rank == 0 ? 1.4 : 1.0));
+            painter->drawRoundedRect(chosen, 3.0, 3.0);
+            painter->setPen(QColor("#F0F6FF"));
+            painter->drawText(chosen.adjusted(5, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, txt);
+        }
+    }
+
+    // PASS 5E: Search-Pinned ★ Concept Beacon
+    if (hasPinnedProj) {
+        const double ringR = 9.5 + 2.0 * std::sin(m_animSec * 6.5);
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(QPen(QColor("#FFFFFF"), 2.2));
+        painter->drawEllipse(pinnedPt, ringR, ringR);
+        painter->setBrush(QColor("#38A3FF"));
+        painter->setPen(Qt::NoPen);
+        painter->drawEllipse(pinnedPt, 3.6, 3.6);
+
+        QFont pf("monospace", 9, QFont::Bold);
+        painter->setFont(pf);
+        painter->setBrush(QColor(7, 17, 34, 242));
+        painter->setPen(QPen(QColor("#38A3FF"), 1.3));
+        painter->drawRoundedRect(pinnedBox, 3.5, 3.5);
+        painter->setPen(QColor("#FFFFFF"));
+        painter->drawText(pinnedBox, Qt::AlignCenter, pinnedTag);
+    }
+
+    // PASS 5E-bis: Interactive 3D Concept Sculpt & Lock Drag Handles
+    drawSculptHandles(painter, W, H, wEase);
+
+    // PASS 5F: Hover-to-Focus Active Brane Spike Inspector (always crisp & on top!)
+    if (m_sidebarHoverId >= 0 && m_sidebarHoverId < pk.numConcepts) {
+        const int sid = m_sidebarHoverId;
+        const float hPeak = sampleGrid(m_curZAct, pk.lon[sid], pk.lat[sid]);
+        float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+        mapWorldPos(pk.lon[sid], pk.lat[sid], hPeak + 0.03f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+        rotWorld(wx, wy, wz, rx, ry, rz);
+        if ((wEase < 0.55f || rz > -0.10f) &&
+            projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
+            QColor col("#60B8FF");
+            const int di = pk.concepts[static_cast<std::size_t>(sid)].domainIdx;
+            if (di >= 0 && std::size_t(di) < pk.domains.size()) {
+                col = pk.domains[static_cast<std::size_t>(di)].color;
+            }
+            const QPointF pt(sx, sy);
+            const double pulseR = 11.0 + 2.5 * std::sin(m_animSec * 7.5);
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(col, 2.2));
+            painter->drawEllipse(pt, pulseR, pulseR);
+            painter->setBrush(Qt::white);
+            painter->setPen(QPen(col, 2.0));
+            painter->drawEllipse(pt, 4.6, 4.6);
+
+            drawFocusInspectorCard(painter, W, H, pt, sid, {}, hPeak, false);
+        }
+    } else if (m_hoverSurfaceValid && !m_hoverSpikes.empty()) {
+        // 1. Focus reticle at exact hovered active-brane surface point
+        float wx, wy, wz, rx, ry, rz, hxScr, hyScr, hzd;
+        mapWorldPos(m_hoverLon, m_hoverLat, m_hoverH + 0.015f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+        rotWorld(wx, wy, wz, rx, ry, rz);
+        const bool hasHitScr = projectPt(rx, ry, rz, float(W), float(H), wEase, hxScr, hyScr, hzd);
+        const QPointF hitPt = hasHitScr ? QPointF(hxScr, hyScr) : m_hoverPos;
+
+        painter->setBrush(Qt::NoBrush);
+        painter->setPen(QPen(QColor(255, 255, 255, 130), 1.2));
+        painter->drawEllipse(hitPt, 6.5, 6.5);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor(255, 255, 255, 210));
+        painter->drawEllipse(hitPt, 2.0, 2.0);
+
+        // 2. Spotlight runner-up & primary concept peaks driving this spike
+        QPointF peak0Pt = hitPt;
+        const int cid0 = m_hoverSpikes[0].conceptId;
+        for (int k = static_cast<int>(m_hoverSpikes.size()) - 1; k >= 0; --k) {
+            const int cid = m_hoverSpikes[static_cast<std::size_t>(k)].conceptId;
+            const float hC = sampleGrid(m_curZAct, pk.lon[cid], pk.lat[cid]);
+            float cwx, cwy, cwz, crx, cry, crz, csx, csy, czd;
+            mapWorldPos(pk.lon[cid], pk.lat[cid], hC + 0.025f, 0.f, kActiveHScale, wEase, cwx, cwy, cwz);
+            rotWorld(cwx, cwy, cwz, crx, cry, crz);
+            if (!projectPt(crx, cry, crz, float(W), float(H), wEase, csx, csy, czd)) continue;
+
+            QColor col("#60B8FF");
+            const int di = pk.concepts[static_cast<std::size_t>(cid)].domainIdx;
+            if (di >= 0 && std::size_t(di) < pk.domains.size()) {
+                col = pk.domains[static_cast<std::size_t>(di)].color;
+            }
+            const QPointF cpt(csx, csy);
+            if (k == 0) {
+                peak0Pt = cpt;
+                const double dist = std::hypot(cpt.x() - hitPt.x(), cpt.y() - hitPt.y());
+                if (dist > 6.0 && dist < 160.0) {
+                    QPen leadPen(col, 1.3, Qt::DashLine);
+                    painter->setPen(leadPen);
+                    painter->drawLine(hitPt, cpt);
+                }
+                const double ringR = 10.0 + 2.2 * std::sin(m_animSec * 7.5);
+                painter->setBrush(Qt::NoBrush);
+                painter->setPen(QPen(col, 2.0));
+                painter->drawEllipse(cpt, ringR, ringR);
+                painter->setBrush(Qt::white);
+                painter->setPen(QPen(col, 2.0));
+                painter->drawEllipse(cpt, 4.4, 4.4);
+            } else {
+                painter->setPen(QPen(col, 1.0));
+                painter->setBrush(QColor(255, 255, 255, 195));
+                painter->drawEllipse(cpt, 2.6, 2.6);
+            }
+        }
+
+        // 3. Floating Spike Inspector Card right beside the hovered spike
+        drawFocusInspectorCard(painter, W, H, peak0Pt, cid0, m_hoverSpikes,
+                               std::max(m_hoverH, m_hoverSpikes[0].height), true);
+    }
+}
+
+void AutobraneFlightItem::hoverMoveEvent(QHoverEvent *event) {
+    m_hoverActive = true;
+    m_hoverPos = event->position();
+    updateSurfaceHover();
+}
+
+void AutobraneFlightItem::hoverLeaveEvent(QHoverEvent *) {
+    m_hoverActive = false;
+    m_peakDwellTimer.stop();
+    m_dwellTargetKey.clear();
+    m_activePeakKey.clear();
+    m_hoveredLayerTag = -1;
+    m_hoveredPinIdx = -1;
+    m_hoverSurfaceValid = false;
+    m_hoverSpikes.clear();
+    m_hoverConcepts.clear();
+    if (m_draggingPinIdx < 0) setCursor(Qt::ArrowCursor);
+    if (!m_hoverText.isEmpty()) {
+        m_hoverText.clear();
+    }
+    emit hoverChanged();
+    update();
+}
+
+void AutobraneFlightItem::mousePressEvent(QMouseEvent *event) {
+    m_pressPos = event->position();
+    m_lastMouse = event->position();
+    m_dragMoved = false;
+    if (event->button() == Qt::LeftButton) {
+        const int hitPin = hitTestSculptHandle(event->position());
+        if (hitPin >= 0 && hitPin < static_cast<int>(m_sculptPins.size())) {
+            m_draggingPinIdx = hitPin;
+            m_hoveredPinIdx = hitPin;
+            m_dragPinStartStrength = double(m_sculptPins[static_cast<std::size_t>(hitPin)].strength);
+            m_sculptPreviewActive = true;
+            setCursor(Qt::SizeVerCursor);
+            update();
+            return;
+        }
+        m_dragging = true;
+    } else if (event->button() == Qt::RightButton) {
+        m_rightDragging = true;
+    }
+}
+
+void AutobraneFlightItem::mouseMoveEvent(QMouseEvent *event) {
+    if (m_draggingPinIdx >= 0 && m_draggingPinIdx < static_cast<int>(m_sculptPins.size())) {
+        const QPointF cur = event->position();
+        m_lastMouse = cur;
+        if ((cur - m_pressPos).manhattanLength() > 3.0) {
+            m_dragMoved = true;
+        }
+        // Drag UP -> stronger excitation (+); drag DOWN -> stronger directional ablation (-)
+        const double dy = m_pressPos.y() - cur.y();
+        double nextStr = std::clamp(m_dragPinStartStrength + dy * 0.015, kSculptMinStrength, kSculptMaxStrength);
+        if (std::abs(nextStr) < 0.06) nextStr = 0.0;
+        auto &pin = m_sculptPins[static_cast<std::size_t>(m_draggingPinIdx)];
+        if (std::abs(double(pin.strength) - nextStr) > 1e-3) {
+            pin.strength = float(nextStr);
+            m_sculptPreviewActive = true;
+            m_hoverText = QString("Sculpting %1: %2%3%4")
+                              .arg(pin.label, pin.strength >= 0.f ? "+" : "")
+                              .arg(pin.strength, 0, 'f', 1)
+                              .arg(pin.strength < -0.04f ? QStringLiteral(" (ablate ⊘)")
+                                                         : (pin.strength > 0.04f ? QStringLiteral(" (excite ▲)")
+                                                                                 : QStringLiteral(" (neutral)")));
+            syncFrame(false);
+            emit hoverChanged();
+            emit sculptPinStrengthChanged(pin.id, double(pin.strength));
+            update();
+        }
+        return;
+    }
+
+    if (!m_dragging && !m_rightDragging) return;
+    const QPointF cur = event->position();
+    const QPointF delta = cur - m_lastMouse;
+    m_lastMouse = cur;
+    if ((cur - m_pressPos).manhattanLength() > 4.0) {
+        m_dragMoved = true;
+    }
+    if (m_dragging) {
+        m_yaw += delta.x() * 0.007;
+        const double minP = m_wrapAmt > 0.3 ? -1.45 : -0.35;
+        m_pitch = std::clamp(m_pitch + delta.y() * 0.007, minP, 1.53);
+    } else if (m_rightDragging) {
+        const double factor = std::exp(-delta.y() * 0.006);
+        m_zoom = std::clamp(m_zoom * factor, 0.45, 2.8);
+    }
+    m_fbDirty = true;
+    update();
+}
+
+void AutobraneFlightItem::mouseReleaseEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        if (m_draggingPinIdx >= 0) {
+            const int pinIdx = m_draggingPinIdx;
+            m_draggingPinIdx = -1;
+            const bool wasLocked = (pinIdx < static_cast<int>(m_sculptPins.size()) &&
+                                    m_sculptPins[static_cast<std::size_t>(pinIdx)].locked);
+            if (wasLocked) {
+                syncSculptLocksToServer(/*forceClear=*/lockedPinCount() == 0);
+            }
+            if (m_hoverActive) {
+                m_hoverPos = event->position();
+                updateSurfaceHover();
+            } else {
+                setCursor(Qt::ArrowCursor);
+                update();
+            }
+            return;
+        }
+        const bool wasClick = m_dragging && !m_dragMoved;
+        m_dragging = false;
+        if (wasClick) {
+            // 1. Click on a floating Full Stack layer tag -> jump smoothly to that layer
+            for (const auto &lt : m_layerTagHits) {
+                if (lt.rect.adjusted(-3, -2, 3, 2).contains(event->position())) {
+                    setDepthT(double(lt.layerIdx));
+                    return;
+                }
+            }
+            // 2. Click on a hovered active-brane spike -> Shift+Click drops 3D sculpt handle; plain click pins ★ beacon
+            if (m_hoverSurfaceValid && !m_hoverSpikes.empty()) {
+                const int cid = m_hoverSpikes[0].conceptId;
+                if (event->modifiers() & Qt::ShiftModifier) {
+                    addSculptPinFromConcept(cid, 1.0);
+                    return;
+                }
+                const float localPeakH = std::max(m_hoverH, m_hoverSpikes[0].height);
+                if (m_pack && !m_steps.empty() && m_selfIeEnabled && !m_decodeEndpoint.isEmpty() &&
+                    localPeakH >= kSelfIeSpikeThreshold) {
+                    const int stepIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
+                    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, m_pack->numTaps - 1));
+                    schedulePeakDecode(stepIdx, dIdx, cid, localPeakH, m_hoverSpikes, /*immediate=*/true);
+                }
+                setPinnedConceptId(m_pinnedConceptId == cid ? -1 : cid);
+                return;
+            }
+        }
+        if (m_hoverActive) updateSurfaceHover();
+    } else if (event->button() == Qt::RightButton) {
+        m_rightDragging = false;
+        if (m_hoverActive) updateSurfaceHover();
+    }
+}
+
+void AutobraneFlightItem::wheelEvent(QWheelEvent *event) {
+    const double dy = double(event->angleDelta().y());
+    if (std::abs(dy) < 1e-3) return;
+    const bool ctrl = (event->modifiers() & Qt::ControlModifier) != 0;
+    const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
+
+    // In Full Stack mode (or with Shift held), mouse wheel scrolls smoothly through the cortical layers!
+    if (((m_fullStack && !ctrl) || shift) && numTaps() > 1) {
+        const double notches = dy / 120.0;
+        stepDepth(notches * 0.35);
+        event->accept();
+        return;
+    }
+
+    const double factor = dy > 0 ? 1.09 : 0.92;
+    m_zoom = std::clamp(m_zoom * factor, 0.45, 2.8);
+    m_fbDirty = true;
+    update();
+    event->accept();
+}

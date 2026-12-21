@@ -1,0 +1,6 @@
+{
+  "%n pins": { "one": "%n pin", "other": "%n pins" },
+  "%n models": { "one": "%n model", "other": "%n models" },
+  "%n tokens": { "one": "%n token", "other": "%n tokens" },
+  "%n layers": { "one": "%n layer", "other": "%n layers" }
+}

@@ -1,0 +1,34 @@
+pkgname=autobrane
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native desktop studio for Autobrane multi-model inference, Xenobrane consensus, and mechanistic interpretability'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal')
+makedepends=('gcc' 'make')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  ./bin/build
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 build/autobrane "$pkgdir/usr/bin/autobrane"
+  for bin in serve ctl pack inspect bench; do
+    if [ -x "../build/apps/$bin/autobrane-$bin" ]; then
+      install -Dm755 "../build/apps/$bin/autobrane-$bin" "$pkgdir/usr/bin/autobrane-$bin"
+    fi
+  done
+  if [ -f "../systemd/autobrane-serve.service" ]; then
+    install -Dm644 "../systemd/autobrane-serve.service" "$pkgdir/usr/lib/systemd/user/autobrane-serve.service"
+  fi
+  if [ -f "../config/autobrane.example.yaml" ]; then
+    install -Dm644 "../config/autobrane.example.yaml" "$pkgdir/usr/share/autobrane/config.example.yaml"
+  fi
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$startdir/autobrane.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/autobrane.svg"
+  install -Dm644 "$startdir/autobrane.desktop" "$pkgdir/usr/share/applications/autobrane.desktop"
+}

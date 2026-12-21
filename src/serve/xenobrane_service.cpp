@@ -1,0 +1,401 @@
+#include "serve/xenobrane_service.h"
+#include "core/npz_io.h"
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <functional>
+
+namespace autobrane {
+
+namespace {
+
+std::string sanitize_slug(const std::string& s) {
+  std::string out;
+  for (unsigned char c : s) {
+    if (std::isalnum(c) || c == '-' || c == '_') out.push_back(static_cast<char>(std::tolower(c)));
+    else if (c == ' ') out.push_back('_');
+  }
+  return out.empty() ? "xenobrane" : out;
+}
+
+std::string theme_for_model(const std::string& id) {
+  if (id == "qwen4") return "#A855F7";
+  if (id == "nemochonk") return "#CF3C4E";
+  if (id == "deepseek") return "#38BDF8";
+  if (id == "muse") return "#0866FF";
+  if (id == "inkling") return "#F472B6";
+  if (id == "braid") return "#A78BFA";
+  if (id == "cascade") return "#76B900";
+  return "#F59E0B";
+}
+
+}  // namespace
+
+XenobraneService::XenobraneService(VRAMCoordinator& coord, std::filesystem::path xenobrane_dir,
+                                   std::filesystem::path probe_dir)
+    : coord_(coord), xeno_dir_(std::move(xenobrane_dir)), probe_dir_(std::move(probe_dir)) {
+  std::error_code ec;
+  std::filesystem::create_directories(xeno_dir_, ec);
+}
+
+XenobraneService::~XenobraneService() {
+  std::vector<std::thread> to_join;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto& [_, j] : jobs_) {
+      j->cancel.store(true);
+      if (j->worker.joinable()) to_join.push_back(std::move(j->worker));
+    }
+  }
+  for (auto& t : to_join) t.join();
+}
+
+std::vector<XenobraneBundleSummary> XenobraneService::list_bundles() const {
+  std::vector<XenobraneBundleSummary> out;
+  if (!std::filesystem::exists(xeno_dir_)) return out;
+  for (const auto& ent : std::filesystem::directory_iterator(xeno_dir_)) {
+    if (!ent.is_regular_file() || ent.path().extension() != ".xbrn2") continue;
+    try {
+      const auto b = load_xbrn_v2(ent.path());
+      XenobraneBundleSummary s;
+      s.bundle_id = b.bundle_id;
+      s.name = b.name;
+      s.probe_bank_name = b.probe_bank_name;
+      s.path = ent.path();
+      s.concept_count = b.concept_count;
+      s.k_dim = b.k_dim;
+      s.mnn25_matrix = b.mnn25_matrix;
+      s.cka_matrix = b.cka_matrix;
+      for (const auto& mm : b.members) {
+        s.member_ids.push_back(mm.model_id);
+        s.member_names.push_back(mm.display_name);
+        s.member_themes.push_back(mm.theme_hex);
+      }
+      out.push_back(std::move(s));
+    } catch (...) {
+    }
+  }
+  std::sort(out.begin(), out.end(),
+            [](const auto& a, const auto& b) { return a.bundle_id < b.bundle_id; });
+  return out;
+}
+
+std::shared_ptr<const XbrnV2Bundle> XenobraneService::load_bundle(const std::string& bundle_id) {
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (auto it = bundle_cache_.find(bundle_id); it != bundle_cache_.end()) return it->second;
+  }
+  const auto p = xeno_dir_ / (bundle_id + ".xbrn2");
+  auto ptr = std::make_shared<XbrnV2Bundle>(load_xbrn_v2(p));
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    bundle_cache_[bundle_id] = ptr;
+  }
+  return ptr;
+}
+
+std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
+  std::lock_guard<std::mutex> lk(mu_);
+  const std::string jid = "xbuild-" + std::to_string(next_job_id_++);
+  const std::string bid = sanitize_slug(req.bundle_name);
+  auto job = std::make_unique<BuildJob>();
+  job->status.job_id = jid;
+  job->status.bundle_id = bid;
+  job->status.state = "pending";
+  job->status.stage = "Queued";
+  job->status.output_path = xeno_dir_ / (bid + ".xbrn2");
+
+  BuildJob* raw = job.get();
+  job->worker = std::thread([this, raw, req, bid]() {
+    auto update = [&](auto fn) {
+      std::lock_guard<std::mutex> g(mu_);
+      fn(raw->status);
+    };
+    try {
+      std::filesystem::path probe_path = req.probe_json;
+      if (probe_path.empty()) {
+        for (const auto* cand :
+             {"full_human_knowledge_1000.json", "full_human_knowledge_10000.json",
+              "xenosystem_1000_concepts.json"}) {
+          if (std::filesystem::exists(probe_dir_ / cand)) {
+            probe_path = probe_dir_ / cand;
+            break;
+          }
+        }
+      }
+      std::vector<DomainMeta> domains;
+      std::vector<ConceptMeta> concepts;
+      load_probe_bank_json(probe_path, req.max_concepts, domains, concepts);
+      if (concepts.empty()) throw std::runtime_error("Probe bank contains 0 concepts");
+
+      std::vector<std::string> prompts;
+      prompts.reserve(concepts.size());
+      for (const auto& c : concepts) prompts.push_back(c.prompt);
+
+      update([&](XenobraneBuildJobStatus& st) {
+        st.state = "extracting";
+        st.stage = "Extracting concept activations across " +
+                   std::to_string(req.model_ids.size()) + " models";
+      });
+
+      std::vector<ModelConceptActivations> model_acts;
+      const int M = static_cast<int>(req.model_ids.size());
+      for (int mi = 0; mi < M; ++mi) {
+        if (raw->cancel.load()) throw std::runtime_error("Build cancelled");
+        const auto& mid = req.model_ids[mi];
+        const auto cache_npz = xeno_dir_ / "cache" / (mid + "_" + probe_path.stem().string() + ".npz");
+
+        ModelConceptActivations ma;
+        ma.model_id = mid;
+        ma.theme_hex = theme_for_model(mid);
+        if (const auto* prof = coord_.config().find_model(mid)) {
+          ma.display_name = prof->display_name;
+        } else {
+          ma.display_name = mid;
+        }
+
+        bool loaded_cache = false;
+        if (req.reuse_cached_npz && std::filesystem::exists(cache_npz)) {
+          try {
+            auto npz = load_npz(cache_npz);
+            const auto& arr = npz.count("H_layers") ? npz.at("H_layers") : npz.at("H_depths");
+            if (arr.shape.size() == 3 && arr.shape[1] >= static_cast<int64_t>(concepts.size())) {
+              const int T = static_cast<int>(arr.shape[0]);
+              const int C_full = static_cast<int>(arr.shape[1]);
+              const int H = static_cast<int>(arr.shape[2]);
+              const int C = static_cast<int>(concepts.size());
+              auto full_f32 = arr.to_f32();
+              ma.hidden_dim = H;
+              ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
+              for (int d = 0; d < T; ++d) {
+                std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
+                            static_cast<std::size_t>(C) * H,
+                            ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+              }
+              if (npz.count("layers")) ma.tap_labels = npz.at("layers").to_strings();
+              else if (npz.count("depths")) ma.tap_labels = npz.at("depths").to_strings();
+              ma.tap_blocks.resize(T);
+              for (int d = 0; d < T; ++d) ma.tap_blocks[d] = d;
+              if (ma.tap_labels.size() != static_cast<std::size_t>(T)) {
+                ma.tap_labels.clear();
+                for (int d = 0; d < T; ++d) ma.tap_labels.push_back("D" + std::to_string(d));
+              }
+              loaded_cache = true;
+            }
+          } catch (...) {
+          }
+        }
+
+        if (!loaded_cache) {
+          update([&](XenobraneBuildJobStatus& st) {
+            st.stage = "Swapping VRAM -> " + ma.display_name + " & extracting concepts";
+            st.progress = 0.65 * (static_cast<double>(mi) / std::max(1, M));
+          });
+          auto batch = coord_.with_model(
+              mid, "xenobrane_build", [&](ModelBackend& b, std::atomic<bool>&) {
+                ResidualExtractReq er;
+                er.prompts = prompts;
+                er.pool = "mean";
+                er.readout = "final";
+                return b.extract_residuals(er);
+              });
+          ma.hidden_dim = batch.hidden_dim;
+          ma.tap_blocks = batch.layer_indices;
+          ma.tap_labels = batch.layer_labels;
+          // Transpose [C, T, H] -> [T, C, H]
+          const int C = batch.num_items;
+          const int T = batch.num_layers;
+          const int H = batch.hidden_dim;
+          ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
+          for (int c = 0; c < C; ++c) {
+            for (int d = 0; d < T; ++d) {
+              std::copy_n(batch.data.data() + (static_cast<std::size_t>(c) * T + d) * H, H,
+                          ma.h_layers.data() + (static_cast<std::size_t>(d) * C + c) * H);
+            }
+          }
+          // Save reusable native .npz cache
+          std::unordered_map<std::string, NpyArray> cache_out;
+          cache_out["H_layers"] = NpyArray::from_f32({T, C, H}, ma.h_layers.data());
+          cache_out["layers"] = NpyArray::from_strings(ma.tap_labels);
+          save_npz_atomic(cache_out, cache_npz, false);
+        }
+
+        model_acts.push_back(std::move(ma));
+      }
+
+      update([&](XenobraneBuildJobStatus& st) {
+        st.state = "aligning";
+        st.progress = 0.70;
+        st.stage = "Running native cuSOLVER LOFO + Generalized Orthogonal Procrustes";
+      });
+
+      const int dev_id = std::max(0, coord_.hardware().primary_device);
+      XenobraneMath math(dev_id);
+      auto bundle = math.build_consensus(
+          bid, req.bundle_name.empty() ? bid : req.bundle_name, probe_path.filename().string(),
+          domains, concepts, model_acts, req.k_dim, req.procrustes_iters,
+          [&](double frac, const std::string& stg) {
+            update([&](XenobraneBuildJobStatus& st) {
+              st.progress = 0.70 + 0.28 * frac;
+              st.stage = stg;
+            });
+          });
+
+      const auto out_path = xeno_dir_ / (bid + ".xbrn2");
+      save_xbrn_v2(bundle, out_path);
+
+      if (req.also_export_v1_packs) {
+        for (int i = 0; i < static_cast<int>(bundle.members.size()); ++i) {
+          const auto v1 = XenobraneMath::extract_v1_pack(bundle, i);
+          const auto v1_path =
+              xeno_dir_ / "autobrane_packs" / (bundle.members[i].model_id + "-" + bid + "-autobrane.bin");
+          save_xbrn_v1(v1, v1_path);
+        }
+      }
+
+      {
+        std::lock_guard<std::mutex> g(mu_);
+        bundle_cache_[bid] = std::make_shared<XbrnV2Bundle>(std::move(bundle));
+      }
+      update([&](XenobraneBuildJobStatus& st) {
+        st.state = "done";
+        st.progress = 1.0;
+        st.stage = "Xenobrane ready";
+        st.output_path = out_path;
+      });
+    } catch (const std::exception& ex) {
+      spdlog::error("[XenobraneService] Build {} failed: {}", raw->status.job_id, ex.what());
+      update([&](XenobraneBuildJobStatus& st) {
+        st.state = "error";
+        st.error = ex.what();
+        st.stage = "Error";
+      });
+    }
+  });
+
+  jobs_.emplace(jid, std::move(job));
+  return jid;
+}
+
+XenobraneBuildJobStatus XenobraneService::build_status(const std::string& job_id) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = jobs_.find(job_id);
+  return it == jobs_.end() ? XenobraneBuildJobStatus{} : it->second->status;
+}
+
+std::vector<XenobraneBuildJobStatus> XenobraneService::list_build_jobs() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  std::vector<XenobraneBuildJobStatus> out;
+  for (const auto& [_, j] : jobs_) out.push_back(j->status);
+  return out;
+}
+
+MultiModelFlightResult XenobraneService::run_query_flight(const MultiModelFlightReq& req) {
+  auto bundle = load_bundle(req.bundle_id);
+  MultiModelFlightResult res;
+  res.bundle_id = bundle->bundle_id;
+  res.prompt = req.prompt;
+  res.k_dim = static_cast<int>(bundle->k_dim);
+
+  const std::size_t p_hash = std::hash<std::string>{}(req.prompt);
+
+  for (const auto& mid : req.model_ids) {
+    const XenobraneMemberModel* member = nullptr;
+    for (const auto& mm : bundle->members) {
+      if (mm.model_id == mid) {
+        member = &mm;
+        break;
+      }
+    }
+    if (!member) continue;
+
+    const std::string cache_key = bundle->bundle_id + "|" + mid + "|" + std::to_string(p_hash);
+    if (req.use_cache) {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (auto it = flight_cache_.find(cache_key); it != flight_cache_.end()) {
+        res.traces.push_back(it->second);
+        continue;
+      }
+    }
+
+    auto batch = coord_.with_model(
+        mid, "xenobrane_query_flight", [&](ModelBackend& b, std::atomic<bool>&) {
+          ResidualExtractReq er;
+          er.prompts = {req.prompt};
+          er.layers = member->tap_blocks;
+          er.pool = "all_tokens";
+          er.readout = "final";
+          return b.extract_residuals(er);
+        });
+
+    ModelFlightTrace tr;
+    tr.model_id = member->model_id;
+    tr.display_name = member->display_name;
+    tr.theme_hex = member->theme_hex;
+    tr.num_tokens = batch.num_items;
+    tr.num_taps = std::min(batch.num_layers, member->num_taps);
+    tr.tap_labels = member->tap_labels;
+    tr.token_texts = batch.token_texts;
+
+    const int K = static_cast<int>(bundle->k_dim);
+    const int H = member->hidden_dim;
+    tr.z_proj.resize(static_cast<std::size_t>(tr.num_tokens) * tr.num_taps * K);
+    for (int t = 0; t < tr.num_tokens; ++t) {
+      for (int d = 0; d < tr.num_taps; ++d) {
+        const float* h_ptr = batch.data.data() + (static_cast<std::size_t>(t) * batch.num_layers + d) * H;
+        const auto z = XenobraneMath::project_residual(*member, d, h_ptr, K);
+        std::copy(z.begin(), z.end(),
+                  tr.z_proj.begin() + (static_cast<std::size_t>(t) * tr.num_taps + d) * K);
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      flight_cache_[cache_key] = tr;
+    }
+    res.traces.push_back(std::move(tr));
+  }
+  return res;
+}
+
+PortPinsResult XenobraneService::port_pins(const PortPinsReq& req) {
+  PortPinsResult res;
+  try {
+    auto bundle = load_bundle(req.bundle_id);
+    for (const auto& mid : req.target_model_ids) {
+      const XenobraneMemberModel* member = nullptr;
+      for (const auto& mm : bundle->members) {
+        if (mm.model_id == mid) {
+          member = &mm;
+          break;
+        }
+      }
+      if (!member) continue;
+
+      std::vector<SculptLockSpec> locks;
+      locks.reserve(req.pins.size());
+      for (const auto& pin : req.pins) {
+        locks.push_back(XenobraneMath::lift_pin_to_model(
+            *bundle, *member, pin, req.layer_start_override, req.layer_end_override,
+            req.refine_exact_on_load));
+      }
+
+      const bool is_currently_loaded = (coord_.active_model_id() == mid);
+      coord_.set_armed_sculpt_locks(mid, locks, req.apply_if_loaded);
+
+      PortPinsResult::ModelPortSummary sum;
+      sum.model_id = mid;
+      sum.ported_count = static_cast<int>(locks.size());
+      sum.applied_live = is_currently_loaded && req.apply_if_loaded;
+      sum.locks = std::move(locks);
+      res.targets.push_back(std::move(sum));
+    }
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+  return res;
+}
+
+}  // namespace autobrane

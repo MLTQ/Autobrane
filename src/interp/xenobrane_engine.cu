@@ -1,0 +1,1043 @@
+#include "interp/xenobrane_engine.h"
+#include "core/cuda_check.h"
+
+#include <cublas_v2.h>
+#include <cuda_runtime.h>
+#include <cusolverDn.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <numeric>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace autobrane {
+
+namespace {
+
+// Row-major C[M, N] = A[M, K] @ B[K, N] (or transposed variants) using cuBLAS column-major trick.
+// In column-major: C^T[N, M] = B^T[N, K] @ A^T[K, M].
+void gpu_dgemm_rm(cublasHandle_t handle, bool transA, bool transB, int M, int N, int K,
+                  const double* d_A, const double* d_B, double* d_C) {
+  const double alpha = 1.0, beta = 0.0;
+  const cublasOperation_t op_b = transB ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const cublasOperation_t op_a = transA ? CUBLAS_OP_T : CUBLAS_OP_N;
+  const int ldb = transB ? K : N;
+  const int lda = transA ? M : K;
+  AB_CUBLAS_CHECK(cublasDgemm(handle, op_b, op_a, N, M, K, &alpha, d_B, ldb, d_A, lda, &beta, d_C, N));
+}
+
+// Symmetric eigendecomposition of symmetric matrix S [n, n] (row-major == col-major).
+// Returns ascending eigenvalues in `evals[n]` and column-major eigenvectors in `evecs_cm[n*n]`.
+void gpu_sym_eigh(cusolverDnHandle_t solver, int n, const double* h_sym,
+                  std::vector<double>& evals, std::vector<double>& evecs_cm) {
+  double* d_A = nullptr;
+  double* d_W = nullptr;
+  int* d_info = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_A, static_cast<std::size_t>(n) * n * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_W, static_cast<std::size_t>(n) * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_info, sizeof(int)));
+  AB_CUDA_CHECK(cudaMemcpy(d_A, h_sym, static_cast<std::size_t>(n) * n * sizeof(double),
+                           cudaMemcpyHostToDevice));
+
+  int lwork = 0;
+  AB_CUSOLVER_CHECK(cusolverDnDsyevd_bufferSize(
+      solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n, d_A, n, d_W, &lwork));
+  double* d_work = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_work, static_cast<std::size_t>(lwork) * sizeof(double)));
+
+  AB_CUSOLVER_CHECK(cusolverDnDsyevd(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, n,
+                                     d_A, n, d_W, d_work, lwork, d_info));
+  int info = 0;
+  AB_CUDA_CHECK(cudaMemcpy(&info, d_info, sizeof(int), cudaMemcpyDeviceToHost));
+  evals.resize(n);
+  evecs_cm.resize(static_cast<std::size_t>(n) * n);
+  AB_CUDA_CHECK(cudaMemcpy(evals.data(), d_W, static_cast<std::size_t>(n) * sizeof(double),
+                           cudaMemcpyDeviceToHost));
+  AB_CUDA_CHECK(cudaMemcpy(evecs_cm.data(), d_A, static_cast<std::size_t>(n) * n * sizeof(double),
+                           cudaMemcpyDeviceToHost));
+
+  cudaFree(d_work);
+  cudaFree(d_info);
+  cudaFree(d_W);
+  cudaFree(d_A);
+  if (info != 0) {
+    throw std::runtime_error("cusolverDnDsyevd failed with info=" + std::to_string(info));
+  }
+}
+
+// Thin SVD of row-major matrix M_rm [rows, cols] with rows >= cols via cuSOLVER.
+// Returns U_rm [rows, cols], S [cols], Vt_rm [cols, cols] such that M_rm = U_rm * diag(S) * Vt_rm.
+void gpu_thin_svd_rm(cusolverDnHandle_t solver, int rows, int cols, const double* h_rm,
+                     std::vector<double>& U_rm, std::vector<double>& S,
+                     std::vector<double>& Vt_rm) {
+  // Convert row-major [rows, cols] to column-major [rows, cols]
+  std::vector<double> A_cm(static_cast<std::size_t>(rows) * cols);
+  for (int r = 0; r < rows; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      A_cm[static_cast<std::size_t>(c) * rows + r] = h_rm[static_cast<std::size_t>(r) * cols + c];
+    }
+  }
+
+  double *d_A = nullptr, *d_S = nullptr, *d_U = nullptr, *d_Vt = nullptr;
+  int* d_info = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_A, A_cm.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_S, cols * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_U, static_cast<std::size_t>(rows) * cols * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Vt, static_cast<std::size_t>(cols) * cols * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_info, sizeof(int)));
+  AB_CUDA_CHECK(cudaMemcpy(d_A, A_cm.data(), A_cm.size() * sizeof(double), cudaMemcpyHostToDevice));
+
+  int lwork = 0;
+  AB_CUSOLVER_CHECK(cusolverDnDgesvd_bufferSize(solver, rows, cols, &lwork));
+  double* d_work = nullptr;
+  double* d_rwork = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_work, static_cast<std::size_t>(std::max(1, lwork)) * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_rwork, static_cast<std::size_t>(std::max(1, cols - 1)) * sizeof(double)));
+
+  AB_CUSOLVER_CHECK(cusolverDnDgesvd(solver, 'S', 'S', rows, cols, d_A, rows, d_S, d_U, rows, d_Vt,
+                                     cols, d_work, lwork, d_rwork, d_info));
+  int info = 0;
+  AB_CUDA_CHECK(cudaMemcpy(&info, d_info, sizeof(int), cudaMemcpyDeviceToHost));
+
+  std::vector<double> U_cm(static_cast<std::size_t>(rows) * cols);
+  std::vector<double> Vt_cm(static_cast<std::size_t>(cols) * cols);
+  S.resize(cols);
+  AB_CUDA_CHECK(cudaMemcpy(S.data(), d_S, cols * sizeof(double), cudaMemcpyDeviceToHost));
+  AB_CUDA_CHECK(cudaMemcpy(U_cm.data(), d_U, U_cm.size() * sizeof(double), cudaMemcpyDeviceToHost));
+  AB_CUDA_CHECK(cudaMemcpy(Vt_cm.data(), d_Vt, Vt_cm.size() * sizeof(double), cudaMemcpyDeviceToHost));
+
+  cudaFree(d_rwork);
+  cudaFree(d_work);
+  cudaFree(d_info);
+  cudaFree(d_Vt);
+  cudaFree(d_U);
+  cudaFree(d_S);
+  cudaFree(d_A);
+  if (info != 0) {
+    throw std::runtime_error("cusolverDnDgesvd failed with info=" + std::to_string(info));
+  }
+
+  U_rm.resize(static_cast<std::size_t>(rows) * cols);
+  for (int r = 0; r < rows; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      U_rm[static_cast<std::size_t>(r) * cols + c] = U_cm[static_cast<std::size_t>(c) * rows + r];
+    }
+  }
+  Vt_rm.resize(static_cast<std::size_t>(cols) * cols);
+  for (int r = 0; r < cols; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      Vt_rm[static_cast<std::size_t>(r) * cols + c] = Vt_cm[static_cast<std::size_t>(c) * cols + r];
+    }
+  }
+}
+
+std::vector<double> unit_rows_f32_to_f64(const float* h, int N, int D) {
+  std::vector<double> X(static_cast<std::size_t>(N) * D);
+  for (int i = 0; i < N; ++i) {
+    double s2 = 0.0;
+    const float* row = h + static_cast<std::size_t>(i) * D;
+    for (int j = 0; j < D; ++j) {
+      const double v = std::isfinite(row[j]) ? static_cast<double>(row[j]) : 0.0;
+      X[static_cast<std::size_t>(i) * D + j] = v;
+      s2 += v * v;
+    }
+    const double inv = 1.0 / std::max(std::sqrt(s2), 1e-8);
+    for (int j = 0; j < D; ++j) X[static_cast<std::size_t>(i) * D + j] *= inv;
+  }
+  return X;
+}
+
+}  // namespace
+
+XenobraneMath::XenobraneMath(int device_id) : device_id_(device_id) {}
+
+std::vector<double> XenobraneMath::centered_unit_rows(const float* h_f32, int N, int D) {
+  auto X = unit_rows_f32_to_f64(h_f32, N, D);
+  return centered_unit_rows_f64(X.data(), N, D);
+}
+
+std::vector<double> XenobraneMath::centered_unit_rows_f64(const double* h_f64, int N, int D) {
+  std::vector<double> X(h_f64, h_f64 + static_cast<std::size_t>(N) * D);
+  for (int i = 0; i < N; ++i) {
+    double s2 = 0.0;
+    for (int j = 0; j < D; ++j) s2 += X[static_cast<std::size_t>(i) * D + j] *
+                                      X[static_cast<std::size_t>(i) * D + j];
+    const double inv = 1.0 / std::max(std::sqrt(s2), 1e-8);
+    for (int j = 0; j < D; ++j) X[static_cast<std::size_t>(i) * D + j] *= inv;
+  }
+  std::vector<double> mean(D, 0.0);
+  for (int i = 0; i < N; ++i) {
+    for (int j = 0; j < D; ++j) mean[j] += X[static_cast<std::size_t>(i) * D + j];
+  }
+  for (int j = 0; j < D; ++j) mean[j] /= static_cast<double>(std::max(1, N));
+  for (int i = 0; i < N; ++i) {
+    double s2 = 0.0;
+    for (int j = 0; j < D; ++j) {
+      double v = X[static_cast<std::size_t>(i) * D + j] - mean[j];
+      X[static_cast<std::size_t>(i) * D + j] = v;
+      s2 += v * v;
+    }
+    const double inv = 1.0 / std::max(std::sqrt(s2), 1e-8);
+    for (int j = 0; j < D; ++j) X[static_cast<std::size_t>(i) * D + j] *= inv;
+  }
+  return X;
+}
+
+std::vector<double> XenobraneMath::top_k_pcs(const float* h_f32, int N, int D, int K) const {
+  AB_CUDA_CHECK(cudaSetDevice(device_id_));
+  auto X = unit_rows_f32_to_f64(h_f32, N, D);
+  std::vector<double> mean(D, 0.0);
+  for (int i = 0; i < N; ++i) {
+    for (int j = 0; j < D; ++j) mean[j] += X[static_cast<std::size_t>(i) * D + j];
+  }
+  for (int j = 0; j < D; ++j) mean[j] /= static_cast<double>(std::max(1, N));
+  for (int i = 0; i < N; ++i) {
+    for (int j = 0; j < D; ++j) X[static_cast<std::size_t>(i) * D + j] -= mean[j];
+  }
+
+  cublasHandle_t blas = nullptr;
+  cusolverDnHandle_t solver = nullptr;
+  AB_CUBLAS_CHECK(cublasCreate(&blas));
+  AB_CUSOLVER_CHECK(cusolverDnCreate(&solver));
+
+  const int eff_k = std::min({K, N - 1, D});
+  std::vector<double> Z(static_cast<std::size_t>(N) * K, 0.0);
+
+  double* d_X = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_X, X.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_X, X.data(), X.size() * sizeof(double), cudaMemcpyHostToDevice));
+
+  if (N > D) {
+    // Primal covariance C = X^T X [D, D]
+    double* d_C = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_C, static_cast<std::size_t>(D) * D * sizeof(double)));
+    gpu_dgemm_rm(blas, true, false, D, D, N, d_X, d_X, d_C);
+    std::vector<double> h_C(static_cast<std::size_t>(D) * D);
+    AB_CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, h_C.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_C);
+
+    std::vector<double> evals, evecs_cm;
+    gpu_sym_eigh(solver, D, h_C.data(), evals, evecs_cm);
+
+    // Top eff_k eigenvectors V_k [D, eff_k] row-major
+    std::vector<double> V_k(static_cast<std::size_t>(D) * eff_k);
+    for (int j = 0; j < eff_k; ++j) {
+      const int col = D - 1 - j;
+      for (int r = 0; r < D; ++r) {
+        V_k[static_cast<std::size_t>(r) * eff_k + j] =
+            evecs_cm[static_cast<std::size_t>(col) * D + r];
+      }
+    }
+
+    double *d_V = nullptr, *d_Z = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_V, V_k.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_Z, static_cast<std::size_t>(N) * eff_k * sizeof(double)));
+    AB_CUDA_CHECK(cudaMemcpy(d_V, V_k.data(), V_k.size() * sizeof(double), cudaMemcpyHostToDevice));
+    gpu_dgemm_rm(blas, false, false, N, eff_k, D, d_X, d_V, d_Z);
+    std::vector<double> Z_eff(static_cast<std::size_t>(N) * eff_k);
+    AB_CUDA_CHECK(cudaMemcpy(Z_eff.data(), d_Z, Z_eff.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_V);
+    cudaFree(d_Z);
+
+    for (int i = 0; i < N; ++i) {
+      for (int j = 0; j < eff_k; ++j) {
+        Z[static_cast<std::size_t>(i) * K + j] = Z_eff[static_cast<std::size_t>(i) * eff_k + j];
+      }
+    }
+  } else {
+    // Dual Gram G = X X^T [N, N]
+    double* d_G = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_G, static_cast<std::size_t>(N) * N * sizeof(double)));
+    gpu_dgemm_rm(blas, false, true, N, N, D, d_X, d_X, d_G);
+    std::vector<double> h_G(static_cast<std::size_t>(N) * N);
+    AB_CUDA_CHECK(cudaMemcpy(h_G.data(), d_G, h_G.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_G);
+
+    std::vector<double> evals, evecs_cm;
+    gpu_sym_eigh(solver, N, h_G.data(), evals, evecs_cm);
+    for (int j = 0; j < eff_k; ++j) {
+      const int col = N - 1 - j;
+      const double sv = std::sqrt(std::max(evals[col], 0.0));
+      for (int i = 0; i < N; ++i) {
+        Z[static_cast<std::size_t>(i) * K + j] =
+            evecs_cm[static_cast<std::size_t>(col) * N + i] * sv;
+      }
+    }
+  }
+
+  cudaFree(d_X);
+  cusolverDnDestroy(solver);
+  cublasDestroy(blas);
+
+  // Frobenius normalize so every model family contributes equal variance: ||Z||_F = sqrt(N)
+  double f2 = 0.0;
+  for (double v : Z) f2 += v * v;
+  const double scale = std::sqrt(static_cast<double>(N)) / (std::sqrt(f2) + 1e-12);
+  for (double& v : Z) v *= scale;
+  return Z;
+}
+
+double XenobraneMath::linear_cka(const double* u1, int N, int D1, const double* u2, int D2) const {
+  AB_CUDA_CHECK(cudaSetDevice(device_id_));
+  auto center = [](const double* src, int n, int d) {
+    std::vector<double> out(src, src + static_cast<std::size_t>(n) * d);
+    for (int j = 0; j < d; ++j) {
+      double m = 0.0;
+      for (int i = 0; i < n; ++i) m += out[static_cast<std::size_t>(i) * d + j];
+      m /= static_cast<double>(std::max(1, n));
+      for (int i = 0; i < n; ++i) out[static_cast<std::size_t>(i) * d + j] -= m;
+    }
+    return out;
+  };
+  const auto X = center(u1, N, D1);
+  const auto Y = center(u2, N, D2);
+
+  cublasHandle_t blas = nullptr;
+  AB_CUBLAS_CHECK(cublasCreate(&blas));
+
+  double *d_X = nullptr, *d_Y = nullptr, *d_Kx = nullptr, *d_Ky = nullptr;
+  const std::size_t nn = static_cast<std::size_t>(N) * N;
+  AB_CUDA_CHECK(cudaMalloc(&d_X, X.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Y, Y.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Kx, nn * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Ky, nn * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_X, X.data(), X.size() * sizeof(double), cudaMemcpyHostToDevice));
+  AB_CUDA_CHECK(cudaMemcpy(d_Y, Y.data(), Y.size() * sizeof(double), cudaMemcpyHostToDevice));
+
+  gpu_dgemm_rm(blas, false, true, N, N, D1, d_X, d_X, d_Kx);
+  gpu_dgemm_rm(blas, false, true, N, N, D2, d_Y, d_Y, d_Ky);
+
+  double num = 0.0, nx = 0.0, ny = 0.0;
+  AB_CUBLAS_CHECK(cublasDdot(blas, static_cast<int>(nn), d_Kx, 1, d_Ky, 1, &num));
+  AB_CUBLAS_CHECK(cublasDnrm2(blas, static_cast<int>(nn), d_Kx, 1, &nx));
+  AB_CUBLAS_CHECK(cublasDnrm2(blas, static_cast<int>(nn), d_Ky, 1, &ny));
+
+  cudaFree(d_Ky);
+  cudaFree(d_Kx);
+  cudaFree(d_Y);
+  cudaFree(d_X);
+  cublasDestroy(blas);
+  return num / (nx * ny + 1e-12);
+}
+
+double XenobraneMath::mutual_knn(const double* u1, int N, int D1, const double* u2, int D2,
+                                 int k) const {
+  AB_CUDA_CHECK(cudaSetDevice(device_id_));
+  k = std::min(k, std::max(1, N - 1));
+  cublasHandle_t blas = nullptr;
+  AB_CUBLAS_CHECK(cublasCreate(&blas));
+
+  auto compute_sim = [&](const double* u, int d) {
+    double *d_U = nullptr, *d_S = nullptr;
+    const std::size_t nn = static_cast<std::size_t>(N) * N;
+    AB_CUDA_CHECK(cudaMalloc(&d_U, static_cast<std::size_t>(N) * d * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_S, nn * sizeof(double)));
+    AB_CUDA_CHECK(cudaMemcpy(d_U, u, static_cast<std::size_t>(N) * d * sizeof(double),
+                             cudaMemcpyHostToDevice));
+    gpu_dgemm_rm(blas, false, true, N, N, d, d_U, d_U, d_S);
+    std::vector<double> S(nn);
+    AB_CUDA_CHECK(cudaMemcpy(S.data(), d_S, nn * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_S);
+    cudaFree(d_U);
+    return S;
+  };
+
+  const auto S1 = compute_sim(u1, D1);
+  const auto S2 = compute_sim(u2, D2);
+  cublasDestroy(blas);
+
+  auto topk_row = [&](const double* row, int self_idx, std::vector<int>& out) {
+    std::vector<int> idx(N);
+    std::iota(idx.begin(), idx.end(), 0);
+    idx.erase(idx.begin() + self_idx);
+    std::nth_element(idx.begin(), idx.begin() + k, idx.end(),
+                     [row](int a, int b) { return row[a] > row[b]; });
+    out.assign(idx.begin(), idx.begin() + k);
+  };
+
+  double sum_overlap = 0.0;
+  std::vector<int> n1, n2;
+  for (int i = 0; i < N; ++i) {
+    topk_row(S1.data() + static_cast<std::size_t>(i) * N, i, n1);
+    topk_row(S2.data() + static_cast<std::size_t>(i) * N, i, n2);
+    std::sort(n1.begin(), n1.end());
+    std::sort(n2.begin(), n2.end());
+    int hit = 0;
+    int a = 0, b = 0;
+    while (a < k && b < k) {
+      if (n1[a] == n2[b]) { ++hit; ++a; ++b; }
+      else if (n1[a] < n2[b]) ++a;
+      else ++b;
+    }
+    sum_overlap += static_cast<double>(hit) / static_cast<double>(k);
+  }
+  return sum_overlap / static_cast<double>(std::max(1, N));
+}
+
+std::vector<double> XenobraneMath::orthogonal_procrustes(const double* A, const double* B, int N,
+                                                         int K) const {
+  AB_CUDA_CHECK(cudaSetDevice(device_id_));
+  cublasHandle_t blas = nullptr;
+  cusolverDnHandle_t solver = nullptr;
+  AB_CUBLAS_CHECK(cublasCreate(&blas));
+  AB_CUSOLVER_CHECK(cusolverDnCreate(&solver));
+
+  // M = A^T B [K, K]
+  double *d_A = nullptr, *d_B = nullptr, *d_M = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_A, static_cast<std::size_t>(N) * K * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_B, static_cast<std::size_t>(N) * K * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_M, static_cast<std::size_t>(K) * K * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_A, A, static_cast<std::size_t>(N) * K * sizeof(double),
+                           cudaMemcpyHostToDevice));
+  AB_CUDA_CHECK(cudaMemcpy(d_B, B, static_cast<std::size_t>(N) * K * sizeof(double),
+                           cudaMemcpyHostToDevice));
+  gpu_dgemm_rm(blas, true, false, K, K, N, d_A, d_B, d_M);
+
+  std::vector<double> h_M(static_cast<std::size_t>(K) * K);
+  AB_CUDA_CHECK(cudaMemcpy(h_M.data(), d_M, h_M.size() * sizeof(double), cudaMemcpyDeviceToHost));
+  cudaFree(d_M);
+  cudaFree(d_B);
+  cudaFree(d_A);
+
+  std::vector<double> U_rm, S, Vt_rm;
+  gpu_thin_svd_rm(solver, K, K, h_M.data(), U_rm, S, Vt_rm);
+
+  // R = U @ Vt [K, K]
+  double *d_U = nullptr, *d_Vt = nullptr, *d_R = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_U, U_rm.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Vt, Vt_rm.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_R, static_cast<std::size_t>(K) * K * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_U, U_rm.data(), U_rm.size() * sizeof(double), cudaMemcpyHostToDevice));
+  AB_CUDA_CHECK(cudaMemcpy(d_Vt, Vt_rm.data(), Vt_rm.size() * sizeof(double), cudaMemcpyHostToDevice));
+  gpu_dgemm_rm(blas, false, false, K, K, K, d_U, d_Vt, d_R);
+
+  std::vector<double> R(static_cast<std::size_t>(K) * K);
+  AB_CUDA_CHECK(cudaMemcpy(R.data(), d_R, R.size() * sizeof(double), cudaMemcpyDeviceToHost));
+
+  cudaFree(d_R);
+  cudaFree(d_Vt);
+  cudaFree(d_U);
+  cusolverDnDestroy(solver);
+  cublasDestroy(blas);
+  return R;
+}
+
+void XenobraneMath::generalized_procrustes(const std::vector<std::vector<double>>& z_list, int N,
+                                           int K, int n_iters, std::vector<double>& out_consensus,
+                                           std::vector<std::vector<double>>& out_aligned) const {
+  if (z_list.empty()) throw std::runtime_error("generalized_procrustes requires >= 1 model");
+  const int M = static_cast<int>(z_list.size());
+  std::vector<double> ref = z_list[0];
+  out_aligned = z_list;
+
+  AB_CUDA_CHECK(cudaSetDevice(device_id_));
+  cublasHandle_t blas = nullptr;
+  cusolverDnHandle_t solver = nullptr;
+  AB_CUBLAS_CHECK(cublasCreate(&blas));
+  AB_CUSOLVER_CHECK(cusolverDnCreate(&solver));
+
+  auto mul_nk_kk = [&](const std::vector<double>& Z, const std::vector<double>& R) {
+    double *d_Z = nullptr, *d_R = nullptr, *d_O = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_Z, Z.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_R, R.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_O, Z.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMemcpy(d_Z, Z.data(), Z.size() * sizeof(double), cudaMemcpyHostToDevice));
+    AB_CUDA_CHECK(cudaMemcpy(d_R, R.data(), R.size() * sizeof(double), cudaMemcpyHostToDevice));
+    gpu_dgemm_rm(blas, false, false, N, K, K, d_Z, d_R, d_O);
+    std::vector<double> out(Z.size());
+    AB_CUDA_CHECK(cudaMemcpy(out.data(), d_O, out.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_O);
+    cudaFree(d_R);
+    cudaFree(d_Z);
+    return out;
+  };
+
+  auto canonicalize = [&](std::vector<double>& mat, bool renorm) {
+    std::vector<double> U, S, Vt;
+    gpu_thin_svd_rm(solver, N, K, mat.data(), U, S, Vt);
+    for (int i = 0; i < N; ++i) {
+      for (int j = 0; j < K; ++j) {
+        mat[static_cast<std::size_t>(i) * K + j] = U[static_cast<std::size_t>(i) * K + j] * S[j];
+      }
+    }
+    if (renorm) {
+      double f2 = 0.0;
+      for (double v : mat) f2 += v * v;
+      const double sc = std::sqrt(static_cast<double>(N)) / (std::sqrt(f2) + 1e-12);
+      for (double& v : mat) v *= sc;
+    }
+  };
+
+  for (int it = 0; it < n_iters; ++it) {
+    std::vector<double> mean(static_cast<std::size_t>(N) * K, 0.0);
+    for (int m = 0; m < M; ++m) {
+      const auto R = orthogonal_procrustes(z_list[m].data(), ref.data(), N, K);
+      out_aligned[m] = mul_nk_kk(z_list[m], R);
+      for (std::size_t i = 0; i < mean.size(); ++i) mean[i] += out_aligned[m][i];
+    }
+    for (double& v : mean) v /= static_cast<double>(M);
+    canonicalize(mean, true);
+    ref = std::move(mean);
+  }
+
+  out_consensus.assign(static_cast<std::size_t>(N) * K, 0.0);
+  for (int m = 0; m < M; ++m) {
+    const auto R = orthogonal_procrustes(z_list[m].data(), ref.data(), N, K);
+    out_aligned[m] = mul_nk_kk(z_list[m], R);
+    for (std::size_t i = 0; i < out_consensus.size(); ++i) out_consensus[i] += out_aligned[m][i];
+  }
+  for (double& v : out_consensus) v /= static_cast<double>(M);
+  canonicalize(out_consensus, false);
+
+  cusolverDnDestroy(solver);
+  cublasDestroy(blas);
+}
+
+PlatosKeyFit XenobraneMath::fit_platos_key(const float* h_src, int N, int H, const double* z_tgt,
+                                           int K, double ridge_lambda) const {
+  AB_CUDA_CHECK(cudaSetDevice(device_id_));
+  auto X = unit_rows_f32_to_f64(h_src, N, H);
+  std::vector<double> mu_x(H, 0.0);
+  for (int i = 0; i < N; ++i) {
+    for (int j = 0; j < H; ++j) mu_x[j] += X[static_cast<std::size_t>(i) * H + j];
+  }
+  for (int j = 0; j < H; ++j) mu_x[j] /= static_cast<double>(std::max(1, N));
+  for (int i = 0; i < N; ++i) {
+    for (int j = 0; j < H; ++j) X[static_cast<std::size_t>(i) * H + j] -= mu_x[j];
+  }
+
+  const int eff_k = std::min({K, N - 1, H});
+  cublasHandle_t blas = nullptr;
+  cusolverDnHandle_t solver = nullptr;
+  AB_CUBLAS_CHECK(cublasCreate(&blas));
+  AB_CUSOLVER_CHECK(cusolverDnCreate(&solver));
+
+  double* d_X = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_X, X.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_X, X.data(), X.size() * sizeof(double), cudaMemcpyHostToDevice));
+
+  std::vector<double> V_k(static_cast<std::size_t>(H) * eff_k, 0.0);
+  if (N > H) {
+    double* d_C = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_C, static_cast<std::size_t>(H) * H * sizeof(double)));
+    gpu_dgemm_rm(blas, true, false, H, H, N, d_X, d_X, d_C);
+    std::vector<double> h_C(static_cast<std::size_t>(H) * H);
+    AB_CUDA_CHECK(cudaMemcpy(h_C.data(), d_C, h_C.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_C);
+
+    std::vector<double> evals, evecs_cm;
+    gpu_sym_eigh(solver, H, h_C.data(), evals, evecs_cm);
+    for (int j = 0; j < eff_k; ++j) {
+      const int col = H - 1 - j;
+      for (int r = 0; r < H; ++r) {
+        V_k[static_cast<std::size_t>(r) * eff_k + j] =
+            evecs_cm[static_cast<std::size_t>(col) * H + r];
+      }
+    }
+  } else {
+    double* d_G = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_G, static_cast<std::size_t>(N) * N * sizeof(double)));
+    gpu_dgemm_rm(blas, false, true, N, N, H, d_X, d_X, d_G);
+    std::vector<double> h_G(static_cast<std::size_t>(N) * N);
+    AB_CUDA_CHECK(cudaMemcpy(h_G.data(), d_G, h_G.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_G);
+
+    std::vector<double> evals, evecs_cm;
+    gpu_sym_eigh(solver, N, h_G.data(), evals, evecs_cm);
+    std::vector<double> U_top(static_cast<std::size_t>(N) * eff_k);
+    std::vector<double> inv_S(eff_k);
+    for (int j = 0; j < eff_k; ++j) {
+      const int col = N - 1 - j;
+      inv_S[j] = 1.0 / std::sqrt(std::max(evals[col], 1e-10));
+      for (int i = 0; i < N; ++i) {
+        U_top[static_cast<std::size_t>(i) * eff_k + j] =
+            evecs_cm[static_cast<std::size_t>(col) * N + i];
+      }
+    }
+    double *d_Ut = nullptr, *d_Vk = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_Ut, U_top.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_Vk, V_k.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMemcpy(d_Ut, U_top.data(), U_top.size() * sizeof(double), cudaMemcpyHostToDevice));
+    gpu_dgemm_rm(blas, true, false, H, eff_k, N, d_X, d_Ut, d_Vk);
+    AB_CUDA_CHECK(cudaMemcpy(V_k.data(), d_Vk, V_k.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_Vk);
+    cudaFree(d_Ut);
+    for (int r = 0; r < H; ++r) {
+      for (int j = 0; j < eff_k; ++j) V_k[static_cast<std::size_t>(r) * eff_k + j] *= inv_S[j];
+    }
+  }
+
+  // Z_src = Xc @ V_k [N, eff_k]
+  double *d_Vk = nullptr, *d_Zsrc = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_Vk, V_k.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Zsrc, static_cast<std::size_t>(N) * eff_k * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_Vk, V_k.data(), V_k.size() * sizeof(double), cudaMemcpyHostToDevice));
+  gpu_dgemm_rm(blas, false, false, N, eff_k, H, d_X, d_Vk, d_Zsrc);
+  std::vector<double> Z_src(static_cast<std::size_t>(N) * eff_k);
+  AB_CUDA_CHECK(cudaMemcpy(Z_src.data(), d_Zsrc, Z_src.size() * sizeof(double), cudaMemcpyDeviceToHost));
+  cudaFree(d_Zsrc);
+  cudaFree(d_X);
+
+  // Center Z_tgt[:, :eff_k]
+  std::vector<double> mu_t(K, 0.0);
+  std::vector<double> Zt_c(static_cast<std::size_t>(N) * eff_k);
+  for (int j = 0; j < eff_k; ++j) {
+    double m = 0.0;
+    for (int i = 0; i < N; ++i) m += z_tgt[static_cast<std::size_t>(i) * K + j];
+    mu_t[j] = m / static_cast<double>(std::max(1, N));
+    for (int i = 0; i < N; ++i) {
+      Zt_c[static_cast<std::size_t>(i) * eff_k + j] =
+          z_tgt[static_cast<std::size_t>(i) * K + j] - mu_t[j];
+    }
+  }
+
+  // Orthogonal Procrustes R [eff_k, eff_k] and W_eff = V_k @ R [H, eff_k]
+  const auto R = orthogonal_procrustes(Z_src.data(), Zt_c.data(), N, eff_k);
+  double *d_R = nullptr, *d_Weff = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_R, R.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Weff, static_cast<std::size_t>(H) * eff_k * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_R, R.data(), R.size() * sizeof(double), cudaMemcpyHostToDevice));
+  gpu_dgemm_rm(blas, false, false, H, eff_k, eff_k, d_Vk, d_R, d_Weff);
+  std::vector<double> W_eff(static_cast<std::size_t>(H) * eff_k);
+  AB_CUDA_CHECK(cudaMemcpy(W_eff.data(), d_Weff, W_eff.size() * sizeof(double), cudaMemcpyDeviceToHost));
+  cudaFree(d_Weff);
+  cudaFree(d_R);
+  cudaFree(d_Vk);
+
+  // Ridge pseudoinverse W_pk_pinv [K, H] = (W^T W + lambda I)^-1 W^T
+  // Note: W_eff has orthonormal columns (V_k orthonormal, R orthogonal) so W^T W = I,
+  // hence (W^T W + lambda I)^-1 W^T = (1 / (1 + lambda)) * W^T — we compute exact eigh anyway for generality!
+  std::vector<double> W_full(static_cast<std::size_t>(H) * K, 0.0);
+  for (int r = 0; r < H; ++r) {
+    for (int j = 0; j < eff_k; ++j) {
+      W_full[static_cast<std::size_t>(r) * K + j] = W_eff[static_cast<std::size_t>(r) * eff_k + j];
+    }
+  }
+
+  double *d_W = nullptr, *d_WtW = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_W, W_full.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_WtW, static_cast<std::size_t>(K) * K * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_W, W_full.data(), W_full.size() * sizeof(double), cudaMemcpyHostToDevice));
+  gpu_dgemm_rm(blas, true, false, K, K, H, d_W, d_W, d_WtW);
+  std::vector<double> WtW(static_cast<std::size_t>(K) * K);
+  AB_CUDA_CHECK(cudaMemcpy(WtW.data(), d_WtW, WtW.size() * sizeof(double), cudaMemcpyDeviceToHost));
+  for (int i = 0; i < K; ++i) WtW[static_cast<std::size_t>(i) * K + i] += ridge_lambda;
+
+  std::vector<double> ev, evec_cm;
+  gpu_sym_eigh(solver, K, WtW.data(), ev, evec_cm);
+  // inv(WtW + lambda I) = Q diag(1/ev) Q^T
+  std::vector<double> inv_mat(static_cast<std::size_t>(K) * K, 0.0);
+  for (int c = 0; c < K; ++c) {
+    const double inv_e = 1.0 / std::max(ev[c], 1e-12);
+    for (int r = 0; r < K; ++r) {
+      const double qr = evec_cm[static_cast<std::size_t>(c) * K + r];
+      for (int s = 0; s < K; ++s) {
+        inv_mat[static_cast<std::size_t>(r) * K + s] +=
+            qr * inv_e * evec_cm[static_cast<std::size_t>(c) * K + s];
+      }
+    }
+  }
+
+  double *d_Inv = nullptr, *d_Pinv = nullptr;
+  AB_CUDA_CHECK(cudaMalloc(&d_Inv, inv_mat.size() * sizeof(double)));
+  AB_CUDA_CHECK(cudaMalloc(&d_Pinv, static_cast<std::size_t>(K) * H * sizeof(double)));
+  AB_CUDA_CHECK(cudaMemcpy(d_Inv, inv_mat.data(), inv_mat.size() * sizeof(double), cudaMemcpyHostToDevice));
+  gpu_dgemm_rm(blas, false, true, K, H, K, d_Inv, d_W, d_Pinv);
+  std::vector<double> Pinv(static_cast<std::size_t>(K) * H);
+  AB_CUDA_CHECK(cudaMemcpy(Pinv.data(), d_Pinv, Pinv.size() * sizeof(double), cudaMemcpyDeviceToHost));
+
+  cudaFree(d_Pinv);
+  cudaFree(d_Inv);
+  cudaFree(d_WtW);
+  cudaFree(d_W);
+  cusolverDnDestroy(solver);
+  cublasDestroy(blas);
+
+  // Measure probe alignment cosine
+  double cos_sum = 0.0;
+  for (int i = 0; i < N; ++i) {
+    double dot = 0.0, np = 0.0, nt = 0.0;
+    for (int j = 0; j < K; ++j) {
+      double p = mu_t[j];
+      if (j < eff_k) {
+        for (int c = 0; c < eff_k; ++c) {
+          p += Z_src[static_cast<std::size_t>(i) * eff_k + c] *
+               R[static_cast<std::size_t>(c) * eff_k + j];
+        }
+      }
+      const double t = z_tgt[static_cast<std::size_t>(i) * K + j];
+      dot += p * t;
+      np += p * p;
+      nt += t * t;
+    }
+    cos_sum += dot / (std::sqrt(np * nt) + 1e-12);
+  }
+
+  PlatosKeyFit fit;
+  fit.mu_x.assign(mu_x.begin(), mu_x.end());
+  fit.w_pk.assign(W_full.begin(), W_full.end());
+  fit.w_pk_pinv.assign(Pinv.begin(), Pinv.end());
+  fit.mu_t.assign(mu_t.begin(), mu_t.end());
+  fit.mean_cos = static_cast<float>(cos_sum / static_cast<double>(std::max(1, N)));
+  return fit;
+}
+
+void XenobraneMath::compute_spherical_map(const float* u_xeno, int C, int K,
+                                          std::vector<float>& out_lon,
+                                          std::vector<float>& out_lat,
+                                          std::vector<float>& out_canopy) {
+  out_lon.resize(C);
+  out_lat.resize(C);
+  out_canopy.resize(C);
+  constexpr double kPi = 3.14159265358979323846;
+
+  // Map top-3 principal coordinates of u_xeno onto unit sphere (lon, lat) + local density canopy_h
+  std::vector<std::array<float, 3>> xyz(C);
+  for (int i = 0; i < C; ++i) {
+    const float* row = u_xeno + static_cast<std::size_t>(i) * K;
+    const float x = K > 0 ? row[0] : 1.0f;
+    const float y = K > 1 ? row[1] : 0.0f;
+    const float z = K > 2 ? row[2] : 0.0f;
+    const float n = std::max(std::sqrt(x * x + y * y + z * z), 1e-8f);
+    xyz[i] = {x / n, y / n, z / n};
+    out_lon[i] = static_cast<float>(std::atan2(xyz[i][1], xyz[i][0]) / kPi);
+    out_lat[i] = std::clamp(static_cast<float>(std::asin(std::clamp(xyz[i][2], -1.0f, 1.0f)) /
+                                               (0.46 * kPi)),
+                            -1.0f, 1.0f);
+  }
+
+  // Canopy height: local angular neighborhood density normalized to [0, 1]
+  float h_min = 1e9f, h_max = -1e9f;
+  const int sample_step = std::max(1, C / 500);
+  for (int i = 0; i < C; ++i) {
+    float acc = 0.0f;
+    for (int j = 0; j < C; j += sample_step) {
+      const float d = xyz[i][0] * xyz[j][0] + xyz[i][1] * xyz[j][1] + xyz[i][2] * xyz[j][2];
+      acc += std::exp(6.0f * (d - 1.0f));
+    }
+    out_canopy[i] = acc;
+    h_min = std::min(h_min, acc);
+    h_max = std::max(h_max, acc);
+  }
+  const float inv = 1.0f / std::max(h_max - h_min, 1e-6f);
+  for (float& h : out_canopy) h = (h - h_min) * inv;
+}
+
+XbrnV2Bundle XenobraneMath::build_consensus(
+    const std::string& bundle_id, const std::string& name, const std::string& probe_bank_name,
+    const std::vector<DomainMeta>& domains, const std::vector<ConceptMeta>& concepts,
+    const std::vector<ModelConceptActivations>& models, int k_dim, int procrustes_iters,
+    std::function<void(double, const std::string&)> progress) const {
+  if (models.empty()) throw std::runtime_error("Xenobrane build requires at least 1 model");
+  const int M = static_cast<int>(models.size());
+  const int C = static_cast<int>(concepts.size());
+  const int K = std::min(k_dim, std::max(1, C - 1));
+
+  // Precompute centered-unit matrices U[m][d] for every model and tap layer
+  if (progress) progress(0.05, "Normalizing per-layer concept activations");
+  std::vector<std::vector<std::vector<double>>> all_U(M);
+  for (int m = 0; m < M; ++m) {
+    const int T = static_cast<int>(models[m].tap_blocks.size());
+    const int H = models[m].hidden_dim;
+    all_U[m].resize(T);
+    for (int d = 0; d < T; ++d) {
+      const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(d) * C * H;
+      all_U[m][d] = centered_unit_rows(ptr, C, H);
+    }
+  }
+
+  // 2-pass Leave-One-Family-Out (LOFO) optimal depth selection
+  if (progress) progress(0.20, "Running 2-pass LOFO optimal depth sweep");
+  std::vector<int> opt_idx(M, 0);
+  for (int m = 0; m < M; ++m) opt_idx[m] = static_cast<int>(models[m].tap_blocks.size()) / 2;
+
+  std::vector<float> best_lofo(M, 0.0f);
+  if (M >= 2) {
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int m = 0; m < M; ++m) {
+        const int T = static_cast<int>(models[m].tap_blocks.size());
+        double best_sc = -1.0;
+        int best_d = opt_idx[m];
+        for (int d = 0; d < T; ++d) {
+          double sum = 0.0;
+          for (int o = 0; o < M; ++o) {
+            if (o == m) continue;
+            sum += mutual_knn(all_U[m][d].data(), C, models[m].hidden_dim,
+                              all_U[o][opt_idx[o]].data(), models[o].hidden_dim, 25);
+          }
+          const double sc = sum / static_cast<double>(M - 1);
+          if (sc > best_sc) {
+            best_sc = sc;
+            best_d = d;
+          }
+        }
+        opt_idx[m] = best_d;
+        best_lofo[m] = static_cast<float>(best_sc);
+      }
+    }
+  }
+
+  // Top-K PCs + Generalized Orthogonal Procrustes consensus
+  if (progress) progress(0.45, "Computing GPU thin SVD & Generalized Orthogonal Procrustes");
+  std::vector<std::vector<double>> z_list(M);
+  for (int m = 0; m < M; ++m) {
+    const int H = models[m].hidden_dim;
+    const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(opt_idx[m]) * C * H;
+    z_list[m] = top_k_pcs(ptr, C, H, K);
+  }
+  std::vector<double> consensus_f64;
+  std::vector<std::vector<double>> aligned_f64;
+  generalized_procrustes(z_list, C, K, procrustes_iters, consensus_f64, aligned_f64);
+  const auto u_xeno_f64 = centered_unit_rows_f64(consensus_f64.data(), C, K);
+
+  XbrnV2Bundle bundle;
+  bundle.version = 2;
+  bundle.bundle_id = bundle_id;
+  bundle.name = name;
+  bundle.probe_bank_name = probe_bank_name;
+  bundle.concept_count = static_cast<uint32_t>(C);
+  bundle.k_dim = static_cast<uint32_t>(K);
+  bundle.domains = domains;
+  bundle.concepts = concepts;
+  bundle.u_xeno.assign(u_xeno_f64.begin(), u_xeno_f64.end());
+  compute_spherical_map(bundle.u_xeno.data(), C, K, bundle.lon, bundle.lat, bundle.canopy_h);
+
+  // Pairwise M x M Mutual-25NN and Linear CKA matrices
+  if (progress) progress(0.65, "Computing N x N Mutual-25NN & Linear CKA Grand Matrix");
+  bundle.mnn25_matrix.assign(static_cast<std::size_t>(M) * M, 1.0f);
+  bundle.cka_matrix.assign(static_cast<std::size_t>(M) * M, 1.0f);
+  for (int i = 0; i < M; ++i) {
+    for (int j = i + 1; j < M; ++j) {
+      const float mnn = static_cast<float>(mutual_knn(
+          all_U[i][opt_idx[i]].data(), C, models[i].hidden_dim,
+          all_U[j][opt_idx[j]].data(), models[j].hidden_dim, 25));
+      const float cka = static_cast<float>(linear_cka(
+          all_U[i][opt_idx[i]].data(), C, models[i].hidden_dim,
+          all_U[j][opt_idx[j]].data(), models[j].hidden_dim));
+      bundle.mnn25_matrix[i * M + j] = bundle.mnn25_matrix[j * M + i] = mnn;
+      bundle.cka_matrix[i * M + j] = bundle.cka_matrix[j * M + i] = cka;
+    }
+  }
+
+  // Fit per-depth Plato's Key operators W_PK and ridge pseudoinverses W_PK^+ for every member
+  bundle.members.resize(M);
+  for (int m = 0; m < M; ++m) {
+    if (progress) {
+      progress(0.70 + 0.28 * (static_cast<double>(m) / M),
+               "Fitting Plato's Key & W_PK+ for " + models[m].display_name);
+    }
+    auto& mm = bundle.members[m];
+    const int T = static_cast<int>(models[m].tap_blocks.size());
+    const int H = models[m].hidden_dim;
+    mm.model_id = models[m].model_id;
+    mm.display_name = models[m].display_name;
+    mm.theme_hex = models[m].theme_hex;
+    mm.hidden_dim = H;
+    mm.num_taps = T;
+    mm.optimal_tap_index = opt_idx[m];
+    mm.lofo_mnn25 = best_lofo[m];
+    mm.consensus_cka = static_cast<float>(
+        linear_cka(all_U[m][opt_idx[m]].data(), C, H, u_xeno_f64.data(), K));
+    mm.tap_blocks = models[m].tap_blocks;
+    mm.tap_labels = models[m].tap_labels;
+    mm.probe_cos.resize(T);
+    mm.mu_x.resize(static_cast<std::size_t>(T) * H);
+    mm.w_pk.resize(static_cast<std::size_t>(T) * H * K);
+    mm.w_pk_pinv.resize(static_cast<std::size_t>(T) * K * H);
+    mm.mu_t.resize(static_cast<std::size_t>(T) * K);
+
+    const auto u_al = centered_unit_rows_f64(aligned_f64[m].data(), C, K);
+    mm.u_aligned.assign(u_al.begin(), u_al.end());
+
+    for (int d = 0; d < T; ++d) {
+      const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(d) * C * H;
+      const auto fit = fit_platos_key(ptr, C, H, u_xeno_f64.data(), K);
+      mm.probe_cos[d] = fit.mean_cos;
+      std::copy(fit.mu_x.begin(), fit.mu_x.end(), mm.mu_x.begin() + static_cast<std::size_t>(d) * H);
+      std::copy(fit.w_pk.begin(), fit.w_pk.end(),
+                mm.w_pk.begin() + static_cast<std::size_t>(d) * H * K);
+      std::copy(fit.w_pk_pinv.begin(), fit.w_pk_pinv.end(),
+                mm.w_pk_pinv.begin() + static_cast<std::size_t>(d) * K * H);
+      std::copy(fit.mu_t.begin(), fit.mu_t.end(), mm.mu_t.begin() + static_cast<std::size_t>(d) * K);
+    }
+  }
+
+  if (progress) progress(1.0, "Xenobrane consensus complete");
+  return bundle;
+}
+
+XbrnV1Pack XenobraneMath::extract_v1_pack(const XbrnV2Bundle& bundle, int member_index) {
+  const auto& mm = bundle.members.at(static_cast<std::size_t>(member_index));
+  XbrnV1Pack p;
+  p.version = 1;
+  p.concept_count = bundle.concept_count;
+  p.k_dim = bundle.k_dim;
+  p.num_taps = static_cast<uint32_t>(mm.num_taps);
+  p.hidden_dim = static_cast<uint32_t>(mm.hidden_dim);
+  p.flags = 1u;  // live fit
+  p.fam_tag = mm.display_name;
+  p.mode = bundle.name;
+  p.tap_blocks = mm.tap_blocks;
+  p.tap_labels = mm.tap_labels;
+  p.probe_cos = mm.probe_cos;
+  p.lon = bundle.lon;
+  p.lat = bundle.lat;
+  p.canopy_h = bundle.canopy_h;
+  p.u_xeno = bundle.u_xeno;
+  p.mu_x = mm.mu_x;
+  p.w_pk = mm.w_pk;
+  p.mu_t = mm.mu_t;
+  p.domains = bundle.domains;
+  p.concepts = bundle.concepts;
+  return p;
+}
+
+std::vector<float> XenobraneMath::project_residual(const XenobraneMemberModel& member,
+                                                   int depth_idx, const float* h_f32, int K) {
+  const int d = std::clamp(depth_idx, 0, std::max(0, member.num_taps - 1));
+  const int H = member.hidden_dim;
+  std::vector<float> u(H);
+  double s2 = 0.0;
+  for (int i = 0; i < H; ++i) {
+    const float v = std::isfinite(h_f32[i]) ? h_f32[i] : 0.0f;
+    u[i] = v;
+    s2 += static_cast<double>(v) * v;
+  }
+  const float inv = static_cast<float>(1.0 / std::max(std::sqrt(s2), 1e-8));
+  const float* mu_x = member.mu_x.data() + static_cast<std::size_t>(d) * H;
+  for (int i = 0; i < H; ++i) u[i] = u[i] * inv - mu_x[i];
+
+  const float* w_pk = member.w_pk.data() + static_cast<std::size_t>(d) * H * K;
+  const float* mu_t = member.mu_t.data() + static_cast<std::size_t>(d) * K;
+  std::vector<float> z(K);
+  double zn2 = 0.0;
+  for (int k = 0; k < K; ++k) {
+    double acc = mu_t[k];
+    for (int i = 0; i < H; ++i) acc += static_cast<double>(u[i]) * w_pk[static_cast<std::size_t>(i) * K + k];
+    z[k] = static_cast<float>(acc);
+    zn2 += acc * acc;
+  }
+  const float zinv = static_cast<float>(1.0 / std::max(std::sqrt(zn2), 1e-8));
+  for (float& v : z) v *= zinv;
+  return z;
+}
+
+SculptLockSpec XenobraneMath::lift_pin_to_model(const XbrnV2Bundle& bundle,
+                                                const XenobraneMemberModel& member,
+                                                const XenobranePin& pin,
+                                                int layer_start_override, int layer_end_override,
+                                                bool refine_exact_on_load) {
+  const int K = static_cast<int>(bundle.k_dim);
+  const int H = member.hidden_dim;
+  const int d = std::clamp(member.optimal_tap_index, 0, std::max(0, member.num_taps - 1));
+
+  std::vector<float> z_dir(K, 0.0f);
+  if (pin.custom_z64.size() == static_cast<std::size_t>(K)) {
+    z_dir = pin.custom_z64;
+  } else if (pin.concept_id >= 0 && static_cast<uint32_t>(pin.concept_id) < bundle.concept_count) {
+    const float* u = bundle.u_xeno.data() + static_cast<std::size_t>(pin.concept_id) * K;
+    const float* mu_t = member.mu_t.data() + static_cast<std::size_t>(d) * K;
+    for (int k = 0; k < K; ++k) z_dir[k] = u[k] - mu_t[k];
+  } else {
+    throw std::runtime_error("XenobranePin must provide a valid concept_id or custom_z64");
+  }
+
+  // Lift via ridge pseudoinverse: v_H = z_dir @ W_PK^+ ([K] @ [K, H] -> [H])
+  const float* pinv = member.w_pk_pinv.data() + static_cast<std::size_t>(d) * K * H;
+  std::vector<float> dir(H, 0.0f);
+  double n2 = 0.0;
+  for (int i = 0; i < H; ++i) {
+    double acc = 0.0;
+    for (int k = 0; k < K; ++k) {
+      acc += static_cast<double>(z_dir[k]) * pinv[static_cast<std::size_t>(k) * H + i];
+    }
+    dir[i] = static_cast<float>(acc);
+    n2 += acc * acc;
+  }
+  const float inv = static_cast<float>(1.0 / std::max(std::sqrt(n2), 1e-8));
+  for (float& v : dir) v *= inv;
+
+  const int opt_blk = (d < static_cast<int>(member.tap_blocks.size())) ? member.tap_blocks[d] : 0;
+  SculptLockSpec lock;
+  lock.id = "xeno_" + bundle.bundle_id + "_" + std::to_string(pin.concept_id);
+  lock.label = pin.label.empty() && pin.concept_id >= 0 &&
+                       pin.concept_id < static_cast<int>(bundle.concepts.size())
+                   ? bundle.concepts[pin.concept_id].name
+                   : pin.label;
+  lock.concept_id = pin.concept_id;
+  lock.direction = std::move(dir);
+  lock.strength = std::fabs(pin.delta_beta);
+  lock.directional_ablate = (pin.delta_beta < 0.0f);
+  lock.layer_start = layer_start_override >= 0 ? layer_start_override : std::max(0, opt_blk - 4);
+  lock.layer_end = layer_end_override >= 0 ? layer_end_override : (opt_blk + 8);
+  lock.origin = "xenobrane:" + bundle.bundle_id;
+  lock.pending_exact_refine = refine_exact_on_load;
+  return lock;
+}
+
+void load_probe_bank_json(const std::filesystem::path& path, int max_concepts,
+                          std::vector<DomainMeta>& out_domains,
+                          std::vector<ConceptMeta>& out_concepts) {
+  std::ifstream ifs(path);
+  if (!ifs) throw std::runtime_error("Cannot open probe bank JSON: " + path.string());
+  const auto j = nlohmann::json::parse(ifs);
+
+  out_domains.clear();
+  out_concepts.clear();
+  std::unordered_map<std::string, int> dom_map;
+
+  static constexpr const char* kPalette[20] = {
+      "#38bdf8", "#f472b6", "#fbbf24", "#34d399", "#a78bfa",
+      "#fb923c", "#2dd4bf", "#f87171", "#e879f9", "#818cf8",
+      "#a3e635", "#22d3ee", "#facc15", "#c084fc", "#4ade80",
+      "#f97316", "#60a5fa", "#fb7185", "#94a3b8", "#fcd34d"
+  };
+
+  if (j.contains("domains") && j["domains"].is_array()) {
+    int idx = 0;
+    for (const auto& d : j["domains"]) {
+      DomainMeta dm;
+      if (d.is_string()) {
+        dm.name = d.get<std::string>();
+        dm.color_hex = kPalette[idx % 20];
+      } else {
+        dm.name = d.value("name", d.value("n", "Domain " + std::to_string(idx)));
+        dm.color_hex = d.value("color", d.value("c", std::string(kPalette[idx % 20])));
+      }
+      dom_map[dm.name] = idx++;
+      out_domains.push_back(std::move(dm));
+    }
+  }
+
+  const auto& carr = j.contains("concepts") ? j["concepts"] : j;
+  int cid = 0;
+  for (const auto& c : carr) {
+    if (max_concepts > 0 && cid >= max_concepts) break;
+    ConceptMeta cm;
+    cm.id = cid++;
+    cm.name = c.value("name", c.value("title", c.value("n", "Concept " + std::to_string(cm.id))));
+    cm.full_name = c.value("full_name", c.value("fn", cm.name));
+    cm.prompt = c.value("prompt", c.value("text", "Explain the concept of " + cm.full_name + "."));
+    cm.is_xeno = (c.value("source_kind", "") == "xeno") || c.value("x", false);
+    if (c.contains("domain_id") && c["domain_id"].is_number_integer()) {
+      cm.domain_id = c["domain_id"].get<int>();
+    } else if (c.contains("domain") && c["domain"].is_string()) {
+      const std::string dn = c["domain"].get<std::string>();
+      auto it = dom_map.find(dn);
+      if (it == dom_map.end()) {
+        const int id = static_cast<int>(out_domains.size());
+        dom_map[dn] = id;
+        out_domains.push_back(DomainMeta{dn, kPalette[id % 20], 0.0f, 0.0f});
+        cm.domain_id = id;
+      } else {
+        cm.domain_id = it->second;
+      }
+    }
+    out_concepts.push_back(std::move(cm));
+  }
+}
+
+}  // namespace autobrane

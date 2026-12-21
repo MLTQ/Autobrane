@@ -1,0 +1,1151 @@
+#include "inkling_backend.h"
+
+#include "core/cuda_check.h"
+#include "core/tap_stream.h"
+#include "interp/jacobian_math.h"
+#include "interp/rs_lens_pack.h"
+
+#include "image/image.h"
+#include "ingine/generator.h"
+#include "text/chat.h"
+#include "text/tokenizer.h"
+
+#include <cuda_runtime.h>
+#include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <mutex>
+#include <numeric>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace autobrane {
+namespace {
+
+constexpr int kInklingHidden = 2304;
+constexpr int kInklingVocab = 200058;
+constexpr int kInklingLoopStart = 6;
+constexpr int kInklingLoopEnd = 18;
+constexpr int kInklingLayers = 24;
+
+int num_visits_for_passes(int passes) {
+  const int p = std::clamp(passes, 3, 5);
+  return kInklingLoopStart + (kInklingLoopEnd - kInklingLoopStart) * p + (kInklingLayers - kInklingLoopEnd);
+}
+
+std::vector<int> default_taps_for_passes(int passes) {
+  const int p = std::clamp(passes, 3, 5);
+  const int nv = num_visits_for_passes(p);
+  return {5, 6 + 12 + 5, 6 + (p - 1) * 12 + 11, nv - 1};
+}
+
+std::vector<std::string> default_tap_labels_for_passes(int passes) {
+  const int p = std::clamp(passes, 3, 5);
+  return {"D0_L5", "D1_L11p1", "D2_L17p" + std::to_string(p - 1), "D3_final"};
+}
+
+std::string visit_label(int v, int passes) {
+  const int nv = num_visits_for_passes(passes);
+  if (v < 0 || v >= nv) return "D3_final";
+  if (v < kInklingLoopStart) return "V" + std::to_string(v) + "_L" + std::to_string(v);
+  const int loop_span = (kInklingLoopEnd - kInklingLoopStart) * passes;
+  if (v < kInklingLoopStart + loop_span) {
+    const int rem = v - kInklingLoopStart;
+    const int pass = rem / (kInklingLoopEnd - kInklingLoopStart);
+    const int layer = kInklingLoopStart + rem % (kInklingLoopEnd - kInklingLoopStart);
+    return "V" + std::to_string(v) + "_L" + std::to_string(layer) + "p" + std::to_string(pass);
+  }
+  const int layer = kInklingLoopEnd + (v - (kInklingLoopStart + loop_span));
+  return "V" + std::to_string(v) + "_L" + std::to_string(layer);
+}
+
+bool has_drafter_files(const std::filesystem::path& model_dir) {
+  if (model_dir.empty() || !std::filesystem::exists(model_dir)) return false;
+  if (std::filesystem::exists(model_dir / "dspark.safetensors") ||
+      std::filesystem::exists(model_dir / "drafter.safetensors") ||
+      std::filesystem::exists(model_dir / "draft")) {
+    return true;
+  }
+  const auto idx = model_dir / "model.safetensors.index.json";
+  if (std::filesystem::exists(idx)) {
+    try {
+      std::ifstream ifs(idx);
+      auto j = nlohmann::json::parse(ifs);
+      if (j.contains("weight_map") && j["weight_map"].is_object()) {
+        for (const auto& [k, _] : j["weight_map"].items()) {
+          if (k.find("draft") != std::string::npos || k.find("dspark") != std::string::npos) return true;
+        }
+      }
+    } catch (...) {
+    }
+  }
+  return false;
+}
+
+bool has_vision_files(const std::filesystem::path& model_dir) {
+  if (model_dir.empty() || !std::filesystem::exists(model_dir)) return false;
+  const auto idx = model_dir / "model.safetensors.index.json";
+  if (std::filesystem::exists(idx)) {
+    try {
+      std::ifstream ifs(idx);
+      auto j = nlohmann::json::parse(ifs);
+      if (j.contains("weight_map") && j["weight_map"].is_object()) {
+        for (const auto& [k, _] : j["weight_map"].items()) {
+          if (k.find("vision") != std::string::npos) return true;
+        }
+      }
+    } catch (...) {
+    }
+  }
+  return false;
+}
+
+class InklingBackend final : public ModelBackend, public LoopExtension {
+ public:
+  explicit InklingBackend(ProfileConfig cfg) : cfg_(std::move(cfg)) {
+    active_passes_ = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= 5) ? cfg_.loop_passes : 3;
+  }
+
+  ~InklingBackend() override {
+    try {
+      unload();
+    } catch (...) {
+    }
+  }
+
+  ModelInfo info() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    const int p = gen_ ? gen_->loop_passes() : active_passes_;
+    ModelInfo mi;
+    mi.id = cfg_.id.empty() ? "inkling" : cfg_.id;
+    mi.family = "inkling";
+    mi.display_name = cfg_.display_name.empty() ? "Inkling-2" : cfg_.display_name;
+    mi.model_id = !cfg_.model_id.empty()
+                      ? cfg_.model_id
+                      : (cfg_.ablation_path.empty() ? "inkling-2-mini" : "inkling-2-mini-abliterated");
+    mi.theme_hex = "#38BDF8";
+    mi.num_layers = num_visits_for_passes(p);
+    mi.hidden_dim = kInklingHidden;
+    mi.vocab_size = kInklingVocab;
+    mi.max_ctx = cfg_.max_ctx > 0 ? cfg_.max_ctx : 131072;
+    mi.default_tap_layers = default_taps_for_passes(p);
+    mi.tap_labels = default_tap_labels_for_passes(p);
+    mi.caps = kCapText | kCapVision | kCapThinking | kCapSpeculative | kCapSidecarKV | kCapSteering | kCapAblation |
+              kCapSelfIE | kCapLexotomy | kCapLogitLens | kCapJacobianLens | kCapLoopDepth |
+              (rs_lens_.loaded() ? kCapRSLensPack : 0ULL);
+    return mi;
+  }
+
+  BudgetReport plan_budget(const ProfileConfig& cfg, const HardwareInventory& hw) const override {
+    BudgetReport r;
+    const int passes = (cfg.loop_passes >= 3 && cfg.loop_passes <= 5) ? cfg.loop_passes : 3;
+    const int ctx = cfg.max_ctx > 0 ? cfg.max_ctx : 131072;
+    const int nf = 1 + 2 * passes + 1;
+    const bool use_sidecar = cfg.enable_sidecar_kv && hw.has_sidecar_gpu() && cfg.kv_format != "fp8" &&
+                             cfg.kv_format != "field";
+
+    // Base Inkling-2-Mini weights: ~14.4 GiB NVFP4 experts + dense spine (~1.2 GiB FP8 or ~2.3 GiB BF16)
+    std::size_t weights_b = 14400ULL * 1024 * 1024;
+    if (!cfg.spine_fp8) weights_b += 1100ULL * 1024 * 1024;
+    if (!cfg.embed_cpu) weights_b += 950ULL * 1024 * 1024;
+    if (cfg.enable_vision) weights_b += 640ULL * 1024 * 1024;
+    if (cfg.enable_spec) weights_b += 550ULL * 1024 * 1024;
+
+    // KV cache bytes across full visits
+    std::size_t bytes_per_tok_full = 0;
+    if (cfg.kv_format == "bf16") {
+      bytes_per_tok_full = static_cast<std::size_t>(nf) * 2ULL * 1024ULL * 2ULL;
+    } else if (cfg.kv_format == "fp8") {
+      bytes_per_tok_full = static_cast<std::size_t>(nf) * 2ULL * 1024ULL;
+    } else if (cfg.kv_format == "tq4") {
+      bytes_per_tok_full = static_cast<std::size_t>(nf) * 2ULL * 528ULL;
+    } else {
+      // LoopDelta-TQ default: 4 TQ4 anchors + (nf-4) LD2 deltas
+      const std::size_t anchors = std::min<std::size_t>(nf, 4);
+      const std::size_t deltas = static_cast<std::size_t>(nf) - anchors;
+      bytes_per_tok_full = 2ULL * (anchors * 528ULL + deltas * 288ULL);
+    }
+    const std::size_t full_kv_b = (cfg.kv_format == "field")
+                                      ? (256ULL * 1024 * 1024)
+                                      : (static_cast<std::size_t>(ctx) * bytes_per_tok_full);
+    const std::size_t scratch_and_sliding_b = 1400ULL * 1024 * 1024;
+
+    r.primary_vram_required_bytes = weights_b + scratch_and_sliding_b + (use_sidecar ? 0ULL : full_kv_b);
+    r.primary_vram_available_bytes = hw.usable_primary_vram();
+    r.sidecar_vram_required_bytes = use_sidecar ? (full_kv_b + 128ULL * 1024 * 1024) : 0ULL;
+    r.sidecar_vram_available_bytes =
+        (hw.sidecar() && hw.sidecar()->free_vram_bytes > 0) ? hw.sidecar()->free_vram_bytes : 0ULL;
+    r.host_ram_required_bytes = cfg.embed_cpu ? (1200ULL * 1024 * 1024) : (256ULL * 1024 * 1024);
+    r.host_ram_available_bytes = hw.usable_host_ram();
+
+    r.fits = (r.primary_vram_available_bytes >= r.primary_vram_required_bytes) &&
+             (!use_sidecar || r.sidecar_vram_available_bytes >= r.sidecar_vram_required_bytes);
+    r.summary = "Inkling-2 (" + std::to_string(passes) + "-pass, ctx=" + std::to_string(ctx) +
+                (use_sidecar ? ", dual-GPU sidecar KV" : ", single-GPU") + ")";
+    if (!r.fits) {
+      r.warnings.push_back("Estimated VRAM exceeds currently available GPU memory; consider embed_cpu=true or smaller max_ctx.");
+    }
+    return r;
+  }
+
+  void load(const ProfileConfig& cfg, const HardwareInventory& hw, ProgressCb progress) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (loaded_) return;
+    cfg_ = cfg;
+    state_str_ = "loading";
+    last_error_.clear();
+
+    try {
+      if (!hw.has_primary_gpu()) {
+        throw std::runtime_error("Inkling-2 requires a CUDA GPU (none detected)");
+      }
+      if (cfg_.model_dir.empty() || !std::filesystem::exists(cfg_.model_dir)) {
+        throw std::runtime_error("Inkling-2 model directory not found: " + cfg_.model_dir.string());
+      }
+      if (progress) progress(0.05, "Loading Inkling-2 tokenizer and chat template");
+
+      chat_fmt_ = std::make_unique<ingine::text::ChatFormat>(ingine::text::ChatFormat::load(cfg_.model_dir));
+
+      ingine::model::RuntimeOptions opt;
+      opt.primary_device = hw.primary_device;
+      const bool use_sidecar = cfg_.enable_sidecar_kv && hw.has_sidecar_gpu() && cfg_.kv_format != "fp8" &&
+                               cfg_.kv_format != "field";
+      opt.sidecar_device = use_sidecar ? hw.sidecar_device : -1;
+      opt.model_dir = cfg_.model_dir;
+      if (!cfg_.ablation_path.empty() && std::filesystem::exists(cfg_.ablation_path)) {
+        opt.ablation = cfg_.ablation_path;
+      }
+      if (!cfg_.es_overlay_path.empty() && std::filesystem::exists(cfg_.es_overlay_path)) {
+        opt.es_weights = cfg_.es_overlay_path;
+      }
+      opt.loop_passes = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= 5) ? cfg_.loop_passes : 3;
+      opt.max_ctx = cfg_.max_ctx > 0 ? cfg_.max_ctx : 131072;
+      opt.prefill_chunk = cfg_.prefill_chunk > 0 ? cfg_.prefill_chunk : 1024;
+      opt.draft_ctx = cfg_.draft_ctx > 0 ? cfg_.draft_ctx : 8192;
+      opt.dense_fp8 = cfg_.spine_fp8;
+      opt.embed_cpu = cfg_.embed_cpu;
+
+      if (cfg_.kv_format == "fp8") {
+        opt.kv_fp8 = true;
+      } else if (cfg_.kv_format == "tq4") {
+        opt.kv_tq4 = true;
+      } else if (cfg_.kv_format == "field") {
+        opt.kv_field = true;
+      } else if (cfg_.kv_format == "bf16") {
+        // leave all quantized KV flags false
+      } else {
+        opt.kv_loopdelta = true;
+      }
+      opt.kv_sidecar = use_sidecar;
+
+      if (!cfg_.expert_pack_path.empty() && std::filesystem::exists(cfg_.expert_pack_path)) {
+        opt.experts_quant = cfg_.expert_pack_path;
+      } else if (cfg_.experts_quant == "nvfp4") {
+        opt.experts_fp4 = 4;
+      }
+
+      opt.spec = cfg_.enable_spec && has_drafter_files(cfg_.model_dir);
+      opt.vision = cfg_.enable_vision && has_vision_files(cfg_.model_dir);
+      if (tap_streamer_ && !tap_streamer_->socket_path().empty()) {
+        opt.tap_socket = tap_streamer_->socket_path();
+      } else if (!cfg_.tap_socket_path.empty()) {
+        opt.tap_socket = cfg_.tap_socket_path;
+      }
+      opt.start_unloaded = false;
+
+      if (progress) progress(0.20, "Loading Inkling-2 weights and capturing CUDA graphs");
+      gen_ = ingine::model::make_generator(opt);
+      active_passes_ = gen_->loop_passes();
+      primary_dev_ = gen_->primary_device_id();
+      sidecar_dev_ = gen_->sidecar_device_id();
+
+      if (!cfg_.rs_lens_path.empty() && std::filesystem::exists(cfg_.rs_lens_path)) {
+        try {
+          rs_lens_.load(cfg_.rs_lens_path, num_visits_for_passes(active_passes_), kInklingHidden);
+        } catch (const std::exception& ex) {
+          spdlog::warn("[inkling] Ignoring R/S-Lens pack {}: {}", cfg_.rs_lens_path.string(), ex.what());
+        }
+      }
+
+      // Re-apply any steering, sculpt locks, or lexotomy configured prior to load.
+      push_combined_pins_locked();
+      if (!lexotomy_.token_ids.empty()) {
+        gen_->set_logit_biases(lexotomy_.token_ids, lexotomy_.biases);
+      }
+
+      loaded_ = true;
+      state_str_ = "loaded";
+      if (progress) progress(1.0, "Inkling-2 ready");
+    } catch (const std::exception& ex) {
+      last_error_ = ex.what();
+      state_str_ = "error";
+      gen_.reset();
+      chat_fmt_.reset();
+      rs_lens_.unload();
+      loaded_ = false;
+      throw;
+    }
+  }
+
+  void unload() override {
+    std::lock_guard<std::mutex> lk(mu_);
+    state_str_ = "unloading";
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    if (gen_) {
+      gen_->unload();
+      gen_.reset();
+    }
+    chat_fmt_.reset();
+    rs_lens_.unload();
+    last_prompt_and_gen_ids_.clear();
+    loaded_ = false;
+    primary_dev_ = -1;
+    sidecar_dev_ = -1;
+    state_str_ = "unloaded";
+  }
+
+  bool is_loaded() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    return loaded_ && gen_ && gen_->is_loaded();
+  }
+
+  TelemetrySnapshot telemetry() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    TelemetrySnapshot t;
+    t.loaded = loaded_ && gen_ && gen_->is_loaded();
+    t.busy = busy_.load(std::memory_order_acquire);
+    t.state = state_str_;
+    t.active_requests = t.busy ? 1 : 0;
+    t.kv_max_tokens = cfg_.max_ctx > 0 ? cfg_.max_ctx : 131072;
+    t.kv_used_tokens = t.loaded ? gen_->kv_used_tokens() : 0;
+    t.last_prefill_tps = last_prefill_tps_;
+    t.last_decode_tps = last_decode_tps_;
+    t.spec_accept_rate = last_spec_accept_rate_;
+    t.active_steering_count = static_cast<int>(steering_specs_.size());
+    t.active_sculpt_lock_count = static_cast<int>(sculpt_locks_.size());
+    t.active_loop_passes = t.loaded ? gen_->loop_passes() : active_passes_;
+    t.effective_temp = last_effective_temp_;
+    t.last_error = last_error_;
+
+    if (t.loaded) {
+      int prev = -1;
+      cudaGetDevice(&prev);
+      auto used_on = [](int dev) -> std::size_t {
+        if (dev < 0) return 0;
+        if (cudaSetDevice(dev) != cudaSuccess) return 0;
+        std::size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return 0;
+        return total_b > free_b ? (total_b - free_b) : 0;
+      };
+      t.primary_vram_used_bytes = used_on(primary_dev_);
+      if (sidecar_dev_ >= 0 && sidecar_dev_ != primary_dev_) {
+        t.sidecar_vram_used_bytes = used_on(sidecar_dev_);
+      }
+      if (prev >= 0) cudaSetDevice(prev);
+    }
+    return t;
+  }
+
+  GenerateStats generate(const Prompt& prompt, const GenerateParams& params, const TokenCallback& on_tokens,
+                         std::atomic<bool>& cancel) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+
+    std::vector<int32_t> prompt_ids;
+    std::vector<int32_t> prefill_ids;
+    std::vector<ingine::model::PromptImage> prompt_images;
+    prepare_prompt_locked(prompt, prompt_ids, prefill_ids, prompt_images);
+
+    ingine::model::Sampling smp = make_sampling(params.sampling);
+    std::vector<int32_t> stop_ids = chat_fmt_->stop_ids();
+    for (int32_t sid : params.stop_ids) {
+      if (std::find(stop_ids.begin(), stop_ids.end(), sid) == stop_ids.end()) stop_ids.push_back(sid);
+    }
+
+    const std::string saved_tap = (tap_streamer_ && params.stream_taps) ? tap_streamer_->socket_path() : "";
+    if (!params.stream_taps && tap_streamer_) {
+      gen_->set_tap_socket("");
+    }
+
+    auto parser = chat_fmt_->parser(prefill_ids, params.stop_strings);
+    std::vector<int32_t> generated_ids;
+    generated_ids.reserve(static_cast<std::size_t>(std::max(1, params.max_new_tokens)));
+
+    ingine::model::Prompt ip;
+    ip.ids = prompt_ids;
+    ip.images = prompt_images;
+
+    const auto gs = gen_->generate(
+        ip, params.max_new_tokens, smp, stop_ids, [&](std::span<const int32_t> toks) -> bool {
+          for (int32_t tid : toks) {
+            if (cancel.load(std::memory_order_acquire)) return false;
+            generated_ids.push_back(tid);
+            const auto deltas = parser.feed(tid);
+            if (on_tokens) {
+              for (const auto& d : deltas) {
+                TokenDelta td;
+                td.token_id = tid;
+                td.text = d.content;
+                td.reasoning_text = d.reasoning_content;
+                td.is_thinking = !d.reasoning_content.empty();
+                if (!on_tokens(td)) return false;
+              }
+            }
+            if (parser.finished()) return false;
+          }
+          return !cancel.load(std::memory_order_acquire);
+        });
+
+    const auto tail_deltas = parser.finish();
+    if (on_tokens) {
+      for (const auto& d : tail_deltas) {
+        TokenDelta td;
+        td.token_id = -1;
+        td.text = d.content;
+        td.reasoning_text = d.reasoning_content;
+        td.is_thinking = !d.reasoning_content.empty();
+        on_tokens(td);
+      }
+    }
+
+    if (!params.stream_taps && !saved_tap.empty()) {
+      gen_->set_tap_socket(saved_tap);
+    }
+
+    const auto comp = parser.result();
+    GenerateStats out;
+    out.prompt_tokens = gs.prompt_tokens;
+    out.reused_tokens = gs.reused_tokens;
+    out.generated_tokens = gs.generated_tokens;
+    out.prefill_seconds = gs.prefill_seconds;
+    out.decode_seconds = gs.decode_seconds;
+    out.spec_rounds = gs.spec_rounds;
+    out.spec_accepted = gs.spec_accepted;
+    out.full_text = comp.content;
+    out.full_reasoning = comp.reasoning_content;
+    out.finish_reason = comp.finish_reason.value_or(
+        (gs.generated_tokens >= params.max_new_tokens) ? "length" : "stop");
+
+    last_prompt_and_gen_ids_ = prompt_ids;
+    last_prompt_and_gen_ids_.insert(last_prompt_and_gen_ids_.end(), generated_ids.begin(), generated_ids.end());
+    last_prefill_tps_ = out.prefill_tps();
+    last_decode_tps_ = out.decode_tps();
+    last_spec_accept_rate_ =
+        (gs.spec_rounds > 0) ? (static_cast<double>(gs.spec_accepted) / static_cast<double>(gs.spec_rounds)) : 0.0;
+    last_effective_temp_ = params.sampling.temperature;
+    return out;
+  }
+
+  DecisionResult eval_decisions(const DecisionRequest& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+
+    std::vector<int32_t> prompt_ids;
+    std::vector<int32_t> prefill_ids;
+    std::vector<ingine::model::PromptImage> prompt_images;
+    prepare_prompt_locked(req.prompt, prompt_ids, prefill_ids, prompt_images);
+
+    ingine::model::DecisionQuestionTokens q;
+    q.option_token_ids.reserve(req.choices.size());
+    for (const auto& ch : req.choices) {
+      if (!ch.token_ids.empty()) {
+        q.option_token_ids.push_back(ch.token_ids);
+      } else {
+        auto enc = chat_fmt_->tokenizer().encode(ch.label, false);
+        if (enc.empty()) enc.push_back(0);
+        q.option_token_ids.push_back({enc.front()});
+      }
+    }
+
+    ingine::model::Prompt ip;
+    ip.ids = prompt_ids;
+    ip.images = prompt_images;
+    const auto batch = gen_->score_decision_batch(ip, {q}, true);
+
+    DecisionResult res;
+    if (batch.questions.empty()) return res;
+    const auto& ql = batch.questions.front();
+    const std::size_t K = ql.option_logits.size();
+    res.logprobs.resize(K);
+    res.probs.resize(K);
+    double mx = -1e300;
+    for (std::size_t i = 0; i < K; ++i) {
+      res.logprobs[i] = static_cast<double>(ql.option_logits[i]) - static_cast<double>(ql.full_logsumexp);
+      if (res.logprobs[i] > mx) {
+        mx = res.logprobs[i];
+        res.best_index = static_cast<int>(i);
+      }
+    }
+    double sum = 0.0;
+    for (std::size_t i = 0; i < K; ++i) {
+      res.probs[i] = std::exp(res.logprobs[i] - mx);
+      sum += res.probs[i];
+    }
+    double ent = 0.0;
+    for (std::size_t i = 0; i < K; ++i) {
+      res.probs[i] /= std::max(sum, 1e-300);
+      if (req.return_entropy && res.probs[i] > 1e-12) ent -= res.probs[i] * std::log(res.probs[i]);
+    }
+    res.entropy = ent;
+    return res;
+  }
+
+  double eval_nll(std::span<const int32_t> tokens) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    return gen_->eval_nll(tokens);
+  }
+
+  ResidualBatch extract_residuals(const ResidualExtractReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+
+    const int passes = gen_->loop_passes();
+    const int nv = num_visits_for_passes(passes);
+    std::vector<int> req_visits;
+    if (req.layers.empty()) {
+      req_visits.clear();  // extract_trajectory uses canonical 4 taps [D0_L5, D1_L11p1, D2_L17pLast, D3_final]
+    } else {
+      req_visits.reserve(req.layers.size());
+      for (int l : req.layers) {
+        if (l < 0 || l >= nv) req_visits.push_back(-1);
+        else req_visits.push_back(l);
+      }
+    }
+
+    ResidualBatch out;
+    out.hidden_dim = kInklingHidden;
+    const auto& tok = chat_fmt_->tokenizer();
+
+    for (const std::string& ptxt : req.prompts) {
+      auto ids = tok.encode(ptxt, true);
+      if (ids.empty()) ids.push_back(0);
+      const auto tr = gen_->extract_trajectory(ids, req_visits, /*as_fp32=*/true, /*apply_steering=*/false);
+      const int L = tr.num_taps;
+      const int T = tr.tokens;
+      const int H = tr.hidden;
+
+      if (out.num_layers == 0) {
+        out.num_layers = L;
+        out.layer_labels = tr.tap_names;
+        if (req_visits.empty()) {
+          out.layer_indices = default_taps_for_passes(passes);
+        } else {
+          out.layer_indices.reserve(req_visits.size());
+          for (int v : req_visits) out.layer_indices.push_back(v < 0 ? nv - 1 : v);
+        }
+      }
+      out.item_token_counts.push_back(T);
+
+      if (req.pool == "all_tokens") {
+        const std::size_t base = out.data.size();
+        out.data.resize(base + static_cast<std::size_t>(T) * L * H);
+        for (int t = 0; t < T; ++t) {
+          out.token_ids.push_back(ids[static_cast<std::size_t>(t)]);
+          out.token_texts.push_back(tok.decode_lossy(std::span<const int32_t>(&ids[static_cast<std::size_t>(t)], 1)));
+          for (int d = 0; d < L; ++d) {
+            const float* src = tr.fp32.data() + (static_cast<std::size_t>(d) * T + t) * H;
+            float* dst = out.data.data() + base + (static_cast<std::size_t>(t) * L + d) * H;
+            std::memcpy(dst, src, static_cast<std::size_t>(H) * sizeof(float));
+          }
+        }
+        out.num_items += T;
+      } else {
+        const std::size_t base = out.data.size();
+        out.data.resize(base + static_cast<std::size_t>(L) * H, 0.0f);
+        for (int d = 0; d < L; ++d) {
+          float* dst = out.data.data() + base + static_cast<std::size_t>(d) * H;
+          if (req.pool == "last") {
+            const float* src = tr.fp32.data() + (static_cast<std::size_t>(d) * T + (T - 1)) * H;
+            std::memcpy(dst, src, static_cast<std::size_t>(H) * sizeof(float));
+          } else {
+            const float inv = 1.0f / static_cast<float>(std::max(1, T));
+            for (int t = 0; t < T; ++t) {
+              const float* src = tr.fp32.data() + (static_cast<std::size_t>(d) * T + t) * H;
+              for (int c = 0; c < H; ++c) dst[c] += src[c];
+            }
+            for (int c = 0; c < H; ++c) dst[c] *= inv;
+          }
+        }
+        ++out.num_items;
+      }
+    }
+    return out;
+  }
+
+  SelfIEResult decode_peak(const SelfIEReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    const auto t0 = std::chrono::steady_clock::now();
+
+    const auto& tok = chat_fmt_->tokenizer();
+    std::vector<int32_t> prefix_ids;
+    if (auto bos = tok.token_id("<|begin_of_text|>"); bos.has_value()) prefix_ids.push_back(*bos);
+    const std::string p_txt =
+        "cat -> Domestic feline\n"
+        "photosynthesis -> Plant light energy conversion\n"
+        "Westphalia -> Early modern European sovereignty\n"
+        "qualia -> Subjective conscious experience\n";
+    auto p = tok.encode(p_txt, false);
+    prefix_ids.insert(prefix_ids.end(), p.begin(), p.end());
+    auto suffix_ids = tok.encode(" ->", false);
+
+    const auto ph_toks = tok.encode("X", false);
+    const int32_t placeholder_id = ph_toks.empty() ? 1 : ph_toks[0];
+    const auto nl_toks = tok.encode("\n", false);
+    const int32_t nl_id = nl_toks.empty() ? -1 : nl_toks[0];
+    const int32_t think_open_id = tok.token_id(ingine::text::CONTENT_THINKING).value_or(-1);
+
+    std::vector<int32_t> stop_ids = chat_fmt_->stop_ids();
+    auto add_stop = [&](std::string_view tag) {
+      if (auto tid = tok.token_id(tag); tid.has_value()) {
+        if (std::find(stop_ids.begin(), stop_ids.end(), *tid) == stop_ids.end()) stop_ids.push_back(*tid);
+      }
+    };
+    add_stop(ingine::text::END_MESSAGE);
+    add_stop(ingine::text::END_SAMPLING);
+    add_stop(ingine::text::ENDOFTEXT);
+
+    const int inject_block = req.inject_layer >= 0 ? req.inject_layer : 5;
+    const auto dec = gen_->decode_patchscope(
+        prefix_ids, placeholder_id, suffix_ids, req.residual, inject_block, std::max(1, req.max_tokens),
+        /*patch_scale=*/1.0f, /*patch_blend=*/1.0f, stop_ids, nl_id, think_open_id);
+
+    std::vector<int32_t> plain_ids;
+    for (int32_t tid : dec.token_ids) {
+      if (!tok.is_special(tid)) plain_ids.push_back(tid);
+    }
+    std::string clean = tok.decode_lossy(plain_ids);
+    if (const auto p_nl = clean.find('\n'); p_nl != std::string::npos) clean.resize(p_nl);
+    if (const auto p_ar = clean.find("->"); p_ar != std::string::npos && p_ar > 0) clean.resize(p_ar);
+    auto is_trim = [](unsigned char ch) {
+      return ch == ' ' || ch == '\t' || ch == '\r' || ch == '"' || ch == '\'' || ch == '`';
+    };
+    while (!clean.empty() && is_trim(static_cast<unsigned char>(clean.front()))) clean.erase(clean.begin());
+    while (!clean.empty() && (is_trim(static_cast<unsigned char>(clean.back())) || clean.back() == '.')) {
+      clean.pop_back();
+    }
+
+    SelfIEResult out;
+    out.verbalization = std::move(clean);
+    out.token_ids = dec.token_ids;
+    out.latency_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return out;
+  }
+
+  void set_steering(const std::vector<SteeringSpec>& specs) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    steering_specs_ = specs;
+    push_combined_pins_locked();
+  }
+
+  void set_sculpt_locks(const std::vector<SculptLockSpec>& locks) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    sculpt_locks_ = locks;
+    push_combined_pins_locked();
+  }
+
+  BranchSteerResult branch_steer(const BranchSteerReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+
+    const int nv = num_visits_for_passes(gen_->loop_passes());
+    std::vector<int32_t> prefix;
+    if (!last_prompt_and_gen_ids_.empty()) {
+      const int cut = std::clamp(req.branch_pos + 1, 1, static_cast<int>(last_prompt_and_gen_ids_.size()));
+      prefix.assign(last_prompt_and_gen_ids_.begin(), last_prompt_and_gen_ids_.begin() + cut);
+    } else {
+      prefix.push_back(chat_fmt_->tokenizer().token_id("<|begin_of_text|>").value_or(0));
+    }
+
+    ingine::model::BranchSteerOptions bopt;
+    bopt.impulse_only = (req.mode == "impulse");
+    bopt.suppress_prefill_taps = true;
+    for (const auto& lk_spec : req.pins) {
+      bopt.branch_pins.push_back(to_sculpt_pin(lk_spec, nv));
+    }
+
+    ingine::model::Sampling smp;
+    smp.temperature = 0.7f;
+    smp.top_p = 0.95f;
+    smp.top_k = 64;
+    const auto stop_ids = chat_fmt_->stop_ids();
+    auto parser = chat_fmt_->parser({}, {});
+
+    BranchSteerResult out;
+    out.branch_pos = static_cast<int>(prefix.size()) - 1;
+    out.hidden_dim = kInklingHidden;
+
+    ingine::model::Prompt ip;
+    ip.ids = prefix;
+    gen_->generate_branch(ip, std::max(1, req.max_tokens), smp, stop_ids, bopt,
+                          [&](std::span<const int32_t> toks) -> bool {
+                            for (int32_t tid : toks) {
+                              out.token_ids.push_back(tid);
+                              (void)parser.feed(tid);
+                              if (parser.finished()) return false;
+                            }
+                            return true;
+                          });
+    (void)parser.finish();
+    const auto comp = parser.result();
+    out.text = comp.content;
+    out.reasoning = comp.reasoning_content;
+
+    // Extract residual trajectory over the branched tokens for UI visualization.
+    if (!out.token_ids.empty()) {
+      std::vector<int32_t> full = prefix;
+      full.insert(full.end(), out.token_ids.begin(), out.token_ids.end());
+      const auto tr = gen_->extract_trajectory(full, {}, /*as_fp32=*/true, /*apply_steering=*/true);
+      const int T_all = tr.tokens;
+      const int T_b = static_cast<int>(out.token_ids.size());
+      const int t0 = std::max(0, T_all - T_b);
+      out.num_taps = tr.num_taps;
+      out.taps_flat.resize(static_cast<std::size_t>(T_all - t0) * tr.num_taps * tr.hidden);
+      for (int t = t0; t < T_all; ++t) {
+        for (int d = 0; d < tr.num_taps; ++d) {
+          const float* src = tr.fp32.data() + (static_cast<std::size_t>(d) * T_all + t) * tr.hidden;
+          float* dst =
+              out.taps_flat.data() + (static_cast<std::size_t>(t - t0) * tr.num_taps + d) * tr.hidden;
+          std::memcpy(dst, src, static_cast<std::size_t>(tr.hidden) * sizeof(float));
+        }
+      }
+    }
+    return out;
+  }
+
+  void set_lexotomy(const LexotomySpec& spec) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    lexotomy_ = spec;
+    if (gen_ && loaded_) {
+      gen_->set_logit_biases(lexotomy_.token_ids, lexotomy_.biases);
+    }
+  }
+
+  void set_tap_streamer(TapStreamer* streamer) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    tap_streamer_ = streamer;
+    if (gen_ && loaded_) {
+      gen_->set_tap_socket(streamer ? streamer->socket_path() : "");
+    }
+  }
+
+  LogitLensResult run_logit_lens(const LogitLensReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    const auto t0 = std::chrono::steady_clock::now();
+
+    std::vector<int32_t> ids;
+    std::vector<int32_t> prefill_ids;
+    std::vector<ingine::model::PromptImage> imgs;
+    prepare_prompt_locked(req.prompt, ids, prefill_ids, imgs);
+    if (ids.empty()) ids.push_back(0);
+
+    const int passes = gen_->loop_passes();
+    const int nv = num_visits_for_passes(passes);
+    std::vector<int> visits = req.layers;
+    if (visits.empty()) {
+      // Balanced depth stride across all visits + final normed hidden (-1)
+      const int stride = std::max(1, nv / 16);
+      for (int v = 0; v < nv; v += stride) visits.push_back(v);
+      visits.push_back(-1);
+    } else {
+      for (int& v : visits) {
+        if (v < 0 || v >= nv) v = -1;
+      }
+    }
+
+    const auto tr = gen_->extract_trajectory(ids, visits, /*as_fp32=*/true, /*apply_steering=*/false);
+    const int L = tr.num_taps;
+    const int T = tr.tokens;
+    const int H = tr.hidden;
+    const int pos_start = std::max(0, T - std::max(1, req.max_positions));
+    const int n_pos = T - pos_start;
+    const auto& tok = chat_fmt_->tokenizer();
+
+    LogitLensResult res;
+    res.layers.reserve(visits.size());
+    res.layer_labels.reserve(visits.size());
+    for (int v : visits) {
+      res.layers.push_back(v < 0 ? nv : v);
+      res.layer_labels.push_back(visit_label(v, passes));
+    }
+    for (int t = pos_start; t < T; ++t) {
+      res.prompt_token_ids.push_back(ids[static_cast<std::size_t>(t)]);
+      res.prompt_token_texts.push_back(tok.decode_lossy(std::span<const int32_t>(&ids[static_cast<std::size_t>(t)], 1)));
+    }
+
+    // Gather [n_pos * L, H] FP32 residuals and project all rows to logits in batched GPU head calls.
+    std::vector<float> flat_h(static_cast<std::size_t>(n_pos) * L * H);
+    for (int p = 0; p < n_pos; ++p) {
+      const int t = pos_start + p;
+      for (int li = 0; li < L; ++li) {
+        const float* src = tr.fp32.data() + (static_cast<std::size_t>(li) * T + t) * H;
+        float* dst = flat_h.data() + (static_cast<std::size_t>(p) * L + li) * H;
+        std::memcpy(dst, src, static_cast<std::size_t>(H) * sizeof(float));
+      }
+    }
+    const auto all_logits = gen_->project_residuals_to_logits(flat_h, n_pos * L);
+
+    auto dec_tok = [&tok](int32_t id) { return tok.decode_lossy(std::span<const int32_t>(&id, 1)); };
+
+    res.cells.reserve(static_cast<std::size_t>(n_pos) * L);
+    for (int p = 0; p < n_pos; ++p) {
+      const std::size_t final_off = (static_cast<std::size_t>(p) * L + (L - 1)) * kInklingVocab;
+      const auto final_probs =
+          softmax_f32(std::span<const float>(all_logits.data() + final_off, kInklingVocab));
+      for (int li = 0; li < L; ++li) {
+        const std::size_t off = (static_cast<std::size_t>(p) * L + li) * kInklingVocab;
+        res.cells.push_back(analyze_logit_lens_cell(
+            res.layers[static_cast<std::size_t>(li)], p,
+            std::span<const float>(all_logits.data() + off, kInklingVocab), final_probs, req.top_k,
+            req.track_tokens, dec_tok));
+      }
+    }
+    res.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+  }
+
+  JacobianLensResult run_jacobian_lens(const JacobianLensReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    const auto t0 = std::chrono::steady_clock::now();
+
+    std::vector<int32_t> ids;
+    std::vector<int32_t> prefill_ids;
+    std::vector<ingine::model::PromptImage> imgs;
+    prepare_prompt_locked(req.prompt, ids, prefill_ids, imgs);
+    if (ids.empty()) ids.push_back(0);
+
+    const int T = static_cast<int>(ids.size());
+    const int nv = num_visits_for_passes(gen_->loop_passes());
+    const int src_l = std::clamp(req.src_layer, 0, nv - 1);
+    const int dst_l = (req.dst_layer < 0 || req.dst_layer >= nv) ? -1 : std::max(src_l, req.dst_layer);
+    const int tok_pos = req.token_pos < 0 ? (T - 1) : std::clamp(req.token_pos, 0, T - 1);
+    const int H = kInklingHidden;
+    const auto& tok = chat_fmt_->tokenizer();
+    auto dec_tok = [&tok](int32_t id) { return tok.decode_lossy(std::span<const int32_t>(&id, 1)); };
+
+    auto decode_vocab = [&](const std::vector<float>& vec, int k) {
+      const auto lg = gen_->project_residuals_to_logits(vec, 1);
+      const auto pr = softmax_f32(lg);
+      return analyze_logit_lens_cell(0, 0, lg, pr, k, {}, dec_tok).top_k;
+    };
+
+    if (req.mode == JacobianMode::RSLensCompare) {
+      const auto base_h = gen_->eval_perturbed_layer(ids, src_l, src_l, tok_pos, {}, 0.0f);
+      JacobianLensResult jr;
+      jr.mode = JacobianMode::RSLensCompare;
+      jr.src_layer = src_l;
+      jr.dst_layer = dst_l < 0 ? nv : dst_l;
+      jr.token_pos = tok_pos;
+      jr.has_rs_pack = rs_lens_.loaded();
+      jr.depth_band = RSLensPack::depth_band(src_l, nv);
+
+      std::vector<float> r_out(H), s_out(H);
+      rs_lens_.apply_r(src_l, base_h, r_out, req.hub_strip, rs_lens_.loaded() ? rs_lens_.final_rms() : 0.0f);
+      rs_lens_.apply_s(src_l, base_h, s_out, req.hub_strip, false);
+      const auto r_lg = gen_->project_residuals_to_logits(r_out, 1);
+      jr.vocab_skew = RSLensPack::vocab_skew(r_lg);
+      jr.r_lens_top = decode_vocab(r_out, req.top_k);
+      jr.s_lens_top = decode_vocab(s_out, req.top_k);
+      jr.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      return jr;
+    }
+
+    // Measure baseline L2 norm at (src_l, tok_pos) to scale central finite-difference epsilon above BF16 ULP
+    const auto base_src = gen_->eval_perturbed_layer(ids, src_l, src_l, tok_pos, {}, 0.0f);
+    double s2 = 0.0;
+    for (float v : base_src) s2 += static_cast<double>(v) * v;
+    const float norm_h = static_cast<float>(std::sqrt(s2 + 1e-8));
+    const float eps = std::max(1e-3f, std::max(0.05f, req.eps_scale) * norm_h);
+    const float inv_2eps = 0.5f / eps;
+
+    if (req.mode == JacobianMode::LayerSpectrum) {
+      auto jvp_eval = [&](const std::vector<float>& v_in) -> std::vector<float> {
+        const auto yp = gen_->eval_perturbed_layer(ids, src_l, dst_l, tok_pos, v_in, +eps);
+        const auto ym = gen_->eval_perturbed_layer(ids, src_l, dst_l, tok_pos, v_in, -eps);
+        std::vector<float> y(H);
+        for (int i = 0; i < H; ++i) y[i] = (yp[i] - ym[i]) * inv_2eps;
+        return y;
+      };
+      return solve_jacobian_spectrum_jvp(primary_dev_, H, src_l, dst_l < 0 ? nv : dst_l, tok_pos, req.rank,
+                                         req.top_k, jvp_eval, decode_vocab);
+    }
+
+    if (req.mode == JacobianMode::TokenCausal) {
+      const int max_t = std::min(T, 24);
+      const int t_off = T - max_t;
+      JacobianLensResult jr;
+      jr.mode = JacobianMode::TokenCausal;
+      jr.src_layer = src_l;
+      jr.dst_layer = dst_l < 0 ? nv : dst_l;
+      jr.token_pos = tok_pos;
+      jr.causal_dim = max_t;
+      jr.causal_matrix.assign(static_cast<std::size_t>(max_t) * max_t, 0.0f);
+      for (int t = t_off; t < T; ++t) {
+        jr.token_texts.push_back(dec_tok(ids[static_cast<std::size_t>(t)]));
+      }
+
+      std::mt19937_64 rng(2026);
+      std::normal_distribution<float> nd(0.0f, 1.0f);
+      std::vector<float> probe(H);
+      double pn2 = 0.0;
+      for (float& x : probe) {
+        x = nd(rng);
+        pn2 += static_cast<double>(x) * x;
+      }
+      const float pinv = static_cast<float>(1.0 / std::sqrt(std::max(pn2, 1e-12)));
+      for (float& x : probe) x *= pinv;
+
+      std::vector<float> yp_all, ym_all;
+      for (int i = 0; i < max_t; ++i) {
+        const int t1 = t_off + i;
+        (void)gen_->eval_perturbed_layer(ids, src_l, dst_l, t1, probe, +eps, &yp_all, nullptr);
+        (void)gen_->eval_perturbed_layer(ids, src_l, dst_l, t1, probe, -eps, &ym_all, nullptr);
+        for (int j = i; j < max_t; ++j) {
+          const int t2 = t_off + j;
+          double n2 = 0.0;
+          const float* p2 = yp_all.data() + static_cast<std::size_t>(t2) * H;
+          const float* m2 = ym_all.data() + static_cast<std::size_t>(t2) * H;
+          for (int c = 0; c < H; ++c) {
+            const double d = static_cast<double>(p2[c] - m2[c]) * inv_2eps;
+            n2 += d * d;
+          }
+          jr.causal_matrix[static_cast<std::size_t>(j) * max_t + i] = static_cast<float>(std::sqrt(n2));
+        }
+      }
+      jr.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      return jr;
+    }
+
+    // ConceptLogit mode: d logits / d beta_k along each probe direction
+    JacobianLensResult jr;
+    jr.mode = JacobianMode::ConceptLogit;
+    jr.src_layer = src_l;
+    jr.dst_layer = nv;
+    jr.token_pos = tok_pos;
+    std::vector<float> lg_p, lg_m;
+    const int k = std::clamp(req.top_k, 1, 32);
+    for (const auto& sp : req.probe_directions) {
+      if (static_cast<int>(sp.direction.size()) != H) continue;
+      (void)gen_->eval_perturbed_layer(ids, src_l, -1, tok_pos, sp.direction, +eps, nullptr, &lg_p);
+      (void)gen_->eval_perturbed_layer(ids, src_l, -1, tok_pos, sp.direction, -eps, nullptr, &lg_m);
+      std::vector<float> dlg(kInklingVocab);
+      double n2 = 0.0;
+      for (int v = 0; v < kInklingVocab; ++v) {
+        dlg[v] = (lg_p[v] - lg_m[v]) * inv_2eps;
+        n2 += static_cast<double>(dlg[v]) * dlg[v];
+      }
+      JacobianLensResult::ConceptSensitivity cs;
+      cs.label = sp.label.empty() ? sp.slug : sp.label;
+      cs.logit_l2_norm = static_cast<float>(std::sqrt(n2));
+      std::vector<int> idx(kInklingVocab);
+      std::iota(idx.begin(), idx.end(), 0);
+      std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return dlg[a] > dlg[b]; });
+      for (int i = 0; i < k; ++i) {
+        cs.top_promoted.push_back({idx[i], dec_tok(idx[i]), 0.0f, dlg[idx[i]]});
+      }
+      std::partial_sort(idx.begin(), idx.begin() + k, idx.end(), [&](int a, int b) { return dlg[a] < dlg[b]; });
+      for (int i = 0; i < k; ++i) {
+        cs.top_suppressed.push_back({idx[i], dec_tok(idx[i]), 0.0f, dlg[idx[i]]});
+      }
+      jr.concept_sensitivities.push_back(std::move(cs));
+    }
+    jr.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return jr;
+  }
+
+  // ── LoopExtension ───────────────────────────────────────────────────────────────────────────
+
+  LoopExtension* loop_ext() override { return this; }
+
+  int loop_passes() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    return (gen_ && loaded_) ? gen_->loop_passes() : active_passes_;
+  }
+
+  std::vector<int> supported_loop_passes() const override { return {3, 4, 5}; }
+
+  void set_loop_passes(int passes) override {
+    if (passes < 3 || passes > 5) {
+      throw std::invalid_argument("Inkling-2 supports loop_passes in {3, 4, 5}, got " + std::to_string(passes));
+    }
+    std::lock_guard<std::mutex> lk(mu_);
+    active_passes_ = passes;
+    cfg_.loop_passes = passes;
+    if (gen_ && loaded_) {
+      if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+      gen_->set_loop_passes(passes);
+      push_combined_pins_locked();
+    }
+  }
+
+ private:
+  struct BusyGuard {
+    std::atomic<bool>& flag;
+    explicit BusyGuard(std::atomic<bool>& f) : flag(f) { flag.store(true, std::memory_order_release); }
+    ~BusyGuard() { flag.store(false, std::memory_order_release); }
+  };
+
+  void ensure_loaded_locked() const {
+    if (!loaded_ || !gen_ || !chat_fmt_) {
+      throw std::runtime_error("Inkling-2 backend is not loaded");
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+  }
+
+  static ingine::model::SculptPinSpec to_sculpt_pin(const SculptLockSpec& s, int num_visits) {
+    ingine::model::SculptPinSpec p;
+    p.id = s.id;
+    p.label = s.label;
+    p.strength = s.directional_ablate ? 0.0f : s.strength;
+    p.ui_strength = s.strength;
+    p.visit_start = std::clamp(s.layer_start, 0, num_visits - 1);
+    p.visit_end = s.layer_end < 0 ? (num_visits - 1) : std::clamp(s.layer_end, p.visit_start, num_visits - 1);
+    p.rms_distributed = true;
+    p.directional_ablate = s.directional_ablate;
+    p.ablate_beta = s.directional_ablate ? std::abs(s.strength) : 0.0f;
+    p.vector = s.direction;
+    return p;
+  }
+
+  static ingine::model::SculptPinSpec to_sculpt_pin(const SteeringSpec& s, int num_visits) {
+    ingine::model::SculptPinSpec p;
+    p.id = s.slug;
+    p.label = s.label;
+    p.strength = s.directional_ablate ? 0.0f : s.strength;
+    p.ui_strength = s.strength;
+    p.visit_start = std::clamp(s.layer_start, 0, num_visits - 1);
+    p.visit_end = s.layer_end < 0 ? (num_visits - 1) : std::clamp(s.layer_end, p.visit_start, num_visits - 1);
+    p.rms_distributed = s.rms_distributed;
+    p.directional_ablate = s.directional_ablate;
+    p.ablate_beta = s.directional_ablate ? std::abs(s.strength) : 0.0f;
+    p.vector = s.direction;
+    return p;
+  }
+
+  void push_combined_pins_locked() {
+    if (!gen_) return;
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    const int nv = num_visits_for_passes(gen_->loop_passes());
+    std::vector<ingine::model::SculptPinSpec> combined;
+    combined.reserve(steering_specs_.size() + sculpt_locks_.size());
+    for (const auto& s : steering_specs_) {
+      if (static_cast<int>(s.direction.size()) == kInklingHidden) combined.push_back(to_sculpt_pin(s, nv));
+    }
+    for (const auto& l : sculpt_locks_) {
+      if (static_cast<int>(l.direction.size()) == kInklingHidden) combined.push_back(to_sculpt_pin(l, nv));
+    }
+    gen_->set_sculpt_locks(combined);
+  }
+
+  static ingine::model::Sampling make_sampling(const SamplingParams& s) {
+    ingine::model::Sampling out;
+    out.temperature = s.temperature;
+    out.thinking_temperature = s.thinking_temperature;
+    out.top_p = s.top_p;
+    out.top_k = s.top_k;
+    out.repetition_penalty = s.repetition_penalty;
+    out.frequency_penalty = s.frequency_penalty;
+    out.presence_penalty = s.presence_penalty;
+    out.dyn_temp = s.dyn_temp;
+    out.dyn_temp_answer_only = s.dyn_temp_answer_only;
+    out.dyn_temp_min = s.dyn_temp_min;
+    out.dyn_temp_h_lo = s.dyn_temp_h_lo;
+    out.dyn_temp_h_hi = s.dyn_temp_h_hi;
+    out.dyn_temp_v_damp = s.dyn_temp_v_damp;
+    out.thermal_kick = s.thermal_kick;
+    out.seed = s.seed;
+    return out;
+  }
+
+  void prepare_prompt_locked(const Prompt& prompt, std::vector<int32_t>& ids, std::vector<int32_t>& prefill_ids,
+                             std::vector<ingine::model::PromptImage>& images) const {
+    ids.clear();
+    prefill_ids.clear();
+    images.clear();
+
+    if (!prompt.token_ids.empty()) {
+      ids = prompt.token_ids;
+    } else if (!prompt.messages_json.empty()) {
+      try {
+        auto msgs = nlohmann::ordered_json::parse(prompt.messages_json);
+        nlohmann::ordered_json tools = nullptr;
+        if (!prompt.tools_json.empty()) tools = nlohmann::ordered_json::parse(prompt.tools_json);
+        ingine::text::ChatOptions opts;
+        opts.enable_thinking = prompt.enable_thinking.value_or(cfg_.auto_think);
+        if (prompt.reasoning_effort.has_value()) opts.reasoning_effort = *prompt.reasoning_effort;
+        const auto rendered = chat_fmt_->render(msgs, tools, opts);
+        ids = rendered.ids;
+        prefill_ids = rendered.prefill_ids;
+      } catch (const std::exception& ex) {
+        spdlog::warn("[inkling] Chat template render fallback to raw_text: {}", ex.what());
+        ids = chat_fmt_->tokenizer().encode(prompt.raw_text, true);
+      }
+    } else {
+      ids = chat_fmt_->tokenizer().encode(prompt.raw_text, true);
+    }
+
+    // Attach optional RGB images (expanding placeholder slots if needed)
+    for (const auto& img : prompt.images) {
+      if (!img.rgb || img.width <= 0 || img.height <= 0) continue;
+      ingine::model::PromptImage pi;
+      pi.pos = img.pos;
+      pi.width = img.width;
+      pi.height = img.height;
+      pi.rgb = img.rgb;
+      images.push_back(std::move(pi));
+    }
+  }
+
+  ProfileConfig cfg_;
+  mutable std::mutex mu_;
+  std::atomic<bool> busy_{false};
+  bool loaded_ = false;
+  std::string state_str_ = "unloaded";
+  std::string last_error_;
+  int active_passes_ = 3;
+  int primary_dev_ = -1;
+  int sidecar_dev_ = -1;
+
+  std::unique_ptr<ingine::text::ChatFormat> chat_fmt_;
+  std::unique_ptr<ingine::model::Generator> gen_;
+  RSLensPack rs_lens_;
+  TapStreamer* tap_streamer_ = nullptr;
+
+  std::vector<SteeringSpec> steering_specs_;
+  std::vector<SculptLockSpec> sculpt_locks_;
+  LexotomySpec lexotomy_;
+  std::vector<int32_t> last_prompt_and_gen_ids_;
+
+  double last_prefill_tps_ = 0.0;
+  double last_decode_tps_ = 0.0;
+  double last_spec_accept_rate_ = 0.0;
+  float last_effective_temp_ = 0.7f;
+};
+
+}  // namespace
+
+std::unique_ptr<ModelBackend> create_inkling_backend(const ProfileConfig& cfg) {
+  return std::make_unique<InklingBackend>(cfg);
+}
+
+}  // namespace autobrane

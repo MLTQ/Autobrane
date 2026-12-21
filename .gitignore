@@ -1,0 +1,15 @@
+build/
+build-*/
+studio/build/
+studio/moc_*
+studio/qrc_*
+studio/Makefile
+studio/.qmake.stash
+*.o
+*.a
+*.so
+*.tmp
+/models/
+/results/
+.cache/
+compile_commands.json

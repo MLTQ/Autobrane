@@ -1,0 +1,133 @@
+#pragma once
+
+#include "autobrane/backend.h"
+#include "autobrane/config.h"
+#include "autobrane/hardware.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace autobrane {
+
+class TapStreamer;
+
+struct SwapEvent {
+  std::string target;  // Empty means unload_all
+  std::string reason;
+  double duration_ms = 0.0;
+  bool ok = true;
+  std::string error;
+  int64_t timestamp_ms = 0;
+};
+
+struct CoordinatorStatus {
+  std::string active_model;
+  bool swapping = false;
+  std::string active_operation;
+  std::optional<SwapEvent> last_swap;
+  std::optional<SwapEvent> last_watcher_event;
+  HardwareInventory hardware;
+  std::map<std::string, TelemetrySnapshot> model_telemetry;
+};
+
+// Owns the single global VRAM swap mutex across all registered model backends, replacing vram-swap-proxy.
+class VRAMCoordinator {
+ public:
+  VRAMCoordinator(AutobraneConfig cfg, HardwareInventory hw);
+  ~VRAMCoordinator();
+  VRAMCoordinator(const VRAMCoordinator&) = delete;
+  VRAMCoordinator& operator=(const VRAMCoordinator&) = delete;
+
+  // Register an instantiated backend (used by daemon startup and unit tests).
+  void register_backend(const std::string& model_key, std::unique_ptr<ModelBackend> backend);
+
+  // Start/stop the async latest-intent swap worker (used by HermesSwitchWatcher).
+  void start();
+  void stop();
+
+  // Synchronously guarantees `model_key` is loaded and all other backends hold 0 B VRAM.
+  // Returns raw pointer valid while caller holds no conflicting unload (or use with_loaded_model).
+  ModelBackend* ensure_loaded(const std::string& model_key, const std::string& reason = "request");
+
+  // Unloads whichever backend currently holds VRAM (guaranteed 0 B on primary + optional sidecar GPU).
+  void unload_all(const std::string& reason = "manual");
+
+  // Cancels any in-flight generation on the currently active backend.
+  void cancel_active_generation();
+
+  // Enqueues a coalesced background swap intent (target = nullopt => unload_all).
+  void submit_intent(std::optional<std::string> target, const std::string& reason);
+
+  // Executes `fn(ModelBackend&)` while holding active-request tracking and ensuring `model_key` is loaded.
+  template <typename Fn>
+  auto with_model(const std::string& model_key, const std::string& reason, Fn&& fn) {
+    bind_primary_device();
+    ModelBackend* b = ensure_loaded(model_key, reason);
+    std::lock_guard<std::mutex> exec_lk(exec_mu_);
+    bind_primary_device();
+    active_cancel_.store(false);
+    return fn(*b, active_cancel_);
+  }
+
+  // Ensures the calling HTTP/worker thread is bound to the discovered primary CUDA device.
+  void bind_primary_device() const;
+
+  // Resolve a Hermes or HTTP (base_url, provider, model) tuple to a registered model key (or nullopt if cloud).
+  [[nodiscard]] std::optional<std::string> resolve_backend(const std::string& base_url,
+                                                           const std::string& provider,
+                                                           const std::string& model) const;
+
+  // Manage armed sculpt locks ported from the Xenobrane tab (persisted even while a model is unloaded).
+  void set_armed_sculpt_locks(const std::string& model_key, std::vector<SculptLockSpec> locks,
+                              bool apply_if_loaded = true);
+  [[nodiscard]] std::vector<SculptLockSpec> armed_sculpt_locks(const std::string& model_key) const;
+
+  // Non-disruptive read-only status (never triggers swaps or GPU loads).
+  [[nodiscard]] CoordinatorStatus status() const;
+  [[nodiscard]] const AutobraneConfig& config() const noexcept { return cfg_; }
+  [[nodiscard]] const HardwareInventory& hardware() const noexcept { return hw_; }
+  [[nodiscard]] ModelBackend* find_backend(const std::string& model_key) const;
+  [[nodiscard]] std::string active_model_id() const;
+
+  void set_tap_streamer(TapStreamer* ts) { tap_streamer_ = ts; }
+
+ private:
+  void intent_worker_loop();
+  void verify_zero_vram_after_unload();
+
+  AutobraneConfig cfg_;
+  mutable HardwareInventory hw_;
+  TapStreamer* tap_streamer_ = nullptr;
+
+  mutable std::mutex swap_mu_;
+  mutable std::mutex exec_mu_;
+  mutable std::mutex state_mu_;
+  std::atomic<bool> active_cancel_{false};
+
+  std::map<std::string, std::unique_ptr<ModelBackend>> backends_;
+  std::map<std::string, std::vector<SculptLockSpec>> armed_locks_;
+  std::string active_key_;
+  bool swapping_ = false;
+  std::string active_op_;
+  std::optional<SwapEvent> last_swap_;
+  std::optional<SwapEvent> last_watcher_;
+
+  // Coalesced latest-intent worker state
+  std::mutex intent_mu_;
+  std::condition_variable intent_cv_;
+  bool stop_worker_ = false;
+  uint64_t intent_gen_ = 0;
+  bool has_pending_intent_ = false;
+  std::optional<std::string> pending_target_;
+  std::string pending_reason_;
+  std::thread intent_thread_;
+};
+
+}  // namespace autobrane
