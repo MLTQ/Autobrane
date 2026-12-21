@@ -28,6 +28,7 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
             pollHardware();
             pollSetupJobs();
             pollSpaceJobs();
+            pollAutobraneJobs();
             pollXenobraneBuilds();
         }
         if (m_pollTick % 3 == 0) {
@@ -306,6 +307,12 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
     m_activeModel = obj.value(QStringLiteral("active_model")).toString();
     m_swapping = obj.value(QStringLiteral("swapping")).toBool();
     m_activeOperation = obj.value(QStringLiteral("active_operation")).toString();
+    const QString srvTapSock = obj.value(QStringLiteral("tap_socket")).toString();
+    if (!srvTapSock.isEmpty() && srvTapSock != m_tapSocketPath) {
+        setTapSocketPath(srvTapSock);
+    }
+    m_tapRecordedPackets = obj.value(QStringLiteral("tap_recorded_packets")).toInt(0);
+    m_tapRecordedModel = obj.value(QStringLiteral("tap_recorded_model")).toString();
     if (obj.contains(QStringLiteral("last_swap")) && obj.value(QStringLiteral("last_swap")).isObject())
         m_lastSwap = obj.value(QStringLiteral("last_swap")).toObject().toVariantMap();
     if (obj.contains(QStringLiteral("last_watcher_event")) &&
@@ -1583,6 +1590,108 @@ QVariantMap EngineClient::activeSpaceJob(const QString &modelId) const {
             return jm;
     }
     return {};
+}
+
+void EngineClient::startAutobraneBuild(const QString &modelId, int maxConcepts) {
+    if (modelId.isEmpty()) return;
+    QJsonObject body{{QStringLiteral("model"), modelId},
+                     {QStringLiteral("max_concepts"), std::clamp(maxConcepts, 128, 10000)}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/build"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, maxConcepts] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Autobrane pack build failed: %1").arg(err), true);
+        } else {
+            emit toast(tr("Started native XBRN v1 Autobrane fit (%1 concepts) for %2")
+                           .arg(maxConcepts)
+                           .arg(modelId),
+                       false);
+            pollAutobraneJobs();
+        }
+    });
+}
+
+void EngineClient::pollAutobraneJobs() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/jobs"));
+    req.setTransferTimeout(4000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestAutobraneJobsJson(doc.object());
+    });
+}
+
+void EngineClient::ingestAutobraneJobsJson(const QJsonObject &obj) {
+    QVariantList next;
+    bool newlyFinished = false;
+    for (const auto &v : obj.value(QStringLiteral("jobs")).toArray()) {
+        if (!v.isObject()) continue;
+        const QVariantMap jm = v.toObject().toVariantMap();
+        const QString jid = jm.value(QStringLiteral("job_id")).toString();
+        const QString st = jm.value(QStringLiteral("state")).toString();
+        const QString prev = m_autobraneJobPrevStates.value(jid);
+        if (st == QLatin1String("done") && prev != QLatin1String("done")) {
+            newlyFinished = true;
+            const QString mid = jm.value(QStringLiteral("model_id")).toString();
+            const QString path = jm.value(QStringLiteral("output_path")).toString();
+            emit autobranePackReady(mid, path);
+            emit toast(tr("Autobrane XBRN v1 pack ready for %1").arg(mid), false);
+        }
+        m_autobraneJobPrevStates.insert(jid, st);
+        next.append(jm);
+    }
+    if (next != m_autobraneJobs) {
+        m_autobraneJobs = std::move(next);
+        emit autobraneJobsChanged();
+    }
+    if (newlyFinished) {
+        pollStatus();
+    }
+}
+
+QVariantMap EngineClient::activeAutobraneJob(const QString &modelId) const {
+    for (int i = m_autobraneJobs.size() - 1; i >= 0; --i) {
+        const QVariantMap jm = m_autobraneJobs[i].toMap();
+        if (jm.value(QStringLiteral("model_id")).toString() == modelId)
+            return jm;
+    }
+    return {};
+}
+
+void EngineClient::replayLiveTaps(const QString &modelId, bool notifyIfEmpty) {
+    QJsonObject body;
+    if (!modelId.isEmpty()) body.insert(QStringLiteral("model"), modelId);
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/replay_taps"));
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, notifyIfEmpty] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            if (notifyIfEmpty) {
+                emit toast(tr("Live tap replay unavailable: %1").arg(reply->errorString()), true);
+            }
+            return;
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const int replayed = doc.object().value(QStringLiteral("replayed_packets")).toInt(0);
+        if (notifyIfEmpty) {
+            if (replayed > 0) {
+                emit toast(tr("Synced %1 live cortical tap steps for %2").arg(replayed).arg(modelId), false);
+            } else {
+                emit toast(tr("Live tap stream armed for %1 — send a prompt to stream real-time cortical flight")
+                               .arg(modelId),
+                           false);
+            }
+        }
+    });
 }
 
 void EngineClient::copyLiveOutput(bool includeThinking) {

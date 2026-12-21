@@ -316,6 +316,25 @@ void AutobraneFlightItem::setPackPath(const QString &path) {
     loadPackFile();
 }
 
+void AutobraneFlightItem::setAcceptLiveTaps(bool v) {
+    if (m_acceptLiveTaps == v) return;
+    m_acceptLiveTaps = v;
+    emit viewChanged();
+}
+
+void AutobraneFlightItem::setFallbackTapLabels(const QStringList &labels) {
+    if (m_fallbackTapLabels == labels) return;
+    m_fallbackTapLabels = labels;
+    if (m_isPreviewAtlas && m_pack && m_fallbackTapLabels.size() == m_pack->numTaps) {
+        auto pk = std::make_shared<XenoPack>(*m_pack);
+        pk->tapLabels = m_fallbackTapLabels;
+        m_pack = pk;
+        emit packChanged();
+        syncFrame(true);
+        update();
+    }
+}
+
 void AutobraneFlightItem::setApiBaseUrl(const QString &url) {
     QString trimmed = url.trimmed();
     while (trimmed.endsWith('/')) trimmed.chop(1);
@@ -573,6 +592,8 @@ void AutobraneFlightItem::buildPreviewAtlas() {
 
     m_pack = pk;
     m_isPreviewAtlas = true;
+    m_hasPreviewSteps = true;
+    m_lastIngestedPos = -1;
     m_tapPinv.assign(T, {});
     m_attrLandmarks.resize(C);
     std::iota(m_attrLandmarks.begin(), m_attrLandmarks.end(), 0);
@@ -765,8 +786,19 @@ void AutobraneFlightItem::loadPackFile() {
         const auto obj = (int(i) < carr.size()) ? carr[int(i)].toObject() : QJsonObject{};
         pk->concepts[i].name = obj.value("n").toString(QString("Concept %1").arg(i));
         pk->concepts[i].fullName = obj.value("fn").toString(pk->concepts[i].name);
-        pk->concepts[i].domain = obj.value("d").toString("General");
-        pk->concepts[i].isXeno = obj.value("x").toInt(0) != 0;
+        const QJsonValue dVal = obj.value("d");
+        if (dVal.isDouble()) {
+            const int di = dVal.toInt(-1);
+            if (di >= 0 && di < int(pk->domains.size())) {
+                pk->concepts[i].domain = pk->domains[std::size_t(di)].name;
+            } else {
+                pk->concepts[i].domain = QStringLiteral("General");
+            }
+        } else {
+            pk->concepts[i].domain = dVal.toString(QStringLiteral("General"));
+        }
+        const QJsonValue xVal = obj.value("x");
+        pk->concepts[i].isXeno = xVal.isBool() ? xVal.toBool(false) : (xVal.toInt(0) != 0);
 
         const std::string dKey = pk->concepts[i].domain.toStdString();
         auto it = domMap.find(dKey);
@@ -860,6 +892,7 @@ void AutobraneFlightItem::loadPackFile() {
 
     m_pack = pk;
     m_isPreviewAtlas = false;
+    m_hasPreviewSteps = false;
     m_curRes.assign(C, 0.f);
     m_rawSims.assign(C, 0.f);
     m_tmpSims.assign(C, 0.f);
@@ -1168,16 +1201,96 @@ void AutobraneFlightItem::computeAttractorFromZ(const float *z64, float out3[3])
     out3[2] = sz * inv;
 }
 
+void AutobraneFlightItem::adaptPreviewPackForLive(int numTapsIn, int hiddenDim) {
+    if (!m_pack) buildPreviewAtlas();
+    auto pk = std::make_shared<XenoPack>(*m_pack);
+    const int T = std::clamp(numTapsIn, 1, kMaxTaps);
+    const int H = std::max(1, hiddenDim);
+    pk->numTaps = T;
+    pk->hiddenDim = H;
+    pk->tapBlocks.resize(static_cast<std::size_t>(T));
+    pk->probeCos.assign(static_cast<std::size_t>(T), 0.f);
+    pk->tapLabels.clear();
+    pk->tapLabels.reserve(T);
+    for (int d = 0; d < T; ++d) {
+        pk->tapBlocks[static_cast<std::size_t>(d)] = d;
+        if (d < m_fallbackTapLabels.size() && !m_fallbackTapLabels[d].isEmpty()) {
+            pk->tapLabels.push_back(m_fallbackTapLabels[d]);
+        } else {
+            pk->tapLabels.push_back(QString("D%1").arg(d));
+        }
+    }
+
+    pk->muX.assign(static_cast<std::size_t>(T) * H, 0.f);
+    pk->muT.assign(static_cast<std::size_t>(T) * 64, 0.f);
+    pk->wPk.resize(static_cast<std::size_t>(T) * H * 64);
+
+    // Deterministic quasi-orthogonal Johnson-Lindenstrauss projection W_pk[T, H, 64]
+    // so models without a fitted XBRN v1 pack (e.g. Cascade before BUILD PACK) still stream
+    // smooth live cortical trajectories across all T depth taps!
+    const float scale = 1.f / std::sqrt(std::max(1.f, float(H)));
+    for (int t = 0; t < T; ++t) {
+        for (int i = 0; i < H; ++i) {
+            float *row = pk->wPk.data() + (static_cast<std::size_t>(t) * H + i) * 64;
+            const float phase0 = float(i) * 0.6180339887f + float(t) * 0.137f;
+            for (int k = 0; k < 64; ++k) {
+                row[k] = scale * std::cos(phase0 * float(k + 1) + float(k * k) * 0.173f);
+            }
+        }
+    }
+
+    pk->famTag = QString("Live Cortical Projection · H=%1 · %2L").arg(H).arg(T);
+    pk->modeText = QStringLiteral("Live Uncalibrated");
+    m_pack = pk;
+    m_tapPinv.assign(static_cast<std::size_t>(T), {});
+    m_depthT = std::clamp(m_depthT, 0.0, double(std::max(0, T - 1)));
+    m_statusText = QString("Live projection (H=%1 · %2L) · Click BUILD PACK for semantic Plato's Key")
+                       .arg(H)
+                       .arg(T);
+    emit packChanged();
+}
+
 void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int numTapsIn,
                                         int hiddenDim, int tokenId, const QString &tokText,
                                         int pos, bool inThinking, bool isPrefill) {
-    if (!m_pack || hiddenDim != m_pack->hiddenDim || numTapsIn < 1 ||
+    if (!m_acceptLiveTaps) return;
+    if (numTapsIn < 1 || hiddenDim < 1 ||
         static_cast<int>(tapsNxH.size()) < numTapsIn * hiddenDim) {
         return;
     }
+    if (!m_pack) {
+        buildPreviewAtlas();
+    }
+    if (m_isPreviewAtlas && (m_pack->hiddenDim != hiddenDim || m_pack->numTaps != numTapsIn)) {
+        adaptPreviewPackForLive(numTapsIn, hiddenDim);
+    }
+    if (!m_pack || hiddenDim != m_pack->hiddenDim) {
+        return;
+    }
+
+    // Drop synthetic preview trajectory the instant the first genuine live tap arrives!
+    if (m_hasPreviewSteps) {
+        clearPeakDecodeState();
+        m_steps.clear();
+        m_hasPreviewSteps = false;
+        m_lastIngestedPos = -1;
+        m_playT = 0.0;
+        m_playingFlight = false;
+        m_liveFollow = true;
+        if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
+            m_ghostRibbon.clear();
+            m_branchStepIdx = -1;
+            m_branchSummary.clear();
+            emit sculptChanged();
+        }
+    }
 
     // Start a fresh thought-flight automatically when a new generation resets sequence pos
-    if (pos <= m_lastIngestedPos && m_steps.size() > 1) {
+    // or begins a fresh prefill after a previous decode phase (even if the new prompt is longer!).
+    const bool newGenReset =
+        !m_steps.empty() &&
+        (pos <= m_lastIngestedPos || (isPrefill && !m_steps.back().isPrefill));
+    if (newGenReset) {
         clearPeakDecodeState();
         m_steps.clear();
         m_playT = 0.0;
@@ -1945,6 +2058,7 @@ void AutobraneFlightItem::clearFlight() {
     clearPeakDecodeState();
     m_liveFrameDirty = false;
     m_tokenListDirty = false;
+    m_hasPreviewSteps = false;
     m_steps.clear();
     m_lastIngestedPos = -1;
     m_playingFlight = false;

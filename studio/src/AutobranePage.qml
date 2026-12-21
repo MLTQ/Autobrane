@@ -13,6 +13,7 @@ Item {
     property string modelId: "qwen4"
     property string displayName: "Qwen 4"
     property var tapSource: null
+    property bool pageActive: false
     property color groundCol: "#090512"
     property color panelCol: "#110B1E"
     property color cellCol: "#150E25"
@@ -22,6 +23,29 @@ Item {
     property color accentFgCol: "white"
 
     readonly property int cornerRadius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+    readonly property var autobraneJob: {
+        var _dep = engine.autobraneJobs
+        return engine.activeAutobraneJob(root.modelId)
+    }
+    readonly property bool buildRunning: Boolean(
+        autobraneJob &&
+        (autobraneJob.state === "pending" || autobraneJob.state === "extracting" || autobraneJob.state === "fitting"))
+
+    function tryAutoHydrateLive() {
+        if (!engine.connected || engine.activeModel !== root.modelId)
+            return
+        if ((flight.hasPreviewSteps || flight.tokenCount === 0) &&
+            engine.tapRecordedModel === root.modelId && engine.tapRecordedPackets > 0) {
+            engine.replayLiveTaps(root.modelId, false)
+        }
+    }
+
+    onPageActiveChanged: {
+        if (pageActive) {
+            refreshLocks()
+            tryAutoHydrateLive()
+        }
+    }
 
     function refreshLocks() {
         flight.refreshSculptLocksFromServer()
@@ -86,6 +110,18 @@ Item {
         function onSculptLocksReady(mid, locks) {
             if (mid === root.modelId)
                 flight.ingestServerSculptLocks(locks)
+        }
+        function onAutobranePackReady(mid, path) {
+            if (mid === root.modelId && path && path.length > 0) {
+                flight.packPath = path
+                flight.reloadPack()
+                if (engine.activeModel === root.modelId && engine.tapRecordedPackets > 0)
+                    engine.replayLiveTaps(root.modelId, false)
+            }
+        }
+        function onStatusChanged() {
+            if (root.pageActive)
+                root.tryAutoHydrateLive()
         }
     }
 
@@ -266,6 +302,11 @@ Item {
                         anchors.fill: parent
                         modelKey: root.modelId
                         source: root.tapSource
+                        acceptLiveTaps: engine.activeModel === root.modelId
+                        fallbackTapLabels: {
+                            var b = engine.backends ? engine.backends[root.modelId] : null
+                            return (b && b.tap_labels) ? b.tap_labels : []
+                        }
                         generationBusy: engine.chatBusy
                         apiBaseUrl: engine.apiBaseUrl
                         decodeEndpoint: engine.apiBaseUrl + "/v1/autobrane/decode_peak"
@@ -368,24 +409,40 @@ Item {
                                 onClicked: filePicker.openFile(qsTr("Open Autobrane Pack (.bin)"), "autobrane_pack_" + root.modelId)
                             }
 
+                            // Native C++/cuSOLVER Single-Model Autobrane Pack Builder
+                            AbPill {
+                                text: root.buildRunning
+                                      ? qsTr("BUILDING %1%").arg(Math.round(Number(root.autobraneJob.progress || 0) * 100))
+                                      : (flight.loaded ? qsTr("REFIT PACK") : qsTr("BUILD PACK"))
+                                active: root.buildRunning || !flight.loaded
+                                activeColor: root.buildRunning ? "#F59E0B" : root.accentCol
+                                pillEnabled: engine.connected && !root.buildRunning
+                                tip: root.buildRunning
+                                     ? String(root.autobraneJob.stage || qsTr("Building native XBRN v1 Autobrane pack…"))
+                                     : qsTr("Extract FHK concepts from %1 and fit a real 64D Plato's Key XBRN v1 Autobrane pack natively via C++/cuSOLVER").arg(root.displayName)
+                                onClicked: engine.startAutobraneBuild(root.modelId, 1000)
+                            }
+
                             // Plato's Key / Atlas Calibration Status Badge
                             Rectangle {
                                 height: 24
                                 width: pkBadgeTxt.implicitWidth + 14
                                 radius: root.cornerRadius
-                                color: flight.isLiveFit ? "#14261C" : root.cellCol
+                                color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? "#14261C" : root.cellCol
                                 border.width: 1
-                                border.color: flight.isLiveFit ? "#22C55E" : "#D49A4C"
+                                border.color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? "#22C55E" : "#D49A4C"
                                 Text {
                                     id: pkBadgeTxt
                                     anchors.centerIn: parent
                                     font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                    color: flight.isLiveFit ? "#86EFAC" : "#F5D08E"
+                                    color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? "#86EFAC" : "#F5D08E"
                                     text: flight.loaded
                                           ? (flight.isLiveFit
                                              ? ("LIVE PLATO'S KEY · " + flight.probeCosSummary)
                                              : ("BOOTSTRAP · " + flight.probeCosSummary))
-                                          : ("PREVIEW ATLAS · " + flight.probeCosSummary)
+                                          : (flight.hasPreviewSteps
+                                             ? qsTr("PREVIEW ATLAS · SEND PROMPT OR BUILD PACK")
+                                             : qsTr("LIVE PROJECTION · %1L (BUILD PACK FOR PLATO'S KEY)").arg(flight.numTaps))
                                 }
                             }
 
@@ -592,11 +649,24 @@ Item {
                             onClicked: flight.togglePlayOrbit()
                         }
                         AbPill {
-                            text: qsTr("● LIVE")
+                            text: flight.hasPreviewSteps ? qsTr("● LIVE (SYNC)") : qsTr("● LIVE")
                             active: flight.liveFollow
                             activeColor: "#4ADE80"
-                            tip: qsTr("Automatically lock to newest incoming tap token")
-                            onClicked: flight.liveFollow = !flight.liveFollow
+                            tip: flight.hasPreviewSteps
+                                 ? qsTr("Sync latest live generation taps from %1 and lock to live token stream").arg(root.displayName)
+                                 : qsTr("Automatically lock to newest incoming tap token (click again to pause/resume)")
+                            onClicked: {
+                                if (flight.hasPreviewSteps || flight.tokenCount === 0) {
+                                    flight.liveFollow = true
+                                    engine.replayLiveTaps(root.modelId, true)
+                                } else if (!flight.liveFollow) {
+                                    flight.liveFollow = true
+                                    if (engine.activeModel === root.modelId && flight.tokenCount <= 1 && engine.tapRecordedPackets > 0)
+                                        engine.replayLiveTaps(root.modelId, false)
+                                } else {
+                                    flight.liveFollow = false
+                                }
+                            }
                         }
 
                         Slider {

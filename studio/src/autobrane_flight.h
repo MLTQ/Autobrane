@@ -43,6 +43,8 @@ class AutobraneFlightItem : public QQuickPaintedItem {
 #endif
     Q_PROPERTY(QString modelKey READ modelKey WRITE setModelKey NOTIFY modelKeyChanged)
     Q_PROPERTY(QString packPath READ packPath WRITE setPackPath NOTIFY packPathChanged)
+    Q_PROPERTY(bool acceptLiveTaps READ acceptLiveTaps WRITE setAcceptLiveTaps NOTIFY viewChanged)
+    Q_PROPERTY(QStringList fallbackTapLabels READ fallbackTapLabels WRITE setFallbackTapLabels NOTIFY packChanged)
     Q_PROPERTY(QString apiBaseUrl READ apiBaseUrl WRITE setApiBaseUrl NOTIFY apiBaseUrlChanged)
     Q_PROPERTY(QString decodeEndpoint READ decodeEndpoint WRITE setDecodeEndpoint NOTIFY decodeEndpointChanged)
     Q_PROPERTY(bool selfIeEnabled READ selfIeEnabled WRITE setSelfIeEnabled NOTIFY viewChanged)
@@ -54,6 +56,7 @@ class AutobraneFlightItem : public QQuickPaintedItem {
 
     Q_PROPERTY(bool loaded READ loaded NOTIFY packChanged)
     Q_PROPERTY(bool isPreviewAtlas READ isPreviewAtlas NOTIFY packChanged)
+    Q_PROPERTY(bool hasPreviewSteps READ hasPreviewSteps NOTIFY flightChanged)
     Q_PROPERTY(bool isLiveFit READ isLiveFit NOTIFY packChanged)
     Q_PROPERTY(int numTaps READ numTaps NOTIFY packChanged)
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY packChanged)
@@ -127,6 +130,12 @@ public:
     QString packPath() const { return m_packPath; }
     void setPackPath(const QString &path);
 
+    bool acceptLiveTaps() const { return m_acceptLiveTaps; }
+    void setAcceptLiveTaps(bool v);
+
+    QStringList fallbackTapLabels() const { return m_fallbackTapLabels; }
+    void setFallbackTapLabels(const QStringList &labels);
+
     QString apiBaseUrl() const { return m_apiBaseUrl; }
     void setApiBaseUrl(const QString &url);
 
@@ -152,6 +161,7 @@ public:
 
     bool loaded() const { return m_pack != nullptr && !m_isPreviewAtlas; }
     bool isPreviewAtlas() const { return m_isPreviewAtlas; }
+    bool hasPreviewSteps() const { return m_hasPreviewSteps; }
     bool isLiveFit() const;
     int numTaps() const;
     int conceptCount() const;
@@ -431,6 +441,7 @@ private:
     void sampleZ64(double tVal, double lVal, float outZ[64]) const;
     void evalZ64ToCoarse(const float z64[64], std::vector<float> &outCoarse, bool captureTop10);
     void rebuildCanopyGrid();
+    void adaptPreviewPackForLive(int numTapsIn, int hiddenDim);
     void rebuildAllEma();
     void computeAttractorFromZ(const float *z64, float out3[3]) const;
     void syncFrame(bool forceUi);
@@ -490,6 +501,9 @@ private:
 
     std::shared_ptr<const XenoPack> m_pack;
     bool m_isPreviewAtlas = false;
+    bool m_hasPreviewSteps = false;
+    bool m_acceptLiveTaps = true;
+    QStringList m_fallbackTapLabels;
     std::vector<float> m_vGridCoarse;  // [kCoarseGrid * 3]
 
     // Sparse Gaussian splat table (concept -> coarse 64x32 cells) for 60 FPS even at C=10,000

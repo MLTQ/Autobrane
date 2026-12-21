@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace autobrane {
 
@@ -106,14 +107,35 @@ XbrnV1Pack load_xbrn_v1(const std::filesystem::path& path) {
       }
     }
     if (meta.contains("concepts") && meta["concepts"].is_array()) {
+      std::unordered_map<std::string, int> dom_by_name;
+      for (int di = 0; di < static_cast<int>(p.domains.size()); ++di) {
+        dom_by_name[p.domains[di].name] = di;
+      }
       int cid = 0;
       for (const auto& c : meta["concepts"]) {
         ConceptMeta cm;
         cm.id = cid++;
         cm.name = c.value("n", "");
         cm.full_name = c.value("fn", cm.name);
-        cm.domain_id = c.value("d", 0);
-        cm.is_xeno = c.value("x", false);
+        if (c.contains("d")) {
+          if (c["d"].is_number_integer()) {
+            cm.domain_id = c["d"].get<int>();
+          } else if (c["d"].is_string()) {
+            const auto dn = c["d"].get<std::string>();
+            auto dit = dom_by_name.find(dn);
+            if (dit != dom_by_name.end()) {
+              cm.domain_id = dit->second;
+            } else {
+              cm.domain_id = static_cast<int>(p.domains.size());
+              dom_by_name[dn] = cm.domain_id;
+              p.domains.push_back(DomainMeta{dn, "#94a3b8", 0.0f, 0.0f});
+            }
+          }
+        }
+        if (c.contains("x")) {
+          if (c["x"].is_boolean()) cm.is_xeno = c["x"].get<bool>();
+          else if (c["x"].is_number_integer()) cm.is_xeno = (c["x"].get<int>() != 0);
+        }
         p.concepts.push_back(std::move(cm));
       }
     }
@@ -140,8 +162,12 @@ void save_xbrn_v1(const XbrnV1Pack& p, const std::filesystem::path& path) {
   }
   meta["concepts"] = nlohmann::json::array();
   for (const auto& c : p.concepts) {
+    const std::string dom_name =
+        (c.domain_id >= 0 && static_cast<std::size_t>(c.domain_id) < p.domains.size())
+            ? p.domains[static_cast<std::size_t>(c.domain_id)].name
+            : std::string("General");
     meta["concepts"].push_back(
-        {{"n", c.name}, {"fn", c.full_name}, {"d", c.domain_id}, {"x", c.is_xeno}});
+        {{"n", c.name}, {"fn", c.full_name}, {"d", dom_name}, {"x", c.is_xeno ? 1 : 0}});
   }
   const std::string meta_str = meta.dump();
 

@@ -15,6 +15,7 @@ Item {
     property int tabIndex: 1
     property bool isActive: false
     property int currentSubPage: 0
+    property var tapSource: null
 
     property color groundCol: "#090512"
     property color panelCol: "#110B1E"
@@ -56,16 +57,6 @@ Item {
                 engine.fetchBraidCheckpoints()
             }
         }
-    }
-
-    // Headless AF_UNIX TapScope collector feeding Autobrane, Lens Lab, and Space pages
-    // (only binds socket while this workspace tab is active; hidden from Telemetry page).
-    TapScopeItem {
-        id: bgTapScope
-        visible: false
-        width: 1; height: 1
-        socketPath: ws.isActive ? engine.tapSocketPath : ""
-        accentColor: ws.accentCol
     }
 
     readonly property var subPages: {
@@ -251,7 +242,8 @@ Item {
                 id: autobranePage
                 modelId: ws.modelId
                 displayName: ws.displayName
-                tapSource: bgTapScope
+                tapSource: ws.tapSource
+                pageActive: ws.isActive && ws.currentSubPage === 1
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol
@@ -277,7 +269,7 @@ Item {
                 id: lensLabPage
                 modelId: ws.modelId
                 displayName: ws.displayName
-                tapSource: bgTapScope
+                tapSource: ws.tapSource
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol
@@ -291,7 +283,7 @@ Item {
                 id: spacePage
                 modelId: ws.modelId
                 displayName: ws.displayName
-                tapSource: bgTapScope
+                tapSource: ws.tapSource
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol

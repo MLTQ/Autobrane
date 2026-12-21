@@ -39,8 +39,27 @@ struct XenobraneBundleSummary {
   std::vector<float> cka_matrix;
 };
 
-// Orchestrates true multi-model Xenobrane building, cached multi-model query flights,
-// and cross-model sculpt pin porting back to target model tabs.
+struct AutobranePackBuildReq {
+  std::string model_id;
+  std::filesystem::path probe_json;
+  int max_concepts = 1000;
+  std::filesystem::path output_path;
+  bool reuse_cached_npz = true;
+};
+
+struct AutobraneBuildJobStatus {
+  std::string job_id;
+  std::string model_id;
+  std::string state = "pending";  // "pending" | "extracting" | "fitting" | "done" | "error"
+  double progress = 0.0;
+  std::string stage;
+  int concept_count = 0;
+  std::filesystem::path output_path;
+  std::string error;
+};
+
+// Orchestrates true multi-model Xenobrane building, single-model Autobrane XBRN v1 pack building,
+// cached multi-model query flights, and cross-model sculpt pin porting back to target model tabs.
 class XenobraneService {
  public:
   XenobraneService(VRAMCoordinator& coord, std::filesystem::path xenobrane_dir,
@@ -56,6 +75,10 @@ class XenobraneService {
   XenobraneBuildJobStatus build_status(const std::string& job_id) const;
   std::vector<XenobraneBuildJobStatus> list_build_jobs() const;
 
+  // Starts an async native C++/cuSOLVER single-model Autobrane XBRN v1 pack build job.
+  std::string start_autobrane_build(const AutobranePackBuildReq& req);
+  std::vector<AutobraneBuildJobStatus> list_autobrane_build_jobs() const;
+
   // Runs a query across 1..7 models sequentially (auto-swapping VRAM + caching per-model flights)
   // and projects all models' Autobrane activations into the shared Xenobrane space.
   MultiModelFlightResult run_query_flight(const MultiModelFlightReq& req);
@@ -70,6 +93,11 @@ class XenobraneService {
     std::atomic<bool> cancel{false};
     std::thread worker;
   };
+  struct AutobraneJob {
+    AutobraneBuildJobStatus status;
+    std::atomic<bool> cancel{false};
+    std::thread worker;
+  };
 
   VRAMCoordinator& coord_;
   std::filesystem::path xeno_dir_;
@@ -79,6 +107,7 @@ class XenobraneService {
   std::map<std::string, std::shared_ptr<const XbrnV2Bundle>> bundle_cache_;
   std::map<std::string, ModelFlightTrace> flight_cache_;
   std::map<std::string, std::unique_ptr<BuildJob>> jobs_;
+  std::map<std::string, std::unique_ptr<AutobraneJob>> autobrane_jobs_;
   uint64_t next_job_id_ = 1;
 };
 

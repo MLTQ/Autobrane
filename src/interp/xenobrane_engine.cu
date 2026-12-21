@@ -805,6 +805,29 @@ XbrnV2Bundle XenobraneMath::build_consensus(
   bundle.u_xeno.assign(u_xeno_f64.begin(), u_xeno_f64.end());
   compute_spherical_map(bundle.u_xeno.data(), C, K, bundle.lon, bundle.lat, bundle.canopy_h);
 
+  // Compute circular mean (lon, lat) centroids for every domain so domain labels land on their continents
+  if (!bundle.domains.empty()) {
+    const std::size_t D = bundle.domains.size();
+    std::vector<double> sx(D, 0.0), sy(D, 0.0), slat(D, 0.0);
+    std::vector<int> cnt(D, 0);
+    constexpr double kPi = 3.14159265358979323846;
+    for (int i = 0; i < C; ++i) {
+      const int di = bundle.concepts[i].domain_id;
+      if (di < 0 || static_cast<std::size_t>(di) >= D) continue;
+      const double ang = static_cast<double>(bundle.lon[i]) * kPi;
+      sx[di] += std::cos(ang);
+      sy[di] += std::sin(ang);
+      slat[di] += static_cast<double>(bundle.lat[i]);
+      cnt[di] += 1;
+    }
+    for (std::size_t di = 0; di < D; ++di) {
+      if (cnt[di] > 0) {
+        bundle.domains[di].lon = static_cast<float>(std::atan2(sy[di], sx[di]) / kPi);
+        bundle.domains[di].lat = static_cast<float>(slat[di] / static_cast<double>(cnt[di]));
+      }
+    }
+  }
+
   // Pairwise M x M Mutual-25NN and Linear CKA matrices
   if (progress) progress(0.65, "Computing N x N Mutual-25NN & Linear CKA Grand Matrix");
   bundle.mnn25_matrix.assign(static_cast<std::size_t>(M) * M, 1.0f);

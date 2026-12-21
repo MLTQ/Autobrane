@@ -123,7 +123,10 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
         spdlog::info("[VRAMCoordinator] Unloading {} before loading {} ({})",
                      active_key_, canonical, reason);
         prev_it->second->set_tap_streamer(nullptr);
-        if (tap_streamer_) tap_streamer_->reconfigure(0, 0);
+        if (tap_streamer_) {
+          tap_streamer_->set_active_model("");
+          tap_streamer_->reconfigure(0, 0);
+        }
         prev_it->second->unload();
       }
       active_key_.clear();
@@ -145,6 +148,7 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
       const auto mi = it->second->info();
       const int nt = mi.default_tap_layers.empty() ? 4 : static_cast<int>(mi.default_tap_layers.size());
       if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
+      tap_streamer_->set_active_model(canonical);
       it->second->set_tap_streamer(tap_streamer_);
     }
     std::vector<SculptLockSpec> locks_to_apply;
@@ -220,7 +224,10 @@ void VRAMCoordinator::unload_all(const std::string& reason) {
       if (b && b->is_loaded()) {
         spdlog::info("[VRAMCoordinator] Unloading {} ({})", k, reason);
         b->set_tap_streamer(nullptr);
-        if (tap_streamer_) tap_streamer_->reconfigure(0, 0);
+        if (tap_streamer_) {
+          tap_streamer_->set_active_model("");
+          tap_streamer_->reconfigure(0, 0);
+        }
         b->unload();
         unloaded_any = true;
       }

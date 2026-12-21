@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 // Native QPainter 4-depth residual oscilloscope, 64-bin spectrum, and interactive 3D Latent Sphere.
@@ -206,6 +207,8 @@ public:
 
     Q_INVOKABLE void ingestLensJson(const QJsonObject &obj);
     Q_INVOKABLE void ingestVectorDecodeJson(const QJsonObject &obj);
+    Q_INVOKABLE void registerTokenText(int tokenId, const QString &text);
+    Q_INVOKABLE void clearDynamicTokens();
     Q_INVOKABLE void clearHistory();
     Q_INVOKABLE void clearTrace();
 
@@ -271,7 +274,9 @@ private:
     QString m_socketPath;
     QString m_vocabPath;
     std::shared_ptr<const VocabTable> m_vocab;
-    std::shared_ptr<std::atomic<bool>> m_vocabLoading = std::make_shared<std::atomic<bool>>(false);
+    std::unordered_map<int, QString> m_dynamicTokens;
+    std::shared_ptr<std::atomic<std::uint64_t>> m_vocabLoadGen =
+        std::make_shared<std::atomic<std::uint64_t>>(0);
     QString m_boundPath;
     std::uint64_t m_boundDev = 0;
     std::uint64_t m_boundIno = 0;

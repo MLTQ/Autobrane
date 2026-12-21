@@ -711,12 +711,16 @@ class NemotronCascadeBackend : public ModelBackend {
 
     const auto tp0 = std::chrono::steady_clock::now();
     std::vector<float> logits(mcfg_.vocab_size);
-    forward_tokens(ids, 0, logits.data(), nullptr, nullptr, -1, nullptr, nullptr, params.stream_taps);
+    const uint32_t prefill_meta = pack_tap_meta(params.sampling.temperature, false, 0.0f);
+    forward_tokens(ids, 0, logits.data(), nullptr, nullptr, -1, nullptr, nullptr, params.stream_taps,
+                   TapPhase::Prefill, prefill_meta);
     st.prefill_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - tp0).count();
     last_prefill_tps_ = st.prefill_tps();
 
     std::mt19937_64 rng(params.sampling.seed.value_or(2026));
+    bool in_thinking = (prompt.raw_text.find("<think>") != std::string::npos &&
+                        prompt.raw_text.rfind("</think>") == std::string::npos);
     const auto td0 = std::chrono::steady_clock::now();
     for (int step = 0; step < params.max_new_tokens; ++step) {
       if (cancel.load()) { st.finish_reason = "cancelled"; break; }
@@ -733,6 +737,7 @@ class NemotronCascadeBackend : public ModelBackend {
       }
       st.generated_tokens++;
       const std::string piece = tok_.loaded() ? tok_.decode_token(tok_id) : ("[" + std::to_string(tok_id) + "]");
+      if (piece.find("<think>") != std::string::npos) in_thinking = true;
       st.full_text += piece;
 
       if (on_tokens) {
@@ -743,6 +748,7 @@ class NemotronCascadeBackend : public ModelBackend {
         d.has_logprob = true;
         if (!on_tokens(d)) { st.finish_reason = "cancelled"; break; }
       }
+      const bool closing_think = (piece.find("</think>") != std::string::npos);
       const int32_t eos_id = tok_.loaded() ? tok_.eos_id() : mcfg_.eos_token_id;
       if ((eos_id >= 0 && tok_id == eos_id) ||
           std::find(params.stop_ids.begin(), params.stop_ids.end(), tok_id) != params.stop_ids.end()) {
@@ -750,8 +756,10 @@ class NemotronCascadeBackend : public ModelBackend {
         break;
       }
       if (seq_len_ >= max_ctx_ - 1) { st.finish_reason = "length"; break; }
+      const uint32_t dec_meta = pack_tap_meta(params.sampling.temperature, in_thinking, 0.0f);
       forward_tokens({tok_id}, seq_len_, logits.data(), nullptr, nullptr, -1, nullptr, nullptr,
-                     params.stream_taps);
+                     params.stream_taps, TapPhase::Decode, dec_meta);
+      if (closing_think) in_thinking = false;
     }
     st.decode_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();
@@ -1460,7 +1468,8 @@ class NemotronCascadeBackend : public ModelBackend {
   void forward_tokens(const std::vector<int32_t>& tokens, int pos0, float* host_last_logits,
                       const std::vector<int>* capture_layers, std::vector<float>* captured_out,
                       int stop_after_layer, const PatchSpec* patch,
-                      const std::vector<float>* /*unused*/, bool emit_taps) {
+                      const std::vector<float>* /*unused*/, bool emit_taps,
+                      TapPhase tap_phase = TapPhase::Prefill, uint32_t tap_meta = 0) {
     const int T = static_cast<int>(tokens.size());
     const int H = mcfg_.hidden_size;
     const int inter_mamba = mcfg_.mamba_num_heads * mcfg_.mamba_head_dim;
@@ -1735,9 +1744,9 @@ class NemotronCascadeBackend : public ModelBackend {
     }
 
     if (emit_taps && tap_streamer_) {
-      tap_streamer_->emit_host_f32(live_taps_buf, T > 1 ? TapPhase::Prefill : TapPhase::Decode,
-                                   tokens.back(), pos0 + T - 1);
-      tap_streamer_->emit_tokens(T > 1 ? TapPhase::Prefill : TapPhase::Decode, pos0, tokens);
+      tap_streamer_->emit_host_f32(live_taps_buf, tap_phase, tokens.back(), pos0 + T - 1,
+                                   0, 0, tap_meta);
+      tap_streamer_->emit_tokens(tap_phase, pos0, tokens);
     }
 
     AB_CUDA_CHECK(cudaStreamSynchronize(stream_));

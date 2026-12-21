@@ -444,6 +444,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         {"active_model", st.active_model},
         {"swapping", st.swapping},
         {"active_operation", st.active_operation},
+        {"tap_socket", cfg_.tap_socket},
+        {"tap_recorded_model", tap_streamer_.active_model()},
+        {"tap_recorded_packets", tap_streamer_.recorded_packet_count()},
         {"server_config", server_config_json()},
         {"auto_think", decision_api::auto_think_config_to_json(auto_think_config_snapshot())},
         {"hardware", hw_to_json(st.hardware)},
@@ -1632,11 +1635,89 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json snap = live_hub_.snapshot_json();
       snap["ok"] = true;
       snap["requested_model"] = target;
+      snap["tap_recorded_model"] = tap_streamer_.active_model();
+      snap["tap_recorded_packets"] = tap_streamer_.recorded_packet_count();
       res.set_content(snap.dump(), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
     }
+  });
+
+  svr.Post("/v1/autobrane/replay_taps", [this, pinned_model_key](const httplib::Request& req,
+                                                                 httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      std::string target;
+      if (!pinned_model_key.empty()) {
+        target = pinned_model_key;
+      } else if (body.contains("model") && body["model"].is_string()) {
+        if (const auto* mc = cfg_.find_model(body["model"].get<std::string>())) {
+          target = mc->id;
+        }
+      }
+      const std::size_t replayed = tap_streamer_.replay_last_flight(target);
+      res.set_content(json({{"ok", true},
+                            {"requested_model", target},
+                            {"active_model", tap_streamer_.active_model()},
+                            {"replayed_packets", replayed}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/autobrane/build", [this, pinned_model_key](const httplib::Request& req,
+                                                           httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      AutobranePackBuildReq br;
+      br.model_id = target;
+      br.max_concepts = std::clamp(body.value("max_concepts", 1000), 128, 10000);
+      br.reuse_cached_npz = body.value("reuse_cached_npz", true);
+      if (body.contains("probe_json") && body["probe_json"].is_string()) {
+        br.probe_json = body["probe_json"].get<std::string>();
+      }
+      if (body.contains("output_path") && body["output_path"].is_string()) {
+        br.output_path = body["output_path"].get<std::string>();
+      } else if (const auto prof = coord_.model_profile(target);
+                 prof && !prof->autobrane_pack_path.empty()) {
+        br.output_path = prof->autobrane_pack_path;
+      }
+      const std::string jid = xeno_.start_autobrane_build(br);
+      push_log("Started native XBRN v1 Autobrane build " + jid + " for " + target + " (" +
+               std::to_string(br.max_concepts) + " concepts)");
+      res.set_content(json({{"ok", true},
+                            {"job_id", jid},
+                            {"model", target},
+                            {"max_concepts", br.max_concepts},
+                            {"output_path", br.output_path.string()}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Get("/v1/autobrane/jobs", [this](const httplib::Request&, httplib::Response& res) {
+    json arr = json::array();
+    for (const auto& j : xeno_.list_autobrane_build_jobs()) {
+      arr.push_back({
+          {"job_id", j.job_id},
+          {"model_id", j.model_id},
+          {"state", j.state},
+          {"progress", j.progress},
+          {"stage", j.stage},
+          {"concept_count", j.concept_count},
+          {"output_path", j.output_path.string()},
+          {"error", j.error},
+      });
+    }
+    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
   });
 
   svr.Post("/v1/autobrane/branch_steer", [this, pinned_model_key](const httplib::Request& req,

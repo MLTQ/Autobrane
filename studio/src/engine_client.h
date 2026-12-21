@@ -94,8 +94,11 @@ class EngineClient : public QObject {
     Q_PROPERTY(QString threeWayNeu READ threeWayNeu NOTIFY threeWayChanged)
     Q_PROPERTY(QString threeWayPos READ threeWayPos NOTIFY threeWayChanged)
 
-    // Native C++/CUDA Space Builder Jobs
+    // Native C++/CUDA Space Builder Jobs & Single-Model Autobrane Pack Builder
     Q_PROPERTY(QVariantList spaceJobs READ spaceJobs NOTIFY spaceJobsChanged)
+    Q_PROPERTY(QVariantList autobraneJobs READ autobraneJobs NOTIFY autobraneJobsChanged)
+    Q_PROPERTY(int tapRecordedPackets READ tapRecordedPackets NOTIFY statusChanged)
+    Q_PROPERTY(QString tapRecordedModel READ tapRecordedModel NOTIFY statusChanged)
 
     // Xenobrane studio
     Q_PROPERTY(QVariantList xenoBundles READ xenoBundles NOTIFY xenoChanged)
@@ -195,6 +198,9 @@ public:
     QString threeWayNeu() const { return m_threeWayNeu; }
     QString threeWayPos() const { return m_threeWayPos; }
     QVariantList spaceJobs() const { return m_spaceJobs; }
+    QVariantList autobraneJobs() const { return m_autobraneJobs; }
+    int tapRecordedPackets() const { return m_tapRecordedPackets; }
+    QString tapRecordedModel() const { return m_tapRecordedModel; }
 
     QVariantList xenoBundles() const { return m_xenoBundles; }
     QVariantList xenoBuildJobs() const { return m_xenoBuildJobs; }
@@ -291,6 +297,10 @@ public:
     Q_INVOKABLE void startSpaceBuild(const QString &modelId);
     Q_INVOKABLE void pollSpaceJobs();
     Q_INVOKABLE QVariantMap activeSpaceJob(const QString &modelId) const;
+    Q_INVOKABLE void startAutobraneBuild(const QString &modelId, int maxConcepts = 1000);
+    Q_INVOKABLE void pollAutobraneJobs();
+    Q_INVOKABLE QVariantMap activeAutobraneJob(const QString &modelId) const;
+    Q_INVOKABLE void replayLiveTaps(const QString &modelId, bool notifyIfEmpty = false);
     Q_INVOKABLE void copyLiveOutput(bool includeThinking = true);
     Q_INVOKABLE void clearLiveDisplay();
 
@@ -345,6 +355,7 @@ public:
     void ingestBraidStateJson(const QJsonObject &obj);
     void ingestSteeringJson(const QString &modelId, const QJsonObject &obj);
     void ingestSpaceJobsJson(const QJsonObject &obj);
+    void ingestAutobraneJobsJson(const QJsonObject &obj);
 
 signals:
     void apiBaseUrlChanged();
@@ -369,6 +380,8 @@ signals:
     void threeWayChanged();
     void spaceJobsChanged();
     void spacePackReady(const QString &modelId, const QString &path);
+    void autobraneJobsChanged();
+    void autobranePackReady(const QString &modelId, const QString &path);
     void xenoChanged();
     void braidChanged();
 
@@ -477,6 +490,10 @@ private:
     QString m_threeWayPos;
     QVariantList m_spaceJobs;
     QMap<QString, QString> m_spaceJobPrevStates;
+    QVariantList m_autobraneJobs;
+    QMap<QString, QString> m_autobraneJobPrevStates;
+    int m_tapRecordedPackets = 0;
+    QString m_tapRecordedModel;
 
     QVariantList m_xenoBundles;
     QVariantList m_xenoBuildJobs;

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace autobrane {
@@ -67,6 +68,7 @@ void TapStreamer::free_buffers() noexcept {
 
 void TapStreamer::reconfigure(int32_t hidden_dim, int32_t num_taps) {
   free_buffers();
+  clear_recorded_flight();
   hidden_dim_ = std::max(0, hidden_dim);
   num_taps_ = std::clamp(num_taps, 1, 64);
   if (hidden_dim_ <= 0) return;
@@ -79,6 +81,80 @@ void TapStreamer::reconfigure(int32_t hidden_dim, int32_t num_taps) {
   }
   cudaStreamCreateWithFlags(&copy_stream_, cudaStreamNonBlocking);
   cudaEventCreateWithFlags(&ready_event_, cudaEventDisableTiming);
+}
+
+void TapStreamer::set_active_model(const std::string& model_id) {
+  std::lock_guard<std::mutex> lk(rec_mu_);
+  if (active_model_ != model_id) {
+    active_model_ = model_id;
+    last_flight_.clear();
+    last_recorded_pos_ = -1;
+    last_recorded_phase_ = 0;
+  }
+}
+
+std::string TapStreamer::active_model() const {
+  std::lock_guard<std::mutex> lk(rec_mu_);
+  return active_model_;
+}
+
+std::size_t TapStreamer::recorded_packet_count() const {
+  std::lock_guard<std::mutex> lk(rec_mu_);
+  return last_flight_.size();
+}
+
+void TapStreamer::clear_recorded_flight() {
+  std::lock_guard<std::mutex> lk(rec_mu_);
+  last_flight_.clear();
+  last_recorded_pos_ = -1;
+  last_recorded_phase_ = 0;
+}
+
+void TapStreamer::record_packet(const TapHeaderV1& hdr, const void* raw_packet,
+                                std::size_t len) noexcept {
+  if (!raw_packet || len <= sizeof(TapHeaderV1) || hdr.phase == static_cast<uint16_t>(TapPhase::Idle)) {
+    return;
+  }
+  try {
+    std::lock_guard<std::mutex> lk(rec_mu_);
+    const bool new_gen =
+        !last_flight_.empty() &&
+        (hdr.pos <= last_recorded_pos_ ||
+         (hdr.phase == static_cast<uint16_t>(TapPhase::Prefill) &&
+          last_recorded_phase_ == static_cast<uint16_t>(TapPhase::Decode)));
+    if (new_gen) {
+      last_flight_.clear();
+    }
+    last_recorded_pos_ = hdr.pos;
+    last_recorded_phase_ = hdr.phase;
+    const auto* bytes = static_cast<const uint8_t*>(raw_packet);
+    last_flight_.emplace_back(bytes, bytes + len);
+    while (last_flight_.size() > kMaxRecordedPackets) {
+      last_flight_.pop_front();
+    }
+  } catch (...) {
+  }
+}
+
+std::size_t TapStreamer::replay_last_flight(const std::string& expected_model) {
+  std::vector<std::vector<uint8_t>> snap;
+  {
+    std::lock_guard<std::mutex> lk(rec_mu_);
+    if (!expected_model.empty() && !active_model_.empty() && active_model_ != expected_model) {
+      return 0;
+    }
+    snap.assign(last_flight_.begin(), last_flight_.end());
+  }
+  if (snap.empty()) return 0;
+  std::size_t sent = 0;
+  for (const auto& pkt : snap) {
+    send_bytes(pkt.data(), pkt.size());
+    ++sent;
+    if ((sent % 16) == 0) {
+      std::this_thread::sleep_for(std::chrono::microseconds(250));
+    }
+  }
+  return sent;
 }
 
 void TapStreamer::send_bytes(const void* buf, std::size_t len) noexcept {
@@ -118,6 +194,7 @@ void TapStreamer::emit_device_bf16(const void* taps_dev, cudaStream_t producer_s
   hdr.reserved = meta_packed;
   hdr.timestamp_us = now_us();
   std::memcpy(host_packet_, &hdr, sizeof(hdr));
+  record_packet(hdr, host_packet_, packet_bytes_);
   send_bytes(host_packet_, packet_bytes_);
 }
 
@@ -148,6 +225,7 @@ void TapStreamer::emit_host_f32(std::span<const float> taps_f32, TapPhase phase,
   for (std::size_t i = 0; i < expected; ++i) {
     dst[i] = f32_to_bf16(taps_f32[i]);
   }
+  record_packet(hdr, pkt.data(), pkt.size());
   send_bytes(pkt.data(), pkt.size());
 }
 

@@ -104,7 +104,7 @@ Item {
         id: spaceView
         objectName: "spaceViewer_" + root.modelId
         anchors.fill: parent
-        source: root.tapSource
+        source: engine.activeModel === root.modelId ? root.tapSource : null
         spacePath: root.resolvedSpacePath
         accentColor: root.accentCol
         bgColor: root.groundCol

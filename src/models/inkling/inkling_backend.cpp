@@ -261,6 +261,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
       } else if (!cfg_.tap_socket_path.empty()) {
         opt.tap_socket = cfg_.tap_socket_path;
       }
+      opt.tap_all_visits = true;
       opt.start_unloaded = false;
 
       if (progress) progress(0.20, "Loading Inkling-2 weights and capturing CUDA graphs");
@@ -425,7 +426,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     }
 
     if (!params.stream_taps && !saved_tap.empty()) {
-      gen_->set_tap_socket(saved_tap);
+      gen_->set_tap_socket(saved_tap, true);
     }
 
     const auto comp = parser.result();
@@ -830,7 +831,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     std::lock_guard<std::mutex> lk(mu_);
     tap_streamer_ = streamer;
     if (gen_ && loaded_) {
-      gen_->set_tap_socket(streamer ? streamer->socket_path() : "");
+      gen_->set_tap_socket(streamer ? streamer->socket_path() : "", true);
     }
   }
 

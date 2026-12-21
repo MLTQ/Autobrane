@@ -3,8 +3,11 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace autobrane {
 
@@ -58,6 +61,11 @@ class TapStreamer {
   TapStreamer& operator=(const TapStreamer&) = delete;
 
   void reconfigure(int32_t hidden_dim, int32_t num_taps);
+  void set_active_model(const std::string& model_id);
+  [[nodiscard]] std::string active_model() const;
+  [[nodiscard]] std::size_t recorded_packet_count() const;
+  std::size_t replay_last_flight(const std::string& expected_model = "");
+  void clear_recorded_flight();
   void set_suppressed(bool suppressed) noexcept { suppressed_ = suppressed; }
   [[nodiscard]] bool suppressed() const noexcept { return suppressed_; }
   [[nodiscard]] const std::string& socket_path() const noexcept { return path_; }
@@ -72,6 +80,7 @@ class TapStreamer {
   void emit_tokens(TapPhase phase, int32_t pos, std::span<const int32_t> tokens) noexcept;
 
  private:
+  void record_packet(const TapHeaderV1& hdr, const void* raw_packet, std::size_t len) noexcept;
   void send_bytes(const void* buf, std::size_t len) noexcept;
   void free_buffers() noexcept;
 
@@ -85,6 +94,13 @@ class TapStreamer {
   cudaStream_t copy_stream_ = nullptr;
   cudaEvent_t ready_event_ = nullptr;
   uint32_t seq_ = 0;
+
+  static constexpr std::size_t kMaxRecordedPackets = 256;
+  mutable std::mutex rec_mu_;
+  std::string active_model_;
+  int32_t last_recorded_pos_ = -1;
+  uint16_t last_recorded_phase_ = 0;
+  std::deque<std::vector<uint8_t>> last_flight_;
 };
 
 }  // namespace autobrane

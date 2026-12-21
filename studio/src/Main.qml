@@ -79,6 +79,42 @@ ApplicationWindow {
             win.toastIsError = isError
             toastTimer.restart()
         }
+        function onLiveSnapshotChanged() {
+            var ppls = engine.liveTokenPpls
+            if (!ppls || ppls.length === 0) return
+            var start = Math.max(0, ppls.length - 64)
+            for (var i = start; i < ppls.length; ++i) {
+                var item = ppls[i]
+                if (item && item.id >= 0 && item.text && item.text.length > 0) {
+                    globalTapScope.registerTokenText(item.id, String(item.text))
+                }
+            }
+        }
+        function onStatusChanged() {
+            if (globalTapScope.lastModelKey !== engine.activeModel) {
+                globalTapScope.lastModelKey = engine.activeModel
+                globalTapScope.clearDynamicTokens()
+            }
+        }
+    }
+
+    // Single persistent global AF_UNIX TapScope collector — always bound to engine.tapSocketPath
+    // so live taps from any model are captured with zero tab-switch socket races.
+    TapScopeItem {
+        id: globalTapScope
+        property string lastModelKey: ""
+        visible: false
+        width: 1; height: 1
+        socketPath: engine.tapSocketPath
+        accentColor: win.accentCol
+        vocabPath: {
+            var mid = engine.activeModel.length > 0 ? engine.activeModel : win.activeModelTabId
+            var b = (mid.length > 0 && engine.backends) ? engine.backends[mid] : null
+            if (!b) return ""
+            if (b.space_pack_present && b.space_pack_path) return String(b.space_pack_path)
+            if (b.model_dir) return String(b.model_dir) + "/tokenizer.json"
+            return ""
+        }
     }
 
     Timer {
@@ -548,6 +584,7 @@ ApplicationWindow {
                         logoPath: modelData.logo
                         tabIndex: modelData.index
                         isActive: theme.activeTab === modelData.index
+                        tapSource: globalTapScope
                         groundCol: modelData.ground
                         panelCol: modelData.panel
                         cellCol: modelData.cell

@@ -122,9 +122,137 @@ inline void rmsNormalizeVec(std::vector<float> &v, float targetRms) {
 struct TapScopeItem::VocabTable {
     std::vector<QString> tokens;
 
+    static QString decodeBpeGlyphs(const QString &s) {
+        QString out = s;
+        out.replace(QChar(0x0120), QLatin1Char(' '));   // GPT-2 / HF BPE Ġ -> space
+        out.replace(QChar(0x2581), QLatin1Char(' '));   // SentencePiece ▁ -> space
+        out.replace(QChar(0x010A), QLatin1Char('\n'));  // Ċ -> newline
+        return out;
+    }
+
     bool loadFile(const QString &path) {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return false;
+
+        // 1. Fast native Autobrane SSPC v1 Space Pack binary (O(1) seek directly to token table, < 2 ms)
+        char magic[4] = {};
+        if (f.peek(magic, 4) == 4 && std::memcmp(magic, "SSPC", 4) == 0) {
+            struct SspcHeader {
+                char magic[4];
+                std::uint32_t version, n, kNn, nCats, nRegs, tokBlobLen, metaLen;
+            } hdr{};
+            if (f.read(reinterpret_cast<char *>(&hdr), sizeof(hdr)) == sizeof(hdr) &&
+                hdr.version == 1 && hdr.n > 0 && hdr.n <= 2000000u) {
+                const std::uint64_t N = hdr.n;
+                const std::uint64_t K = hdr.kNn;
+                const qint64 skipBytes = qint64(
+                    N * (3ULL * 4 + 3ULL * 4 + 2ULL * 4 + 1ULL + 4ULL + 4ULL + 1ULL + 1ULL + 1ULL +
+                         K * 4ULL + K * 2ULL + 2ULL));
+                if (f.seek(qint64(sizeof(hdr)) + skipBytes)) {
+                    std::vector<std::uint32_t> offs(static_cast<std::size_t>(N + 1));
+                    const qint64 offBytes = qint64(offs.size() * sizeof(std::uint32_t));
+                    if (f.read(reinterpret_cast<char *>(offs.data()), offBytes) == offBytes &&
+                        offs[static_cast<std::size_t>(N)] <= hdr.tokBlobLen) {
+                        QByteArray blob = f.read(qint64(hdr.tokBlobLen));
+                        if (static_cast<std::uint32_t>(blob.size()) >= offs[static_cast<std::size_t>(N)]) {
+                            tokens.resize(static_cast<std::size_t>(N));
+                            for (std::size_t i = 0; i < static_cast<std::size_t>(N); ++i) {
+                                const std::uint32_t a = offs[i];
+                                const std::uint32_t b = offs[i + 1];
+                                if (b >= a && b <= static_cast<std::uint32_t>(blob.size())) {
+                                    tokens[i] = QString::fromUtf8(blob.constData() + a, int(b - a));
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        // 2. HuggingFace tokenizer.json / Mistral tekken.json
+        if (path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+            const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+            std::unordered_map<int, QString> byId;
+            byId.reserve(131072);
+            int maxId = -1;
+
+            if (root.contains(QStringLiteral("model"))) {
+                const QJsonObject modelObj = root.value(QStringLiteral("model")).toObject();
+                const QJsonValue vocabVal = modelObj.value(QStringLiteral("vocab"));
+                if (vocabVal.isObject()) {
+                    const QJsonObject vo = vocabVal.toObject();
+                    for (auto it = vo.begin(); it != vo.end(); ++it) {
+                        const int tid = it.value().toInt(-1);
+                        if (tid >= 0) {
+                            byId[tid] = decodeBpeGlyphs(it.key());
+                            if (tid > maxId) maxId = tid;
+                        }
+                    }
+                } else if (vocabVal.isArray()) {
+                    const QJsonArray va = vocabVal.toArray();
+                    for (int i = 0; i < va.size(); ++i) {
+                        const QJsonArray pair = va[i].toArray();
+                        if (!pair.isEmpty()) {
+                            byId[i] = decodeBpeGlyphs(pair[0].toString());
+                            if (i > maxId) maxId = i;
+                        }
+                    }
+                }
+            }
+            if (root.contains(QStringLiteral("added_tokens")) &&
+                root.value(QStringLiteral("added_tokens")).isArray()) {
+                const QJsonArray arr = root.value(QStringLiteral("added_tokens")).toArray();
+                for (const QJsonValue &v : arr) {
+                    const QJsonObject ao = v.toObject();
+                    const int tid = ao.value(QStringLiteral("id")).toInt(-1);
+                    const QString content = ao.value(QStringLiteral("content")).toString();
+                    if (tid >= 0 && !content.isEmpty()) {
+                        byId[tid] = content;
+                        if (tid > maxId) maxId = tid;
+                    }
+                }
+            }
+            // Mistral tekken.json {"vocab": [{"rank": ..., "token_bytes": base64, "token_str": ...}]}
+            if (maxId < 0 && root.value(QStringLiteral("vocab")).isArray()) {
+                const QJsonArray va = root.value(QStringLiteral("vocab")).toArray();
+                const int specialOffset =
+                    root.value(QStringLiteral("config")).toObject()
+                        .value(QStringLiteral("default_num_special_tokens")).toInt(1000);
+                for (const QJsonValue &v : va) {
+                    const QJsonObject vo = v.toObject();
+                    const int rank = vo.value(QStringLiteral("rank")).toInt(-1);
+                    if (rank < 0) continue;
+                    const int tid = rank + specialOffset;
+                    QString txt = vo.value(QStringLiteral("token_str")).toString();
+                    if (txt.isEmpty()) {
+                        const QByteArray b64 = vo.value(QStringLiteral("token_bytes")).toString().toLatin1();
+                        txt = QString::fromUtf8(QByteArray::fromBase64(b64));
+                    }
+                    byId[tid] = txt;
+                    if (tid > maxId) maxId = tid;
+                }
+                const QJsonArray sa = root.value(QStringLiteral("special_tokens")).toArray();
+                for (const QJsonValue &v : sa) {
+                    const QJsonObject so = v.toObject();
+                    const int rank = so.value(QStringLiteral("rank")).toInt(-1);
+                    const QString txt = so.value(QStringLiteral("token_str")).toString();
+                    if (rank >= 0 && !txt.isEmpty()) {
+                        byId[rank] = txt;
+                        if (rank > maxId) maxId = rank;
+                    }
+                }
+            }
+            if (maxId < 0) return false;
+            tokens.assign(static_cast<std::size_t>(maxId + 1), QString());
+            for (auto &[id, str] : byId) {
+                if (id >= 0 && id <= maxId) tokens[static_cast<std::size_t>(id)] = std::move(str);
+            }
+            return true;
+        }
+
+        // 3. Tiktoken flat base64 vocabulary + sibling tokenizer_config.json
         std::unordered_map<int, QString> byId;
         byId.reserve(262144);
         int maxId = -1;
@@ -140,7 +268,6 @@ struct TapScopeItem::VocabTable {
             byId[rank] = QString::fromUtf8(raw);
             if (rank > maxId) maxId = rank;
         }
-        // Load added_tokens_decoder from sibling tokenizer_config.json if present
         const QString tcPath = QFileInfo(path).dir().filePath("tokenizer_config.json");
         QFile tcf(tcPath);
         if (tcf.open(QIODevice::ReadOnly)) {
@@ -327,29 +454,41 @@ void TapScopeItem::setSocketPath(const QString &path) {
 void TapScopeItem::setVocabPath(const QString &path) {
     if (m_vocabPath == path) return;
     m_vocabPath = path;
+    const std::uint64_t gen = ++(*m_vocabLoadGen);
     emit vocabChanged();
     if (path.isEmpty() || !QFileInfo::exists(path)) {
         m_vocab.reset();
         return;
     }
-    if (m_vocabLoading->exchange(true)) return;
     QPointer<TapScopeItem> self(this);
-    auto loadFlag = m_vocabLoading;
-    std::thread([self, loadFlag, path]() {
+    auto genPtr = m_vocabLoadGen;
+    std::thread([self, genPtr, gen, path]() {
         auto vt = std::make_shared<VocabTable>();
         const bool ok = vt->loadFile(path);
-        loadFlag->store(false);
-        if (!self || !ok) return;
-        QMetaObject::invokeMethod(self, [self, vt]() {
-            if (!self) return;
+        if (!self || !ok || genPtr->load() != gen) return;
+        QMetaObject::invokeMethod(self, [self, genPtr, gen, vt]() {
+            if (!self || genPtr->load() != gen) return;
             self->m_vocab = vt;
             emit self->vocabChanged();
         }, Qt::QueuedConnection);
     }).detach();
 }
 
+void TapScopeItem::registerTokenText(int tokenId, const QString &text) {
+    if (tokenId < 0 || text.isEmpty()) return;
+    if (m_dynamicTokens.size() > 32768) m_dynamicTokens.clear();
+    m_dynamicTokens[tokenId] = text;
+}
+
+void TapScopeItem::clearDynamicTokens() {
+    m_dynamicTokens.clear();
+}
+
 QString TapScopeItem::resolveTokenText(int tokenId) const {
     if (tokenId < 0) return {};
+    if (auto it = m_dynamicTokens.find(tokenId); it != m_dynamicTokens.end() && !it->second.isEmpty()) {
+        return it->second;
+    }
     if (m_vocab && static_cast<std::size_t>(tokenId) < m_vocab->tokens.size()) {
         const QString &s = m_vocab->tokens[static_cast<std::size_t>(tokenId)];
         if (!s.isEmpty()) return s;
@@ -1026,10 +1165,10 @@ void TapScopeItem::handleItap(const std::uint8_t *data, std::size_t len) {
     m_samples.push_back(s);
     while (m_samples.size() > 160) m_samples.pop_front();
 
-    if (hdr.token_id == 248068) m_inThinking = true;
-    else if (hdr.token_id == 248069) m_inThinking = false;
-    if ((hdr.reserved & 0x80000000u) != 0u) m_inThinking = ((hdr.reserved & 0x40000000u) != 0u);
     const QString tokText = resolveTokenText(hdr.token_id);
+    if (hdr.token_id == 248068 || tokText.contains(QStringLiteral("<think>"))) m_inThinking = true;
+    else if (hdr.token_id == 248069 || tokText.contains(QStringLiteral("</think>"))) m_inThinking = false;
+    if ((hdr.reserved & 0x80000000u) != 0u) m_inThinking = ((hdr.reserved & 0x40000000u) != 0u);
 
     if (hdr.phase == 0) {
         m_traceResetPending = true;

@@ -47,6 +47,10 @@ XenobraneService::~XenobraneService() {
       j->cancel.store(true);
       if (j->worker.joinable()) to_join.push_back(std::move(j->worker));
     }
+    for (auto& [_, j] : autobrane_jobs_) {
+      j->cancel.store(true);
+      if (j->worker.joinable()) to_join.push_back(std::move(j->worker));
+    }
   }
   for (auto& t : to_join) t.join();
 }
@@ -288,6 +292,219 @@ std::vector<XenobraneBuildJobStatus> XenobraneService::list_build_jobs() const {
   std::lock_guard<std::mutex> lk(mu_);
   std::vector<XenobraneBuildJobStatus> out;
   for (const auto& [_, j] : jobs_) out.push_back(j->status);
+  return out;
+}
+
+std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq& req) {
+  std::lock_guard<std::mutex> lk(mu_);
+  const std::string jid = "abuild-" + std::to_string(next_job_id_++);
+  auto job = std::make_unique<AutobraneJob>();
+  job->status.job_id = jid;
+  job->status.model_id = req.model_id;
+  job->status.state = "pending";
+  job->status.stage = "Queued native C++/cuSOLVER Autobrane fit";
+  job->status.output_path = req.output_path;
+
+  AutobraneJob* raw = job.get();
+  job->worker = std::thread([this, raw, req]() {
+    auto update = [&](auto fn) {
+      std::lock_guard<std::mutex> g(mu_);
+      fn(raw->status);
+    };
+    try {
+      std::filesystem::path probe_path = req.probe_json;
+      if (probe_path.empty()) {
+        const bool want_10k = (req.max_concepts > 1000);
+        std::vector<std::string> cands;
+        if (want_10k) {
+          cands = {"full_human_knowledge_10000.json", "full_human_knowledge_1000.json",
+                   "xenosystem_1000_concepts.json"};
+        } else {
+          cands = {"full_human_knowledge_1000.json", "full_human_knowledge_10000.json",
+                   "xenosystem_1000_concepts.json"};
+        }
+        for (const auto& cand : cands) {
+          if (std::filesystem::exists(probe_dir_ / cand)) {
+            probe_path = probe_dir_ / cand;
+            break;
+          }
+        }
+      }
+      if (probe_path.empty() || !std::filesystem::exists(probe_path)) {
+        throw std::runtime_error("No FHK probe bank JSON found in " + probe_dir_.string());
+      }
+
+      std::vector<DomainMeta> domains;
+      std::vector<ConceptMeta> concepts;
+      load_probe_bank_json(probe_path, std::max(128, req.max_concepts), domains, concepts);
+      if (concepts.empty()) throw std::runtime_error("Probe bank contains 0 concepts");
+
+      const int C = static_cast<int>(concepts.size());
+      update([&](AutobraneBuildJobStatus& st) {
+        st.state = "extracting";
+        st.concept_count = C;
+        st.progress = 0.02;
+        st.stage = "Preparing " + std::to_string(C) + " FHK concepts for " + req.model_id;
+      });
+
+      ModelConceptActivations ma;
+      ma.model_id = req.model_id;
+      ma.theme_hex = theme_for_model(req.model_id);
+      if (const auto* prof = coord_.config().find_model(req.model_id)) {
+        ma.display_name = prof->display_name;
+      } else {
+        ma.display_name = req.model_id;
+      }
+
+      const auto cache_npz =
+          xeno_dir_ / "cache" / (req.model_id + "_" + probe_path.stem().string() + ".npz");
+      bool loaded_cache = false;
+      if (req.reuse_cached_npz && std::filesystem::exists(cache_npz)) {
+        try {
+          auto npz = load_npz(cache_npz);
+          const auto& arr = npz.count("H_layers") ? npz.at("H_layers") : npz.at("H_depths");
+          if (arr.shape.size() == 3 && arr.shape[1] >= static_cast<int64_t>(C)) {
+            const int T = static_cast<int>(arr.shape[0]);
+            const int C_full = static_cast<int>(arr.shape[1]);
+            const int H = static_cast<int>(arr.shape[2]);
+            auto full_f32 = arr.to_f32();
+            ma.hidden_dim = H;
+            ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
+            for (int d = 0; d < T; ++d) {
+              std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
+                          static_cast<std::size_t>(C) * H,
+                          ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+            }
+            if (npz.count("layers")) ma.tap_labels = npz.at("layers").to_strings();
+            else if (npz.count("depths")) ma.tap_labels = npz.at("depths").to_strings();
+            ma.tap_blocks.resize(T);
+            for (int d = 0; d < T; ++d) ma.tap_blocks[d] = d;
+            if (ma.tap_labels.size() != static_cast<std::size_t>(T)) {
+              ma.tap_labels.clear();
+              for (int d = 0; d < T; ++d) ma.tap_labels.push_back("D" + std::to_string(d));
+            }
+            loaded_cache = true;
+          }
+        } catch (...) {
+        }
+      }
+
+      if (!loaded_cache) {
+        int T = 0;
+        int H = 0;
+        constexpr int kChunk = 32;
+        coord_.with_model(req.model_id, "autobrane_build", [&](ModelBackend& b, std::atomic<bool>&) {
+          for (int off = 0; off < C; off += kChunk) {
+            if (raw->cancel.load()) throw std::runtime_error("Autobrane build cancelled");
+            const int n = std::min(kChunk, C - off);
+            ResidualExtractReq er;
+            er.prompts.reserve(static_cast<std::size_t>(n));
+            for (int i = 0; i < n; ++i) {
+              er.prompts.push_back(concepts[static_cast<std::size_t>(off + i)].prompt);
+            }
+            er.pool = "mean";
+            er.readout = "final";
+            auto batch = b.extract_residuals(er);
+            if (T == 0) {
+              T = batch.num_layers;
+              H = batch.hidden_dim;
+              ma.hidden_dim = H;
+              ma.tap_blocks = batch.layer_indices;
+              ma.tap_labels = batch.layer_labels;
+              ma.h_layers.assign(static_cast<std::size_t>(T) * C * H, 0.0f);
+            }
+            for (int i = 0; i < n && i < batch.num_items; ++i) {
+              for (int d = 0; d < T; ++d) {
+                std::copy_n(batch.data.data() + (static_cast<std::size_t>(i) * T + d) * H, H,
+                            ma.h_layers.data() +
+                                (static_cast<std::size_t>(d) * C + (off + i)) * H);
+              }
+            }
+            const int done_c = std::min(C, off + n);
+            update([&](AutobraneBuildJobStatus& st) {
+              st.progress = 0.04 + 0.72 * (static_cast<double>(done_c) / std::max(1, C));
+              st.stage = "Extracting concepts " + std::to_string(done_c) + "/" +
+                         std::to_string(C) + " (" + std::to_string(T) + " layers)";
+            });
+          }
+          return true;
+        });
+
+        try {
+          std::unordered_map<std::string, NpyArray> cache_out;
+          cache_out["H_layers"] = NpyArray::from_f32({T, C, H}, ma.h_layers.data());
+          cache_out["layers"] = NpyArray::from_strings(ma.tap_labels);
+          save_npz_atomic(cache_out, cache_npz, false);
+        } catch (const std::exception& cex) {
+          spdlog::warn("[XenobraneService] Cache save skipped: {}", cex.what());
+        }
+      }
+
+      update([&](AutobraneBuildJobStatus& st) {
+        st.state = "fitting";
+        st.progress = 0.78;
+        st.stage = "Fitting native cuSOLVER 64D Plato's Key across all tap layers";
+      });
+
+      const int dev_id = std::max(0, coord_.hardware().primary_device);
+      XenobraneMath math(dev_id);
+      std::vector<ModelConceptActivations> one{std::move(ma)};
+      auto bundle = math.build_consensus(
+          req.model_id + "_autobrane", "FHK-" + std::to_string(C) + " Live Plato's Key",
+          probe_path.filename().string(), domains, concepts, one, 64, 1,
+          [&](double frac, const std::string& stg) {
+            update([&](AutobraneBuildJobStatus& st) {
+              st.progress = 0.78 + 0.20 * frac;
+              st.stage = stg;
+            });
+          });
+
+      auto v1 = XenobraneMath::extract_v1_pack(bundle, 0);
+      v1.fam_tag = one[0].display_name + " · FHK-" + std::to_string(C);
+      v1.mode = "Live Plato's Key";
+
+      std::filesystem::path out_path = req.output_path;
+      if (out_path.empty()) {
+        if (const auto prof = coord_.model_profile(req.model_id);
+            prof && !prof->autobrane_pack_path.empty()) {
+          out_path = prof->autobrane_pack_path;
+        } else {
+          out_path = xeno_dir_.parent_path() / "autobrane" /
+                     (req.model_id + "-fhk-" + std::to_string(C) + "-autobrane.bin");
+        }
+      }
+      save_xbrn_v1(v1, out_path);
+      coord_.update_model_profile(
+          req.model_id, [&](ProfileConfig& p) { p.autobrane_pack_path = out_path; }, true, false);
+
+      update([&](AutobraneBuildJobStatus& st) {
+        st.state = "done";
+        st.progress = 1.0;
+        st.stage = "Ready (" + std::to_string(C) + " concepts · " +
+                   std::to_string(v1.num_taps) + "L)";
+        st.output_path = out_path;
+      });
+      spdlog::info("[XenobraneService] Built XBRN v1 Autobrane pack for {} ({} concepts, {}L) -> {}",
+                   req.model_id, C, v1.num_taps, out_path.string());
+    } catch (const std::exception& ex) {
+      spdlog::error("[XenobraneService] Autobrane build {} failed: {}", raw->status.job_id,
+                    ex.what());
+      update([&](AutobraneBuildJobStatus& st) {
+        st.state = "error";
+        st.error = ex.what();
+        st.stage = "Error";
+      });
+    }
+  });
+
+  autobrane_jobs_.emplace(jid, std::move(job));
+  return jid;
+}
+
+std::vector<AutobraneBuildJobStatus> XenobraneService::list_autobrane_build_jobs() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  std::vector<AutobraneBuildJobStatus> out;
+  for (const auto& [_, j] : autobrane_jobs_) out.push_back(j->status);
   return out;
 }
 

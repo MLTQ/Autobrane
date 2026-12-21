@@ -12,6 +12,13 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <cstring>
+#include <vector>
+
 #include "autobrane_flight.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
@@ -403,6 +410,134 @@ private slots:
         QCOMPARE(ec.liveTokenPpls().size(), 12);
         hist.setTokensFromList(ec.liveTokenPpls(), ec.liveGeneratedTokens());
         QCOMPARE(hist.tokenCount(), 12);
+    }
+
+    void cascadePreviewLiveTapsAndGlobalSocketRouting() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString sockPath = tmp.filePath(QStringLiteral("test-autobrane-taps.sock"));
+
+        TapScopeItem globalScope;
+        globalScope.setSocketPath(sockPath);
+        globalScope.registerTokenText(101, QStringLiteral("Hello"));
+        globalScope.registerTokenText(102, QStringLiteral(" Cascade"));
+        globalScope.registerTokenText(103, QStringLiteral("!"));
+        globalScope.registerTokenText(201, QStringLiteral("Second"));
+
+        AutobraneFlightItem cascadeFlight;
+        cascadeFlight.setModelKey(QStringLiteral("cascade"));
+        cascadeFlight.setFallbackTapLabels({QStringLiteral("L5"), QStringLiteral("L12"),
+                                            QStringLiteral("L19"), QStringLiteral("L26"),
+                                            QStringLiteral("L33"), QStringLiteral("L42"),
+                                            QStringLiteral("L47"), QStringLiteral("L51")});
+        cascadeFlight.setAcceptLiveTaps(true);
+        cascadeFlight.setSource(&globalScope);
+
+        AutobraneFlightItem inactiveFlight;
+        inactiveFlight.setModelKey(QStringLiteral("qwen4"));
+        inactiveFlight.setAcceptLiveTaps(false);
+        inactiveFlight.setSource(&globalScope);
+
+        // Initially on preview atlas with 16 synthetic preview steps
+        QCOMPARE(cascadeFlight.isPreviewAtlas(), true);
+        QCOMPARE(cascadeFlight.hasPreviewSteps(), true);
+        QCOMPARE(cascadeFlight.tokenCount(), 16);
+
+        // Send genuine Cascade-shaped ITAP datagrams (8 taps x 2688 hidden_dim) over AF_UNIX!
+        struct RawTapHdr {
+            std::uint32_t magic;
+            std::uint16_t version;
+            std::uint16_t phase;
+            std::uint16_t num_taps;
+            std::uint16_t hidden_dim;
+            std::uint32_t seq;
+            std::int32_t token_id;
+            std::int32_t pos;
+            std::uint16_t spec_accepted;
+            std::uint16_t spec_width;
+            std::uint32_t reserved;
+            std::uint64_t timestamp_us;
+        };
+        static_assert(sizeof(RawTapHdr) == 40);
+
+        const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        QVERIFY(fd >= 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        const QByteArray sp = sockPath.toUtf8();
+        std::memcpy(addr.sun_path, sp.constData(), static_cast<std::size_t>(sp.size()) + 1);
+
+        auto sendItap = [&](std::uint16_t phase, std::int32_t tokId, std::int32_t pos, std::uint32_t seq) {
+            constexpr int T = 8;
+            constexpr int H = 2688;
+            std::vector<std::uint8_t> pkt(sizeof(RawTapHdr) + std::size_t(T) * H * 2, 0);
+            RawTapHdr hdr{};
+            hdr.magic = 0x50415449u;
+            hdr.version = 1;
+            hdr.phase = phase;
+            hdr.num_taps = T;
+            hdr.hidden_dim = H;
+            hdr.seq = seq;
+            hdr.token_id = tokId;
+            hdr.pos = pos;
+            hdr.reserved = 0x80000000u | (phase == 1 && tokId == 102 ? 0x40000000u : 0u) | 700u;
+            hdr.timestamp_us = 1000000ULL + seq * 20000ULL;
+            std::memcpy(pkt.data(), &hdr, sizeof(hdr));
+            auto *bf = reinterpret_cast<std::uint16_t *>(pkt.data() + sizeof(hdr));
+            for (int d = 0; d < T; ++d) {
+                for (int i = 0; i < H; ++i) {
+                    const float v = std::sin(float(i + 1) * 0.01f + float(seq) * 0.3f + float(d) * 0.5f);
+                    std::uint32_t u = 0;
+                    std::memcpy(&u, &v, 4);
+                    bf[std::size_t(d) * H + i] = static_cast<std::uint16_t>(u >> 16);
+                }
+            }
+            const ssize_t sent = ::sendto(fd, pkt.data(), pkt.size(), 0,
+                                          reinterpret_cast<const sockaddr *>(&addr), sizeof(addr));
+            QCOMPARE(sent, ssize_t(pkt.size()));
+        };
+
+        // Prompt 1: prefill pos=5, decode pos=6, 7
+        sendItap(0, 101, 5, 1);
+        sendItap(1, 102, 6, 2);
+        sendItap(1, 103, 7, 3);
+        QTRY_COMPARE(cascadeFlight.tokenCount(), 3);
+        QCOMPARE(cascadeFlight.hasPreviewSteps(), false);
+        QCOMPARE(cascadeFlight.numTaps(), 8);
+        QCOMPARE(cascadeFlight.tapLabels().at(0), QStringLiteral("L5"));
+        QCOMPARE(cascadeFlight.tapLabels().at(7), QStringLiteral("L51"));
+        // Verify inactive model did NOT ingest Cascade's live taps!
+        QCOMPARE(inactiveFlight.hasPreviewSteps(), true);
+        QCOMPARE(inactiveFlight.tokenCount(), 16);
+
+        // Flush throttled token ribbon & verify decoded token strings (never "#101"!)
+        cascadeFlight.setGenerationBusy(true);
+        cascadeFlight.setGenerationBusy(false);
+        const QVariantList toks = cascadeFlight.flightTokens();
+        QCOMPARE(toks.size(), 3);
+        QCOMPARE(toks.at(0).toMap().value(QStringLiteral("tok")).toString(), QStringLiteral("Hello"));
+        QCOMPARE(toks.at(1).toMap().value(QStringLiteral("tok")).toString(), QStringLiteral(" Cascade"));
+        QCOMPARE(toks.at(1).toMap().value(QStringLiteral("thinking")).toBool(), true);
+        QCOMPARE(toks.at(2).toMap().value(QStringLiteral("tok")).toString(), QStringLiteral("!"));
+
+        // Prompt 2: LONGER prompt (prefill pos=40 > previous decode pos=7) MUST cleanly reset!
+        sendItap(0, 201, 40, 4);
+        QTRY_COMPARE(cascadeFlight.tokenCount(), 1);
+        cascadeFlight.setGenerationBusy(true);
+        cascadeFlight.setGenerationBusy(false);
+        QCOMPARE(cascadeFlight.flightTokens().at(0).toMap().value(QStringLiteral("tok")).toString(),
+                 QStringLiteral("Second"));
+
+        // Also verify fast SSPC v1 vocab loading if Cascade's Space pack exists on disk
+        const QString cascadeSpace =
+            QDir::homePath() + QStringLiteral("/.local/share/autobrane/space/cascade-3-30b-space.bin");
+        if (QFileInfo::exists(cascadeSpace)) {
+            TapScopeItem sspcScope;
+            sspcScope.setVocabPath(cascadeSpace);
+            QTRY_VERIFY(!sspcScope.resolveTokenText(100).isEmpty());
+        }
+
+        ::close(fd);
     }
 
     void offscreenQmlLoadsZeroWarningsAndGrabsScreenshots() {
