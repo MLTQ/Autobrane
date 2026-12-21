@@ -119,9 +119,15 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
     try {
       std::filesystem::path probe_path = req.probe_json;
       if (probe_path.empty()) {
-        for (const auto* cand :
-             {"full_human_knowledge_1000.json", "full_human_knowledge_10000.json",
-              "xenosystem_1000_concepts.json"}) {
+        std::vector<std::string> cands;
+        if (req.max_concepts > 1000) {
+          cands = {"full_human_knowledge_10000.json", "full_human_knowledge_1000.json",
+                   "xenosystem_1000_concepts.json"};
+        } else {
+          cands = {"full_human_knowledge_1000.json", "full_human_knowledge_10000.json",
+                   "xenosystem_1000_concepts.json"};
+        }
+        for (const auto& cand : cands) {
           if (std::filesystem::exists(probe_dir_ / cand)) {
             probe_path = probe_dir_ / cand;
             break;
@@ -145,10 +151,13 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
 
       std::vector<ModelConceptActivations> model_acts;
       const int M = static_cast<int>(req.model_ids.size());
+      const bool spill_caches_during_extract = (M >= 2 && concepts.size() >= 2000);
+      std::vector<std::filesystem::path> model_cache_paths(static_cast<std::size_t>(M));
       for (int mi = 0; mi < M; ++mi) {
         if (raw->cancel.load()) throw std::runtime_error("Build cancelled");
         const auto& mid = req.model_ids[mi];
         const auto cache_npz = xeno_dir_ / "cache" / (mid + "_" + probe_path.stem().string() + ".npz");
+        model_cache_paths[static_cast<std::size_t>(mi)] = cache_npz;
 
         ModelConceptActivations ma;
         ma.model_id = mid;
@@ -169,13 +178,15 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
               const int C_full = static_cast<int>(arr.shape[1]);
               const int H = static_cast<int>(arr.shape[2]);
               const int C = static_cast<int>(concepts.size());
-              auto full_f32 = arr.to_f32();
               ma.hidden_dim = H;
-              ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
-              for (int d = 0; d < T; ++d) {
-                std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
-                            static_cast<std::size_t>(C) * H,
-                            ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+              if (!spill_caches_during_extract) {
+                auto full_f32 = arr.to_f32();
+                ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
+                for (int d = 0; d < T; ++d) {
+                  std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
+                              static_cast<std::size_t>(C) * H,
+                              ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+                }
               }
               if (npz.count("layers")) ma.tap_labels = npz.at("layers").to_strings();
               else if (npz.count("depths")) ma.tap_labels = npz.at("depths").to_strings();
@@ -231,9 +242,45 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
           cache_out["H_layers"] = NpyArray::from_f32({T, C, H}, ma.h_layers.data());
           cache_out["layers"] = NpyArray::from_strings(ma.tap_labels);
           save_npz_atomic(cache_out, cache_npz, false);
+
+          // For large 10K multi-model builds, release host RAM between models so heavy MoE
+          // models (DeepSeek-V4.1, NemoChonk) get maximum MemAvailable during extraction!
+          if (spill_caches_during_extract) {
+            ma.h_layers.clear();
+            ma.h_layers.shrink_to_fit();
+          }
         }
 
         model_acts.push_back(std::move(ma));
+      }
+
+      // Free 100% of VRAM and pinned L2 host RAM before cuSOLVER LOFO + Procrustes alignment!
+      update([&](XenobraneBuildJobStatus& st) {
+        st.state = "aligning";
+        st.progress = 0.68;
+        st.stage = "Unloading active model & loading cached activations for GPU cuSOLVER alignment";
+      });
+      coord_.unload_all("xenobrane_align");
+
+      if (spill_caches_during_extract) {
+        const int C = static_cast<int>(concepts.size());
+        for (int mi = 0; mi < M; ++mi) {
+          auto& ma = model_acts[static_cast<std::size_t>(mi)];
+          if (!ma.h_layers.empty()) continue;
+          auto npz = load_npz(model_cache_paths[static_cast<std::size_t>(mi)]);
+          const auto& arr = npz.count("H_layers") ? npz.at("H_layers") : npz.at("H_depths");
+          const int T = static_cast<int>(arr.shape[0]);
+          const int C_full = static_cast<int>(arr.shape[1]);
+          const int H = static_cast<int>(arr.shape[2]);
+          auto full_f32 = arr.to_f32();
+          ma.hidden_dim = H;
+          ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
+          for (int d = 0; d < T; ++d) {
+            std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
+                        static_cast<std::size_t>(C) * H,
+                        ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+          }
+        }
       }
 
       update([&](XenobraneBuildJobStatus& st) {
@@ -448,6 +495,10 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         } catch (const std::exception& cex) {
           spdlog::warn("[XenobraneService] Cache save skipped: {}", cex.what());
         }
+      }
+
+      if (C >= 2000) {
+        coord_.unload_all("autobrane_fit");
       }
 
       update([&](AutobraneBuildJobStatus& st) {

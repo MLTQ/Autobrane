@@ -5835,9 +5835,9 @@ std::vector<float> DeepSeekV41Runtime::extract_taps_layer_major(
     const std::size_t bytes_per_tok = static_cast<std::size_t>(D) * 14ULL + 2048ULL;
     const std::size_t avail = read_host_mem_available_bytes();
     const std::size_t ram_budget = std::clamp<std::size_t>(
-        (avail * 35ULL) / 100ULL, 512ULL << 20, 4ULL << 30);
+        (avail * 45ULL) / 100ULL, 512ULL << 20, 8ULL << 30);
     const std::size_t max_sb_tokens = std::clamp<std::size_t>(
-        ram_budget / std::max<std::size_t>(1ULL, bytes_per_tok), 4096ULL, 57344ULL);
+        ram_budget / std::max<std::size_t>(1ULL, bytes_per_tok), 4096ULL, 114688ULL);
 
     // Partition short_idx into super-batches <= max_sb_tokens.
     std::vector<std::pair<std::size_t, std::size_t>> super_batches;
