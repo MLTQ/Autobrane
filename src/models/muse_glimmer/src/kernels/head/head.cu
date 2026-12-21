@@ -206,8 +206,13 @@ SampleResult sample_token_host(float* logits, int vocab_size,
         best = i;
       }
     }
+    double sum_e = 0.0;
+    for (int i = 0; i < vocab_size; ++i) {
+      if (std::isfinite(logits[i])) sum_e += std::exp(static_cast<double>(logits[i] - best_v));
+    }
     res.token_id = best;
     res.entropy = 0.0f;
+    res.logprob = static_cast<float>(-std::log(std::max(sum_e, 1.0)));
     return res;
   }
 
@@ -218,13 +223,16 @@ SampleResult sample_token_host(float* logits, int vocab_size,
   const float u = udist(rng);
   float cdf = 0.0f;
   res.token_id = kept.back().second;
+  float chosen_p = kept.back().first;
   for (const auto& [p, id] : kept) {
     cdf += p;
     if (u <= cdf) {
       res.token_id = id;
+      chosen_p = p;
       break;
     }
   }
+  res.logprob = (chosen_p > 1e-12f) ? std::log(chosen_p) : -20.0f;
   return res;
 }
 

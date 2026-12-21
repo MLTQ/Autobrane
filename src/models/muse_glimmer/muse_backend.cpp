@@ -391,6 +391,8 @@ class MuseBackend final : public ModelBackend {
 
           TokenDelta delta;
           delta.token_id = tid;
+          delta.logprob = runtime_->last_token_logprob();
+          delta.has_logprob = runtime_->has_last_token_logprob();
           if (use_muse_channel_parser) {
             auto d = parser.push_piece(piece);
             in_thinking = d.in_thinking;

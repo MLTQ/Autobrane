@@ -3673,10 +3673,14 @@ std::vector<std::int32_t> NemoChonkRuntime::generate(
         tok_cur = sampling.think_close_id;
       } else if (use_gpu_argmax) {
         forward_batch_tokens(&tok_cur, 1, nullptr, &tok_cur, false, false);
+        has_last_token_logprob_ = false;
       } else {
         forward_batch_tokens(&tok_cur, 1, logits.data(), nullptr, false, false);
         mask_logits_if_needed(logits.data());
-        tok_cur = kernels::sample_logits_host_f32(logits.data(), V, sampling, rng).token_id;
+        const auto sr = kernels::sample_logits_host_f32(logits.data(), V, sampling, rng);
+        tok_cur = sr.token_id;
+        last_token_logprob_ = (sr.prob > 1e-12f) ? std::log(sr.prob) : -20.0f;
+        has_last_token_logprob_ = true;
       }
       generated.push_back(tok_cur);
       update_think(tok_cur);

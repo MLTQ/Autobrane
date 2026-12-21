@@ -450,6 +450,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         td.token_id = sr.tokenId;
         td.text = piece;
         td.logprob = (sr.topProb > 1e-12f) ? std::log(sr.topProb) : -20.0f;
+        td.has_logprob = true;
         if (!on_tokens(td)) {
           stats.finish_reason = "stop";
           break;

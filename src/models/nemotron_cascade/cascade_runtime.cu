@@ -628,6 +628,16 @@ class NemotronCascadeBackend : public ModelBackend {
     for (int step = 0; step < params.max_new_tokens; ++step) {
       if (cancel.load()) { st.finish_reason = "cancelled"; break; }
       const int32_t tok_id = sample_token_cpu(logits, params.sampling, rng);
+      // Exact token log-probability for live per-token perplexity telemetry
+      float tok_logprob = 0.0f;
+      if (tok_id >= 0 && tok_id < static_cast<int32_t>(logits.size())) {
+        float mx = -1e30f;
+        for (float v : logits) if (std::isfinite(v) && v > mx) mx = v;
+        double sum_e = 0.0;
+        for (float v : logits) if (std::isfinite(v)) sum_e += std::exp(static_cast<double>(v - mx));
+        tok_logprob = static_cast<float>(static_cast<double>(logits[tok_id] - mx) -
+                                         std::log(std::max(sum_e, 1e-30)));
+      }
       st.generated_tokens++;
       const std::string piece = tok_.loaded() ? tok_.decode_token(tok_id) : ("[" + std::to_string(tok_id) + "]");
       st.full_text += piece;
@@ -636,6 +646,8 @@ class NemotronCascadeBackend : public ModelBackend {
         TokenDelta d;
         d.token_id = tok_id;
         d.text = piece;
+        d.logprob = tok_logprob;
+        d.has_logprob = true;
         if (!on_tokens(d)) { st.finish_reason = "cancelled"; break; }
       }
       const int32_t eos_id = tok_.loaded() ? tok_.eos_id() : mcfg_.eos_token_id;

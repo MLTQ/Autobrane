@@ -2808,6 +2808,8 @@ GenerateStats MaskRuntime::generate_stream(
 
   apply_lexotomy_host(h_logits_.data(), V);
   auto first = kernels::sample_token_host(h_logits_.data(), V, sampling, recent, rng);
+  last_token_logprob_ = first.logprob;
+  has_last_token_logprob_ = true;
   std::int32_t cur_tok = first.token_id;
   stats.generated_tokens++;
   stats.generated_ids.push_back(cur_tok);
@@ -3173,6 +3175,7 @@ GenerateStats MaskRuntime::generate_stream(
         forward_target_w4a8(&cur_tok, 1, pos0, nullptr, HeadMode::All, /*want_argmax=*/true,
                             /*capture_dflash_ctx=*/use_df, &next_tok, -1, nullptr, nullptr, want_taps);
         eff_temp = 0.0f;
+        has_last_token_logprob_ = false;
       } else {
         forward_target_tokens(&cur_tok, 1, pos0, nullptr, /*compute_logits=*/true,
                               /*logit_offset=*/0, /*capture_dflash_ctx=*/use_df,
@@ -3181,6 +3184,8 @@ GenerateStats MaskRuntime::generate_stream(
         auto samp = kernels::sample_token_host(h_logits_.data(), V, sampling, recent, rng);
         next_tok = samp.token_id;
         eff_temp = samp.eff_temp;
+        last_token_logprob_ = samp.logprob;
+        has_last_token_logprob_ = true;
       }
       cached_tokens_.push_back(cur_tok);
       if (use_df) dflash2_inject_context(1, pos0);

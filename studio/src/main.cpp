@@ -15,6 +15,7 @@
 #include "lens_widget.h"
 #include "link_canvas.h"
 #include "logit_lens_canvas.h"
+#include "perplexity_histogram.h"
 #include "portalfilepicker.h"
 #include "space_viewer.h"
 #include "tap_scope.h"
@@ -70,6 +71,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<LensWidgetItem>("Autobrane", 1, 0, "LensWidgetItem");
     qmlRegisterType<LogitLensCanvas>("Autobrane", 1, 0, "LogitLensCanvas");
     qmlRegisterType<JacobianLensCanvas>("Autobrane", 1, 0, "JacobianLensCanvas");
+    qmlRegisterType<PerplexityHistogramItem>("Autobrane", 1, 0, "PerplexityHistogramItem");
     qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
     qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
 

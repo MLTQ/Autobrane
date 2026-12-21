@@ -23,6 +23,7 @@ struct SampleResult {
   std::int32_t token_id = 0;
   float entropy = 0.0f;
   float eff_temp = 0.0f;
+  float logprob = 0.0f;
 };
 
 struct SpecVerifyResult {

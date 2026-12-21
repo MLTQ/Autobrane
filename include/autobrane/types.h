@@ -64,6 +64,7 @@ struct TokenDelta {
   std::string reasoning_text;
   bool is_thinking = false;
   float logprob = 0.0f;
+  bool has_logprob = false;
 };
 
 using TokenCallback = std::function<bool(const TokenDelta&)>;

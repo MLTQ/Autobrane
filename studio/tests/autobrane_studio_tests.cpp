@@ -17,6 +17,7 @@
 #include "lens_widget.h"
 #include "link_canvas.h"
 #include "logit_lens_canvas.h"
+#include "perplexity_histogram.h"
 #include "portalfilepicker.h"
 #include "space_viewer.h"
 #include "tap_scope.h"
@@ -309,6 +310,54 @@ private slots:
         QCOMPARE(payload.at(1).toMap().value(QStringLiteral("delta_beta")).toDouble(), -0.8);
     }
 
+    void perplexityHistogramCapsAt1000AndIngestsLiveSnapshot() {
+        PerplexityHistogramItem hist;
+        QCOMPARE(hist.maxTokens(), 1000);
+        for (int i = 0; i < 1250; ++i) {
+            const double ppl = (i == 1200) ? 14.5 : (1.15 + (i % 7) * 0.25);
+            hist.pushToken(QStringLiteral("tok%1").arg(i), ppl, -std::log(ppl), i < 300);
+        }
+        QCOMPARE(hist.tokenCount(), 1000);
+        QCOMPARE(hist.totalEmitted(), 1250);
+        QVERIFY(hist.maxPpl() >= 14.4);
+        QVERIFY(hist.meanPpl() > 1.0 && hist.meanPpl() < 5.0);
+
+        EngineClient ec;
+        QJsonArray arr;
+        for (int i = 0; i < 12; ++i) {
+            arr.append(QJsonObject{
+                {QStringLiteral("id"), 100 + i},
+                {QStringLiteral("text"), QStringLiteral(" word%1").arg(i)},
+                {QStringLiteral("logprob"), -0.4 - 0.1 * i},
+                {QStringLiteral("ppl"), std::exp(0.4 + 0.1 * i)},
+                {QStringLiteral("is_thinking"), i < 4},
+            });
+        }
+        ec.ingestLiveSnapshotJson(QJsonObject{
+            {QStringLiteral("run_id"), 7},
+            {QStringLiteral("version"), 42},
+            {QStringLiteral("endpoint"), QStringLiteral("/v1/chat/completions")},
+            {QStringLiteral("model_key"), QStringLiteral("qwen4")},
+            {QStringLiteral("model_id"), QStringLiteral("Qwen4-35B-A3B-NVFP4")},
+            {QStringLiteral("prompt_preview"), QStringLiteral("Explain Procrustes alignment")},
+            {QStringLiteral("reasoning"), QStringLiteral("First consider orthogonal rotation R...")},
+            {QStringLiteral("content"), QStringLiteral("Orthogonal Procrustes minimizes ||AR - B||_F.")},
+            {QStringLiteral("generated_tokens"), 12},
+            {QStringLiteral("decode_tps"), 84.2},
+            {QStringLiteral("finished"), false},
+            {QStringLiteral("mean_ppl"), 2.41},
+            {QStringLiteral("max_ppl"), 4.48},
+            {QStringLiteral("last_ppl"), 4.48},
+            {QStringLiteral("token_ppls"), arr},
+        });
+        QCOMPARE(ec.liveRunId(), 7);
+        QCOMPARE(ec.liveModelKey(), QStringLiteral("qwen4"));
+        QCOMPARE(ec.liveFinished(), false);
+        QCOMPARE(ec.liveTokenPpls().size(), 12);
+        hist.setTokensFromList(ec.liveTokenPpls(), ec.liveGeneratedTokens());
+        QCOMPARE(hist.tokenCount(), 12);
+    }
+
     void offscreenQmlLoadsZeroWarningsAndGrabsScreenshots() {
         QQuickStyle::setStyle(QStringLiteral("Material"));
 
@@ -318,6 +367,7 @@ private slots:
         qmlRegisterType<LensWidgetItem>("Autobrane", 1, 0, "LensWidgetItem");
         qmlRegisterType<LogitLensCanvas>("Autobrane", 1, 0, "LogitLensCanvas");
         qmlRegisterType<JacobianLensCanvas>("Autobrane", 1, 0, "JacobianLensCanvas");
+        qmlRegisterType<PerplexityHistogramItem>("Autobrane", 1, 0, "PerplexityHistogramItem");
         qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
         qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
 
@@ -412,7 +462,45 @@ private slots:
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 2));
         grab(QStringLiteral("03_xenobrane_sculpt_port.png"));
 
-        // 3. Qwen 4 (Amethyst theme) — Telemetry & Loader + Lens Lab (Logit & Jacobian) + Autobrane ported pins
+        // 3. Qwen 4 (Amethyst theme) — Telemetry & Loader (Per-Token Perplexity Histogram + Compact Test-Inference + Live Readout)
+        QJsonArray livePpls;
+        static constexpr double kSamplePpl[] = {
+            1.18, 1.42, 2.85, 1.31, 1.09, 4.90, 1.62, 1.24, 1.15, 2.10,
+            1.35, 3.40, 1.22, 1.08, 1.95, 7.80, 2.40, 1.50, 1.19, 1.12,
+            1.65, 2.95, 1.38, 1.21, 5.40, 1.80, 1.29, 1.14, 1.07, 1.45,
+            2.20, 11.4, 3.10, 1.72, 1.33, 1.18, 1.09, 1.55, 2.65, 1.41,
+            1.16, 1.08, 3.85, 1.92, 1.34, 1.12, 1.05, 1.28, 1.74, 1.22,
+            1.10, 2.45, 6.20, 1.88, 1.30, 1.15, 1.08, 1.21, 1.60, 1.19,
+            1.09, 1.38, 2.05, 1.27, 1.11, 1.06, 1.44, 1.82, 1.23, 1.12,
+            1.07, 1.19
+        };
+        for (int i = 0; i < 72; ++i) {
+            const double p = kSamplePpl[i];
+            livePpls.append(QJsonObject{
+                {QStringLiteral("id"), 1000 + i},
+                {QStringLiteral("text"), QStringLiteral(" tok%1").arg(i)},
+                {QStringLiteral("logprob"), -std::log(p)},
+                {QStringLiteral("ppl"), p},
+                {QStringLiteral("is_thinking"), i < 24},
+            });
+        }
+        engineClient.ingestLiveSnapshotJson(QJsonObject{
+            {QStringLiteral("run_id"), 14},
+            {QStringLiteral("version"), 99},
+            {QStringLiteral("endpoint"), QStringLiteral("/v1/chat/completions")},
+            {QStringLiteral("model_key"), QStringLiteral("qwen4")},
+            {QStringLiteral("model_id"), QStringLiteral("Qwen4-35B-A3B-NVFP4")},
+            {QStringLiteral("prompt_preview"), QStringLiteral("Briefly explain how orthogonal Procrustes aligns concept manifolds across models.")},
+            {QStringLiteral("reasoning"), QStringLiteral("Consider two centered concept matrices A and B in shared K-space. We seek an orthogonal matrix R minimizing ||A R - B||_F via SVD of A^T B.")},
+            {QStringLiteral("content"), QStringLiteral("Orthogonal Procrustes aligns two models' concept manifolds by solving min_R ||A R - B||_F subject to R^T R = I. Computing the thin SVD U Σ V^T = A^T B yields the exact optimal isometry R = U V^T, preserving angles and distances across architectures.")},
+            {QStringLiteral("generated_tokens"), 72},
+            {QStringLiteral("decode_tps"), 86.4},
+            {QStringLiteral("finished"), false},
+            {QStringLiteral("mean_ppl"), 1.64},
+            {QStringLiteral("max_ppl"), 11.4},
+            {QStringLiteral("last_ppl"), 1.19},
+            {QStringLiteral("token_ppls"), livePpls},
+        });
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
                                   Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 0));
         QTest::qWait(260);

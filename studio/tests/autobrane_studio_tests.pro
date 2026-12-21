@@ -13,6 +13,7 @@ HEADERS += \
     ../src/lens_widget.h \
     ../src/link_canvas.h \
     ../src/logit_lens_canvas.h \
+    ../src/perplexity_histogram.h \
     ../src/portalfilepicker.h \
     ../src/space_viewer.h \
     ../src/tap_scope.h \
@@ -28,6 +29,7 @@ SOURCES += \
     ../src/lens_widget.cpp \
     ../src/link_canvas.cpp \
     ../src/logit_lens_canvas.cpp \
+    ../src/perplexity_histogram.cpp \
     ../src/portalfilepicker.cpp \
     ../src/space_viewer.cpp \
     ../src/tap_scope.cpp \

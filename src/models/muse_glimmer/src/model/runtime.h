@@ -178,6 +178,8 @@ class MaskRuntime {
   const ModelConfig& config() const noexcept { return manifest_.config; }
   const ModelWeights& weights() const noexcept { return weights_; }
   const std::vector<int>& tap_layers() const noexcept { return tap_layers_; }
+  float last_token_logprob() const noexcept { return last_token_logprob_; }
+  bool has_last_token_logprob() const noexcept { return has_last_token_logprob_; }
 
   // Encode a preprocessed image via the 50-layer ViT-G/14 + adapter + projection + perception_emb_norm.
   std::vector<std::uint16_t> encode_image(const text::ProcessedImage& img);
@@ -500,6 +502,8 @@ class MaskRuntime {
   // External Autobrane tap sink & sparse Lexotomy logit biases
   ExternalTapSink ext_tap_sink_;
   std::vector<std::pair<std::int32_t, float>> lexotomy_biases_;
+  float last_token_logprob_ = 0.0f;
+  bool has_last_token_logprob_ = false;
 
   bool taps_have_listener() const noexcept;
   void taps_emit_device(const void* taps_dev, cudaStream_t producer_stream, TapPhase phase,

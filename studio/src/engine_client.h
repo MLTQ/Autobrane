@@ -51,6 +51,22 @@ class EngineClient : public QObject {
     Q_PROPERTY(QString chatContent READ chatContent NOTIFY chatChanged)
     Q_PROPERTY(QString chatStats READ chatStats NOTIFY chatChanged)
 
+    // Live Server Readout & Per-Token Perplexity (/v1/live/snapshot)
+    Q_PROPERTY(int liveRunId READ liveRunId NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QString liveModelKey READ liveModelKey NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QString liveModelId READ liveModelId NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QString liveEndpoint READ liveEndpoint NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QString livePromptPreview READ livePromptPreview NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QString liveReasoning READ liveReasoning NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QString liveContent READ liveContent NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(int liveGeneratedTokens READ liveGeneratedTokens NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(double liveDecodeTps READ liveDecodeTps NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(bool liveFinished READ liveFinished NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(double liveMeanPpl READ liveMeanPpl NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(double liveMaxPpl READ liveMaxPpl NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(double liveLastPpl READ liveLastPpl NOTIFY liveSnapshotChanged)
+    Q_PROPERTY(QVariantList liveTokenPpls READ liveTokenPpls NOTIFY liveSnapshotChanged)
+
     // Lens & Affect busy states
     Q_PROPERTY(bool logitLensBusy READ logitLensBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool jacobianLensBusy READ jacobianLensBusy NOTIFY lensBusyChanged)
@@ -114,6 +130,21 @@ public:
     QString chatContent() const { return m_chatContent; }
     QString chatStats() const { return m_chatStats; }
 
+    int liveRunId() const { return m_liveRunId; }
+    QString liveModelKey() const { return m_liveModelKey; }
+    QString liveModelId() const { return m_liveModelId; }
+    QString liveEndpoint() const { return m_liveEndpoint; }
+    QString livePromptPreview() const { return m_livePromptPreview; }
+    QString liveReasoning() const { return m_liveReasoning; }
+    QString liveContent() const { return m_liveContent; }
+    int liveGeneratedTokens() const { return m_liveGeneratedTokens; }
+    double liveDecodeTps() const { return m_liveDecodeTps; }
+    bool liveFinished() const { return m_liveFinished; }
+    double liveMeanPpl() const { return m_liveMeanPpl; }
+    double liveMaxPpl() const { return m_liveMaxPpl; }
+    double liveLastPpl() const { return m_liveLastPpl; }
+    QVariantList liveTokenPpls() const { return m_liveTokenPpls; }
+
     bool logitLensBusy() const { return m_logitLensBusy; }
     bool jacobianLensBusy() const { return m_jacobianLensBusy; }
     bool affectBusy() const { return m_affectBusy; }
@@ -138,6 +169,7 @@ public:
     Q_INVOKABLE void pollStatus();
     Q_INVOKABLE void pollHardware();
     Q_INVOKABLE void pollLogs();
+    Q_INVOKABLE void pollLiveSnapshot();
     Q_INVOKABLE void pollSetupJobs();
     Q_INVOKABLE void pollXenobraneBundles();
     Q_INVOKABLE void pollXenobraneBuilds();
@@ -219,6 +251,7 @@ public:
     void ingestStatusJson(const QJsonObject &obj);
     void ingestHardwareJson(const QJsonObject &obj);
     void ingestLogsJson(const QJsonObject &obj);
+    void ingestLiveSnapshotJson(const QJsonObject &obj);
     void ingestSetupJobsJson(const QJsonObject &obj);
     void ingestBundlesJson(const QJsonObject &obj);
     void ingestBuildJobsJson(const QJsonObject &obj);
@@ -232,6 +265,10 @@ signals:
     void logsChanged();
     void setupJobsChanged();
     void chatChanged();
+    void liveSnapshotChanged();
+    void chatStarted(const QString &modelId);
+    void chatTokenEmitted(const QString &modelId, const QString &text, double ppl,
+                          double logprob, bool isThinking);
     void lensBusyChanged();
     void affectChanged();
     void xenoChanged();
@@ -292,6 +329,23 @@ private:
     QString m_chatContent;
     QString m_chatStats;
     int m_chatTokenChunks = 0;
+
+    int m_liveRunId = 0;
+    QString m_liveModelKey;
+    QString m_liveModelId;
+    QString m_liveEndpoint;
+    QString m_livePromptPreview;
+    QString m_liveReasoning;
+    QString m_liveContent;
+    int m_liveGeneratedTokens = 0;
+    double m_liveDecodeTps = 0.0;
+    bool m_liveFinished = true;
+    double m_liveMeanPpl = 0.0;
+    double m_liveMaxPpl = 0.0;
+    double m_liveLastPpl = 0.0;
+    QVariantList m_liveTokenPpls;
+    quint64 m_liveVersion = 0;
+    bool m_liveInFlight = false;
 
     bool m_logitLensBusy = false;
     bool m_jacobianLensBusy = false;

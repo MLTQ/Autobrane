@@ -441,6 +441,8 @@ class NemoChonkBackend final : public ModelBackend {
 
           TokenDelta delta;
           delta.token_id = tid;
+          delta.logprob = runtime_->last_token_logprob();
+          delta.has_logprob = runtime_->has_last_token_logprob();
           if (use_mistral_parser) {
             const auto sd = parser.push_token(tid);
             delta.is_thinking = parser.in_thinking();

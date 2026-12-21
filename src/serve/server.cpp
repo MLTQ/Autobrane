@@ -377,18 +377,25 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const auto* prof = cfg_.find_model(target);
       const std::string model_id_str = prof ? prof->model_id : target;
       const int run_id =
-          live_hub_.begin_run("/v1/chat/completions", model_id_str, prompt.raw_text, 0);
+          live_hub_.begin_run("/v1/chat/completions", model_id_str, prompt.raw_text, 0, target);
 
       if (!stream) {
         auto stats = coord_.with_model(target, "chat_completions",
                                        [&](ModelBackend& b, std::atomic<bool>& cancel) {
                                          int gen_n = 0;
+                                         const auto t0 = std::chrono::steady_clock::now();
                                          return b.generate(
                                              prompt, gp,
                                              [&](const TokenDelta& d) {
                                                ++gen_n;
+                                               const double dt = std::chrono::duration<double>(
+                                                                     std::chrono::steady_clock::now() - t0)
+                                                                     .count();
                                                live_hub_.append_delta(run_id, d.reasoning_text,
-                                                                      d.text, gen_n, 0.0);
+                                                                      d.text, gen_n,
+                                                                      dt > 1e-4 ? gen_n / dt : 0.0,
+                                                                      d.token_id, d.logprob,
+                                                                      d.has_logprob, d.is_thinking);
                                                return !cancel.load();
                                              },
                                              cancel);
@@ -425,15 +432,24 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                                   std::chrono::steady_clock::now() - t0)
                                                   .count();
                             live_hub_.append_delta(run_id, d.reasoning_text, d.text, gen_n,
-                                                   dt > 1e-4 ? gen_n / dt : 0.0);
+                                                   dt > 1e-4 ? gen_n / dt : 0.0,
+                                                   d.token_id, d.logprob, d.has_logprob,
+                                                   d.is_thinking);
                             json delta = json::object();
                             if (!d.reasoning_text.empty()) delta["reasoning_content"] = d.reasoning_text;
                             if (!d.text.empty()) delta["content"] = d.text;
+                            const float tok_ppl =
+                                LiveOutputHub::logprob_to_ppl(d.logprob, d.has_logprob);
                             json chunk = {
                                 {"id", "chatcmpl-" + std::to_string(run_id)},
                                 {"object", "chat.completion.chunk"},
                                 {"model", model_id_str},
                                 {"choices", json::array({{{"index", 0}, {"delta", std::move(delta)}, {"finish_reason", nullptr}}})},
+                                {"autobrane", {{"token_id", d.token_id},
+                                               {"logprob", d.logprob},
+                                               {"ppl", tok_ppl},
+                                               {"has_logprob", d.has_logprob},
+                                               {"is_thinking", d.is_thinking}}},
                             };
                             const std::string line = "data: " + chunk.dump() + "\n\n";
                             return sink.write(line.data(), line.size()) && !cancel.load();
@@ -471,10 +487,31 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       gp.max_new_tokens = body.value("max_tokens", 1024);
       gp.sampling.temperature = body.value("temperature", 0.7f);
 
+      const auto* prof = cfg_.find_model(target);
+      const std::string model_id_str = prof ? prof->model_id : target;
+      const int run_id =
+          live_hub_.begin_run("/v1/messages", model_id_str, prompt.raw_text, 0, target);
       auto stats = coord_.with_model(target, "anthropic_messages",
                                      [&](ModelBackend& b, std::atomic<bool>& cancel) {
-                                       return b.generate(prompt, gp, nullptr, cancel);
+                                       int gen_n = 0;
+                                       const auto t0 = std::chrono::steady_clock::now();
+                                       return b.generate(
+                                           prompt, gp,
+                                           [&](const TokenDelta& d) {
+                                             ++gen_n;
+                                             const double dt = std::chrono::duration<double>(
+                                                                   std::chrono::steady_clock::now() - t0)
+                                                                   .count();
+                                             live_hub_.append_delta(run_id, d.reasoning_text,
+                                                                    d.text, gen_n,
+                                                                    dt > 1e-4 ? gen_n / dt : 0.0,
+                                                                    d.token_id, d.logprob,
+                                                                    d.has_logprob, d.is_thinking);
+                                             return !cancel.load();
+                                           },
+                                           cancel);
                                      });
+      live_hub_.finish_run(run_id, stats.decode_tps());
       json content = json::array();
       if (!stats.full_reasoning.empty()) {
         content.push_back({{"type", "thinking"}, {"thinking", stats.full_reasoning}});

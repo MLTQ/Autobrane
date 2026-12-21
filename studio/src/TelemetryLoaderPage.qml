@@ -17,13 +17,56 @@ Item {
     property color secondaryCol: "#C084FC"
     property color accentFgCol: "white"
 
-    readonly property alias tapScopeItem: tapScope
+    readonly property alias perplexityHistogram: pplHist
     readonly property var info: engine.modelInfo(modelId)
     readonly property var tel: info.telemetry || ({})
     readonly property bool isLoaded: engine.isModelLoaded(modelId)
 
+    // True when the server's latest live run belongs to this model tab (or when no model filter applies)
+    readonly property bool liveMatchesModel: {
+        var mk = engine.liveModelKey
+        var mid = engine.liveModelId
+        if (!mk && !mid) return false
+        return mk === root.modelId || mid === (root.info.model_id || "") || mid === root.modelId
+    }
+    readonly property bool liveIsStreaming: engine.liveRunId > 0 && !engine.liveFinished
+
     property bool sidecarKvEnabled: false
     property bool sidecarL1bEnabled: false
+    property int lastSyncedLiveRunId: -1
+
+    // Wire real-time per-token perplexity from BOTH Studio Test-Inference SSE and external /v1/live/snapshot runs
+    Connections {
+        target: engine
+        function onChatStarted(mid) {
+            if (mid === root.modelId) {
+                pplHist.clear()
+                root.lastSyncedLiveRunId = -1
+            }
+        }
+        function onChatTokenEmitted(mid, tokText, ppl, logprob, isThinking) {
+            if (mid === root.modelId) {
+                pplHist.pushToken(tokText, ppl, logprob, isThinking)
+            }
+        }
+        function onLiveSnapshotChanged() {
+            if (engine.liveTokenPpls && engine.liveTokenPpls.length > 0 &&
+                (root.liveMatchesModel || (!engine.chatBusy && root.isLoaded))) {
+                // Avoid fighting active local SSE stream; sync authoritative server snapshot for external or completed runs
+                if (!engine.chatBusy || engine.chatModelId !== root.modelId) {
+                    pplHist.setTokensFromList(engine.liveTokenPpls, engine.liveGeneratedTokens)
+                    root.lastSyncedLiveRunId = engine.liveRunId
+                }
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        if (engine.liveTokenPpls && engine.liveTokenPpls.length > 0 &&
+            (root.liveMatchesModel || root.isLoaded)) {
+            pplHist.setTokensFromList(engine.liveTokenPpls, engine.liveGeneratedTokens)
+        }
+    }
 
     ScrollView {
         anchors.fill: parent
@@ -33,27 +76,27 @@ Item {
         ColumnLayout {
             width: parent.width - 24
             x: 12; y: 12
-            spacing: 12
+            spacing: 10
 
             // ── TOP ROW: DYNAMIC HARDWARE GAUGES + MODEL LIFECYCLE ────────────────────────────
             GridLayout {
                 Layout.fillWidth: true
                 columns: root.width >= 980 ? 2 : 1
                 columnSpacing: 12
-                rowSpacing: 12
+                rowSpacing: 10
 
                 // Dynamic Hardware Inventory Card (ZERO hardcoded GPU/CPU names!)
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: hwCol.implicitHeight + 22
+                    Layout.preferredHeight: hwCol.implicitHeight + 20
                     radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
                     color: root.panelCol
                     border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
                         id: hwCol
-                        anchors.fill: parent; anchors.margins: 11
-                        spacing: 8
+                        anchors.fill: parent; anchors.margins: 10
+                        spacing: 7
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -101,7 +144,7 @@ Item {
                         // Optional Sidecar GPU gauge + toggles (VISIBLE ONLY WHEN hasSidecarGpu IS TRUE!)
                         ColumnLayout {
                             visible: engine.hasSidecarGpu
-                            Layout.fillWidth: true; spacing: 4
+                            Layout.fillWidth: true; spacing: 3
                             RowLayout {
                                 Layout.fillWidth: true
                                 Text {
@@ -159,7 +202,7 @@ Item {
 
                         // Cache & Decode KPI chips
                         Flow {
-                            Layout.fillWidth: true; spacing: 8
+                            Layout.fillWidth: true; spacing: 6
                             Repeater {
                                 model: [
                                     { k: qsTr("PREFILL"), v: (root.tel.last_prefill_tps || 0).toFixed(1) + " t/s" },
@@ -169,7 +212,7 @@ Item {
                                     { k: qsTr("KV USED"), v: (root.tel.kv_used_tokens || 0) + "/" + (root.tel.kv_max_tokens || 0) }
                                 ]
                                 delegate: Rectangle {
-                                    height: 24; width: kpiTxt.implicitWidth + 14
+                                    height: 22; width: kpiTxt.implicitWidth + 12
                                     radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     Text {
@@ -186,15 +229,15 @@ Item {
                 // Model Lifecycle + First-Time Setup & Native NVFP4 Pack Card
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(hwCol.implicitHeight + 22, lifeCol.implicitHeight + 22)
+                    Layout.preferredHeight: Math.max(hwCol.implicitHeight + 20, lifeCol.implicitHeight + 20)
                     radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
                     color: root.panelCol
                     border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
                         id: lifeCol
-                        anchors.fill: parent; anchors.margins: 11
-                        spacing: 8
+                        anchors.fill: parent; anchors.margins: 10
+                        spacing: 7
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -221,14 +264,14 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true; spacing: 8
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 32
+                                Layout.fillWidth: true; Layout.preferredHeight: 30
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                 color: root.accentCol
                                 Text { anchors.centerIn: parent; text: qsTr("LOAD / SWAP INTO VRAM"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentFgCol }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.swapModel(root.modelId) }
                             }
                             Rectangle {
-                                Layout.preferredWidth: 118; Layout.preferredHeight: 32
+                                Layout.preferredWidth: 112; Layout.preferredHeight: 30
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                 color: root.cellCol; border.width: 1; border.color: "#EF4444"
                                 Text { anchors.centerIn: parent; text: qsTr("UNLOAD (0 B)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#FCA5A5" }
@@ -268,7 +311,7 @@ Item {
                             CheckBox { id: dlHfChk; checked: true; text: qsTr("HF Pull"); font.family: "monospace"; font.pixelSize: 9 }
                             CheckBox { id: nvfp4Chk; checked: true; text: qsTr("NVFP4 Pack"); font.family: "monospace"; font.pixelSize: 9 }
                             Rectangle {
-                                Layout.preferredWidth: 88; Layout.preferredHeight: 28
+                                Layout.preferredWidth: 82; Layout.preferredHeight: 28
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                 color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.22)
                                 border.width: 1; border.color: root.secondaryCol
@@ -285,7 +328,7 @@ Item {
                             model: engine.setupJobs
                             delegate: Rectangle {
                                 visible: modelData.model_key === root.modelId || engine.setupJobs.length <= 2
-                                Layout.fillWidth: true; Layout.preferredHeight: 44
+                                Layout.fillWidth: true; Layout.preferredHeight: 42
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 ColumnLayout {
@@ -316,155 +359,338 @@ Item {
                 }
             }
 
-            // ── LIVE RESIDUAL TAP OSCILLOSCOPE (AF_UNIX /tmp/autobrane-taps.sock) ────────────
+            // ── WIDE PER-TOKEN PERPLEXITY HISTOGRAM (ENTIRE LAST OUTPUT, LATEST ≤ 1000 TOKENS) ─
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 204
+                Layout.preferredHeight: 196
                 radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
                 color: root.panelCol
                 border.width: 1; border.color: root.borderCol
 
                 ColumnLayout {
-                    anchors.fill: parent; anchors.margins: 8; spacing: 6
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            text: qsTr("LIVE RESIDUAL TAP OSCILLOSCOPE (%1)").arg(engine.tapSocketPath)
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
-                        }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            text: qsTr("Phase: %1 · %2 tok/s · Pos %3 · Pkts %4")
-                                  .arg(tapScope.phase)
-                                  .arg(tapScope.tokPerSec.toFixed(1))
-                                  .arg(tapScope.position)
-                                  .arg(tapScope.packetsTotal)
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
-                        }
-                        Rectangle {
-                            Layout.preferredWidth: 52; Layout.preferredHeight: 20
-                            radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                            Text { anchors.centerIn: parent; text: qsTr("CLEAR"); font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: tapScope.clearHistory() }
-                        }
-                    }
-                    TapScopeItem {
-                        id: tapScope
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        socketPath: root.isActiveTab ? engine.tapSocketPath : ""
-                        accentColor: root.accentCol
-                    }
-                }
-            }
-
-            // ── INTERACTIVE STREAMING TEST-INFERENCE PANE (/v1/chat/completions) ─────────────
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 330
-                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
-                color: root.panelCol
-                border.width: 1; border.color: root.borderCol
-
-                ColumnLayout {
-                    anchors.fill: parent; anchors.margins: 10; spacing: 8
+                    anchors.fill: parent; anchors.margins: 9; spacing: 6
 
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
                         Text {
-                            text: qsTr("TEST-INFERENCE STREAM (%1)").arg(root.displayName)
+                            text: qsTr("OUTPUT PERPLEXITY HISTOGRAM · PER TOKEN (LATEST %1)").arg(pplHist.maxTokens)
                             font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
                         }
-                        CheckBox { id: thinkChk; checked: true; text: qsTr("Thinking"); font.family: "monospace"; font.pixelSize: 9 }
-                        Text { text: qsTr("Temp %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
-                        Slider { id: tempSlider; Layout.preferredWidth: 96; from: 0.0; to: 1.5; value: 0.7 }
+                        Text {
+                            visible: pplHist.hoverInfo.length > 0
+                            text: pplHist.hoverInfo
+                            font.family: "monospace"; font.pixelSize: 9; color: "#FDE68A"
+                            elide: Text.ElideRight
+                        }
                         Item { Layout.fillWidth: true }
-                        Text { text: engine.chatStats; font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 8
-                        Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 34
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                            color: root.cellCol; border.width: 1; border.color: promptInput.activeFocus ? root.accentCol : root.borderCol
-                            TextInput {
-                                id: promptInput
-                                anchors.fill: parent; anchors.margins: 7
-                                text: "Briefly explain how orthogonal Procrustes aligns concept manifolds across models."
-                                font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, thinkChk.checked)
-                            }
-                        }
-                        Rectangle {
-                            Layout.preferredWidth: 88; Layout.preferredHeight: 34
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                            color: engine.chatBusy ? "#991B1B" : root.accentCol
-                            Text {
-                                anchors.centerIn: parent
-                                text: engine.chatBusy ? qsTr("STOP") : qsTr("SEND")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                color: engine.chatBusy ? "#FEE2E2" : root.accentFgCol
-                            }
-                            MouseArea {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (engine.chatBusy) engine.abortChat()
-                                    else engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, thinkChk.checked)
-                                }
-                            }
-                        }
-                        Rectangle {
-                            Layout.preferredWidth: 64; Layout.preferredHeight: 34
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                            color: root.cellCol; border.width: 1; border.color: root.borderCol
-                            Text { anchors.centerIn: parent; text: qsTr("CLEAR"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.clearChat() }
-                        }
-                    }
-
-                    // Dual streaming output: Reasoning (left/top) + Content (right)
-                    RowLayout {
-                        Layout.fillWidth: true; Layout.fillHeight: true; spacing: 8
-
-                        Rectangle {
-                            Layout.fillWidth: true; Layout.fillHeight: true
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                            color: root.cellCol; border.width: 1; border.color: root.borderCol
-                            ColumnLayout {
-                                anchors.fill: parent; anchors.margins: 8; spacing: 4
-                                Text { text: qsTr("REASONING TRACE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.secondaryCol }
-                                ScrollView {
-                                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                                    TextArea {
-                                        readOnly: true
-                                        wrapMode: TextArea.Wrap
-                                        text: engine.chatReasoning.length > 0 ? engine.chatReasoning : qsTr("(Reasoning tokens stream here when enabled)")
-                                        font.family: "monospace"; font.pixelSize: 10
-                                        color: engine.chatReasoning.length > 0 ? "#CBD5E1" : theme.textMuted
-                                        background: null
+                        Row {
+                            spacing: 6
+                            Repeater {
+                                model: [
+                                    { k: qsTr("TOK"),  v: pplHist.tokenCount + "/" + pplHist.maxTokens, col: theme.textPrimary },
+                                    { k: qsTr("MEAN"), v: pplHist.tokenCount > 0 ? pplHist.meanPpl.toFixed(2) : "—", col: root.secondaryCol },
+                                    { k: qsTr("MAX"),  v: pplHist.tokenCount > 0 ? pplHist.maxPpl.toFixed(1) : "—", col: pplHist.maxPpl > 6.0 ? "#FB7185" : theme.textPrimary },
+                                    { k: qsTr("LAST"), v: pplHist.tokenCount > 0 ? pplHist.lastPpl.toFixed(2) : "—", col: theme.textMuted }
+                                ]
+                                delegate: Rectangle {
+                                    height: 20; width: pChip.implicitWidth + 10
+                                    radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    Text {
+                                        id: pChip; anchors.centerIn: parent
+                                        text: modelData.k + " " + modelData.v
+                                        font.family: "monospace"; font.pixelSize: 9; color: modelData.col
                                     }
                                 }
                             }
                         }
+                        Rectangle {
+                            Layout.preferredWidth: 50; Layout.preferredHeight: 20
+                            radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                            Text { anchors.centerIn: parent; text: qsTr("CLEAR"); font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pplHist.clear() }
+                        }
+                    }
 
+                    PerplexityHistogramItem {
+                        id: pplHist
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        maxTokens: 1000
+                        accentColor: root.accentCol
+                        secondaryColor: root.secondaryCol
+                        bgColor: root.cellCol
+                        borderColor: root.borderCol
+                    }
+                }
+            }
+
+            // ── BOTTOM SPLIT ROW: COMPACT TEST-INFERENCE (LEFT) + LIVE READOUT (RIGHT) ────────
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.width >= 980 ? 2 : 1
+                columnSpacing: 12
+                rowSpacing: 10
+
+                // LEFT: Contracted Test-Inference Card with Merged Reasoning + Response Trace
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 350
+                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    color: root.panelCol
+                    border.width: 1; border.color: root.borderCol
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 10; spacing: 7
+
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Text {
+                                text: qsTr("TEST INFERENCE (%1)").arg(root.displayName)
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
+                            }
+                            CheckBox { id: thinkChk; checked: true; text: qsTr("Think"); font.family: "monospace"; font.pixelSize: 9 }
+                            Text { text: qsTr("T %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                            Slider { id: tempSlider; Layout.preferredWidth: 74; from: 0.0; to: 1.5; value: 0.7 }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: engine.chatStats
+                                font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                elide: Text.ElideRight; Layout.maximumWidth: 160
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 6
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 32
+                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                color: root.cellCol; border.width: 1; border.color: promptInput.activeFocus ? root.accentCol : root.borderCol
+                                TextInput {
+                                    id: promptInput
+                                    anchors.fill: parent; anchors.margins: 6
+                                    text: "Briefly explain how orthogonal Procrustes aligns concept manifolds across models."
+                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                    verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                                    onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, thinkChk.checked)
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 72; Layout.preferredHeight: 32
+                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                color: engine.chatBusy ? "#991B1B" : root.accentCol
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: engine.chatBusy ? qsTr("STOP") : qsTr("SEND")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    color: engine.chatBusy ? "#FEE2E2" : root.accentFgCol
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (engine.chatBusy) engine.abortChat()
+                                        else engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, thinkChk.checked)
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 54; Layout.preferredHeight: 32
+                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                Text { anchors.centerIn: parent; text: qsTr("CLR"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.clearChat() }
+                            }
+                        }
+
+                        // Merged single reasoning + response output block
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true
                             radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
-                            ColumnLayout {
-                                anchors.fill: parent; anchors.margins: 8; spacing: 4
-                                Text { text: qsTr("ASSISTANT RESPONSE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.accentCol }
-                                ScrollView {
-                                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                                    TextArea {
-                                        readOnly: true
-                                        wrapMode: TextArea.Wrap
-                                        text: engine.chatContent.length > 0 ? engine.chatContent : qsTr("(Send a prompt to stream live completions + residual taps)")
+
+                            ScrollView {
+                                anchors.fill: parent; anchors.margins: 8
+                                clip: true
+                                contentWidth: availableWidth
+
+                                ColumnLayout {
+                                    width: parent.width
+                                    spacing: 8
+
+                                    // Reasoning section (rendered seamlessly above response when present)
+                                    Rectangle {
+                                        visible: engine.chatReasoning.length > 0
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: thinkText.implicitHeight + 14
+                                        radius: 4
+                                        color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
+                                        border.width: 1
+                                        border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
+
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.margins: 7; spacing: 3
+                                            Text {
+                                                text: qsTr("THINKING")
+                                                font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                                color: root.secondaryCol
+                                            }
+                                            TextEdit {
+                                                id: thinkText
+                                                Layout.fillWidth: true
+                                                readOnly: true; selectByMouse: true
+                                                wrapMode: TextEdit.Wrap
+                                                text: engine.chatReasoning
+                                                font.family: "monospace"; font.pixelSize: 10
+                                                color: "#94A3B8"
+                                            }
+                                        }
+                                    }
+
+                                    // Response section (merged in same scrollable flow)
+                                    TextEdit {
+                                        Layout.fillWidth: true
+                                        readOnly: true; selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        text: engine.chatContent.length > 0
+                                              ? engine.chatContent
+                                              : (engine.chatReasoning.length > 0
+                                                 ? qsTr("(Generating final response…)")
+                                                 : qsTr("(Send a prompt to stream reasoning + response here and plot per-token perplexity above)"))
                                         font.family: "monospace"; font.pixelSize: 11
                                         color: engine.chatContent.length > 0 ? theme.textPrimary : theme.textMuted
-                                        background: null
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // RIGHT: Live Server Readout (/v1/live/snapshot — monitors Studio, Hermes, CLI & legacy ports)
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 350
+                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    color: root.panelCol
+                    border.width: 1
+                    border.color: root.liveIsStreaming ? root.accentCol : root.borderCol
+
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 10; spacing: 7
+
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Rectangle {
+                                width: 8; height: 8; radius: 4
+                                color: root.liveIsStreaming ? "#22C55E" : (engine.liveRunId > 0 ? root.secondaryCol : "#475569")
+                            }
+                            Text {
+                                text: qsTr("LIVE READOUT")
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
+                            }
+                            Rectangle {
+                                visible: engine.liveRunId > 0
+                                height: 18; width: liveBadgeTxt.implicitWidth + 10
+                                radius: 3
+                                color: root.liveIsStreaming ? Qt.rgba(0.13, 0.77, 0.37, 0.18) : root.cellCol
+                                border.width: 1
+                                border.color: root.liveIsStreaming ? "#22C55E" : root.borderCol
+                                Text {
+                                    id: liveBadgeTxt; anchors.centerIn: parent
+                                    text: root.liveIsStreaming ? qsTr("STREAMING") : qsTr("LAST RUN #%1").arg(engine.liveRunId)
+                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                    color: root.liveIsStreaming ? "#86EFAC" : theme.textMuted
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                visible: engine.liveRunId > 0
+                                text: qsTr("%1 · %2 tok · %3 t/s · PPL %4")
+                                      .arg(engine.liveModelKey.length > 0 ? engine.liveModelKey : (engine.liveModelId || "—"))
+                                      .arg(engine.liveGeneratedTokens)
+                                      .arg(engine.liveDecodeTps.toFixed(1))
+                                      .arg(engine.liveMeanPpl > 0 ? engine.liveMeanPpl.toFixed(2) : "—")
+                                font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                elide: Text.ElideLeft
+                            }
+                        }
+
+                        // Compact Prompt & Endpoint Banner
+                        Rectangle {
+                            Layout.fillWidth: true; Layout.preferredHeight: 32
+                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                            color: root.cellCol; border.width: 1; border.color: root.borderCol
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
+                                Text {
+                                    text: engine.liveEndpoint.length > 0 ? engine.liveEndpoint : "/v1/live/snapshot"
+                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.secondaryCol
+                                }
+                                Rectangle { width: 1; height: 14; color: root.borderCol }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: engine.livePromptPreview.length > 0
+                                          ? engine.livePromptPreview
+                                          : qsTr("Listening for live completions across Studio, Hermes, and local API clients…")
+                                    font.family: "monospace"; font.pixelSize: 9
+                                    color: engine.livePromptPreview.length > 0 ? theme.textPrimary : theme.textMuted
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        // Merged Live Server Reasoning + Output Stream
+                        Rectangle {
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                            color: root.cellCol; border.width: 1; border.color: root.borderCol
+
+                            ScrollView {
+                                anchors.fill: parent; anchors.margins: 8
+                                clip: true
+                                contentWidth: availableWidth
+
+                                ColumnLayout {
+                                    width: parent.width
+                                    spacing: 8
+
+                                    Rectangle {
+                                        visible: engine.liveReasoning.length > 0
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: liveThinkTxt.implicitHeight + 14
+                                        radius: 4
+                                        color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
+                                        border.width: 1
+                                        border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
+
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.margins: 7; spacing: 3
+                                            Text {
+                                                text: qsTr("LIVE THINKING")
+                                                font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                                color: root.secondaryCol
+                                            }
+                                            TextEdit {
+                                                id: liveThinkTxt
+                                                Layout.fillWidth: true
+                                                readOnly: true; selectByMouse: true
+                                                wrapMode: TextEdit.Wrap
+                                                text: engine.liveReasoning
+                                                font.family: "monospace"; font.pixelSize: 10
+                                                color: "#94A3B8"
+                                            }
+                                        }
+                                    }
+
+                                    TextEdit {
+                                        Layout.fillWidth: true
+                                        readOnly: true; selectByMouse: true
+                                        wrapMode: TextEdit.Wrap
+                                        text: engine.liveContent.length > 0
+                                              ? engine.liveContent
+                                              : (engine.liveReasoning.length > 0
+                                                 ? qsTr("(Streaming live reasoning…)")
+                                                 : qsTr("(No active server generation yet — completions from any client appear here in real time)"))
+                                        font.family: "monospace"; font.pixelSize: 11
+                                        color: engine.liveContent.length > 0 ? theme.textPrimary : theme.textMuted
                                     }
                                 }
                             }

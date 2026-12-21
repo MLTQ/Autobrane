@@ -17,6 +17,7 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
 
     connect(&m_pollTimer, &QTimer::timeout, this, [this] {
         pollStatus();
+        pollLiveSnapshot();
         ++m_pollTick;
         if (m_pollTick % 2 == 0) {
             pollHardware();
@@ -148,6 +149,7 @@ void EngineClient::stopPolling() {
 void EngineClient::refreshAll() {
     pollStatus();
     pollHardware();
+    pollLiveSnapshot();
     pollLogs();
     pollSetupJobs();
     pollXenobraneBundles();
@@ -210,6 +212,24 @@ void EngineClient::pollLogs() {
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (doc.isObject())
             ingestLogsJson(doc.object());
+    });
+}
+
+void EngineClient::pollLiveSnapshot() {
+    if (m_liveInFlight)
+        return;
+    m_liveInFlight = true;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/live/snapshot"));
+    req.setTransferTimeout(3500);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_liveInFlight = false;
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject())
+            ingestLiveSnapshotJson(doc.object());
     });
 }
 
@@ -332,6 +352,39 @@ void EngineClient::ingestLogsJson(const QJsonObject &obj) {
         m_logs = std::move(next);
         emit logsChanged();
     }
+}
+
+void EngineClient::ingestLiveSnapshotJson(const QJsonObject &obj) {
+    const quint64 ver = static_cast<quint64>(obj.value(QStringLiteral("version")).toDouble(0.0));
+    const int rid = obj.value(QStringLiteral("run_id")).toInt(0);
+    if (ver > 0 && ver == m_liveVersion && rid == m_liveRunId)
+        return;
+    m_liveVersion = ver;
+    m_liveRunId = rid;
+    m_liveEndpoint = obj.value(QStringLiteral("endpoint")).toString();
+    m_liveModelKey = obj.value(QStringLiteral("model_key")).toString();
+    m_liveModelId = obj.value(QStringLiteral("model_id")).toString();
+    if (m_liveModelKey.isEmpty())
+        m_liveModelKey = m_liveModelId;
+    m_livePromptPreview = obj.value(QStringLiteral("prompt_preview")).toString();
+    m_liveReasoning = obj.value(QStringLiteral("reasoning")).toString();
+    m_liveContent = obj.value(QStringLiteral("content")).toString();
+    m_liveGeneratedTokens = obj.value(QStringLiteral("generated_tokens")).toInt(0);
+    m_liveDecodeTps = obj.value(QStringLiteral("decode_tps")).toDouble(0.0);
+    m_liveFinished = obj.value(QStringLiteral("finished")).toBool(true);
+    m_liveMeanPpl = obj.value(QStringLiteral("mean_ppl")).toDouble(0.0);
+    m_liveMaxPpl = obj.value(QStringLiteral("max_ppl")).toDouble(0.0);
+    m_liveLastPpl = obj.value(QStringLiteral("last_ppl")).toDouble(0.0);
+
+    QVariantList nextPpls;
+    const QJsonArray arr = obj.value(QStringLiteral("token_ppls")).toArray();
+    nextPpls.reserve(arr.size());
+    for (const auto &v : arr) {
+        if (v.isObject())
+            nextPpls.append(v.toObject().toVariantMap());
+    }
+    m_liveTokenPpls = std::move(nextPpls);
+    emit liveSnapshotChanged();
 }
 
 void EngineClient::ingestSetupJobsJson(const QJsonObject &obj) {
@@ -548,6 +601,7 @@ void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
     req.setTransferTimeout(0);  // Streaming reply may run for minutes.
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
     m_chatReply = reply;
+    emit chatStarted(modelId);
     emit chatChanged();
 
     connect(reply, &QNetworkReply::readyRead, this, [this, reply] {
@@ -580,15 +634,21 @@ void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
             const QJsonObject delta = choices.first().toObject().value(QStringLiteral("delta")).toObject();
             const QString r = delta.value(QStringLiteral("reasoning_content")).toString();
             const QString c = delta.value(QStringLiteral("content")).toString();
+            const QJsonObject ab = obj.value(QStringLiteral("autobrane")).toObject();
+            const double tokPpl = ab.value(QStringLiteral("ppl")).toDouble(1.0);
+            const double tokLogp = ab.value(QStringLiteral("logprob")).toDouble(0.0);
+            const bool isThink = ab.value(QStringLiteral("is_thinking")).toBool(!r.isEmpty() && c.isEmpty());
             if (!r.isEmpty()) {
                 m_chatReasoning += r;
                 ++m_chatTokenChunks;
+                emit chatTokenEmitted(m_chatModelId, r, tokPpl, tokLogp, true);
             }
             if (!c.isEmpty()) {
                 m_chatContent += c;
                 ++m_chatTokenChunks;
+                emit chatTokenEmitted(m_chatModelId, c, tokPpl, tokLogp, isThink);
             }
-            m_chatStats = tr("%1 · %2 chunks").arg(m_chatModelId).arg(m_chatTokenChunks);
+            m_chatStats = tr("%1 · %2 tok").arg(m_chatModelId).arg(m_chatTokenChunks);
             emit chatChanged();
         }
     });
@@ -606,6 +666,7 @@ void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
         reply->deleteLater();
         emit chatChanged();
         pollStatus();
+        pollLiveSnapshot();
     });
 }
 

@@ -46,7 +46,16 @@ Item {
         }
     }
 
-    // Shared TapScope source per active workspace (only binds AF_UNIX socket while active!)
+    // Headless AF_UNIX TapScope collector feeding Autobrane, Lens Lab, and Space pages
+    // (only binds socket while this workspace tab is active; hidden from Telemetry page).
+    TapScopeItem {
+        id: bgTapScope
+        visible: false
+        width: 1; height: 1
+        socketPath: ws.isActive ? engine.tapSocketPath : ""
+        accentColor: ws.accentCol
+    }
+
     readonly property var subPages: {
         var list = [
             { id: "telemetry", label: qsTr("TELEMETRY & LOADER") },
@@ -213,7 +222,7 @@ Item {
                 id: autobranePage
                 modelId: ws.modelId
                 displayName: ws.displayName
-                tapSource: telemetryPage.tapScopeItem
+                tapSource: bgTapScope
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol
@@ -239,7 +248,7 @@ Item {
                 id: lensLabPage
                 modelId: ws.modelId
                 displayName: ws.displayName
-                tapSource: telemetryPage.tapScopeItem
+                tapSource: bgTapScope
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol
@@ -252,7 +261,7 @@ Item {
             SpacePage {
                 modelId: ws.modelId
                 displayName: ws.displayName
-                tapSource: telemetryPage.tapScopeItem
+                tapSource: bgTapScope
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol

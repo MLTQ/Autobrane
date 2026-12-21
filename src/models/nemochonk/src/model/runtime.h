@@ -185,6 +185,8 @@ class NemoChonkRuntime {
   bool cpu_offload_active() const noexcept { return cpu_offload_enabled_; }
   bool spec_mtp_enabled() const noexcept { return opts_.spec_mtp; }
   void set_spec_mtp(bool enabled) noexcept { opts_.spec_mtp = enabled; }
+  float last_token_logprob() const noexcept { return last_token_logprob_; }
+  bool has_last_token_logprob() const noexcept { return has_last_token_logprob_; }
 
   // Lexotomy per-token logit biases (zero overhead when empty).
   void set_lexotomy(const std::vector<std::int32_t>& token_ids, const std::vector<float>& biases);
@@ -506,6 +508,8 @@ class NemoChonkRuntime {
   // External Autobrane tap sink & sparse Lexotomy logit biases
   ExternalTapSink ext_tap_sink_;
   std::vector<std::pair<std::int32_t, float>> lexotomy_biases_;
+  float last_token_logprob_ = 0.0f;
+  bool has_last_token_logprob_ = false;
 
   bool taps_have_listener() const noexcept;
   void taps_emit_device(const void* taps_dev, cudaStream_t producer_stream, TapPhase phase,
