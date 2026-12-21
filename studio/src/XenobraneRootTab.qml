@@ -430,8 +430,13 @@ Item {
                                             anchors.fill: parent; anchors.margins: 8; spacing: 4
                                             RowLayout {
                                                 Layout.fillWidth: true
-                                                Text { text: (modelData.bundle_id || "") + " · " + (modelData.stage || ""); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; elide: Text.ElideRight; Layout.fillWidth: true }
-                                                Text { text: Math.round((modelData.progress || 0) * 100) + "%"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                                                Text {
+                                                    text: (modelData.bundle_id || "") + " · " + ((modelData.state === "error" && modelData.error) ? ("Error: " + modelData.error) : (modelData.stage || ""))
+                                                    font.family: "monospace"; font.pixelSize: 10
+                                                    color: modelData.state === "error" ? "#f87171" : theme.textPrimary
+                                                    elide: Text.ElideRight; Layout.fillWidth: true
+                                                }
+                                                Text { text: Math.round((modelData.progress || 0) * 100) + "%"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: modelData.state === "error" ? "#f87171" : root.accentCol }
                                             }
                                             ProgressBar { Layout.fillWidth: true; value: modelData.progress || 0 }
                                         }
