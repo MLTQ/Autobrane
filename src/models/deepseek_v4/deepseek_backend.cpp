@@ -261,6 +261,16 @@ class DeepSeekV4Backend final : public ModelBackend {
         }
       }
 
+      // Ensure pinned hot-MXFP4 experts (~16.5 MiB each) leave >= 45% of L1 VRAM for dynamic LRU + staging!
+      {
+        constexpr std::size_t kApproxHotExpertBytes = 17ULL << 20;
+        const std::size_t max_pin_budget = (lp.l1_vram_bytes * 50ULL) / 100ULL;
+        const std::size_t safe_pinned = max_pin_budget / kApproxHotExpertBytes;
+        if (lp.max_pinned_experts > safe_pinned) {
+          lp.max_pinned_experts = safe_pinned;
+        }
+      }
+
       if (!cfg.rs_lens_path.empty() && std::filesystem::exists(cfg.rs_lens_path)) {
         lp.rs_lens_path = cfg.rs_lens_path.string();
       }

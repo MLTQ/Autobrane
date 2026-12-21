@@ -119,7 +119,12 @@ struct CascadeModelConfig {
 struct Nvfp4MatrixDev {
   uint8_t* packed = nullptr;
   uint8_t* scales = nullptr;
+  const uint8_t* host_packed = nullptr;
+  const uint8_t* host_scales = nullptr;
+  std::size_t packed_bytes = 0;
+  std::size_t scales_bytes = 0;
   float scale_2 = 1.0f;
+  bool on_gpu = false;
 };
 
 struct CascadeLayerWeights {
@@ -152,6 +157,7 @@ struct CascadeLayerWeights {
   __nv_bfloat16* shared_up = nullptr;
   __nv_bfloat16* shared_down = nullptr;
   // Resident NVFP4 experts (Mode A) or Resident BF16 experts (for tiny unit-test models)
+  uint8_t* fp4_layer_slab = nullptr;  // Single contiguous GPU slab per MoE layer (0 fragmentation!)
   std::vector<Nvfp4MatrixDev> experts_up_fp4;
   std::vector<Nvfp4MatrixDev> experts_down_fp4;
   std::vector<__nv_bfloat16*> experts_up_bf16;
@@ -294,6 +300,7 @@ class NemotronCascadeBackend : public ModelBackend {
 
   void load(const ProfileConfig& cfg, const HardwareInventory& hw, ProgressCb progress) override {
     unload();
+    try {
     profile_ = cfg;
     if (progress) progress(0.05, "Reading Nemotron-H config and tokenizer");
 
@@ -310,14 +317,13 @@ class NemotronCascadeBackend : public ModelBackend {
     AB_CUBLAS_CHECK(cublasSetStream(cublas_, stream_));
 
     auto sf = SafetensorsDir::open(cfg.model_dir);
-    std::unique_ptr<SafetensorsFile> fp4_pack;
     const auto pack_path = cfg.expert_pack_path.empty()
                                ? (cfg.model_dir / "experts_nvfp4.safetensors")
                                : cfg.expert_pack_path;
     if (cfg.experts_quant != "bf16" && std::filesystem::exists(pack_path)) {
-      fp4_pack = std::make_unique<SafetensorsFile>(SafetensorsFile::open(pack_path));
+      fp4_pack_ = std::make_unique<SafetensorsFile>(SafetensorsFile::open(pack_path));
       use_nvfp4_experts_ = true;
-      spdlog::info("[Cascade] Using GPU-resident NVFP4 expert pack: {}", pack_path.string());
+      spdlog::info("[Cascade] Opened NVFP4 expert pack: {}", pack_path.string());
     }
 
     if (progress) progress(0.15, "Loading embeddings, norms, and LM head");
@@ -337,7 +343,7 @@ class NemotronCascadeBackend : public ModelBackend {
     d_norm_f_ = upload_bf16(sf.require("backbone.norm_f.weight"), vram_used_);
     d_lm_head_ = upload_bf16(sf.require("lm_head.weight"), vram_used_);
 
-    // Load all 52 layers
+    // Pass 1: Load ALL dense spine weights (Mamba-2, Attention, shared experts, routers) first!
     layers_.resize(mcfg_.num_layers);
     int mamba_cnt = 0, attn_cnt = 0, moe_cnt = 0;
     std::vector<ExpertSourceRecord> streamed_records;
@@ -346,8 +352,8 @@ class NemotronCascadeBackend : public ModelBackend {
 
     for (int l = 0; l < mcfg_.num_layers; ++l) {
       if (progress && (l % 4 == 0)) {
-        progress(0.15 + 0.70 * (static_cast<double>(l) / mcfg_.num_layers),
-                 "Loading layer " + std::to_string(l) + "/" + std::to_string(mcfg_.num_layers));
+        progress(0.15 + 0.35 * (static_cast<double>(l) / mcfg_.num_layers),
+                 "Loading spine layer " + std::to_string(l) + "/" + std::to_string(mcfg_.num_layers));
       }
       auto& lw = layers_[l];
       lw.kind = mcfg_.block_types[l];
@@ -381,85 +387,13 @@ class NemotronCascadeBackend : public ModelBackend {
         lw.shared_up = upload_bf16(sf.require(pfx + "mixer.shared_experts.up_proj.weight"), vram_used_);
         lw.shared_down =
             upload_bf16(sf.require(pfx + "mixer.shared_experts.down_proj.weight"), vram_used_);
-
-        if (use_nvfp4_experts_ && fp4_pack) {
-          lw.experts_up_fp4.resize(mcfg_.n_routed_experts);
-          lw.experts_down_fp4.resize(mcfg_.n_routed_experts);
-          for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
-            const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
-            auto load_fp4_mat = [&](const std::string& mat_stem) {
-              Nvfp4MatrixDev m;
-              const auto* tw = fp4_pack->find(mat_stem + ".weight");
-              const auto* ts = fp4_pack->find(mat_stem + ".weight_scale");
-              const auto* ts2 = fp4_pack->find(mat_stem + ".weight_scale_2");
-              if (!tw || !ts || !ts2) {
-                throw std::runtime_error("Missing NVFP4 tensor in pack: " + mat_stem);
-              }
-              AB_CUDA_CHECK(cudaMalloc(&m.packed, tw->byte_size));
-              AB_CUDA_CHECK(cudaMalloc(&m.scales, ts->byte_size));
-              AB_CUDA_CHECK(cudaMemcpy(m.packed, tw->ptr, tw->byte_size, cudaMemcpyHostToDevice));
-              AB_CUDA_CHECK(cudaMemcpy(m.scales, ts->ptr, ts->byte_size, cudaMemcpyHostToDevice));
-              std::memcpy(&m.scale_2, ts2->ptr, sizeof(float));
-              vram_used_ += tw->byte_size + ts->byte_size;
-              return m;
-            };
-            lw.experts_up_fp4[e] = load_fp4_mat(ep + "up_proj");
-            lw.experts_down_fp4[e] = load_fp4_mat(ep + "down_proj");
-          }
-        } else {
-          // Check if total BF16 experts fit comfortably in primary VRAM (e.g. small test models),
-          // otherwise stream directly via shared TieredExpertCache!
-          const std::size_t est_all_bf16 =
-              static_cast<std::size_t>(mcfg_.n_routed_experts) * mcfg_.num_layers * bf16_exp_bytes / 2;
-          if (est_all_bf16 < 1024ULL * 1024 * 1024) {
-            lw.experts_up_bf16.resize(mcfg_.n_routed_experts);
-            lw.experts_down_bf16.resize(mcfg_.n_routed_experts);
-            for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
-              const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
-              lw.experts_up_bf16[e] = upload_bf16(sf.require(ep + "up_proj.weight"), vram_used_);
-              lw.experts_down_bf16[e] = upload_bf16(sf.require(ep + "down_proj.weight"), vram_used_);
-            }
-          } else {
-            use_tiered_bf16_ = true;
-            for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
-              const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
-              const auto& tu = sf.require(ep + "up_proj.weight");
-              const auto& td = sf.require(ep + "down_proj.weight");
-              streamed_records.push_back(ExpertSourceRecord{
-                  static_cast<uint32_t>(l * 2), static_cast<uint32_t>(e), tu.shard_path,
-                  tu.file_offset, static_cast<uint32_t>(tu.byte_size)});
-              streamed_records.push_back(ExpertSourceRecord{
-                  static_cast<uint32_t>(l * 2 + 1), static_cast<uint32_t>(e), td.shard_path,
-                  td.file_offset, static_cast<uint32_t>(td.byte_size)});
-            }
-          }
-        }
       } else {
         lw.shared_up = upload_bf16(sf.require(pfx + "mixer.up_proj.weight"), vram_used_);
         lw.shared_down = upload_bf16(sf.require(pfx + "mixer.down_proj.weight"), vram_used_);
       }
     }
 
-    if (use_tiered_bf16_) {
-      TieredCacheConfig tc;
-      tc.primary_device = device_id_;
-      tc.sidecar_device =
-          (cfg.enable_sidecar_l1b && hw.has_sidecar_gpu()) ? hw.sidecar_device : -1;
-      tc.record_stride = static_cast<std::size_t>(mcfg_.hidden_size) * mcfg_.moe_intermediate_size * 2ULL;
-      tc.l1_vram_bytes = cfg.l1_vram_gb > 0.0
-                             ? static_cast<std::size_t>(cfg.l1_vram_gb * (1ULL << 30))
-                             : (hw.usable_primary_vram() > vram_used_ + (2ULL << 30)
-                                    ? hw.usable_primary_vram() - vram_used_ - (2ULL << 30)
-                                    : (4ULL << 30));
-      tc.l2_ram_bytes = cfg.l2_ram_gb > 0.0
-                            ? static_cast<std::size_t>(cfg.l2_ram_gb * (1ULL << 30))
-                            : std::min<std::size_t>(hw.usable_host_ram(), 32ULL << 30);
-      tc.stripe_dirs = cfg.nvme_stripe_dirs;
-      expert_cache_.init(tc, std::move(streamed_records));
-      vram_used_ += expert_cache_.primary_vram_bytes();
-    }
-
-    // Allocate persistent Mamba-2 states and Attention KV caches
+    // Allocate persistent Mamba-2 states and Attention KV caches BEFORE budgeting NVFP4 experts
     num_mamba_ = mamba_cnt;
     num_attn_ = attn_cnt;
     max_ctx_ = std::min(cfg.max_ctx, mcfg_.max_position_embeddings);
@@ -503,6 +437,153 @@ class NemotronCascadeBackend : public ModelBackend {
       }
     }
 
+    // Pass 2: Place routed experts using ONE contiguous GPU slab per MoE layer (zero CUDA fragmentation!)
+    if (use_nvfp4_experts_ && fp4_pack_) {
+      auto align256 = [](std::size_t n) -> std::size_t { return (n + 255ULL) & ~255ULL; };
+      const std::size_t headroom_b = 1800ULL * 1024 * 1024;  // Keep 1.8 GiB free for runtime + lenses + desktop
+      std::size_t max_packed_b = 0, max_scales_b = 0;
+      int gpu_layers = 0, host_layers = 0;
+
+      for (int l = 0; l < mcfg_.num_layers; ++l) {
+        auto& lw = layers_[l];
+        if (lw.kind != CascadeBlockKind::Moe) continue;
+        if (progress) {
+          progress(0.50 + 0.45 * (static_cast<double>(l) / mcfg_.num_layers),
+                   "Placing NVFP4 experts layer " + std::to_string(l) + "/" + std::to_string(mcfg_.num_layers));
+        }
+        const std::string pfx = "backbone.layers." + std::to_string(l) + ".";
+        std::size_t slab_bytes = 0;
+        for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
+          const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
+          const auto* uw = fp4_pack_->find(ep + "up_proj.weight");
+          const auto* us = fp4_pack_->find(ep + "up_proj.weight_scale");
+          const auto* dw = fp4_pack_->find(ep + "down_proj.weight");
+          const auto* ds = fp4_pack_->find(ep + "down_proj.weight_scale");
+          if (!uw || !us || !dw || !ds) {
+            throw std::runtime_error("Missing NVFP4 tensor in pack at " + ep);
+          }
+          slab_bytes += align256(uw->byte_size) + align256(us->byte_size) +
+                        align256(dw->byte_size) + align256(ds->byte_size);
+          max_packed_b = std::max({max_packed_b, uw->byte_size, dw->byte_size});
+          max_scales_b = std::max({max_scales_b, us->byte_size, ds->byte_size});
+        }
+
+        // Query live free VRAM right before each layer slab so OOM is impossible
+        std::size_t free_b = 0, total_b = 0;
+        AB_CUDA_CHECK(cudaMemGetInfo(&free_b, &total_b));
+        bool place_on_gpu = (free_b > slab_bytes + headroom_b);
+        if (place_on_gpu) {
+          if (cudaMalloc(&lw.fp4_layer_slab, slab_bytes) != cudaSuccess) {
+            cudaGetLastError();
+            lw.fp4_layer_slab = nullptr;
+            place_on_gpu = false;
+          }
+        }
+        if (place_on_gpu) {
+          ++gpu_layers;
+          vram_used_ += slab_bytes;
+        } else {
+          ++host_layers;
+        }
+
+        std::size_t off = 0;
+        lw.experts_up_fp4.resize(mcfg_.n_routed_experts);
+        lw.experts_down_fp4.resize(mcfg_.n_routed_experts);
+        for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
+          const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
+          auto load_fp4_mat = [&](const std::string& mat_stem) {
+            Nvfp4MatrixDev m;
+            const auto* tw = fp4_pack_->find(mat_stem + ".weight");
+            const auto* ts = fp4_pack_->find(mat_stem + ".weight_scale");
+            const auto* ts2 = fp4_pack_->find(mat_stem + ".weight_scale_2");
+            if (!tw || !ts || !ts2) {
+              throw std::runtime_error("Missing NVFP4 tensor in pack: " + mat_stem);
+            }
+            m.packed_bytes = tw->byte_size;
+            m.scales_bytes = ts->byte_size;
+            std::memcpy(&m.scale_2, ts2->ptr, sizeof(float));
+            if (place_on_gpu) {
+              m.packed = lw.fp4_layer_slab + off;
+              off += align256(tw->byte_size);
+              m.scales = lw.fp4_layer_slab + off;
+              off += align256(ts->byte_size);
+              AB_CUDA_CHECK(cudaMemcpyAsync(m.packed, tw->ptr, tw->byte_size, cudaMemcpyHostToDevice, stream_));
+              AB_CUDA_CHECK(cudaMemcpyAsync(m.scales, ts->ptr, ts->byte_size, cudaMemcpyHostToDevice, stream_));
+              m.on_gpu = true;
+            } else {
+              m.host_packed = reinterpret_cast<const uint8_t*>(tw->ptr);
+              m.host_scales = reinterpret_cast<const uint8_t*>(ts->ptr);
+              m.on_gpu = false;
+            }
+            return m;
+          };
+          lw.experts_up_fp4[e] = load_fp4_mat(ep + "up_proj");
+          lw.experts_down_fp4[e] = load_fp4_mat(ep + "down_proj");
+        }
+        if (place_on_gpu) {
+          AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
+        }
+      }
+
+      if (host_layers > 0 && max_packed_b > 0 && max_scales_b > 0) {
+        AB_CUDA_CHECK(cudaMalloc(&d_fp4_stage_packed_, max_packed_b));
+        AB_CUDA_CHECK(cudaMalloc(&d_fp4_stage_scales_, max_scales_b));
+        vram_used_ += max_packed_b + max_scales_b;
+      } else {
+        fp4_pack_.reset();
+      }
+      spdlog::info("[Cascade] NVFP4 experts placed: {}/{} MoE layers GPU-resident (contiguous slabs), {} overflow streamed from host RAM ({} MiB VRAM used)",
+                   gpu_layers, gpu_layers + host_layers, host_layers, vram_used_ / (1024ULL * 1024ULL));
+    } else {
+      const std::size_t est_all_bf16 =
+          static_cast<std::size_t>(mcfg_.n_routed_experts) * mcfg_.num_layers * bf16_exp_bytes / 2;
+      for (int l = 0; l < mcfg_.num_layers; ++l) {
+        auto& lw = layers_[l];
+        if (lw.kind != CascadeBlockKind::Moe) continue;
+        const std::string pfx = "backbone.layers." + std::to_string(l) + ".";
+        if (est_all_bf16 < 1024ULL * 1024 * 1024) {
+          lw.experts_up_bf16.resize(mcfg_.n_routed_experts);
+          lw.experts_down_bf16.resize(mcfg_.n_routed_experts);
+          for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
+            const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
+            lw.experts_up_bf16[e] = upload_bf16(sf.require(ep + "up_proj.weight"), vram_used_);
+            lw.experts_down_bf16[e] = upload_bf16(sf.require(ep + "down_proj.weight"), vram_used_);
+          }
+        } else {
+          use_tiered_bf16_ = true;
+          for (int e = 0; e < mcfg_.n_routed_experts; ++e) {
+            const std::string ep = pfx + "mixer.experts." + std::to_string(e) + ".";
+            const auto& tu = sf.require(ep + "up_proj.weight");
+            const auto& td = sf.require(ep + "down_proj.weight");
+            streamed_records.push_back(ExpertSourceRecord{
+                static_cast<uint32_t>(l * 2), static_cast<uint32_t>(e), tu.shard_path,
+                tu.file_offset, static_cast<uint32_t>(tu.byte_size)});
+            streamed_records.push_back(ExpertSourceRecord{
+                static_cast<uint32_t>(l * 2 + 1), static_cast<uint32_t>(e), td.shard_path,
+                td.file_offset, static_cast<uint32_t>(td.byte_size)});
+          }
+        }
+      }
+      if (use_tiered_bf16_) {
+        TieredCacheConfig tc;
+        tc.primary_device = device_id_;
+        tc.sidecar_device =
+            (cfg.enable_sidecar_l1b && hw.has_sidecar_gpu()) ? hw.sidecar_device : -1;
+        tc.record_stride = static_cast<std::size_t>(mcfg_.hidden_size) * mcfg_.moe_intermediate_size * 2ULL;
+        tc.l1_vram_bytes = cfg.l1_vram_gb > 0.0
+                               ? static_cast<std::size_t>(cfg.l1_vram_gb * (1ULL << 30))
+                               : (hw.usable_primary_vram() > vram_used_ + (2ULL << 30)
+                                      ? hw.usable_primary_vram() - vram_used_ - (2ULL << 30)
+                                      : (4ULL << 30));
+        tc.l2_ram_bytes = cfg.l2_ram_gb > 0.0
+                              ? static_cast<std::size_t>(cfg.l2_ram_gb * (1ULL << 30))
+                              : std::min<std::size_t>(hw.usable_host_ram(), 32ULL << 30);
+        tc.stripe_dirs = cfg.nvme_stripe_dirs;
+        expert_cache_.init(tc, std::move(streamed_records));
+        vram_used_ += expert_cache_.primary_vram_bytes();
+      }
+    }
+
     // Optional R/S-Lens mmap pack
     if (!cfg.rs_lens_path.empty() && std::filesystem::exists(cfg.rs_lens_path)) {
       try {
@@ -514,6 +595,10 @@ class NemotronCascadeBackend : public ModelBackend {
     reset_states();
     loaded_ = true;
     if (progress) progress(1.0, "Nemotron Cascade 3 ready");
+    } catch (...) {
+      unload();
+      throw;
+    }
   }
 
   void unload() override {
@@ -542,8 +627,12 @@ class NemotronCascadeBackend : public ModelBackend {
       free_ptr(lw.router_bias);
       free_ptr(lw.shared_up);
       free_ptr(lw.shared_down);
-      for (auto& e : lw.experts_up_fp4) { free_ptr(e.packed); free_ptr(e.scales); }
-      for (auto& e : lw.experts_down_fp4) { free_ptr(e.packed); free_ptr(e.scales); }
+      if (lw.fp4_layer_slab) {
+        free_ptr(lw.fp4_layer_slab);
+      } else {
+        for (auto& e : lw.experts_up_fp4) { free_ptr(e.packed); free_ptr(e.scales); }
+        for (auto& e : lw.experts_down_fp4) { free_ptr(e.packed); free_ptr(e.scales); }
+      }
       for (auto*& e : lw.experts_up_bf16) free_ptr(e);
       for (auto*& e : lw.experts_down_bf16) free_ptr(e);
     }
@@ -569,6 +658,9 @@ class NemotronCascadeBackend : public ModelBackend {
     free_steering_gpu();
     free_ptr(d_lex_ids_);
     free_ptr(d_lex_biases_);
+    free_ptr(d_fp4_stage_packed_);
+    free_ptr(d_fp4_stage_scales_);
+    fp4_pack_.reset();
     lex_count_ = 0;
 
     if (cublas_) { cublasDestroy(cublas_); cublas_ = nullptr; }
@@ -1366,10 +1458,30 @@ class NemotronCascadeBackend : public ModelBackend {
             if (use_nvfp4_experts_) {
               const auto& eu = lw.experts_up_fp4[eid];
               const auto& ed = lw.experts_down_fp4[eid];
-              kernels::nvfp4_linear_bf16(cublas_, x_t, eu.packed, eu.scales, eu.scale_2,
+              const uint8_t* up_p = eu.packed;
+              const uint8_t* up_s = eu.scales;
+              if (!eu.on_gpu) {
+                AB_CUDA_CHECK(cudaMemcpyAsync(d_fp4_stage_packed_, eu.host_packed, eu.packed_bytes,
+                                              cudaMemcpyHostToDevice, stream_));
+                AB_CUDA_CHECK(cudaMemcpyAsync(d_fp4_stage_scales_, eu.host_scales, eu.scales_bytes,
+                                              cudaMemcpyHostToDevice, stream_));
+                up_p = d_fp4_stage_packed_;
+                up_s = d_fp4_stage_scales_;
+              }
+              kernels::nvfp4_linear_bf16(cublas_, x_t, up_p, up_s, eu.scale_2,
                                          d_exp_mid, 1, moe_inter, H, nullptr, stream_);
               kernels::relu2_bf16(d_exp_mid, moe_inter, stream_);
-              kernels::nvfp4_linear_bf16(cublas_, d_exp_mid, ed.packed, ed.scales, ed.scale_2,
+              const uint8_t* dn_p = ed.packed;
+              const uint8_t* dn_s = ed.scales;
+              if (!ed.on_gpu) {
+                AB_CUDA_CHECK(cudaMemcpyAsync(d_fp4_stage_packed_, ed.host_packed, ed.packed_bytes,
+                                              cudaMemcpyHostToDevice, stream_));
+                AB_CUDA_CHECK(cudaMemcpyAsync(d_fp4_stage_scales_, ed.host_scales, ed.scales_bytes,
+                                              cudaMemcpyHostToDevice, stream_));
+                dn_p = d_fp4_stage_packed_;
+                dn_s = d_fp4_stage_scales_;
+              }
+              kernels::nvfp4_linear_bf16(cublas_, d_exp_mid, dn_p, dn_s, ed.scale_2,
                                          d_exp_out, 1, H, moe_inter, nullptr, stream_);
             } else if (!lw.experts_up_bf16.empty()) {
               kernels::bf16_linear(cublas_, x_t, lw.experts_up_bf16[eid], d_exp_mid, 1, moe_inter,
@@ -1530,6 +1642,9 @@ class NemotronCascadeBackend : public ModelBackend {
   double last_decode_tps_ = 0.0;
 
   std::vector<uint16_t> embed_host_;
+  std::unique_ptr<SafetensorsFile> fp4_pack_;
+  uint8_t* d_fp4_stage_packed_ = nullptr;
+  uint8_t* d_fp4_stage_scales_ = nullptr;
   __nv_bfloat16* d_norm_f_ = nullptr;
   __nv_bfloat16* d_lm_head_ = nullptr;
   std::vector<CascadeLayerWeights> layers_;

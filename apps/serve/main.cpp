@@ -5,14 +5,17 @@
 
 #include <spdlog/spdlog.h>
 
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <iostream>
+#include <thread>
 
 namespace {
-autobrane::AutobraneServer* g_server = nullptr;
+volatile std::sig_atomic_t g_stop_requested = 0;
 
 void handle_signal(int) {
-  if (g_server) g_server->stop();
+  g_stop_requested = 1;
 }
 }  // namespace
 
@@ -51,13 +54,16 @@ int main(int argc, char** argv) {
       }
     }
 
-    g_server = &server;
+    g_stop_requested = 0;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
     server.start();
-    server.wait();
-    g_server = nullptr;
+    while (!g_stop_requested) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    spdlog::info("[autobrane-serve] Signal received; stopping listeners cleanly...");
+    server.stop();
     return 0;
   } catch (const std::exception& ex) {
     spdlog::error("[autobrane-serve] Fatal: {}", ex.what());

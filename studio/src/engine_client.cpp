@@ -177,9 +177,20 @@ void EngineClient::pollStatus() {
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (!doc.isObject())
             return;
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("engine")).toString() != QLatin1String("autobrane")) {
+            const bool changed = m_connected || m_lastError.isEmpty();
+            m_connected = false;
+            m_lastError = tr("Non-Autobrane service detected on %1 (stop legacy vram-swap-proxy.service and start autobrane-serve.service)").arg(m_apiBaseUrl);
+            if (changed) {
+                emit toast(m_lastError, true);
+                emit statusChanged();
+            }
+            return;
+        }
         m_connected = true;
         m_lastError.clear();
-        ingestStatusJson(doc.object());
+        ingestStatusJson(obj);
     });
 }
 
@@ -473,7 +484,7 @@ QVariantList EngineClient::legacyPortTable() const {
 
 void EngineClient::loadModel(const QString &modelId) {
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/load"));
-    req.setTransferTimeout(120000);
+    req.setTransferTimeout(300000);
     QJsonObject body{{QStringLiteral("model"), modelId}};
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
@@ -493,7 +504,7 @@ void EngineClient::loadModel(const QString &modelId) {
 
 void EngineClient::swapModel(const QString &modelId) {
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/swap/") + modelId);
-    req.setTransferTimeout(120000);
+    req.setTransferTimeout(300000);
     QNetworkReply *reply = m_net.post(req, QByteArray("{}"));
     connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
         reply->deleteLater();

@@ -161,6 +161,11 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
     ev.ok = false;
     ev.error = ex.what();
     spdlog::error("[VRAMCoordinator] Failed loading {}: {}", canonical, ex.what());
+    try {
+      it->second->unload();
+      verify_zero_vram_after_unload();
+    } catch (...) {
+    }
     {
       std::lock_guard<std::mutex> sl(state_mu_);
       swapping_ = false;

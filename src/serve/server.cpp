@@ -1082,7 +1082,22 @@ void AutobraneServer::start() {
     register_routes(*l.server, l.pinned_model);
     auto* raw_svr = l.server.get();
     const std::string host = cfg_.host;
-    l.thread = std::thread([raw_svr, host, port]() { raw_svr->listen(host, port); });
+    l.thread = std::thread([raw_svr, host, port]() {
+      bool bound = false;
+      for (int attempt = 0; attempt < 25; ++attempt) {
+        if (raw_svr->bind_to_port(host, port)) {
+          bound = true;
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      }
+      if (!bound) {
+        spdlog::error("[autobrane-serve] Failed to bind {}:{} after retries", host, port);
+        return;
+      }
+      spdlog::info("[autobrane-serve] Listening on http://{}:{}", host, port);
+      raw_svr->listen_after_bind();
+    });
     listeners_.push_back(std::move(l));
   };
 

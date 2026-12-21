@@ -90,12 +90,14 @@ void HybridExpertCache::allocate_pools() {
   const std::size_t l1_rem =
       (cfg_.l1_vram_bytes > l1_pinned_bytes_) ? (cfg_.l1_vram_bytes - l1_pinned_bytes_) : 0;
 
-  // Reserve zero-thrash L1 staging ring only when enabled and L1 budget has ample headroom.
+  // Reserve zero-thrash L1 staging ring; always guarantee >= 128 MiB staging if L1 cache budget would be empty
   l1_staging_bytes_ = 0;
   if (cfg_.enable_l1_staging && cfg_.l1_staging_bytes > 0 && l1_rem >= cfg_.l1_staging_bytes * 2) {
     l1_staging_bytes_ = align_up(cfg_.l1_staging_bytes, 4096);
+  } else if (l1_rem < (256ULL << 20)) {
+    l1_staging_bytes_ = align_up(std::max<std::size_t>(128ULL << 20, cfg_.l1_staging_bytes), 4096);
   }
-  const std::size_t l1_cache_budget = l1_rem - l1_staging_bytes_;
+  const std::size_t l1_cache_budget = (l1_rem > l1_staging_bytes_) ? (l1_rem - l1_staging_bytes_) : 0;
 
   // Distribute L1 & L2 budgets across size classes proportionally to each class's total byte weight
   // (so every layer receives the same slot density regardless of rtr2 vs rtr3p5 rate!).
