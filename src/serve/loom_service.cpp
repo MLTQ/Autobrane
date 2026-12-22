@@ -323,12 +323,10 @@ struct GenOutput {
   int generated_tokens = 0;
 };
 
-GenOutput run_generation_and_ppl(ModelBackend& backend, const std::string& prompt_text,
-                                 int max_tokens, float temperature, std::atomic<bool>& cancel) {
+GenOutput run_generation_and_ppl_prompt(ModelBackend& backend, const Prompt& p,
+                                        const std::string& fallback_prefix_text, int max_tokens,
+                                        float temperature, std::atomic<bool>& cancel) {
   GenOutput out;
-  Prompt p;
-  p.raw_text = prompt_text;
-  p.enable_thinking = false;
 
   GenerateParams gp;
   gp.max_new_tokens = std::clamp(max_tokens, 1, 512);
@@ -362,7 +360,7 @@ GenOutput run_generation_and_ppl(ModelBackend& backend, const std::string& promp
 
   // Fallback: exact sequence NLL via backend.eval_nll (mean NLL per token in nats).
   try {
-    const std::string full = prompt_text + out.text;
+    const std::string full = fallback_prefix_text + out.text;
     const auto ids = backend.encode_plain_text(full);
     if (ids.size() >= 2) {
       const double nll = backend.eval_nll(ids);
@@ -376,6 +374,14 @@ GenOutput run_generation_and_ppl(ModelBackend& backend, const std::string& promp
 
   out.mean_perplexity = 1.0f;
   return out;
+}
+
+GenOutput run_generation_and_ppl(ModelBackend& backend, const std::string& prompt_text,
+                                 int max_tokens, float temperature, std::atomic<bool>& cancel) {
+  Prompt p;
+  p.raw_text = prompt_text;
+  p.enable_thinking = false;
+  return run_generation_and_ppl_prompt(backend, p, prompt_text, max_tokens, temperature, cancel);
 }
 
 LoomChip chip_from_json(const json& j) {
@@ -459,6 +465,7 @@ LoomSession session_from_json(const json& j) {
   s.session_id = j.value("session_id", "");
   s.model_id = j.value("model_id", "");
   s.root_prompt = j.value("root_prompt", "");
+  s.prompt_mode = j.value("prompt_mode", "raw");
   s.created_at = j.value("created_at", "");
   if (j.contains("nodes") && j["nodes"].is_array()) {
     s.nodes.reserve(j["nodes"].size());
@@ -574,6 +581,7 @@ LoomSessionSummary LoomService::make_summary(const LoomSession& session) {
   s.session_id = session.session_id;
   s.model_id = session.model_id;
   s.root_prompt = session.root_prompt;
+  s.prompt_mode = session.prompt_mode;
   s.created_at = session.created_at;
   s.node_count = static_cast<int>(session.nodes.size());
   for (const auto& n : session.nodes) {
@@ -1106,59 +1114,147 @@ void LoomService::analyze_text_on_backend(ModelBackend& backend, const std::stri
       probe_pis.push_back(n_pos - 1);
     }
 
-    const int rs_src_layer = std::clamp((L * 45) / 100, 0, final_layer);
+    // Probe BOTH association (~45% depth) and workspace (~75% depth) bands so we catch both
+    // early-mid conceptual vetoes and late-workspace vetoes (e.g. L30-32 suppression before lm_head).
+    std::vector<int> rs_layers;
+    const int l_assoc = std::clamp((L * 45) / 100, 0, final_layer);
+    const int l_work = std::clamp((L * 75) / 100, 0, final_layer);
+    rs_layers.push_back(l_assoc);
+    if (l_work != l_assoc && l_work < final_layer) rs_layers.push_back(l_work);
+
     for (std::size_t idx_p = 0; idx_p < probe_pis.size(); ++idx_p) {
       if (cancel.load()) break;
       const int pi = probe_pis[idx_p];
       const int global_pos = node.ribbon[static_cast<std::size_t>(pi)].pos;
-
-      JacobianLensReq jreq;
-      jreq.prompt.raw_text = full_text;
-      jreq.prompt.enable_thinking = false;
-      jreq.mode = JacobianMode::RSLensCompare;
-      jreq.src_layer = rs_src_layer;
-      jreq.dst_layer = final_layer;
-      jreq.token_pos = global_pos;
-      jreq.top_k = 12;
-      jreq.hub_strip = true;
-
-      JacobianLensResult jres;
-      try {
-        jres = backend.run_jacobian_lens(jreq);
-      } catch (...) {
-        has_rs_pack = false;
-        break;
-      }
-
-      if (!jres.has_rs_pack) {
-        // Immediately skip remaining probes on models without a calibrated R/S pack.
-        if (idx_p == 0) has_rs_pack = false;
-        break;
-      }
-      has_rs_pack = true;
+      const std::string cur_tok_norm =
+          normalize_variant_key(node.ribbon[static_cast<std::size_t>(pi)].token_text);
 
       const LogitLensCell* fcell = get_ll_cell(ll_final_layer, global_pos, pi);
-
-      // Lane 2 (`r_lens_veto`): mid-stack R-Lens probability minus final-layer probability.
       std::vector<LoomChip> veto_cands;
-      std::unordered_set<std::string> seen_veto_keys;
-      for (const auto& tp : jres.r_lens_top) {
-        const std::string norm = normalize_variant_key(tp.text);
-        const float p_final =
-            fcell ? lookup_prob_in_topk(fcell->top_k, tp.token_id, norm) : 0.0f;
-        const float delta = tp.prob - p_final;
-        if (delta < opts.veto_delta_thresh) continue;
-        if (!norm.empty() && !seen_veto_keys.insert(norm).second) continue;
+      std::unordered_map<std::string, std::size_t> veto_by_key;
+      std::vector<LoomChip> sr_cands;
+      std::unordered_map<std::string, std::size_t> sr_by_key;
 
-        LoomChip chip;
-        chip.label = clean_token_display(tp.text);
-        chip.token_id = tp.token_id;
-        chip.score = delta;
-        chip.detail_val = tp.prob;
-        chip.source = "r_lens_veto";
-        chip.peak_layer = (jres.src_layer >= 0) ? jres.src_layer : rs_src_layer;
-        veto_cands.push_back(std::move(chip));
+      bool abort_no_pack = false;
+      for (int rs_src_layer : rs_layers) {
+        if (cancel.load()) break;
+        JacobianLensReq jreq;
+        jreq.prompt.raw_text = full_text;
+        jreq.prompt.enable_thinking = false;
+        jreq.mode = JacobianMode::RSLensCompare;
+        jreq.src_layer = rs_src_layer;
+        jreq.dst_layer = final_layer;
+        jreq.token_pos = global_pos;
+        jreq.top_k = 12;
+        jreq.hub_strip = true;
+
+        JacobianLensResult jres;
+        try {
+          jres = backend.run_jacobian_lens(jreq);
+        } catch (...) {
+          has_rs_pack = false;
+          abort_no_pack = true;
+          break;
+        }
+
+        if (!jres.has_rs_pack) {
+          if (idx_p == 0) has_rs_pack = false;
+          abort_no_pack = true;
+          break;
+        }
+        has_rs_pack = true;
+
+        const int used_layer = (jres.src_layer >= 0) ? jres.src_layer : rs_src_layer;
+
+        // Lane 2 (`r_lens_veto`): mid/workspace R-Lens probability minus final-layer probability.
+        for (const auto& tp : jres.r_lens_top) {
+          const std::string norm = normalize_variant_key(tp.text);
+          const float p_final =
+              fcell ? lookup_prob_in_topk(fcell->top_k, tp.token_id, norm) : 0.0f;
+          const float delta = tp.prob - p_final;
+          if (delta < opts.veto_delta_thresh) continue;
+
+          LoomChip chip;
+          chip.label = clean_token_display(tp.text);
+          chip.token_id = tp.token_id;
+          chip.score = delta;
+          chip.detail_val = tp.prob;
+          chip.source = "r_lens_veto";
+          chip.peak_layer = used_layer;
+          if (!norm.empty()) {
+            auto it = veto_by_key.find(norm);
+            if (it != veto_by_key.end()) {
+              if (chip.score > veto_cands[it->second].score) veto_cands[it->second] = std::move(chip);
+              continue;
+            }
+            veto_by_key[norm] = veto_cands.size();
+          }
+          veto_cands.push_back(std::move(chip));
+        }
+
+        // Lane 3 (`s_minus_r`): guard against top-k-only softmax uniform floor (`~1/k = 0.083`)
+        // produced when S-Lens projects unit-norm vectors onto input embeddings (`dot ~ 0.05..0.5`).
+        if (!jres.s_lens_top.empty()) {
+          const std::size_t sk = jres.s_lens_top.size();
+          float max_s_logit = 0.0f;
+          float max_s_prob = 0.0f;
+          std::vector<float> s_logits;
+          s_logits.reserve(sk);
+          for (const auto& tp : jres.s_lens_top) {
+            max_s_logit = std::max(max_s_logit, tp.logit);
+            max_s_prob = std::max(max_s_prob, tp.prob);
+            s_logits.push_back(tp.logit);
+          }
+          std::sort(s_logits.begin(), s_logits.end());
+          const float tail_med = s_logits[sk / 2];
+          const float uniform_floor = 1.0f / static_cast<float>(std::max<std::size_t>(1, sk));
+          // Embed-projection mode has small dot-product scale (<= 1.5) and nearly flat top-k probs.
+          const bool embed_dot_scale =
+              (max_s_logit > 0.0f && max_s_logit <= 1.5f && max_s_prob < uniform_floor * 2.2f);
+
+          for (const auto& tp : jres.s_lens_top) {
+            const std::string norm = normalize_variant_key(tp.text);
+            const float p_r = lookup_prob_in_topk(jres.r_lens_top, tp.token_id, norm);
+            float score = 0.0f;
+            float detail = 0.0f;
+            if (embed_dot_scale) {
+              // Suppress flat noise: require real dot-product prominence >= 1.45x over top-k median
+              // AND dot >= 0.10, and ignore trivial self-echo of the current surface token or R-top.
+              const float prom = tp.logit / std::max(tail_med, 1e-4f);
+              if (tp.logit < 0.10f || prom < 1.45f) continue;
+              if (p_r >= 0.10f) continue;
+              if (!norm.empty() && norm == cur_tok_norm) continue;
+              score = tp.logit;
+              detail = prom;
+            } else {
+              // Calibrated full-vocab probability mode (or mock tests with genuine sharp S-probs).
+              const float delta = tp.prob - p_r;
+              if (delta < 0.08f) continue;
+              score = delta;
+              detail = tp.prob;
+            }
+
+            LoomChip chip;
+            chip.label = clean_token_display(tp.text);
+            chip.token_id = tp.token_id;
+            chip.score = score;
+            chip.detail_val = detail;
+            chip.source = "s_minus_r";
+            chip.peak_layer = used_layer;
+            if (!norm.empty()) {
+              auto it = sr_by_key.find(norm);
+              if (it != sr_by_key.end()) {
+                if (chip.score > sr_cands[it->second].score) sr_cands[it->second] = std::move(chip);
+                continue;
+              }
+              sr_by_key[norm] = sr_cands.size();
+            }
+            sr_cands.push_back(std::move(chip));
+          }
+        }
       }
+      if (abort_no_pack) break;
+
       std::sort(veto_cands.begin(), veto_cands.end(), [](const LoomChip& a, const LoomChip& b) {
         if (a.score != b.score) return a.score > b.score;
         return a.detail_val > b.detail_val;
@@ -1166,25 +1262,6 @@ void LoomService::analyze_text_on_backend(ModelBackend& backend, const std::stri
       if (veto_cands.size() > 3) veto_cands.resize(3);
       rs_vetos[static_cast<std::size_t>(pi)] = std::move(veto_cands);
 
-      // Lane 3 (`s_minus_r`): state/lookahead lens probability minus immediate readout lens prob.
-      std::vector<LoomChip> sr_cands;
-      std::unordered_set<std::string> seen_sr_keys;
-      for (const auto& tp : jres.s_lens_top) {
-        const std::string norm = normalize_variant_key(tp.text);
-        const float p_r = lookup_prob_in_topk(jres.r_lens_top, tp.token_id, norm);
-        const float delta = tp.prob - p_r;
-        if (delta < 0.08f) continue;
-        if (!norm.empty() && !seen_sr_keys.insert(norm).second) continue;
-
-        LoomChip chip;
-        chip.label = clean_token_display(tp.text);
-        chip.token_id = tp.token_id;
-        chip.score = delta;
-        chip.detail_val = tp.prob;
-        chip.source = "s_minus_r";
-        chip.peak_layer = (jres.src_layer >= 0) ? jres.src_layer : rs_src_layer;
-        sr_cands.push_back(std::move(chip));
-      }
       std::sort(sr_cands.begin(), sr_cands.end(), [](const LoomChip& a, const LoomChip& b) {
         if (a.score != b.score) return a.score > b.score;
         return a.detail_val > b.detail_val;
@@ -1551,19 +1628,51 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
   }
 
   try {
+    const std::string mode = (to_lower_trimmed(req.prompt_mode) == "raw") ? "raw" : "chat";
+    const bool is_chat = (mode == "chat");
+
     LoomNode root;
     root.node_id = "root";
     root.parent_id = "";
     root.fork_pos = -1;
     root.op = LoomForkOp::Root;
-    root.intervention_label = "Baseline";
+    root.intervention_label = is_chat ? "Chat Baseline" : "Raw Completion Baseline";
     root.prompt_prefix = req.prompt;
 
     coord_.with_model(req.model_id, "loom_analyze", [&](ModelBackend& b, std::atomic<bool>& cancel) {
-      std::string full_text = req.prompt;
+      Prompt seed_prompt;
+      seed_prompt.raw_text = req.prompt;
+      seed_prompt.enable_thinking = false;
+      std::string rendered_prefix = req.prompt;
+
+      if (is_chat) {
+        seed_prompt.messages_json =
+            json::array({json{{"role", "user"}, {"content", req.prompt}}}).dump();
+        // Capture exact chat-rendered prefix (with native special tokens) so recursive forks
+        // inside the assistant's reply preserve the exact instruct chat template!
+        try {
+          const ModelInfo mi = b.info();
+          const int final_l = std::max(0, (mi.num_layers > 0 ? mi.num_layers : 1) - 1);
+          LogitLensReq pre_ll;
+          pre_ll.prompt = seed_prompt;
+          pre_ll.layers = {final_l};
+          pre_ll.top_k = 1;
+          pre_ll.max_positions = 256;
+          const auto pre_res = b.run_logit_lens(pre_ll);
+          if (!pre_res.prompt_token_texts.empty()) {
+            std::string joined;
+            for (const auto& t : pre_res.prompt_token_texts) joined += t;
+            if (!joined.empty()) rendered_prefix = std::move(joined);
+          }
+        } catch (...) {
+        }
+      }
+
+      root.prompt_prefix = rendered_prefix;
+      std::string full_text = rendered_prefix;
       if (req.generate_tokens > 0) {
-        const GenOutput gen =
-            run_generation_and_ppl(b, req.prompt, req.generate_tokens, req.temperature, cancel);
+        const GenOutput gen = run_generation_and_ppl_prompt(
+            b, seed_prompt, rendered_prefix, req.generate_tokens, req.temperature, cancel);
         root.text = gen.text;
         root.mean_perplexity = gen.mean_perplexity;
         full_text += gen.text;
@@ -1598,6 +1707,7 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
       session.session_id = next_session_id_locked();
       session.model_id = req.model_id;
       session.root_prompt = req.prompt;
+      session.prompt_mode = mode;
       session.created_at = utc_now_iso8601();
       session.nodes.push_back(std::move(root));
       sessions_[session.session_id] = session;
@@ -2175,6 +2285,7 @@ nlohmann::json LoomService::session_to_json(const LoomSession& session, bool inc
       {"session_id", session.session_id},
       {"model_id", session.model_id},
       {"root_prompt", session.root_prompt},
+      {"prompt_mode", session.prompt_mode},
       {"created_at", session.created_at},
       {"node_count", static_cast<int>(session.nodes.size())},
       {"nodes", std::move(nodes_arr)},
@@ -2190,6 +2301,7 @@ nlohmann::json LoomService::session_summary_to_json(const LoomSessionSummary& su
       {"session_id", summary.session_id},
       {"model_id", summary.model_id},
       {"root_prompt", summary.root_prompt},
+      {"prompt_mode", summary.prompt_mode},
       {"created_at", summary.created_at},
       {"node_count", summary.node_count},
       {"has_rs_lens", summary.has_rs_lens},

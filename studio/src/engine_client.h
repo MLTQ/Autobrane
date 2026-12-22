@@ -359,7 +359,8 @@ public:
     Q_INVOKABLE void fetchLoomSessions(const QString &modelId);
     Q_INVOKABLE void fetchLoomSession(const QString &sessionId);
     Q_INVOKABLE void analyzeLoomPrompt(const QString &modelId, const QString &prompt,
-                                       int generateTokens = 32, double temperature = 0.0);
+                                       int generateTokens = 32, double temperature = 0.0,
+                                       const QString &promptMode = QStringLiteral("chat"));
     Q_INVOKABLE void forkLoomBranch(const QString &sessionId, const QString &parentNodeId,
                                     int forkPos, const QString &op, const QString &targetLabel,
                                     const QString &targetAtomId, int forcedTokenId,

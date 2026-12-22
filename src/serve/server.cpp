@@ -2700,6 +2700,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       LoomAnalyzeReq ar;
       ar.model_id = target;
       ar.prompt = body.value("prompt", "");
+      ar.prompt_mode = body.value("prompt_mode", "chat");
       ar.generate_tokens = std::clamp(body.value("generate_tokens", 32), 0, 256);
       ar.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
       ar.max_positions = std::clamp(body.value("max_positions", 64), 4, 256);

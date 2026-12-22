@@ -106,6 +106,7 @@ struct LoomSession {
   std::string session_id;
   std::string model_id;
   std::string root_prompt;
+  std::string prompt_mode = "chat";  // "chat" (instruct template) | "raw" (base completion)
   std::string created_at;
   std::vector<LoomNode> nodes;
 };
@@ -115,6 +116,7 @@ struct LoomSessionSummary {
   std::string session_id;
   std::string model_id;
   std::string root_prompt;
+  std::string prompt_mode = "chat";
   std::string created_at;
   int node_count = 0;
   bool has_rs_lens = false;
@@ -125,6 +127,7 @@ struct LoomSessionSummary {
 struct LoomAnalyzeReq {
   std::string model_id;
   std::string prompt;
+  std::string prompt_mode = "chat";  // "chat" (instruct template) | "raw" (base completion)
   int generate_tokens = 32;
   float temperature = 0.0f;
   int max_positions = 64;

@@ -2390,13 +2390,18 @@ void EngineClient::fetchLoomSession(const QString &sessionId) {
 }
 
 void EngineClient::analyzeLoomPrompt(const QString &modelId, const QString &prompt,
-                                     int generateTokens, double temperature) {
+                                     int generateTokens, double temperature,
+                                     const QString &promptMode) {
     if (modelId.isEmpty() || prompt.trimmed().isEmpty()) return;
     if (++m_loomBusyCount == 1) emit loomBusyChanged();
 
     QJsonObject body;
     body.insert(QStringLiteral("model"), modelId);
     body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("prompt_mode"),
+                promptMode.trimmed().toLower() == QStringLiteral("raw")
+                    ? QStringLiteral("raw")
+                    : QStringLiteral("chat"));
     body.insert(QStringLiteral("generate_tokens"), std::clamp(generateTokens, 0, 256));
     body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
 

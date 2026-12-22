@@ -33,6 +33,7 @@ Item {
     property var selectedChip: null      // { lane: 1|2|3, pos: int, item: {...} }
 
     // Toolbar & fork launcher controls
+    property string promptMode: "chat"    // "chat" (instruct template) | "raw" (base completion)
     property int genTokens: 24
     property bool includeRandomControl: true
     property real forkStrength: 1.0
@@ -599,7 +600,7 @@ Item {
                         onAccepted: {
                             if (!engine.loomBusy) {
                                 var p = text.trim().length > 0 ? text.trim() : promptPlaceholder.text
-                                engine.analyzeLoomPrompt(root.modelId, p, root.genTokens, 0.0)
+                                engine.analyzeLoomPrompt(root.modelId, p, root.genTokens, 0.0, root.promptMode)
                             }
                         }
                     }
@@ -609,11 +610,35 @@ Item {
                         anchors.leftMargin: 8; anchors.rightMargin: 8
                         verticalAlignment: Text.AlignVCenter
                         visible: promptField.text.length === 0
-                        text: qsTr("The country shaped like a boot uses the currency called the")
+                        text: root.promptMode === "raw"
+                              ? qsTr("The country shaped like a boot uses the currency called the")
+                              : qsTr("What currency does the country shaped like a boot use?")
                         font.family: "monospace"
                         font.pixelSize: 10
                         color: theme.textMuted
                         elide: Text.ElideRight
+                    }
+                }
+
+                // Prompt Mode toggle: CHAT (instruct template) vs RAW (base completion)
+                Row {
+                    spacing: 2
+                    Layout.alignment: Qt.AlignVCenter
+                    LoomPill {
+                        text: "CHAT"
+                        active: root.promptMode === "chat"
+                        activeColor: root.accentCol
+                        implicitHeight: 26; height: 26
+                        tip: qsTr("Wrap prompt in the model's instruct chat template (elicits post-trained assistant behavior)")
+                        onClicked: root.promptMode = "chat"
+                    }
+                    LoomPill {
+                        text: "RAW"
+                        active: root.promptMode === "raw"
+                        activeColor: "#F59E0B"
+                        implicitHeight: 26; height: 26
+                        tip: qsTr("Direct raw-text completion without chat template (elicits underlying base-model prior)")
+                        onClicked: root.promptMode = "raw"
                     }
                 }
 
@@ -688,7 +713,7 @@ Item {
                             var p = promptField.text.trim().length > 0
                                     ? promptField.text.trim()
                                     : promptPlaceholder.text
-                            engine.analyzeLoomPrompt(root.modelId, p, root.genTokens, 0.0)
+                            engine.analyzeLoomPrompt(root.modelId, p, root.genTokens, 0.0, root.promptMode)
                         }
                     }
                 }
