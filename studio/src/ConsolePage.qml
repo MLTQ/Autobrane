@@ -112,7 +112,7 @@ Item {
                         ListView {
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
                             spacing: 4
-                            model: engine.legacyPortTable()
+                            model: (engine.backends, engine.activeModel, engine.connected, engine.legacyPortTable())
                             delegate: Rectangle {
                                 width: ListView.view ? ListView.view.width : 0
                                 height: 24; radius: 3

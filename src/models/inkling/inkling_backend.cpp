@@ -397,7 +397,20 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
       if (std::find(stop_ids.begin(), stop_ids.end(), sid) == stop_ids.end()) stop_ids.push_back(sid);
     }
 
-    const std::string saved_tap = (tap_streamer_ && params.stream_taps) ? tap_streamer_->socket_path() : "";
+    const std::string saved_tap = tap_streamer_ ? tap_streamer_->socket_path() : "";
+    struct TapSocketGuard {
+      ingine::model::Generator* gen;
+      std::string path;
+      bool restore;
+      ~TapSocketGuard() {
+        if (restore && gen && !path.empty()) {
+          try {
+            gen->set_tap_socket(path, true);
+          } catch (...) {
+          }
+        }
+      }
+    } tap_guard{gen_.get(), saved_tap, !params.stream_taps && !saved_tap.empty()};
     if (!params.stream_taps && tap_streamer_) {
       gen_->set_tap_socket("");
     }
@@ -441,10 +454,6 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
         td.is_thinking = !d.reasoning_content.empty();
         on_tokens(td);
       }
-    }
-
-    if (!params.stream_taps && !saved_tap.empty()) {
-      gen_->set_tap_socket(saved_tap, true);
     }
 
     const auto comp = parser.result();
@@ -1089,6 +1098,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
   }
 
   std::string decode_token_text(int32_t token_id) const override {
+    std::lock_guard<std::mutex> lk(mu_);
     if (!chat_fmt_) return {};
     return chat_fmt_->tokenizer().decode_lossy(std::span<const int32_t>(&token_id, 1));
   }
@@ -1148,12 +1158,16 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
       }
     }
     if (req.return_logits) {
-      if (final_all.size() < static_cast<std::size_t>(T) * H) {
-        (void)gen_->eval_perturbed_layer(ids, src_l, L - 1, slot, delta, sc, &final_all, nullptr);
-      }
-      if (final_all.size() >= static_cast<std::size_t>(l_pos + 1) * H) {
+      std::vector<float> final_mixed;
+      std::vector<float> direct_logits;
+      (void)gen_->eval_perturbed_layer(
+          ids, src_l, -1, slot, delta, sc, &final_mixed,
+          (l_pos == T - 1) ? &direct_logits : nullptr);
+      if (l_pos == T - 1 && !direct_logits.empty()) {
+        out.logits = std::move(direct_logits);
+      } else if (final_mixed.size() >= static_cast<std::size_t>(l_pos + 1) * H) {
         out.logits = gen_->project_residuals_to_logits(
-            std::span<const float>(final_all.data() + static_cast<std::size_t>(l_pos) * H, H), 1);
+            std::span<const float>(final_mixed.data() + static_cast<std::size_t>(l_pos) * H, H), 1);
       }
     }
     return out;

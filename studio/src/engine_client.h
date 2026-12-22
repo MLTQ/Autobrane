@@ -632,6 +632,7 @@ private:
     QString m_activeFlightJobId;
     QStringList m_fetchedFlightTraceModels;
     bool m_flightStatusInFlight = false;
+    int m_flightPollErrors = 0;
     bool m_xenoPortBusy = false;
     int m_conceptBusyCount = 0;
     int m_loomBusyCount = 0;

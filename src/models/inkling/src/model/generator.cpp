@@ -950,7 +950,19 @@ class EngineGenerator final : public Generator {
     forget_state();
     parked_.clear();
     bool recaptured = false;
-    auto st = rt_.set_lora(req, &recaptured);
+    LoraStateInfo st;
+    try {
+      st = rt_.set_lora(req, &recaptured);
+    } catch (...) {
+      if (recaptured && spec_) {
+        try {
+          spec_ = std::make_unique<SpecLoop>(rt_, *drafter_);
+        } catch (...) {
+          spec_.reset();
+        }
+      }
+      throw;
+    }
     options_.lora_path = req.path;
     options_.lora_scale = req.scale;
     options_.lora_mode = req.mode;

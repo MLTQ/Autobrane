@@ -20,18 +20,52 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <numeric>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
 namespace autobrane {
 
 namespace {
+
+template <typename T>
+struct ScopedCudaBuf {
+  T* ptr = nullptr;
+  ScopedCudaBuf() = default;
+  explicit ScopedCudaBuf(std::size_t count) { alloc(count); }
+  ~ScopedCudaBuf() { reset(); }
+  ScopedCudaBuf(const ScopedCudaBuf&) = delete;
+  ScopedCudaBuf& operator=(const ScopedCudaBuf&) = delete;
+  ScopedCudaBuf(ScopedCudaBuf&& o) noexcept : ptr(o.ptr) { o.ptr = nullptr; }
+  ScopedCudaBuf& operator=(ScopedCudaBuf&& o) noexcept {
+    if (this != &o) {
+      reset();
+      ptr = o.ptr;
+      o.ptr = nullptr;
+    }
+    return *this;
+  }
+  void alloc(std::size_t count) {
+    reset();
+    if (count > 0) AB_CUDA_CHECK(cudaMalloc(&ptr, count * sizeof(T)));
+  }
+  void reset() noexcept {
+    if (ptr) {
+      cudaFree(ptr);
+      ptr = nullptr;
+    }
+  }
+  T* get() const noexcept { return ptr; }
+  operator T*() const noexcept { return ptr; }
+};
 
 enum class CascadeBlockKind : uint8_t { Mamba = 0, Attention = 1, Moe = 2, Mlp = 3 };
 
@@ -322,9 +356,16 @@ class NemotronCascadeBackend : public ModelBackend {
                                ? (cfg.model_dir / "experts_nvfp4.safetensors")
                                : cfg.expert_pack_path;
     if (cfg.experts_quant != "bf16" && std::filesystem::exists(pack_path)) {
-      fp4_pack_ = std::make_unique<SafetensorsFile>(SafetensorsFile::open(pack_path));
-      use_nvfp4_experts_ = true;
-      spdlog::info("[Cascade] Opened NVFP4 expert pack: {}", pack_path.string());
+      auto cand_pack = std::make_unique<SafetensorsFile>(SafetensorsFile::open(pack_path));
+      if (!cand_pack->tensors().empty()) {
+        fp4_pack_ = std::move(cand_pack);
+        use_nvfp4_experts_ = true;
+        spdlog::info("[Cascade] Opened NVFP4 expert pack: {} ({} tensors)",
+                     pack_path.string(), fp4_pack_->tensors().size());
+      } else {
+        spdlog::warn("[Cascade] Ignoring empty NVFP4 expert pack at {}; falling back to BF16",
+                     pack_path.string());
+      }
     }
 
     if (progress) progress(0.15, "Loading embeddings, norms, and LM head");
@@ -595,6 +636,7 @@ class NemotronCascadeBackend : public ModelBackend {
 
     reset_states();
     loaded_ = true;
+    ctrl_dirty_.store(true, std::memory_order_release);
     if (progress) progress(1.0, "Nemotron Cascade 3 ready");
     } catch (...) {
       unload();
@@ -691,8 +733,11 @@ class NemotronCascadeBackend : public ModelBackend {
     const auto cs = expert_cache_.stats();
     ts.l1_hit_rate = cs.l1_hit_rate();
     ts.l1_plus_l2_hit_rate = cs.l1_plus_l2_hit_rate();
-    ts.active_steering_count = static_cast<int>(steering_.size());
-    ts.active_sculpt_lock_count = static_cast<int>(sculpt_locks_.size());
+    {
+      std::lock_guard<std::mutex> lk(ctrl_mu_);
+      ts.active_steering_count = static_cast<int>(steering_.size());
+      ts.active_sculpt_lock_count = static_cast<int>(sculpt_locks_.size());
+    }
     return ts;
   }
 
@@ -743,9 +788,13 @@ class NemotronCascadeBackend : public ModelBackend {
       }
     }
     if (ids.empty()) ids.push_back(tok_.bos_id());
+    if (max_ctx_ > 0 && static_cast<int>(ids.size()) > max_ctx_) {
+      ids.erase(ids.begin(), ids.end() - max_ctx_);
+    }
 
     GenerateStats st;
     st.prompt_tokens = static_cast<int>(ids.size());
+    std::vector<int32_t> run_tokens = ids;
 
     const auto tp0 = std::chrono::steady_clock::now();
     std::vector<float> logits(mcfg_.vocab_size);
@@ -786,6 +835,7 @@ class NemotronCascadeBackend : public ModelBackend {
         break;
       }
       st.generated_tokens++;
+      run_tokens.push_back(tok_id);
       const std::string piece = tok_.loaded() ? tok_.decode_token(tok_id) : ("[" + std::to_string(tok_id) + "]");
       const bool opening_think = (piece.find("<think>") != std::string::npos);
       const bool closing_think = (piece.find("</think>") != std::string::npos);
@@ -819,6 +869,7 @@ class NemotronCascadeBackend : public ModelBackend {
     st.decode_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();
     last_decode_tps_ = st.decode_tps();
+    last_run_tokens_ = std::move(run_tokens);
     if (tap_streamer_) tap_streamer_->emit_idle(seq_len_);
     return st;
   }
@@ -1120,17 +1171,16 @@ class NemotronCascadeBackend : public ModelBackend {
             ? std::clamp(req.inject_layer, 0, std::max(0, mcfg_.num_layers - 1))
             : std::clamp(mcfg_.num_layers / 8, 1, std::max(1, mcfg_.num_layers - 1));
 
-    float* d_vec = nullptr;
-    AB_CUDA_CHECK(cudaMalloc(&d_vec, static_cast<std::size_t>(mcfg_.hidden_size) * sizeof(float)));
-    AB_CUDA_CHECK(cudaMemcpy(d_vec, req.residual.data(),
+    ScopedCudaBuf<float> d_vec(static_cast<std::size_t>(mcfg_.hidden_size));
+    AB_CUDA_CHECK(cudaMemcpy(d_vec.get(), req.residual.data(),
                              static_cast<std::size_t>(mcfg_.hidden_size) * sizeof(float),
                              cudaMemcpyHostToDevice));
 
     SelfIEResult res;
     std::vector<float> logits(mcfg_.vocab_size);
-    PatchSpec ps{inject_layer, inject_tok, d_vec, 1.0f, 1.0f, false};
+    PatchSpec ps{inject_layer, inject_tok, d_vec.get(), 1.0f, 1.0f, false};
     forward_tokens(ids, 0, logits.data(), nullptr, nullptr, -1, &ps, nullptr, false);
-    cudaFree(d_vec);
+    d_vec.reset();
 
     SamplingParams greedy;
     greedy.temperature = 0.0f;
@@ -1170,45 +1220,59 @@ class NemotronCascadeBackend : public ModelBackend {
   }
 
   void set_steering(const std::vector<SteeringSpec>& specs) override {
+    std::lock_guard<std::mutex> lk(ctrl_mu_);
     steering_ = specs;
-    rebuild_steering_gpu();
+    ctrl_dirty_.store(true, std::memory_order_release);
   }
 
   void set_sculpt_locks(const std::vector<SculptLockSpec>& locks) override {
+    std::lock_guard<std::mutex> lk(ctrl_mu_);
     sculpt_locks_ = locks;
-    rebuild_steering_gpu();
+    ctrl_dirty_.store(true, std::memory_order_release);
   }
 
   BranchSteerResult branch_steer(const BranchSteerReq& req) override {
     BranchSteerResult res;
     res.branch_pos = req.branch_pos;
-    auto saved_locks = sculpt_locks_;
+    std::vector<SculptLockSpec> saved_locks;
+    {
+      std::lock_guard<std::mutex> lk(ctrl_mu_);
+      saved_locks = sculpt_locks_;
+    }
+    struct LockRestoreGuard {
+      NemotronCascadeBackend* self;
+      std::vector<SculptLockSpec> prev;
+      ~LockRestoreGuard() { self->set_sculpt_locks(prev); }
+    } restore_guard{this, std::move(saved_locks)};
+
     set_sculpt_locks(req.pins);
     Prompt p;
-    p.raw_text = "Branch continuation:";
+    if (!last_run_tokens_.empty()) {
+      const int cut = std::clamp(req.branch_pos + 1, 1, static_cast<int>(last_run_tokens_.size()));
+      p.token_ids.assign(last_run_tokens_.begin(), last_run_tokens_.begin() + cut);
+    } else {
+      p.raw_text = "Branch continuation:";
+    }
     GenerateParams gp;
     gp.max_new_tokens = std::clamp(req.max_tokens, 1, 256);
+    gp.stream_taps = false;
     std::atomic<bool> cancel{false};
-    const auto st = generate(p, gp, nullptr, cancel);
+    const auto st = generate(
+        p, gp,
+        [&](const TokenDelta& d) {
+          if (d.token_id >= 0) res.token_ids.push_back(d.token_id);
+          return true;
+        },
+        cancel);
     res.text = st.full_text;
-    set_sculpt_locks(saved_locks);
+    res.reasoning = st.full_reasoning;
     return res;
   }
 
   void set_lexotomy(const LexotomySpec& spec) override {
-    if (!loaded_) return;
-    AB_CUDA_CHECK(cudaSetDevice(device_id_));
-    if (d_lex_ids_) { cudaFree(d_lex_ids_); d_lex_ids_ = nullptr; }
-    if (d_lex_biases_) { cudaFree(d_lex_biases_); d_lex_biases_ = nullptr; }
-    lex_count_ = static_cast<int>(std::min(spec.token_ids.size(), spec.biases.size()));
-    if (lex_count_ > 0) {
-      AB_CUDA_CHECK(cudaMalloc(&d_lex_ids_, lex_count_ * sizeof(int32_t)));
-      AB_CUDA_CHECK(cudaMalloc(&d_lex_biases_, lex_count_ * sizeof(float)));
-      AB_CUDA_CHECK(cudaMemcpy(d_lex_ids_, spec.token_ids.data(), lex_count_ * sizeof(int32_t),
-                               cudaMemcpyHostToDevice));
-      AB_CUDA_CHECK(cudaMemcpy(d_lex_biases_, spec.biases.data(), lex_count_ * sizeof(float),
-                               cudaMemcpyHostToDevice));
-    }
+    std::lock_guard<std::mutex> lk(ctrl_mu_);
+    lex_spec_ = spec;
+    ctrl_dirty_.store(true, std::memory_order_release);
   }
 
   void set_tap_streamer(TapStreamer* streamer) override { tap_streamer_ = streamer; }
@@ -1333,8 +1397,7 @@ class NemotronCascadeBackend : public ModelBackend {
     const float norm_h = static_cast<float>(std::sqrt(s2 + 1e-8));
     const float eps = std::max(1e-3f, std::max(0.05f, req.eps_scale) * norm_h);
 
-    float* d_dir = nullptr;
-    AB_CUDA_CHECK(cudaMalloc(&d_dir, static_cast<std::size_t>(H) * sizeof(float)));
+    ScopedCudaBuf<float> d_dir(static_cast<std::size_t>(H));
 
     if (req.mode == JacobianMode::ConceptLogit) {
       const auto t0 = std::chrono::steady_clock::now();
@@ -1398,7 +1461,6 @@ class NemotronCascadeBackend : public ModelBackend {
         }
         jr.concept_sensitivities.push_back(std::move(cs));
       }
-      cudaFree(d_dir);
       jr.max_contraction = jr.modes.empty() ? 0.0f : jr.modes.front().sigma;
       jr.elapsed_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -1447,7 +1509,6 @@ class NemotronCascadeBackend : public ModelBackend {
           jr.causal_matrix[to * max_t + ti] = static_cast<float>(std::sqrt(d2));
         }
       }
-      cudaFree(d_dir);
       jr.elapsed_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       return jr;
@@ -1474,7 +1535,6 @@ class NemotronCascadeBackend : public ModelBackend {
 
     auto jr = solve_jacobian_spectrum_jvp(device_id_, H, src_l, dst_l, tok_pos, req.rank,
                                           req.top_k, jvp_fn, decode_vocab);
-    cudaFree(d_dir);
     return jr;
   }
 
@@ -1528,14 +1588,14 @@ class NemotronCascadeBackend : public ModelBackend {
       }
     }
 
-    float* d_vec = nullptr;
+    ScopedCudaBuf<float> d_vec;
     PatchSpec ps{};
     const PatchSpec* ps_ptr = nullptr;
     if (src_l >= 0 && static_cast<int>(delta.size()) == H && sc != 0.0f) {
-      AB_CUDA_CHECK(cudaMalloc(&d_vec, static_cast<std::size_t>(H) * sizeof(float)));
-      AB_CUDA_CHECK(cudaMemcpy(d_vec, delta.data(), static_cast<std::size_t>(H) * sizeof(float),
+      d_vec.alloc(static_cast<std::size_t>(H));
+      AB_CUDA_CHECK(cudaMemcpy(d_vec.get(), delta.data(), static_cast<std::size_t>(H) * sizeof(float),
                                cudaMemcpyHostToDevice));
-      ps = PatchSpec{src_l, slot, d_vec, sc, 1.0f, true};
+      ps = PatchSpec{src_l, slot, d_vec.get(), sc, 1.0f, true};
       ps_ptr = &ps;
     }
 
@@ -1561,7 +1621,7 @@ class NemotronCascadeBackend : public ModelBackend {
     forward_tokens(req.token_ids, 0, lg_last.empty() ? nullptr : lg_last.data(),
                    fwd_cap.empty() ? nullptr : &fwd_cap,
                    fwd_cap.empty() ? nullptr : &cap_raw, -1, ps_ptr, nullptr, false);
-    if (d_vec) cudaFree(d_vec);
+    d_vec.reset();
 
     out.supported = true;
     out.hidden_dim = H;
@@ -1630,9 +1690,19 @@ class NemotronCascadeBackend : public ModelBackend {
     active_ivs_.clear();
   }
 
-  void rebuild_steering_gpu() {
-    if (!loaded_) return;
+  void sync_controls_if_dirty() {
+    if (!loaded_ || !ctrl_dirty_.exchange(false, std::memory_order_acq_rel)) return;
+    std::vector<SteeringSpec> steer_copy;
+    std::vector<SculptLockSpec> locks_copy;
+    LexotomySpec lex_copy;
+    {
+      std::lock_guard<std::mutex> lk(ctrl_mu_);
+      steer_copy = steering_;
+      locks_copy = sculpt_locks_;
+      lex_copy = lex_spec_;
+    }
     AB_CUDA_CHECK(cudaSetDevice(device_id_));
+    if (stream_) AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
     free_steering_gpu();
     const int H = mcfg_.hidden_size;
     auto push_one = [&](const std::vector<float>& dir, float strength, int ls, int le,
@@ -1640,7 +1710,12 @@ class NemotronCascadeBackend : public ModelBackend {
       if (dir.size() != static_cast<std::size_t>(H) || std::fabs(strength) < 1e-6f) return;
       ActiveInterventionGpu iv;
       AB_CUDA_CHECK(cudaMalloc(&iv.d_dir, H * sizeof(float)));
-      AB_CUDA_CHECK(cudaMemcpy(iv.d_dir, dir.data(), H * sizeof(float), cudaMemcpyHostToDevice));
+      try {
+        AB_CUDA_CHECK(cudaMemcpy(iv.d_dir, dir.data(), H * sizeof(float), cudaMemcpyHostToDevice));
+      } catch (...) {
+        cudaFree(iv.d_dir);
+        throw;
+      }
       iv.strength = strength;
       iv.layer_start = std::max(0, ls);
       iv.layer_end = le < 0 ? (mcfg_.num_layers - 1) : std::min(le, mcfg_.num_layers - 1);
@@ -1648,12 +1723,23 @@ class NemotronCascadeBackend : public ModelBackend {
       iv.directional_ablate = ablate;
       active_ivs_.push_back(iv);
     };
-    for (const auto& s : steering_) {
+    for (const auto& s : steer_copy) {
       push_one(s.direction, s.strength, s.layer_start, s.layer_end, s.rms_distributed,
                s.directional_ablate);
     }
-    for (const auto& s : sculpt_locks_) {
+    for (const auto& s : locks_copy) {
       push_one(s.direction, s.strength, s.layer_start, s.layer_end, true, s.directional_ablate);
+    }
+    if (d_lex_ids_) { cudaFree(d_lex_ids_); d_lex_ids_ = nullptr; }
+    if (d_lex_biases_) { cudaFree(d_lex_biases_); d_lex_biases_ = nullptr; }
+    lex_count_ = static_cast<int>(std::min(lex_copy.token_ids.size(), lex_copy.biases.size()));
+    if (lex_count_ > 0) {
+      AB_CUDA_CHECK(cudaMalloc(&d_lex_ids_, lex_count_ * sizeof(int32_t)));
+      AB_CUDA_CHECK(cudaMalloc(&d_lex_biases_, lex_count_ * sizeof(float)));
+      AB_CUDA_CHECK(cudaMemcpy(d_lex_ids_, lex_copy.token_ids.data(), lex_count_ * sizeof(int32_t),
+                               cudaMemcpyHostToDevice));
+      AB_CUDA_CHECK(cudaMemcpy(d_lex_biases_, lex_copy.biases.data(), lex_count_ * sizeof(float),
+                               cudaMemcpyHostToDevice));
     }
   }
 
@@ -1679,19 +1765,15 @@ class NemotronCascadeBackend : public ModelBackend {
     std::vector<__nv_bfloat16> h_bf16(H);
     for (int i = 0; i < H; ++i) h_bf16[i] = __float2bfloat16(h_f32[i]);
 
-    __nv_bfloat16 *d_h = nullptr, *d_hn = nullptr, *d_lg = nullptr;
-    AB_CUDA_CHECK(cudaMalloc(&d_h, H * sizeof(__nv_bfloat16)));
-    AB_CUDA_CHECK(cudaMalloc(&d_hn, H * sizeof(__nv_bfloat16)));
-    AB_CUDA_CHECK(cudaMalloc(&d_lg, V * sizeof(__nv_bfloat16)));
-    AB_CUDA_CHECK(cudaMemcpyAsync(d_h, h_bf16.data(), H * 2, cudaMemcpyHostToDevice, stream_));
-    kernels::rmsnorm_bf16(d_h, d_norm_f_, d_hn, 1, H, mcfg_.norm_eps, stream_);
-    kernels::bf16_linear(cublas_, d_hn, d_lm_head_, d_lg, 1, V, H, stream_, false);
+    ScopedCudaBuf<__nv_bfloat16> d_h(static_cast<std::size_t>(H));
+    ScopedCudaBuf<__nv_bfloat16> d_hn(static_cast<std::size_t>(H));
+    ScopedCudaBuf<__nv_bfloat16> d_lg(static_cast<std::size_t>(V));
+    AB_CUDA_CHECK(cudaMemcpyAsync(d_h.get(), h_bf16.data(), H * 2, cudaMemcpyHostToDevice, stream_));
+    kernels::rmsnorm_bf16(d_h.get(), d_norm_f_, d_hn.get(), 1, H, mcfg_.norm_eps, stream_);
+    kernels::bf16_linear(cublas_, d_hn.get(), d_lm_head_, d_lg.get(), 1, V, H, stream_, false);
     std::vector<__nv_bfloat16> lg_bf16(V);
-    AB_CUDA_CHECK(cudaMemcpyAsync(lg_bf16.data(), d_lg, V * 2, cudaMemcpyDeviceToHost, stream_));
+    AB_CUDA_CHECK(cudaMemcpyAsync(lg_bf16.data(), d_lg.get(), V * 2, cudaMemcpyDeviceToHost, stream_));
     AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
-    cudaFree(d_lg);
-    cudaFree(d_hn);
-    cudaFree(d_h);
 
     std::vector<float> out(V);
     for (int i = 0; i < V; ++i) out[i] = __bfloat162float(lg_bf16[i]);
@@ -1703,7 +1785,14 @@ class NemotronCascadeBackend : public ModelBackend {
                       int stop_after_layer, const PatchSpec* patch,
                       const std::vector<float>* /*unused*/, bool emit_taps,
                       TapPhase tap_phase = TapPhase::Prefill, uint32_t tap_meta = 0) {
-    const int T = static_cast<int>(tokens.size());
+    sync_controls_if_dirty();
+    if (tokens.empty()) return;
+    const int max_allowed = std::max(0, max_ctx_ - pos0);
+    if (max_allowed <= 0) {
+      throw std::runtime_error("Nemotron Cascade context window exceeded (pos=" +
+                               std::to_string(pos0) + ", max_ctx=" + std::to_string(max_ctx_) + ")");
+    }
+    const int T = std::min<int>(static_cast<int>(tokens.size()), max_allowed);
     const int H = mcfg_.hidden_size;
     const int inter_mamba = mcfg_.mamba_num_heads * mcfg_.mamba_head_dim;
     const int conv_dim = inter_mamba + 2 * mcfg_.n_groups * mcfg_.ssm_state_size;
@@ -1722,31 +1811,25 @@ class NemotronCascadeBackend : public ModelBackend {
                   embed_host_.data() + static_cast<std::size_t>(tid) * H, H * 2);
     }
 
-    __nv_bfloat16 *d_h = nullptr, *d_norm = nullptr, *d_delta = nullptr;
-    __nv_bfloat16 *d_in_proj = nullptr, *d_xbc = nullptr, *d_mamba_y = nullptr;
-    __nv_bfloat16 *d_q = nullptr, *d_k = nullptr, *d_v = nullptr, *d_ao = nullptr;
-    __nv_bfloat16 *d_sh_mid = nullptr, *d_exp_mid = nullptr, *d_exp_out = nullptr;
-    __nv_bfloat16* d_deq_scratch = nullptr;
-    int32_t* d_topk_ids = nullptr;
-    float* d_topk_w = nullptr;
-
-    AB_CUDA_CHECK(cudaMalloc(&d_h, static_cast<std::size_t>(T) * H * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_norm, static_cast<std::size_t>(T) * H * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_delta, static_cast<std::size_t>(T) * H * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_in_proj, static_cast<std::size_t>(T) * proj_mamba * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_xbc, static_cast<std::size_t>(T) * conv_dim * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_mamba_y, static_cast<std::size_t>(T) * inter_mamba * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_q, static_cast<std::size_t>(T) * q_dim * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_k, static_cast<std::size_t>(T) * kv_dim * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_v, static_cast<std::size_t>(T) * kv_dim * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_ao, static_cast<std::size_t>(T) * q_dim * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_sh_mid, static_cast<std::size_t>(T) * std::max(sh_inter, mcfg_.dense_intermediate_size) * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_exp_mid, static_cast<std::size_t>(moe_inter) * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_exp_out, static_cast<std::size_t>(H) * 2));
-    AB_CUDA_CHECK(cudaMalloc(&d_topk_ids, static_cast<std::size_t>(T) * top_k * sizeof(int32_t)));
-    AB_CUDA_CHECK(cudaMalloc(&d_topk_w, static_cast<std::size_t>(T) * top_k * sizeof(float)));
+    ScopedCudaBuf<__nv_bfloat16> d_h(static_cast<std::size_t>(T) * H);
+    ScopedCudaBuf<__nv_bfloat16> d_norm(static_cast<std::size_t>(T) * H);
+    ScopedCudaBuf<__nv_bfloat16> d_delta(static_cast<std::size_t>(T) * H);
+    ScopedCudaBuf<__nv_bfloat16> d_in_proj(static_cast<std::size_t>(T) * proj_mamba);
+    ScopedCudaBuf<__nv_bfloat16> d_xbc(static_cast<std::size_t>(T) * conv_dim);
+    ScopedCudaBuf<__nv_bfloat16> d_mamba_y(static_cast<std::size_t>(T) * inter_mamba);
+    ScopedCudaBuf<__nv_bfloat16> d_q(static_cast<std::size_t>(T) * q_dim);
+    ScopedCudaBuf<__nv_bfloat16> d_k(static_cast<std::size_t>(T) * kv_dim);
+    ScopedCudaBuf<__nv_bfloat16> d_v(static_cast<std::size_t>(T) * kv_dim);
+    ScopedCudaBuf<__nv_bfloat16> d_ao(static_cast<std::size_t>(T) * q_dim);
+    ScopedCudaBuf<__nv_bfloat16> d_sh_mid(
+        static_cast<std::size_t>(T) * std::max(sh_inter, mcfg_.dense_intermediate_size));
+    ScopedCudaBuf<__nv_bfloat16> d_exp_mid(static_cast<std::size_t>(moe_inter));
+    ScopedCudaBuf<__nv_bfloat16> d_exp_out(static_cast<std::size_t>(H));
+    ScopedCudaBuf<int32_t> d_topk_ids(static_cast<std::size_t>(T) * top_k);
+    ScopedCudaBuf<float> d_topk_w(static_cast<std::size_t>(T) * top_k);
+    ScopedCudaBuf<__nv_bfloat16> d_deq_scratch;
     if (use_nvfp4_experts_) {
-      AB_CUDA_CHECK(cudaMalloc(&d_deq_scratch, static_cast<std::size_t>(H) * moe_inter * 2));
+      d_deq_scratch.alloc(static_cast<std::size_t>(H) * moe_inter);
     }
 
     AB_CUDA_CHECK(cudaMemcpyAsync(d_h, h_emb.data(), static_cast<std::size_t>(T) * H * 2,
@@ -1799,7 +1882,7 @@ class NemotronCascadeBackend : public ModelBackend {
                                       mcfg_.num_key_value_heads, mcfg_.head_dim, stream_);
           kernels::nope_gqa_attn_fp8(d_q, d_k_cache_fp8_[lw.attn_slot],
                                      d_v_cache_fp8_[lw.attn_slot], d_k_scales_[lw.attn_slot],
-                                     d_v_scales_[lw.attn_slot], d_ao, T, pos0,
+                                     d_v_scales_[lw.attn_slot], d_ao, T, pos0, max_ctx_,
                                      mcfg_.num_attention_heads, mcfg_.num_key_value_heads,
                                      mcfg_.head_dim, stream_);
         } else {
@@ -1807,7 +1890,7 @@ class NemotronCascadeBackend : public ModelBackend {
                                        d_v_cache_bf16_[lw.attn_slot], T, pos0, max_ctx_,
                                        mcfg_.num_key_value_heads, mcfg_.head_dim, stream_);
           kernels::nope_gqa_attn_bf16(d_q, d_k_cache_bf16_[lw.attn_slot],
-                                      d_v_cache_bf16_[lw.attn_slot], d_ao, T, pos0,
+                                      d_v_cache_bf16_[lw.attn_slot], d_ao, T, pos0, max_ctx_,
                                       mcfg_.num_attention_heads, mcfg_.num_key_value_heads,
                                       mcfg_.head_dim, stream_);
         }
@@ -1952,54 +2035,33 @@ class NemotronCascadeBackend : public ModelBackend {
     if (host_last_logits) {
       kernels::rmsnorm_bf16(d_h + static_cast<int64_t>(T - 1) * H, d_norm_f_, d_norm, 1, H,
                             mcfg_.norm_eps, stream_);
-      __nv_bfloat16* d_lg_bf16 = nullptr;
-      float* d_lg_f32 = nullptr;
-      AB_CUDA_CHECK(cudaMalloc(&d_lg_bf16, mcfg_.vocab_size * sizeof(__nv_bfloat16)));
-      kernels::bf16_linear(cublas_, d_norm, d_lm_head_, d_lg_bf16, 1, mcfg_.vocab_size, H, stream_);
+      ScopedCudaBuf<__nv_bfloat16> d_lg_bf16(static_cast<std::size_t>(mcfg_.vocab_size));
+      kernels::bf16_linear(cublas_, d_norm, d_lm_head_, d_lg_bf16.get(), 1, mcfg_.vocab_size, H, stream_);
 
       std::vector<__nv_bfloat16> h_lg(mcfg_.vocab_size);
-      AB_CUDA_CHECK(cudaMemcpyAsync(h_lg.data(), d_lg_bf16, mcfg_.vocab_size * 2,
+      AB_CUDA_CHECK(cudaMemcpyAsync(h_lg.data(), d_lg_bf16.get(), mcfg_.vocab_size * 2,
                                     cudaMemcpyDeviceToHost, stream_));
       AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
       for (int i = 0; i < mcfg_.vocab_size; ++i) host_last_logits[i] = __bfloat162float(h_lg[i]);
       if (lex_count_ > 0) {
-        AB_CUDA_CHECK(cudaMalloc(&d_lg_f32, mcfg_.vocab_size * sizeof(float)));
-        AB_CUDA_CHECK(cudaMemcpy(d_lg_f32, host_last_logits, mcfg_.vocab_size * sizeof(float),
+        ScopedCudaBuf<float> d_lg_f32(static_cast<std::size_t>(mcfg_.vocab_size));
+        AB_CUDA_CHECK(cudaMemcpy(d_lg_f32.get(), host_last_logits, mcfg_.vocab_size * sizeof(float),
                                  cudaMemcpyHostToDevice));
-        kernels::apply_lexotomy_f32(d_lg_f32, d_lex_ids_, d_lex_biases_, lex_count_,
+        kernels::apply_lexotomy_f32(d_lg_f32.get(), d_lex_ids_, d_lex_biases_, lex_count_,
                                     mcfg_.vocab_size, stream_);
-        AB_CUDA_CHECK(cudaMemcpyAsync(host_last_logits, d_lg_f32, mcfg_.vocab_size * sizeof(float),
+        AB_CUDA_CHECK(cudaMemcpyAsync(host_last_logits, d_lg_f32.get(), mcfg_.vocab_size * sizeof(float),
                                       cudaMemcpyDeviceToHost, stream_));
         AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
-        cudaFree(d_lg_f32);
       }
-      cudaFree(d_lg_bf16);
     }
 
     if (emit_taps && tap_streamer_) {
-      tap_streamer_->emit_host_f32(live_taps_buf, tap_phase, tokens.back(), pos0 + T - 1,
+      tap_streamer_->emit_host_f32(live_taps_buf, tap_phase, tokens[T - 1], pos0 + T - 1,
                                    0, 0, tap_meta);
-      tap_streamer_->emit_tokens(tap_phase, pos0, tokens);
+      tap_streamer_->emit_tokens(tap_phase, pos0, std::span<const int32_t>(tokens.data(), T));
     }
 
     AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
-    cudaFree(d_deq_scratch);
-    cudaFree(d_topk_w);
-    cudaFree(d_topk_ids);
-    cudaFree(d_exp_out);
-    cudaFree(d_exp_mid);
-    cudaFree(d_sh_mid);
-    cudaFree(d_ao);
-    cudaFree(d_v);
-    cudaFree(d_k);
-    cudaFree(d_q);
-    cudaFree(d_mamba_y);
-    cudaFree(d_xbc);
-    cudaFree(d_in_proj);
-    cudaFree(d_delta);
-    cudaFree(d_norm);
-    cudaFree(d_h);
-
     seq_len_ = pos0 + T;
   }
 
@@ -2231,7 +2293,7 @@ class NemotronCascadeBackend : public ModelBackend {
                                           mcfg_.num_key_value_heads, mcfg_.head_dim, stream_);
               kernels::nope_gqa_attn_fp8(sc.d_q, d_k_cache_fp8_[lw.attn_slot],
                                          d_v_cache_fp8_[lw.attn_slot], d_k_scales_[lw.attn_slot],
-                                         d_v_scales_[lw.attn_slot], sc.d_ao, Tp, 0,
+                                         d_v_scales_[lw.attn_slot], sc.d_ao, Tp, 0, max_ctx_,
                                          mcfg_.num_attention_heads, mcfg_.num_key_value_heads,
                                          mcfg_.head_dim, stream_);
             } else {
@@ -2239,7 +2301,7 @@ class NemotronCascadeBackend : public ModelBackend {
                                            d_v_cache_bf16_[lw.attn_slot], Tp, 0, max_ctx_,
                                            mcfg_.num_key_value_heads, mcfg_.head_dim, stream_);
               kernels::nope_gqa_attn_bf16(sc.d_q, d_k_cache_bf16_[lw.attn_slot],
-                                          d_v_cache_bf16_[lw.attn_slot], sc.d_ao, Tp, 0,
+                                          d_v_cache_bf16_[lw.attn_slot], sc.d_ao, Tp, 0, max_ctx_,
                                           mcfg_.num_attention_heads, mcfg_.num_key_value_heads,
                                           mcfg_.head_dim, stream_);
             }
@@ -2476,12 +2538,16 @@ class NemotronCascadeBackend : public ModelBackend {
   std::vector<float*> d_k_scales_;
   std::vector<float*> d_v_scales_;
 
+  mutable std::mutex ctrl_mu_;
+  std::atomic<bool> ctrl_dirty_{false};
   std::vector<SteeringSpec> steering_;
   std::vector<SculptLockSpec> sculpt_locks_;
+  LexotomySpec lex_spec_;
   std::vector<ActiveInterventionGpu> active_ivs_;
   int32_t* d_lex_ids_ = nullptr;
   float* d_lex_biases_ = nullptr;
   int lex_count_ = 0;
+  std::vector<int32_t> last_run_tokens_;
   TapStreamer* tap_streamer_ = nullptr;
 };
 

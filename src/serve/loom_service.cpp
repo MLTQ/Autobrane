@@ -2386,6 +2386,12 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
         res.error = "Session disappeared during fork: " + req.session_id;
         return res;
       }
+      const std::string committed_id = next_node_id(sit->second);
+      child.node_id = committed_id;
+      if (created_control) {
+        child.control_sibling_id = committed_id + "_ctrl";
+        ctrl_node.node_id = committed_id + "_ctrl";
+      }
       sit->second.nodes.push_back(child);
       if (created_control) sit->second.nodes.push_back(ctrl_node);
       save_session_atomic_locked(sit->second);

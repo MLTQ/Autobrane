@@ -1361,7 +1361,11 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
                                                  int count) override {
     std::lock_guard<std::mutex> lk(mu_);
     require_loaded_locked();
-    if (count <= 0 || vecs_f32.empty()) return {};
+    const int H = engine_.config().hiddenSize;
+    if (count <= 0 || H <= 0 ||
+        vecs_f32.size() < static_cast<std::size_t>(count) * static_cast<std::size_t>(H)) {
+      return {};
+    }
     std::vector<float> lg;
     std::string err;
     if (!engine_.projectHiddenToLogits(vecs_f32.data(), count, /*applyFinalNorm=*/true, lg, &err)) {
@@ -1460,7 +1464,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       if (last_pooled.size() >= static_cast<std::size_t>(l_pos + 1) * D) {
         engine_.projectHiddenToLogits(
             last_pooled.data() + static_cast<std::size_t>(l_pos) * D, 1,
-            /*applyFinalNorm=*/true, out.logits, &err);
+            /*applyFinalNorm=*/false, out.logits, &err);
       }
     }
     return out;
@@ -1494,7 +1498,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     json st = engine_.stateJson();
     st["affect"] = engine_.affectBankJson();
     st["egv"] = engine_.egvInfoJson();
-    return st.dump();
+    return st.dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
   std::string set_control_json(const std::string& patch_json) override {
@@ -1504,25 +1508,25 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     json st = engine_.stateJson();
     st["affect"] = engine_.affectBankJson();
     st["egv"] = engine_.egvInfoJson();
-    return st.dump();
+    return st.dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
   std::string run_weave_json(const std::string& req_json) override {
     std::lock_guard<std::mutex> lk(mu_);
     json req = req_json.empty() ? json::object() : json::parse(req_json);
-    return engine_.runWeave(req).dump();
+    return engine_.runWeave(req).dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
   std::string run_selves_json(const std::string& req_json) override {
     std::lock_guard<std::mutex> lk(mu_);
     json req = req_json.empty() ? json::object() : json::parse(req_json);
-    return engine_.runSelves(req).dump();
+    return engine_.runSelves(req).dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
   std::string run_lesion_json(const std::string& req_json) override {
     std::lock_guard<std::mutex> lk(mu_);
     json req = req_json.empty() ? json::object() : json::parse(req_json);
-    return engine_.runLesion(req).dump();
+    return engine_.runLesion(req).dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
   std::string list_checkpoints_json() const override {
@@ -1532,7 +1536,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         {"model_path", engine_.currentModelPath()},
         {"checkpoints", engine_.listAvailableModels()},
     }
-        .dump();
+        .dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
   std::string switch_checkpoint_json(const std::string& rev) override {
@@ -1540,7 +1544,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     std::string err;
     if (!engine_.loadModel(rev, &err)) {
       last_error_ = err;
-      return json{{"ok", false}, {"error", err}}.dump();
+      return json{{"ok", false}, {"error", err}}.dump(-1, ' ', false, json::error_handler_t::replace);
     }
     refresh_info_locked();
     sync_external_steers_locked();
@@ -1550,7 +1554,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     }
     json st = engine_.stateJson();
     st["ok"] = true;
-    return st.dump();
+    return st.dump(-1, ' ', false, json::error_handler_t::replace);
   }
 
  private:

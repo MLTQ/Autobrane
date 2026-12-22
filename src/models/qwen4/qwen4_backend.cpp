@@ -23,6 +23,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <shared_mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -158,6 +159,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
   }
 
   ModelInfo info() const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
     std::lock_guard<std::mutex> lk(meta_mu_);
     ModelInfo mi;
     mi.id = profile_.id.empty() ? "qwen4" : profile_.id;
@@ -266,6 +268,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
   void load(const ProfileConfig& cfg, const HardwareInventory& hw,
             ProgressCb progress = nullptr) override {
     std::lock_guard<std::mutex> lk(mu_);
+    std::unique_lock<std::shared_mutex> llk(life_mu_);
     if (loaded_.load(std::memory_order_acquire)) return;
     if (!hw.has_primary_gpu()) {
       throw std::runtime_error("Qwen4 backend requires a CUDA-capable primary GPU");
@@ -379,6 +382,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
 
   void unload() override {
     std::lock_guard<std::mutex> lk(mu_);
+    std::unique_lock<std::shared_mutex> llk(life_mu_);
     if (!loaded_.load(std::memory_order_acquire) && !gen_) {
       state_str_ = "unloaded";
       return;
@@ -398,6 +402,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
   bool is_loaded() const override { return loaded_.load(std::memory_order_acquire); }
 
   TelemetrySnapshot telemetry() const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
     TelemetrySnapshot t;
     t.loaded = loaded_.load(std::memory_order_acquire);
     t.active_requests = active_reqs_.load(std::memory_order_relaxed);
@@ -1305,6 +1310,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
   }
 
   std::string decode_token_text(int32_t token_id) const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
     if (!chat_) return {};
     return chat_->tokenizer().token_bytes(token_id);
   }
@@ -1341,7 +1347,12 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
         (req.patch_layer >= 0 && req.patch_layer_end > req.patch_layer);
     out.hidden_dim = H;
     out.vocab_size = V;
-    out.num_tokens = static_cast<int>(ids.size());
+    int t_eff = static_cast<int>(ids.size());
+    if (!cap_l.empty() && H > 0) {
+      t_eff = static_cast<int>(r.dst_residuals.size() /
+                               (cap_l.size() * static_cast<std::size_t>(H)));
+    }
+    out.num_tokens = t_eff;
     out.captured_layers.assign(cap_l.begin(), cap_l.end());
     out.captured_residuals = std::move(r.dst_residuals);
     out.logits = std::move(r.logits);
@@ -1490,6 +1501,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
   }
 
   mutable std::mutex mu_;
+  mutable std::shared_mutex life_mu_;
   mutable std::mutex meta_mu_;
   mutable std::mutex ctrl_mu_;
 

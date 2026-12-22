@@ -233,6 +233,7 @@ void test_safetensors_and_npz(const std::filesystem::path& tmp) {
 void test_vram_coordinator_and_hermes(const std::filesystem::path& tmp) {
   auto cfg = build_default_config();
   cfg.unload_settle_seconds = 0.0;
+  cfg.hermes.enabled = true;
   cfg.hermes.home = tmp / "hermes";
   std::filesystem::create_directories(cfg.hermes.home);
 

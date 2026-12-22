@@ -15,6 +15,23 @@ namespace {
 
 using json = nlohmann::json;
 
+template <typename T>
+T json_or(const json& obj, const char* key, const T& fallback) {
+  auto it = obj.find(key);
+  if (it == obj.end() || it->is_null()) return fallback;
+  return it->get<T>();
+}
+
+std::filesystem::path expand_tilde_path(const std::string& raw) {
+  if (!raw.empty() && raw[0] == '~' && (raw.size() == 1 || raw[1] == '/')) {
+    const char* home = std::getenv("HOME");
+    if (home && *home) {
+      return std::filesystem::path(home) / (raw.size() > 2 ? raw.substr(2) : std::string());
+    }
+  }
+  return std::filesystem::path(raw);
+}
+
 std::string b64_encode(const uint8_t* data, std::size_t len) {
   static constexpr char kTab[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -162,7 +179,7 @@ json lora_desc_to_json(const LoraDescriptor& d, const std::string& target_family
 }
 
 json lock_to_json(const SculptLockSpec& sp) {
-  return {
+  json j = {
       {"id", sp.id},
       {"label", sp.label},
       {"concept_id", sp.concept_id},
@@ -173,6 +190,11 @@ json lock_to_json(const SculptLockSpec& sp) {
       {"origin", sp.origin},
       {"pending_exact_refine", sp.pending_exact_refine},
   };
+  if (!sp.direction.empty()) {
+    j["vector_b64"] = b64_encode(reinterpret_cast<const uint8_t*>(sp.direction.data()),
+                                 sp.direction.size() * sizeof(float));
+  }
+  return j;
 }
 
 std::string build_prompt_text_from_messages(const json& body) {
@@ -731,11 +753,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
                // Apply loop passes live without reload if backend supports LoopExtension
                if (loop_changed && new_loop_passes > 0) {
-                 if (auto* b = coord_.find_backend(id); b && b->is_loaded()) {
-                   if (auto* le = b->loop_ext()) {
-                     le->set_loop_passes(new_loop_passes);
-                   }
-                 }
+                 (void)coord_.apply_loop_passes(id, new_loop_passes);
                }
 
                const bool do_reload = body.value("reload", false);
@@ -957,7 +975,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         return;
       }
 
-      const bool stream = body.value("stream", false);
+      const bool stream = json_or<bool>(body, "stream", false);
 
       Prompt prompt;
       prompt.raw_text = build_prompt_text_from_messages(body);
@@ -972,10 +990,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       }
 
       GenerateParams gp;
-      gp.max_new_tokens = body.value("max_tokens", body.value("max_completion_tokens", 1024));
-      gp.sampling.temperature = body.value("temperature", 0.7f);
-      gp.sampling.top_p = body.value("top_p", 0.95f);
-      gp.sampling.top_k = body.value("top_k", 64);
+      gp.max_new_tokens = json_or<int>(body, "max_tokens",
+                                       json_or<int>(body, "max_completion_tokens", 1024));
+      gp.sampling.temperature = json_or<float>(body, "temperature", 0.7f);
+      gp.sampling.top_p = json_or<float>(body, "top_p", 0.95f);
+      gp.sampling.top_k = json_or<int>(body, "top_k", 64);
       if (body.contains("seed") && body["seed"].is_number_integer()) {
         gp.sampling.seed = body["seed"].get<uint64_t>();
       }
@@ -987,6 +1006,25 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
       if (!stream) {
         std::optional<decision_api::AutoThinkDecision> at_dec;
+        bool finished_run = false;
+        double final_tps = 0.0;
+        struct NonStreamCleanup {
+          LiveOutputHub& hub;
+          VRAMCoordinator& coord;
+          int run_id;
+          bool unload_after;
+          bool& finished;
+          double& tps;
+          ~NonStreamCleanup() {
+            if (!finished) {
+              try {
+                if (unload_after) coord.unload_all("post-request-error");
+              } catch (...) {
+              }
+              hub.finish_run(run_id, tps);
+            }
+          }
+        } cleanup{live_hub_, coord_, run_id, unload_after, finished_run, final_tps};
         auto stats = coord_.with_model(target, "chat_completions",
                                        [&](ModelBackend& b, std::atomic<bool>& cancel) {
                                          at_dec = maybe_run_auto_think(b, target, body, prompt, gp, cancel);
@@ -1009,7 +1047,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                              cancel);
                                        });
         if (unload_after) coord_.unload_all("post-request");
-        live_hub_.finish_run(run_id, stats.decode_tps());
+        final_tps = stats.decode_tps();
+        live_hub_.finish_run(run_id, final_tps);
+        finished_run = true;
         json msg = {{"role", "assistant"}, {"content", stats.full_text}};
         if (!stats.full_reasoning.empty()) msg["reasoning_content"] = stats.full_reasoning;
         json resp = {
@@ -1086,7 +1126,13 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                 const std::string done = "data: [DONE]\n\n";
                 sink.write(done.data(), done.size());
               } catch (const std::exception& ex) {
-                if (unload_after) coord_.unload_all("post-request-error");
+                if (unload_after) {
+                  try {
+                    coord_.unload_all("post-request-error");
+                  } catch (...) {
+                  }
+                }
+                live_hub_.finish_run(run_id, 0.0);
                 const std::string err =
                     "data: " + json({{"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
                 sink.write(err.data(), err.size());
@@ -1124,13 +1170,30 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       prompt.raw_text = build_prompt_text_from_messages(body);
       if (body.contains("messages")) prompt.messages_json = body["messages"].dump(-1, ' ', false, json::error_handler_t::replace);
       GenerateParams gp;
-      gp.max_new_tokens = body.value("max_tokens", 1024);
-      gp.sampling.temperature = body.value("temperature", 0.7f);
+      gp.max_new_tokens = json_or<int>(body, "max_tokens", 1024);
+      gp.sampling.temperature = json_or<float>(body, "temperature", 0.7f);
 
       const auto* prof = cfg_.find_model(target);
       const std::string model_id_str = prof ? prof->model_id : target;
       const int run_id =
           live_hub_.begin_run("/v1/messages", model_id_str, prompt.raw_text, 0, target);
+      bool finished_msg_run = false;
+      struct MsgCleanup {
+        LiveOutputHub& hub;
+        VRAMCoordinator& coord;
+        int run_id;
+        bool unload_after;
+        bool& finished;
+        ~MsgCleanup() {
+          if (!finished) {
+            try {
+              if (unload_after) coord.unload_all("post-request-error");
+            } catch (...) {
+            }
+            hub.finish_run(run_id, 0.0);
+          }
+        }
+      } msg_cleanup{live_hub_, coord_, run_id, unload_after, finished_msg_run};
       std::optional<decision_api::AutoThinkDecision> at_dec;
       auto stats = coord_.with_model(target, "anthropic_messages",
                                      [&](ModelBackend& b, std::atomic<bool>& cancel) {
@@ -1155,6 +1218,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                      });
       if (unload_after) coord_.unload_all("post-request");
       live_hub_.finish_run(run_id, stats.decode_tps());
+      finished_msg_run = true;
       json content = json::array();
       if (!stats.full_reasoning.empty()) {
         content.push_back({{"type", "thinking"}, {"thinking", stats.full_reasoning}});
@@ -1465,13 +1529,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const int passes = std::clamp(body.value("loop_passes", body.value("passes", 0)), 1, 16);
       coord_.update_model_profile(
           target, [&](ProfileConfig& p) { p.loop_passes = passes; }, true, false);
-      bool applied_live = false;
-      if (auto* b = coord_.find_backend(target); b && b->is_loaded()) {
-        if (auto* le = b->loop_ext()) {
-          le->set_loop_passes(passes);
-          applied_live = true;
-        }
-      }
+      const bool applied_live = coord_.apply_loop_passes(target, passes);
       push_log("Set loop_passes=" + std::to_string(passes) + " on " + target +
                (applied_live ? " (live)" : " (saved)"));
       res.set_content(json({{"ok", true},
@@ -1565,16 +1623,19 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const LoraMode mode = parse_lora_mode(mode_str);
       const LoraStorageDtype dtype = parse_lora_dtype(dtype_str);
 
-      coord_.update_model_profile(
-          target,
-          [&](ProfileConfig& p) {
-            p.lora_path = path_str;
-            p.lora_scale = scale;
-            p.lora_mode = lora_mode_to_string(mode);
-            p.lora_dtype = lora_dtype_to_string(dtype);
-          },
-          save_cfg,
-          /*mark_dirty_if_loaded=*/false);
+      const ProfileConfig prev_prof = *prof_opt;
+      auto persist_lora_cfg = [&]() {
+        coord_.update_model_profile(
+            target,
+            [&](ProfileConfig& p) {
+              p.lora_path = path_str;
+              p.lora_scale = scale;
+              p.lora_mode = lora_mode_to_string(mode);
+              p.lora_dtype = lora_dtype_to_string(dtype);
+            },
+            save_cfg,
+            /*mark_dirty_if_loaded=*/false);
+      };
 
       bool applied_live = false;
       bool reloaded = false;
@@ -1602,17 +1663,39 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             if (st != VRAMCoordinator::TryLoadedStatus::Ok) {
               requires_reload = true;
             }
+            // Only persist config AFTER live validation/load succeeds (avoid poisoning startup on bad adapters).
+            persist_lora_cfg();
           } else {
+            persist_lora_cfg();
             const bool do_reload = body.value("reload", true);
             if (do_reload) {
-              coord_.reload_model(target, "api:lora_merge_reload");
-              reloaded = true;
-              live_status = lre->lora_status();
+              try {
+                coord_.reload_model(target, "api:lora_merge_reload");
+                reloaded = true;
+                live_status = lre->lora_status();
+              } catch (...) {
+                // Roll back config.yaml if merge-mode reload failed so next startup isn't broken.
+                coord_.update_model_profile(
+                    target,
+                    [&](ProfileConfig& p) {
+                      p.lora_path = prev_prof.lora_path;
+                      p.lora_scale = prev_prof.lora_scale;
+                      p.lora_mode = prev_prof.lora_mode;
+                      p.lora_dtype = prev_prof.lora_dtype;
+                    },
+                    save_cfg,
+                    /*mark_dirty_if_loaded=*/false);
+                throw;
+              }
             } else {
               requires_reload = true;
             }
           }
+        } else {
+          persist_lora_cfg();
         }
+      } else {
+        persist_lora_cfg();
       }
 
       push_log("LoRA " + (path_str.empty() ? std::string("cleared") : std::filesystem::path(path_str).filename().string()) +
@@ -1724,8 +1807,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       SetupPrepareReq sr;
       sr.model_key = target;
       sr.hf_repo_id = repo_id;
-      sr.target_dir = body.contains("target_dir") && !body["target_dir"].get<std::string>().empty()
-                          ? std::filesystem::path(body["target_dir"].get<std::string>())
+      sr.target_dir = body.contains("target_dir") && body["target_dir"].is_string() &&
+                              !body["target_dir"].get<std::string>().empty()
+                          ? expand_tilde_path(body["target_dir"].get<std::string>())
                           : (lora_root / slug);
       sr.download_from_hf = true;
       sr.build_nvfp4_pack = false;
@@ -1900,6 +1984,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     try {
       const json body = json::parse(req.body);
       const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prev_locks = coord_.armed_sculpt_locks(target);
+      std::unordered_map<std::string, std::vector<float>> prev_dirs;
+      for (const auto& pl : prev_locks) {
+        if (!pl.id.empty() && !pl.direction.empty()) prev_dirs[pl.id] = pl.direction;
+      }
       std::vector<SculptLockSpec> locks;
       if (!body.value("clear", false) && body.contains("locks") && body["locks"].is_array()) {
         for (const auto& item : body["locks"]) {
@@ -1918,6 +2007,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             if (!sp.direction.empty()) std::memcpy(sp.direction.data(), bytes.data(), sp.direction.size() * 4);
           } else if (item.contains("vector") && item["vector"].is_array()) {
             sp.direction = item["vector"].get<std::vector<float>>();
+          } else if (auto pit = prev_dirs.find(sp.id); pit != prev_dirs.end()) {
+            // Preserve existing GPU steering vector when a UI edit omits vector_b64 (e.g. strength drag after tab switch).
+            sp.direction = pit->second;
           }
           locks.push_back(std::move(sp));
         }
@@ -2235,7 +2327,8 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const auto prof = coord_.model_profile(target);
       const auto* b = coord_.find_backend(target);
       const auto mi = b ? b->info() : ModelInfo{};
-      const auto steer_dir = prof ? prof->steering_dir : std::filesystem::path{};
+      const auto steer_dir =
+          (prof && !prof->steering_dir.empty()) ? prof->steering_dir : (cfg_.data_dir / "steering" / target);
 
       if (body.value("reload_disk", false) && !steer_dir.empty()) {
         steering_store_.load_model_dir(target, steer_dir, mi.num_layers);
@@ -2746,6 +2839,12 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"autobrane_mean_oob", m.autobrane_mean_oob},
       });
     }
+    int completed_models = 0;
+    std::string active_state;
+    for (const auto& m : st.models) {
+      if (m.state == "done" || m.state == "error" || m.state == "cancelled") ++completed_models;
+      if (!st.active_model_id.empty() && m.model_id == st.active_model_id) active_state = m.state;
+    }
     return json{
         {"ok", true},
         {"job_id", st.job_id},
@@ -2756,6 +2855,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         {"progress", st.progress},
         {"stage", st.stage},
         {"active_model_id", st.active_model_id},
+        {"active_model", st.active_model_id},
+        {"active_state", active_state},
+        {"completed_models", completed_models},
+        {"total_models", static_cast<int>(st.models.size())},
         {"error", st.error},
         {"models", std::move(models)},
     };
@@ -2976,15 +3079,33 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const json body = json::parse(req.body);
       SetupPrepareReq sr;
       sr.model_key = body.value("model_key", "cascade");
-      const auto* prof = cfg_.find_model(sr.model_key);
-      sr.hf_repo_id = body.value("hf_repo_id", prof ? prof->hf_repo_id : std::string());
-      sr.target_dir = body.contains("target_dir") && !body["target_dir"].get<std::string>().empty()
-                          ? std::filesystem::path(body["target_dir"].get<std::string>())
-                          : (prof ? prof->model_dir : (cfg_.data_dir / "models" / sr.model_key));
+      const auto prof_opt = coord_.model_profile(sr.model_key);
+      sr.hf_repo_id = body.value("hf_repo_id", prof_opt ? prof_opt->hf_repo_id : std::string());
+      if (body.contains("target_dir") && body["target_dir"].is_string() &&
+          !body["target_dir"].get<std::string>().empty()) {
+        sr.target_dir = expand_tilde_path(body["target_dir"].get<std::string>());
+      } else if (prof_opt && !prof_opt->model_dir.empty()) {
+        sr.target_dir = prof_opt->model_dir;
+      } else {
+        sr.target_dir = cfg_.data_dir / "models" / sr.model_key;
+      }
       sr.download_from_hf = body.value("download_from_hf", true);
       sr.build_nvfp4_pack = body.value("build_nvfp4_pack", true);
       sr.keep_bf16_shards = body.value("keep_bf16_shards", true);
       sr.hf_token = body.value("hf_token", "");
+      const std::string mk = sr.model_key;
+      sr.on_complete = [this, mk](const std::filesystem::path& out_dir) {
+        const auto pack_path = out_dir / "experts_nvfp4.safetensors";
+        coord_.update_model_profile(
+            mk,
+            [&](ProfileConfig& p) {
+              p.model_dir = out_dir;
+              if (std::filesystem::exists(pack_path)) p.expert_pack_path = pack_path;
+            },
+            /*save_to_disk=*/true,
+            /*mark_dirty_if_loaded=*/false);
+        push_log("First-time setup complete for " + mk + " -> " + out_dir.string());
+      };
       const std::string jid = setup_.start_prepare(sr);
       push_log("Started native first-time setup job " + jid + " for " + sr.model_key);
       res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
@@ -3462,6 +3583,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       ir.subspace_mode = body.value("subspace_mode", "full");
       ir.layer = body.value("layer", 0);
       ir.pos = body.value("pos", 0);
+      ir.max_positions = std::clamp(body.value("max_positions", 32), 2, 64);
       ir.top_k = std::clamp(body.value("top_k", 8), 1, 16);
       ir.arm_sculpt_pin = body.value("arm_sculpt_pin", body.value("arm_pin", false));
       ir.pin_strength = std::clamp(body.value("pin_strength", 1.0f), -2.0f, 2.0f);
@@ -3602,14 +3724,7 @@ void AutobraneServer::start() {
 void AutobraneServer::stop() {
   if (!running_.exchange(false)) return;
   hermes_.stop();
-  {
-    std::lock_guard<std::mutex> lk(space_job_mu_);
-    for (auto& j : space_jobs_) j->cancel.store(true, std::memory_order_release);
-  }
-  for (auto& th : space_job_threads_) {
-    if (th.joinable()) th.join();
-  }
-  space_job_threads_.clear();
+  // Stop HTTP listeners first so no concurrent /v1/space/build can mutate space_job_threads_.
   for (auto& l : listeners_) {
     if (l.server) l.server->stop();
   }
@@ -3617,6 +3732,15 @@ void AutobraneServer::stop() {
     if (l.thread.joinable()) l.thread.join();
   }
   listeners_.clear();
+  std::vector<std::thread> threads_to_join;
+  {
+    std::lock_guard<std::mutex> lk(space_job_mu_);
+    for (auto& j : space_jobs_) j->cancel.store(true, std::memory_order_release);
+    threads_to_join.swap(space_job_threads_);
+  }
+  for (auto& th : threads_to_join) {
+    if (th.joinable()) th.join();
+  }
   coord_.stop();
 }
 

@@ -363,6 +363,18 @@ class MuseBackend final : public ModelBackend {
     runtime_->set_use_dflash2(params.enable_spec && runtime_->weights().dflash2().loaded);
 
     const bool prev_sup = ext_tap_streamer_ ? ext_tap_streamer_->suppressed() : false;
+    struct GenRestoreGuard {
+      mask::MaskRuntime* rt;
+      bool prev_df;
+      TapStreamer* ts;
+      bool restore_ts;
+      bool prev_sup;
+      ~GenRestoreGuard() {
+        if (restore_ts && ts) ts->set_suppressed(prev_sup);
+        if (rt) rt->set_use_dflash2(prev_df);
+      }
+    } gen_guard{runtime_.get(), prev_df, ext_tap_streamer_, ext_tap_streamer_ && !params.stream_taps,
+                prev_sup};
     if (ext_tap_streamer_ && !params.stream_taps) {
       ext_tap_streamer_->set_suppressed(true);
     }
@@ -437,10 +449,6 @@ class MuseBackend final : public ModelBackend {
         &cancel, nullptr);
 
     if (use_muse_channel_parser) parser.finish();
-    if (ext_tap_streamer_ && !params.stream_taps) {
-      ext_tap_streamer_->set_suppressed(prev_sup);
-    }
-    runtime_->set_use_dflash2(prev_df);
 
     // Record last run for counterfactual branch_steer()
     last_run_prompt_ids_ = prompt_ids;
@@ -1211,6 +1219,7 @@ class MuseBackend final : public ModelBackend {
   }
 
   std::string decode_token_text(int32_t token_id) const override {
+    std::lock_guard<std::mutex> lk(mu_);
     return tokenizer_ ? tokenizer_->decode_token(token_id, false) : std::string{};
   }
 
@@ -1219,7 +1228,11 @@ class MuseBackend final : public ModelBackend {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_loaded_locked();
     BusyGuard bg(busy_);
-    if (count <= 0 || vecs_f32.empty()) return {};
+    const int H = manifest_.config.text.hidden_size;
+    if (count <= 0 || H <= 0 ||
+        vecs_f32.size() < static_cast<std::size_t>(count) * static_cast<std::size_t>(H)) {
+      return {};
+    }
     return runtime_->project_residuals_to_logits(vecs_f32.data(), count, /*apply_final_norm=*/true,
                                                  /*apply_softcap=*/false);
   }
@@ -1482,7 +1495,7 @@ class MuseBackend final : public ModelBackend {
                 if (fn.contains("arguments")) {
                   tc.arguments_json = fn["arguments"].is_string()
                                           ? fn["arguments"].get<std::string>()
-                                          : fn["arguments"].dump();
+                                          : fn["arguments"].dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
                 }
                 cm.tool_calls.push_back(std::move(tc));
               }

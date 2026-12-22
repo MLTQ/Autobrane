@@ -367,6 +367,7 @@ void XenobraneStudioItem::buildDefaultAtlas() {
     m_xenoAtlas = BraneAtlas::buildDefaultPreviewAtlas();
     m_activeAtlas = m_xenoAtlas;
     m_famTag = m_xenoAtlas->famTag;
+    m_top10.clear();
     m_rawSims.assign(static_cast<std::size_t>(m_activeAtlas->conceptCount()), 0.f);
     m_curRes.assign(static_cast<std::size_t>(m_activeAtlas->conceptCount()), 0.f);
     refreshSearchResults();
@@ -577,6 +578,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
     m_xenoAtlas = xAtlas;
     syncActiveAtlas();
 
+    m_top10.clear();
     m_rawSims.assign(static_cast<std::size_t>(activeAtlas().conceptCount()), 0.f);
     m_curRes.assign(static_cast<std::size_t>(activeAtlas().conceptCount()), 0.f);
     m_bundleLoaded = true;
@@ -1414,6 +1416,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
                 }
             }
         } else {
+            m_top10.clear();
             m_coarseAct = atlas.coarseCan;
             for (float &v : m_coarseAct) v *= 0.55f;
             BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
@@ -1495,6 +1498,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
             evalZToCoarse(activeZ.data(), KAct, m_coarseAct, true);
             BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
         } else {
+            m_top10.clear();
             m_coarseAct = atlas.coarseCan;
             for (float &v : m_coarseAct) v *= 0.55f;
             BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
@@ -1565,10 +1569,12 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
 
     // 5. Populate Top-10 Live Neuralese Mind Reader
     m_topConcepts.clear();
-    if (!m_top10.empty() && static_cast<int>(m_rawSims.size()) == C) {
+    if (!m_top10.empty() && static_cast<int>(m_rawSims.size()) == C &&
+        m_top10[0] >= 0 && m_top10[0] < C) {
         const float denom = std::max(0.25f, m_rawSims[static_cast<std::size_t>(m_top10[0])]);
         for (int rank = 0; rank < static_cast<int>(m_top10.size()); ++rank) {
             const int id = m_top10[static_cast<std::size_t>(rank)];
+            if (id < 0 || id >= C) continue;
             const float v = m_rawSims[static_cast<std::size_t>(id)];
             const auto &c = atlas.concepts[static_cast<std::size_t>(id)];
             QString barCol = (rank < 3 ? QStringLiteral("#F59E0B")
@@ -1609,7 +1615,8 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
     const QString oobTag = (m_liveOutOfBrane >= 0.0)
                                ? QStringLiteral(" · OOB %1%").arg(m_liveOutOfBrane * 100.0, 0, 'f', 1)
                                : QString();
-    if (!m_top10.empty()) {
+    if (!m_top10.empty() && m_top10[0] >= 0 && m_top10[0] < C &&
+        static_cast<int>(m_rawSims.size()) == C) {
         const int bestId = m_top10[0];
         m_hudTitle = QStringLiteral("[%1 · %2 #%3] \"%4\" → Peak: %5 (cos=%6)%7")
                          .arg(dLbl, scopeTag)

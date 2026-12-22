@@ -224,6 +224,10 @@ Nvfp4PackStats pack_bf16_tensors_to_nvfp4(
     if (tensor_predicate && !tensor_predicate(name)) continue;
     targets.push_back(name);
   }
+  if (targets.empty()) {
+    throw std::runtime_error("No matching BF16 2D routed-expert tensors found in " +
+                             model_dir.string() + " (refusing to write empty NVFP4 pack)");
+  }
 
   SafetensorsWriter writer;
   writer.set_metadata("format", "autobrane_nvfp4_g16_v1");

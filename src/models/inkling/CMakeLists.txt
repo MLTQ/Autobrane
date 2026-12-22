@@ -16,11 +16,13 @@ file(WRITE ${_inkling_shortlist_cpp}.tmp
   "  return {reinterpret_cast<const std::uint32_t*>(kBytes), sizeof(kBytes) / 4};\n}\n}\n")
 file(COPY_FILE ${_inkling_shortlist_cpp}.tmp ${_inkling_shortlist_cpp} ONLY_IF_DIFFERENT)
 
-# Compose architecture list for sm_75+ sidecar & audio bus targets without duplicating 75.
-if(CMAKE_CUDA_ARCHITECTURES MATCHES "(^|;)75($|;)")
-  set(_inkling_sidecar_arches "${CMAKE_CUDA_ARCHITECTURES}")
-else()
-  set(_inkling_sidecar_arches "75;${CMAKE_CUDA_ARCHITECTURES}")
+# Compose architecture list for sm_75+ sidecar & audio bus targets when ENABLE_SIDECAR=ON.
+set(_inkling_sidecar_arches ${CMAKE_CUDA_ARCHITECTURES})
+if(NOT DEFINED ENABLE_SIDECAR OR ENABLE_SIDECAR)
+  list(FIND _inkling_sidecar_arches "75" _inkling_has_75)
+  if(_inkling_has_75 EQUAL -1)
+    list(PREPEND _inkling_sidecar_arches "75")
+  endif()
 endif()
 
 # Optional sm_75+ dual-GPU split-attention KV sidecar + L5 Modality Bus audio encoder

@@ -107,11 +107,17 @@ Autobrane discovers your hardware dynamically at runtime via `cudaGetDevicePrope
 
 - **Target baseline**: Any workstation with at least a **24 GB+ primary CUDA GPU** (`sm_89` or `sm_120a`) and **48–64 GB host RAM**.
 - **Optional Sidecar GPU**: When a second CUDA GPU (`sm_75+`) is detected and enabled in config/UI, backends automatically leverage it for split-attention KV caching (`enable_sidecar_kv`) and/or Tier 1B remote expert pooling (`enable_sidecar_l1b`). On single-GPU workstations, all sidecar paths gracefully hide/disable.
-- **Optional Striped NVMe Streaming**: Configure one or more fast directories in `hardware.nvme_stripe_dirs` for parallel `O_DIRECT` + `io_uring` L3 expert streaming.
+- **Optional Striped NVMe Streaming**: Configure one or more fast directories in per-model `models[].nvme_stripe_dirs` (see [config/autobrane.example.yaml](config/autobrane.example.yaml)) for parallel `O_DIRECT` + `io_uring` L3 expert streaming.
 
 ---
 
 ## Build & Test
+
+### Prerequisites
+
+- Linux x86_64/aarch64 with C++20 compiler (`g++` / `clang++`), **CMake ≥ 3.28**, **Ninja**, and **NVIDIA CUDA Toolkit** (`nvcc`, `cuBLAS`, `cuSOLVER`)
+- Native libraries: `libcurl`, `openssl`, `sqlite3`, `zlib`, `yaml-cpp`, and optional `liburing` (for `O_DIRECT` NVMe striping)
+- For the desktop Studio: **Qt 6** (`qt6-base`, `qt6-declarative`, `qt6-svg`, `qt6-wayland` / `qmake6`)
 
 ### 1. Native Engine, Daemon & CLI Tools (C++20 + CUDA)
 
@@ -122,9 +128,9 @@ ctest --preset release --output-on-failure -V
 ```
 
 Produces:
-- `build/apps/serve/autobrane-serve` — Unified daemon (`:8010` master + optional legacy compatibility ports `:8011`, `:8013`–`:8019`, `0 B` VRAM swap mutex)
-- `build/apps/ctl/autobrane-ctl` — CLI (`status`, `swap`, `unload`, `models`, `hardware`, `pack`, `lora-*`)
-- `build/apps/pack/autobrane-pack` — Native HTTPS HuggingFace downloader + GPU BF16 → NVFP4 expert packer (zero Python)
+- `build/apps/serve/autobrane-serve` — Unified daemon (`:8010` master + optional legacy compatibility ports `:8011`, `:8013`–`:8015`, `:8017`–`:8019`, `0 B` VRAM swap mutex)
+- `build/apps/ctl/autobrane-ctl` — CLI (`status`, `swap`, `load`, `unload`, `models`, `hardware`, `bundles`, `lora`, `lora-load`, `lora-scale`, `lora-unload`, `lora-download`)
+- `build/apps/pack/autobrane-pack` — Native HTTPS HuggingFace downloader + GPU BF16 → NVFP4 expert packer + SSPC v1 Space builder (zero Python)
 - `build/apps/inspect/autobrane-inspect` — Hardware probe + checkpoint family auto-detector
 - `build/apps/bench/autobrane-bench` — Throughput benchmark CLI
 
@@ -155,13 +161,17 @@ cd studio
 
 ## Running as a Drop-In `vram-swap-proxy` Replacement
 
-1. Copy [config/autobrane.example.yaml](config/autobrane.example.yaml) to `~/.config/autobrane/config.yaml` and point `profiles.*.model_dir` to your local checkpoints.
-2. Start directly:
+1. Copy [config/autobrane.example.yaml](config/autobrane.example.yaml) to `~/.config/autobrane/config.yaml` and point each `models[].model_dir` entry to your local checkpoints.
+2. *(Optional, for building new Autobrane/Xenobrane packs)* Place a concept probe bank JSON (`full_human_knowledge_1000.json` or `full_human_knowledge_10000.json`) in `probe_dir` (default `~/.local/share/autobrane/probes/`).
+3. Start directly:
    ```bash
    ./build/apps/serve/autobrane-serve --config ~/.config/autobrane/config.yaml
    ```
-   Or enable the systemd user service [systemd/autobrane-serve.service](systemd/autobrane-serve.service):
+   Or install the engine binaries + systemd user service [systemd/autobrane-serve.service](systemd/autobrane-serve.service) (installed automatically by `studio/bin/install` on Arch, or copy manually on other distros):
    ```bash
+   install -Dm755 build/apps/serve/autobrane-serve ~/.local/bin/autobrane-serve
+   install -Dm644 systemd/autobrane-serve.service ~/.config/systemd/user/autobrane-serve.service
+   # Edit ExecStart= in ~/.config/systemd/user/autobrane-serve.service if installed outside /usr/bin
    systemctl --user daemon-reload
    systemctl --user enable --now autobrane-serve.service
    ```

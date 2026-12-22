@@ -12,6 +12,7 @@
 
 int main(int argc, char** argv) {
   std::string repo_id = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B";
+  bool repo_explicit = false;
   std::filesystem::path target_dir;
   std::filesystem::path space_out;
   bool build_space = false;
@@ -23,7 +24,7 @@ int main(int argc, char** argv) {
 
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
-    if (a == "--repo" && i + 1 < argc) repo_id = argv[++i];
+    if (a == "--repo" && i + 1 < argc) { repo_id = argv[++i]; repo_explicit = true; }
     else if (a == "--dir" && i + 1 < argc) target_dir = argv[++i];
     else if (a == "--build-space") build_space = true;
     else if (a == "--lora") { lora_mode = true; pack_nvfp4 = false; }
@@ -39,6 +40,11 @@ int main(int argc, char** argv) {
                 << "  autobrane-pack --build-space --dir <model_dir> --out <space.bin> [--epochs 120] [--device N]\n";
       return 0;
     }
+  }
+
+  if (lora_mode && download && !repo_explicit) {
+    std::cerr << "Error: --lora requires --repo <org/lora-repo> (or pass --no-download --dir <local_dir>)\n";
+    return 1;
   }
 
   if (lora_mode && target_dir.empty()) {
@@ -110,10 +116,12 @@ int main(int argc, char** argv) {
       return 0;
     }
 
-    const auto hw = autobrane::probe_hardware(device_id);
-    const int dev = device_id >= 0 ? device_id : hw.primary_device;
-
     if (pack_nvfp4) {
+      const auto hw = autobrane::probe_hardware(device_id);
+      const int dev = device_id >= 0 ? device_id : hw.primary_device;
+      if (dev < 0) {
+        throw std::runtime_error("No CUDA GPU available for NVFP4 expert packing");
+      }
       const auto out_pack = target_dir / "experts_nvfp4.safetensors";
       std::cout << "[autobrane-pack] Quantizing routed experts BF16 -> NVFP4 on GPU " << dev << "...\n";
       auto pred = [](const std::string& name) {

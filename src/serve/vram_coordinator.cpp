@@ -89,7 +89,10 @@ void VRAMCoordinator::verify_zero_vram_after_unload() {
     std::this_thread::sleep_for(
         std::chrono::milliseconds(static_cast<int>(cfg_.unload_settle_seconds * 1000.0)));
   }
-  refresh_vram_free(hw_);
+  {
+    std::lock_guard<std::mutex> hlk(hw_mu_);
+    refresh_vram_free(hw_);
+  }
 }
 
 ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
@@ -144,13 +147,18 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
     }
 
     // 2. Load the requested backend using live hardware inventory & latest ProfileConfig
-    refresh_vram_free(hw_);
+    HardwareInventory hw_for_load;
+    {
+      std::lock_guard<std::mutex> hlk(hw_mu_);
+      refresh_vram_free(hw_);
+      hw_for_load = hw_;
+    }
     profile_opt = model_profile(canonical);
     ProfileConfig effective = profile_opt ? *profile_opt : ProfileConfig{};
     if (effective.id.empty()) effective.id = canonical;
     spdlog::info("[VRAMCoordinator] Loading {} ({}) max_ctx={} l2_ram_gb={:.1f} kv={}",
                  canonical, reason, effective.max_ctx, effective.l2_ram_gb, effective.kv_format);
-    it->second->load(effective, hw_, nullptr);
+    it->second->load(effective, hw_for_load, nullptr);
 
     // 3. Re-attach shared TapStreamer & apply any armed sculpt locks (e.g. ported from Xenobrane tab!)
     if (tap_streamer_) {
@@ -397,6 +405,52 @@ std::vector<SculptLockSpec> VRAMCoordinator::armed_sculpt_locks(
   return it == armed_locks_.end() ? std::vector<SculptLockSpec>{} : it->second;
 }
 
+bool VRAMCoordinator::apply_loop_passes(const std::string& model_key, int passes) {
+  std::optional<ProfileConfig> profile_opt = model_profile(model_key);
+  const std::string canonical = profile_opt ? profile_opt->id : model_key;
+  bind_primary_device();
+  std::lock_guard<std::mutex> swap_lk(swap_mu_);
+  std::lock_guard<std::mutex> exec_lk(exec_mu_);
+  auto it = backends_.find(canonical);
+  if (it == backends_.end() || !it->second || !it->second->is_loaded()) {
+    return false;
+  }
+  auto* le = it->second->loop_ext();
+  if (!le) return false;
+  le->set_loop_passes(passes);
+  // Re-attach coordinator tap streamer, armed sculpt locks, and post-load hook in case the backend
+  // internally unloaded/reloaded (e.g. Qwen4 loop pass change).
+  if (it->second->is_loaded()) {
+    if (tap_streamer_) {
+      bind_primary_device();
+      const auto mi = it->second->info();
+      const int nt = mi.default_tap_layers.empty() ? 4 : static_cast<int>(mi.default_tap_layers.size());
+      if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
+      tap_streamer_->set_active_model(canonical);
+      it->second->set_tap_streamer(tap_streamer_);
+    }
+    std::vector<SculptLockSpec> locks_to_apply;
+    PostLoadHook hook_copy;
+    {
+      std::lock_guard<std::mutex> sl(state_mu_);
+      auto lit = armed_locks_.find(canonical);
+      if (lit != armed_locks_.end()) locks_to_apply = lit->second;
+      hook_copy = post_load_hook_;
+    }
+    if (!locks_to_apply.empty()) {
+      it->second->set_sculpt_locks(locks_to_apply);
+    }
+    if (hook_copy) {
+      try {
+        hook_copy(canonical, *it->second);
+      } catch (const std::exception& hex) {
+        spdlog::warn("[VRAMCoordinator] post-load hook warning on {}: {}", canonical, hex.what());
+      }
+    }
+  }
+  return true;
+}
+
 CoordinatorStatus VRAMCoordinator::status() const {
   CoordinatorStatus st;
   {
@@ -407,7 +461,11 @@ CoordinatorStatus VRAMCoordinator::status() const {
     st.last_swap = last_swap_;
     st.last_watcher_event = last_watcher_;
   }
-  HardwareInventory hw_snap = hw_;
+  HardwareInventory hw_snap;
+  {
+    std::lock_guard<std::mutex> hlk(hw_mu_);
+    hw_snap = hw_;
+  }
   refresh_vram_free(hw_snap);
   st.hardware = std::move(hw_snap);
 

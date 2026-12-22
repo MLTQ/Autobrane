@@ -82,6 +82,8 @@ void JacobianLensCanvas::clear() {
     m_modesVariant.clear();
     m_barHitRects.clear();
     m_causalDim = 0;
+    m_hoverRow = -1;
+    m_hoverCol = -1;
     m_tokenTexts.clear();
     m_causalMatrix.clear();
     m_rTop.clear();
@@ -116,6 +118,8 @@ void JacobianLensCanvas::setResult(const QVariantMap &result) {
     m_selectedModeIdx = 0;
 
     m_causalDim = result.value(QStringLiteral("causal_dim")).toInt();
+    m_hoverRow = -1;
+    m_hoverCol = -1;
     m_tokenTexts.clear();
     for (const QVariant &tv : result.value(QStringLiteral("token_texts")).toList())
         m_tokenTexts.append(tv.toString());
@@ -426,13 +430,17 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
                     Qt::AlignHCenter | Qt::AlignTop, fm.elidedText(cLbl, Qt::ElideRight, int(std::max(cw + 10, 26.0))));
     }
 
-    if (m_hoverRow >= 0 && m_hoverCol >= 0 && m_hoverCol <= m_hoverRow) {
-        const float val = m_causalMatrix[static_cast<std::size_t>(m_hoverRow) * m_causalDim + m_hoverCol];
-        const QString srcT = m_hoverCol < m_tokenTexts.size() ? cleanTok(m_tokenTexts[m_hoverCol]) : QString::number(m_hoverCol);
-        const QString dstT = m_hoverRow < m_tokenTexts.size() ? cleanTok(m_tokenTexts[m_hoverRow]) : QString::number(m_hoverRow);
-        p->setPen(QColor(QStringLiteral("#FFFFFF")));
-        p->drawText(QRectF(padL, 4, W - padL - padR, 18), Qt::AlignRight | Qt::AlignVCenter,
-                    QStringLiteral("\"%1\" → \"%2\" : %3").arg(srcT, dstT).arg(val, 0, 'f', 3));
+    if (m_hoverRow >= 0 && m_hoverRow < m_causalDim && m_hoverCol >= 0 &&
+        m_hoverCol <= m_hoverRow) {
+        const std::size_t idx = static_cast<std::size_t>(m_hoverRow) * m_causalDim + m_hoverCol;
+        if (idx < m_causalMatrix.size()) {
+            const float val = m_causalMatrix[idx];
+            const QString srcT = m_hoverCol < m_tokenTexts.size() ? cleanTok(m_tokenTexts[m_hoverCol]) : QString::number(m_hoverCol);
+            const QString dstT = m_hoverRow < m_tokenTexts.size() ? cleanTok(m_tokenTexts[m_hoverRow]) : QString::number(m_hoverRow);
+            p->setPen(QColor(QStringLiteral("#FFFFFF")));
+            p->drawText(QRectF(padL, 4, W - padL - padR, 18), Qt::AlignRight | Qt::AlignVCenter,
+                        QStringLiteral("\"%1\" → \"%2\" : %3").arg(srcT, dstT).arg(val, 0, 'f', 3));
+        }
     }
 }
 

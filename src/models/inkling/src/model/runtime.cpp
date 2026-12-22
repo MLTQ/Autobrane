@@ -404,21 +404,34 @@ LoraStateInfo Runtime::set_lora(const LoraLoadRequest& req, bool* graphs_recaptu
     return set_lora_scale(req.scale);
   }
   CUDA_CHECK(cudaStreamSynchronize(stream_));
-  // Release previous runtime LoRA first so VRAM is reclaimed before allocating the new adapter.
-  state_.lora.reset();
-  LoraControl lc;
-  lc.path = req.path;
-  lc.scale = req.scale;
-  lc.mode = LoraMode::Runtime;
-  lc.storage = want_storage;
-  state_.lora = std::make_shared<LoraRuntime>(lc, stream_);
-  options_.lora_path = req.path;
-  options_.lora_scale = req.scale;
-  options_.lora_mode = "runtime";
-  options_.lora_dtype = req.dtype;
-
+  // Destroy existing graphs before releasing previous runtime LoRA so no graph retains freed device pointers.
+  const bool had_lora = static_cast<bool>(state_.lora);
   for (auto& [m, exec] : graphs_) cudaGraphExecDestroy(exec);
   graphs_.clear();
+  state_.lora.reset();
+  try {
+    LoraControl lc;
+    lc.path = req.path;
+    lc.scale = req.scale;
+    lc.mode = LoraMode::Runtime;
+    lc.storage = want_storage;
+    state_.lora = std::make_shared<LoraRuntime>(lc, stream_);
+    options_.lora_path = req.path;
+    options_.lora_scale = req.scale;
+    options_.lora_mode = "runtime";
+    options_.lora_dtype = req.dtype;
+  } catch (...) {
+    if (had_lora) options_.lora_path.clear();
+    // Recapture base-model decode graphs cleanly so subsequent decode never dereferences freed LoRA memory.
+    try {
+      for (const auto& [m, history] : history_) capture(m, history);
+      cudaStreamSynchronize(stream_);
+      if (graphs_recaptured) *graphs_recaptured = true;
+    } catch (...) {
+    }
+    throw;
+  }
+
   for (const auto& [m, history] : history_) capture(m, history);
   CUDA_CHECK(cudaStreamSynchronize(stream_));
   if (graphs_recaptured) *graphs_recaptured = true;

@@ -184,6 +184,9 @@ void LogitLensCanvas::setResult(const QVariantMap &result) {
     m_layerLabels.clear();
     m_promptTokens.clear();
     m_grid.clear();
+    m_hoverLayer = -1;
+    m_hoverPos = -1;
+    m_volHits.clear();
     m_elapsedMs = result.value(QStringLiteral("elapsed_ms"), 0.0).toDouble();
 
     std::unordered_map<int, int> layerToIdx;

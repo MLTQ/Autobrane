@@ -635,11 +635,14 @@ SwapPatchResult CausalLensService::run_swap(const SwapPatchReq& req) {
           (n_read_vecs > 0) ? b.project_residuals_to_logits(readout_vecs, n_read_vecs)
                             : std::vector<float>{};
       std::unordered_map<int, std::pair<std::string, std::string>> cell_words;
-      if (static_cast<int>(readout_logits.size()) >= n_read_vecs * V) {
+      if (readout_logits.size() >=
+          static_cast<std::size_t>(n_read_vecs) * static_cast<std::size_t>(V)) {
         for (std::size_t i = 0; i < readout_coords.size(); ++i) {
           const int key = readout_coords[i].first * 1024 + readout_coords[i].second;
-          const auto ta = topk_indices(readout_logits.data() + (2 * i) * V, V, 1);
-          const auto tb = topk_indices(readout_logits.data() + (2 * i + 1) * V, V, 1);
+          const auto ta =
+              topk_indices(readout_logits.data() + (2 * i) * static_cast<std::size_t>(V), V, 1);
+          const auto tb =
+              topk_indices(readout_logits.data() + (2 * i + 1) * static_cast<std::size_t>(V), V, 1);
           cell_words[key] = {
               ta.empty() ? "" : b.decode_token_text(ta[0].first),
               tb.empty() ? "" : b.decode_token_text(tb[0].first),
@@ -742,6 +745,7 @@ SwapCellInspectResult CausalLensService::inspect_swap_cell(const SwapCellInspect
   const bool has_brane = (brane.bundle != nullptr && brane.member != nullptr);
   res.brane_k_dim = has_brane ? static_cast<int>(brane.bundle->k_dim) : 0;
 
+  std::optional<SculptLockSpec> pin_to_arm;
   try {
     coord_.with_model(req.model_id, "lens_swap_inspect",
                       [&](ModelBackend& b, std::atomic<bool>& cancel) {
@@ -763,7 +767,8 @@ SwapCellInspectResult CausalLensService::inspect_swap_cell(const SwapCellInspect
 
       const int Ta = rb_a.num_items;
       const int Tb = rb_b.num_items;
-      const int T = std::min(Ta, Tb);
+      const int max_pos = std::clamp(req.max_positions, 2, 64);
+      const int T = std::min({Ta, Tb, max_pos});
       if (T <= 0 || rb_a.hidden_dim != H || rb_b.hidden_dim != H) {
         throw std::runtime_error("Empty residuals during swap cell inspection");
       }
@@ -861,13 +866,12 @@ SwapCellInspectResult CausalLensService::inspect_swap_cell(const SwapCellInspect
         res.recovery = carry ? ((gap_p - gap_b) / safe_denom) : ((gap_a - gap_p) / safe_denom);
       }
 
-      // Optional 1-click Brane integration: arm this causal diff Δh directly as an Autobrane Sculpt Pin!
+      // Prepare optional 1-click Brane Sculpt Pin (armed AFTER releasing exec_mu_ to prevent AB-BA lock inversion).
       if (req.arm_sculpt_pin && !res.diff_unit_vec.empty()) {
         std::string pin_lbl = "Swap Δh L" + std::to_string(layer) + "@t" + std::to_string(p);
         if (!res.top_risen_concepts.empty()) {
           pin_lbl = "Swap: " + res.top_risen_concepts[0].name + " (L" + std::to_string(layer) + ")";
         }
-        auto locks = coord_.armed_sculpt_locks(req.model_id);
         SculptLockSpec lk;
         lk.id = "swap_L" + std::to_string(layer) + "_t" + std::to_string(p);
         lk.label = pin_lbl;
@@ -877,22 +881,25 @@ SwapCellInspectResult CausalLensService::inspect_swap_cell(const SwapCellInspect
         lk.layer_start = std::max(0, layer - 1);
         lk.layer_end = std::min(L - 1, layer + 1);
         lk.origin = "swap_diff";
-        // Replace existing pin with same ID if present
-        bool replaced = false;
-        for (auto& existing : locks) {
-          if (existing.id == lk.id) {
-            existing = lk;
-            replaced = true;
-            break;
-          }
-        }
-        if (!replaced) locks.push_back(lk);
-        coord_.set_armed_sculpt_locks(req.model_id, locks, true);
-        res.pin_armed = true;
-        res.pin_label = pin_lbl;
+        pin_to_arm = std::move(lk);
       }
       return 0;
     });
+    if (pin_to_arm.has_value()) {
+      auto locks = coord_.armed_sculpt_locks(req.model_id);
+      bool replaced = false;
+      for (auto& existing : locks) {
+        if (existing.id == pin_to_arm->id) {
+          existing = *pin_to_arm;
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) locks.push_back(*pin_to_arm);
+      coord_.set_armed_sculpt_locks(req.model_id, locks, true);
+      res.pin_armed = true;
+      res.pin_label = pin_to_arm->label;
+    }
   } catch (const std::exception& ex) {
     res.ok = false;
     res.error = ex.what();
@@ -941,8 +948,10 @@ LogitRaceResult CausalLensService::run_logit_race(const LogitRaceReq& req) {
       std::vector<int> all_layers(static_cast<std::size_t>(L));
       std::iota(all_layers.begin(), all_layers.end(), 0);
 
+      const std::string effective_prompt =
+          (req.prompt_mode == "chat") ? ("User: " + req.prompt + "\nAssistant:") : req.prompt;
       ResidualExtractReq er;
-      er.prompts = {req.prompt};
+      er.prompts = {effective_prompt};
       er.layers = all_layers;
       er.pool = "all_tokens";
       er.readout = "final";
@@ -1207,8 +1216,10 @@ ThoughtChainResult CausalLensService::run_thought_chain(const ThoughtChainReq& r
       res.capture_layers = cap_layers;
 
       // 1. Clean baseline residual extraction across capture_layers & all tokens.
+      const std::string effective_prompt =
+          (req.prompt_mode == "chat") ? ("User: " + req.prompt + "\nAssistant:") : req.prompt;
       ResidualExtractReq er;
-      er.prompts = {req.prompt};
+      er.prompts = {effective_prompt};
       er.layers = cap_layers;
       er.pool = "all_tokens";
       er.readout = "final";
@@ -1242,15 +1253,24 @@ ThoughtChainResult CausalLensService::run_thought_chain(const ThoughtChainReq& r
       // 2. Project all (s, ci) residuals through lm_head in ONE batched GPU call!
       const int total_cells = T * nC;
       const std::vector<float> base_logits = b.project_residuals_to_logits(rb.data, total_cells);
-      if (base_logits.empty()) {
+      if (base_logits.empty() || total_cells <= 0) {
         throw std::runtime_error("Backend returned empty logits for Thought Chain");
       }
       const int V = static_cast<int>(base_logits.size() / static_cast<std::size_t>(total_cells));
+      if (V <= 0) {
+        throw std::runtime_error("Invalid vocabulary size in Thought Chain logits");
+      }
 
       // Final output target token at (last_layer, T - 1).
       const float* out_lg_base =
-          base_logits.data() + static_cast<std::size_t>((T - 1) * nC + (nC - 1)) * V;
+          base_logits.data() +
+          static_cast<std::size_t>(static_cast<std::size_t>(T - 1) * static_cast<std::size_t>(nC) +
+                                   static_cast<std::size_t>(nC - 1)) *
+              static_cast<std::size_t>(V);
       const auto out_top = topk_indices(out_lg_base, V, 2);
+      if (out_top.empty()) {
+        throw std::runtime_error("No finite logits at final output position in Thought Chain");
+      }
       const int32_t target_id =
           (req.target_token_id >= 0 && req.target_token_id < V) ? req.target_token_id : out_top[0].first;
       const float target_logp_base = log_prob_of(out_lg_base, V, target_id);
@@ -1746,13 +1766,25 @@ ThoughtChainResult CausalLensService::run_thought_chain(const ThoughtChainReq& r
         }
         const PatchedForwardResult ctrl_res = b.eval_patched_forward(ctrl_req);
 
+        const std::size_t need_cap_elems =
+            static_cast<std::size_t>(nC) * static_cast<std::size_t>(T) * static_cast<std::size_t>(H);
+        if (!ctrl_res.supported || ko_res.num_tokens != T || ctrl_res.num_tokens != T ||
+            ko_res.captured_residuals.size() < need_cap_elems ||
+            ctrl_res.captured_residuals.size() < need_cap_elems) {
+          throw std::runtime_error(
+              "Patched forward returned truncated residuals for Thought Chain (prompt length " +
+              std::to_string(T) + " may exceed backend prefill chunk limit)");
+        }
+
         // Causal masking sanity check: positions strictly before pos_u must not drift!
         float max_pre_drift = 0.0f;
         const int last_ci = nC - 1;
         for (int t = 0; t < u.node.pos; ++t) {
           const float* hb = h_base_at(last_ci, t);
           const float* hk = ko_res.captured_residuals.data() +
-                            (static_cast<std::size_t>(last_ci) * T + static_cast<std::size_t>(t)) * H;
+                            (static_cast<std::size_t>(last_ci) * static_cast<std::size_t>(T) +
+                             static_cast<std::size_t>(t)) *
+                                static_cast<std::size_t>(H);
           double diff_sq = 0.0, base_sq = 0.0;
           for (int i = 0; i < H; ++i) {
             const double d = static_cast<double>(hk[i] - hb[i]);
@@ -1770,6 +1802,11 @@ ThoughtChainResult CausalLensService::run_thought_chain(const ThoughtChainReq& r
             b.project_residuals_to_logits(ko_res.captured_residuals, nC * T);
         const std::vector<float> ctrl_logits =
             b.project_residuals_to_logits(ctrl_res.captured_residuals, nC * T);
+        const std::size_t need_logit_elems =
+            static_cast<std::size_t>(nC) * static_cast<std::size_t>(T) * static_cast<std::size_t>(V);
+        if (ko_logits.size() < need_logit_elems || ctrl_logits.size() < need_logit_elems) {
+          throw std::runtime_error("Projected logits incomplete during Thought Chain knockout");
+        }
 
         // Analytical same-position geometric edit (zero extra forward pass!) for pos_w == pos_u.
         std::vector<float> geo_vecs(static_cast<std::size_t>(nC) * H, 0.0f);
@@ -1783,6 +1820,9 @@ ThoughtChainResult CausalLensService::run_thought_chain(const ThoughtChainReq& r
           for (int i = 0; i < H; ++i) gd[i] = hb[i] - d_u * u.dir[static_cast<std::size_t>(i)];
         }
         const std::vector<float> geo_logits = b.project_residuals_to_logits(geo_vecs, nC);
+        if (geo_logits.size() < static_cast<std::size_t>(nC) * static_cast<std::size_t>(V)) {
+          throw std::runtime_error("Projected geometric-edit logits incomplete in Thought Chain");
+        }
 
         // Measure edge u -> w for every downstream/same-pos intermediate thought w != u.
         for (int wi = 0; wi < static_cast<int>(selected.size()); ++wi) {
@@ -1863,7 +1903,11 @@ ThoughtChainResult CausalLensService::run_thought_chain(const ThoughtChainReq& r
           oe.clears_control = u.node.clears_output_ctrl;
           oe.dst_curve_after_ko.assign(static_cast<std::size_t>(nC), 0.0f);
           for (int ci = 0; ci < nC; ++ci) {
-            const float* lg = ko_logits.data() + static_cast<std::size_t>(ci * T + (T - 1)) * V;
+            const float* lg =
+                ko_logits.data() +
+                (static_cast<std::size_t>(ci) * static_cast<std::size_t>(T) +
+                 static_cast<std::size_t>(T - 1)) *
+                    static_cast<std::size_t>(V);
             oe.dst_curve_after_ko[static_cast<std::size_t>(ci)] = std::exp(log_prob_of(lg, V, target_id));
           }
           if (std::abs(u.node.output_delta_logp) >= 0.06f || oe.clears_control) {
@@ -1926,75 +1970,71 @@ SpaceAtomsResult CausalLensService::compute_space_atoms(const std::string& model
     return res;
   }
 
-  // Only invoke GPU lm_head projection if the model is ALREADY loaded (never force a slow swap on Space view!).
-  const bool loaded_now = (coord_.active_model_id() == model_id);
-  if (loaded_now) {
-    try {
-      coord_.with_model(model_id, "space_atoms", [&](ModelBackend& b, std::atomic<bool>&) {
-        const int H = b.info().hidden_dim;
-        std::vector<int> valid_idx;
-        std::vector<float> flat_dirs;
-        for (int i = 0; i < static_cast<int>(atoms.size()); ++i) {
-          if (static_cast<int>(atoms[static_cast<std::size_t>(i)].direction.size()) == H) {
-            valid_idx.push_back(i);
-            flat_dirs.insert(flat_dirs.end(), atoms[static_cast<std::size_t>(i)].direction.begin(),
-                             atoms[static_cast<std::size_t>(i)].direction.end());
-          }
+  // Only invoke GPU lm_head projection if the model is ALREADY loaded and idle (never force a slow swap or block Space view!).
+  try {
+    (void)coord_.try_with_loaded_model(model_id, /*wait_lock=*/false, [&](ModelBackend& b) {
+      const int H = b.info().hidden_dim;
+      std::vector<int> valid_idx;
+      std::vector<float> flat_dirs;
+      for (int i = 0; i < static_cast<int>(atoms.size()); ++i) {
+        if (static_cast<int>(atoms[static_cast<std::size_t>(i)].direction.size()) == H) {
+          valid_idx.push_back(i);
+          flat_dirs.insert(flat_dirs.end(), atoms[static_cast<std::size_t>(i)].direction.begin(),
+                           atoms[static_cast<std::size_t>(i)].direction.end());
         }
-        if (valid_idx.empty()) return 0;
+      }
+      if (valid_idx.empty()) return;
 
-        const int n_valid = static_cast<int>(valid_idx.size());
-        const std::vector<float> logits = b.project_residuals_to_logits(flat_dirs, n_valid);
-        if (logits.empty()) return 0;
-        const int V = static_cast<int>(logits.size() / static_cast<std::size_t>(n_valid));
+      const int n_valid = static_cast<int>(valid_idx.size());
+      const std::vector<float> logits = b.project_residuals_to_logits(flat_dirs, n_valid);
+      if (logits.empty()) return;
+      const int V = static_cast<int>(logits.size() / static_cast<std::size_t>(n_valid));
 
-        for (int vi = 0; vi < n_valid; ++vi) {
-          const auto& atom = atoms[static_cast<std::size_t>(valid_idx[static_cast<std::size_t>(vi)])];
-          const float* row = logits.data() + static_cast<std::size_t>(vi) * V;
+      for (int vi = 0; vi < n_valid; ++vi) {
+        const auto& atom = atoms[static_cast<std::size_t>(valid_idx[static_cast<std::size_t>(vi)])];
+        const float* row = logits.data() + static_cast<std::size_t>(vi) * V;
 
-          // Compute exact z-score / normalized cosine proxy of nearest vocabulary tokens.
-          double sum_sq = 0.0;
-          for (int v = 0; v < V; ++v) {
-            if (std::isfinite(row[v])) sum_sq += static_cast<double>(row[v]) * row[v];
-          }
-          const double row_rms = std::sqrt(sum_sq / std::max(1, V));
-          const auto top8 = topk_indices(row, V, 8);
-
-          SpaceAtomPoint pt;
-          pt.atom_id = atom.atom_id;
-          pt.label = !atom.label.empty() ? atom.label : atom.atom_id;
-          pt.status = concept_status_to_string(atom.status);
-          pt.auroc = atom.heldout_auroc;
-          pt.layer = atom.peak_layer;
-
-          float top_logit = top8.empty() ? 0.0f : top8[0].second;
-          // Convert peak logit concentration (top / (top + 3*rms)) to calibrated [0..1] word-alignment score.
-          const float word_align =
-              (row_rms > 1e-6 && top_logit > 0.0f)
-                  ? std::clamp(static_cast<float>(top_logit / (top_logit + 4.5 * row_rms)), 0.0f, 0.98f)
-                  : 0.25f;
-          // Verified xeno atoms sit higher above the verbal floor when word alignment is weak!
-          pt.max_word_cos = word_align;
-          pt.elevation = std::clamp(1.0f - word_align, 0.08f, 1.0f);
-
-          double w_sum = 0.0;
-          for (const auto& [tid, lg] : top8) {
-            const float w = std::exp(std::clamp((lg - top_logit) * 0.5f, -12.0f, 0.0f));
-            pt.nearest_token_ids.push_back(tid);
-            pt.nearest_token_texts.push_back(b.decode_token_text(tid));
-            pt.nearest_weights.push_back(w);
-            w_sum += static_cast<double>(w);
-          }
-          if (w_sum > 1e-8) {
-            for (float& w : pt.nearest_weights) w = static_cast<float>(w / w_sum);
-          }
-          res.atoms.push_back(std::move(pt));
+        // Compute exact z-score / normalized cosine proxy of nearest vocabulary tokens.
+        double sum_sq = 0.0;
+        for (int v = 0; v < V; ++v) {
+          if (std::isfinite(row[v])) sum_sq += static_cast<double>(row[v]) * row[v];
         }
-        return 0;
-      });
-    } catch (const std::exception& ex) {
-      spdlog::warn("CausalLensService::compute_space_atoms GPU fallback: {}", ex.what());
-    }
+        const double row_rms = std::sqrt(sum_sq / std::max(1, V));
+        const auto top8 = topk_indices(row, V, 8);
+
+        SpaceAtomPoint pt;
+        pt.atom_id = atom.atom_id;
+        pt.label = !atom.label.empty() ? atom.label : atom.atom_id;
+        pt.status = concept_status_to_string(atom.status);
+        pt.auroc = atom.heldout_auroc;
+        pt.layer = atom.peak_layer;
+
+        float top_logit = top8.empty() ? 0.0f : top8[0].second;
+        // Convert peak logit concentration (top / (top + 3*rms)) to calibrated [0..1] word-alignment score.
+        const float word_align =
+            (row_rms > 1e-6 && top_logit > 0.0f)
+                ? std::clamp(static_cast<float>(top_logit / (top_logit + 4.5 * row_rms)), 0.0f, 0.98f)
+                : 0.25f;
+        // Verified xeno atoms sit higher above the verbal floor when word alignment is weak!
+        pt.max_word_cos = word_align;
+        pt.elevation = std::clamp(1.0f - word_align, 0.08f, 1.0f);
+
+        double w_sum = 0.0;
+        for (const auto& [tid, lg] : top8) {
+          const float w = std::exp(std::clamp((lg - top_logit) * 0.5f, -12.0f, 0.0f));
+          pt.nearest_token_ids.push_back(tid);
+          pt.nearest_token_texts.push_back(b.decode_token_text(tid));
+          pt.nearest_weights.push_back(w);
+          w_sum += static_cast<double>(w);
+        }
+        if (w_sum > 1e-8) {
+          for (float& w : pt.nearest_weights) w = static_cast<float>(w / w_sum);
+        }
+        res.atoms.push_back(std::move(pt));
+      }
+    });
+  } catch (const std::exception& ex) {
+    spdlog::warn("CausalLensService::compute_space_atoms GPU fallback: {}", ex.what());
   }
 
   // Fallback metadata-only points when model is in Standby (no VRAM swap required!)

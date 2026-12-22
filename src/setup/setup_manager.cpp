@@ -1,4 +1,5 @@
 #include "setup/setup_manager.h"
+#include "core/safetensors.h"
 #include "setup/hf_downloader.h"
 #include "setup/nvfp4_packer.h"
 
@@ -92,6 +93,32 @@ std::string SetupManager::start_prepare(const SetupPrepareReq& req) {
           st.expert_pack_path = pack_path;
           st.tensors_packed = stats.tensors_packed;
         });
+        if (!req.keep_bf16_shards && stats.tensors_packed > 0 && std::filesystem::exists(pack_path)) {
+          // Only remove shard files that contain exclusively packed routed-expert tensors,
+          // preserving every shard holding spine, embedding, norm, or LM-head weights.
+          std::error_code ec;
+          for (const auto& ent : std::filesystem::directory_iterator(req.target_dir, ec)) {
+            if (!ent.is_regular_file()) continue;
+            const auto p = ent.path();
+            if (p.extension() != ".safetensors" || p.filename() == pack_path.filename()) continue;
+            try {
+              const auto sf = SafetensorsFile::open(p);
+              if (sf.tensors().empty()) continue;
+              bool all_packed = true;
+              for (const auto& [tname, tinfo] : sf.tensors()) {
+                if (tinfo.dtype != "BF16" || tinfo.shape.size() != 2 || !pred(tname)) {
+                  all_packed = false;
+                  break;
+                }
+              }
+              if (all_packed) {
+                std::filesystem::remove(p, ec);
+                spdlog::info("Reclaimed pure-expert BF16 shard {}", p.filename().string());
+              }
+            } catch (...) {
+            }
+          }
+        }
       }
 
       if (req.on_complete) {

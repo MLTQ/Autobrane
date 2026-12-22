@@ -87,16 +87,17 @@ __global__ void nope_gqa_attn_kernel(
     const float* __restrict__ k_scales,
     const float* __restrict__ v_scales,
     __nv_bfloat16* __restrict__ out,
-    int T, int pos0, int n_q_heads, int n_kv_heads, int head_dim) {
+    int T, int pos0, int max_ctx, int n_q_heads, int n_kv_heads, int head_dim) {
   const int t = blockIdx.x;
   const int qh = blockIdx.y;
   const int lane = threadIdx.x;
-  if (t >= T || qh >= n_q_heads) return;
+  if (t >= T || qh >= n_q_heads || max_ctx <= 0) return;
 
   const int gqa_ratio = n_q_heads / n_kv_heads;
   const int kvh = qh / gqa_ratio;
   const int kv_dim = n_kv_heads * head_dim;
   const int q_pos = pos0 + t;
+  const int s_end = (q_pos < max_ctx) ? q_pos : (max_ctx - 1);
   const float scale = rsqrtf(static_cast<float>(head_dim));
 
   const __nv_bfloat16* q_row = q + static_cast<int64_t>(t) * n_q_heads * head_dim + qh * head_dim;
@@ -111,7 +112,7 @@ __global__ void nope_gqa_attn_kernel(
   float m_max = -1e30f;
   float l_sum = 0.0f;
 
-  for (int s = 0; s <= q_pos; ++s) {
+  for (int s = 0; s <= s_end; ++s) {
     float dot = 0.0f;
     float vv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
@@ -189,20 +190,20 @@ void nope_kv_append_fp8(
 
 void nope_gqa_attn_bf16(
     const __nv_bfloat16* q, const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,
-    __nv_bfloat16* out, int T, int pos0, int n_q_heads, int n_kv_heads, int head_dim,
+    __nv_bfloat16* out, int T, int pos0, int max_ctx, int n_q_heads, int n_kv_heads, int head_dim,
     cudaStream_t stream) {
   dim3 grid(T, n_q_heads);
   nope_gqa_attn_kernel<false><<<grid, 32, 0, stream>>>(
-      q, k_cache, v_cache, nullptr, nullptr, out, T, pos0, n_q_heads, n_kv_heads, head_dim);
+      q, k_cache, v_cache, nullptr, nullptr, out, T, pos0, max_ctx, n_q_heads, n_kv_heads, head_dim);
 }
 
 void nope_gqa_attn_fp8(
     const __nv_bfloat16* q, const uint8_t* k_cache_fp8, const uint8_t* v_cache_fp8,
     const float* k_scales, const float* v_scales, __nv_bfloat16* out,
-    int T, int pos0, int n_q_heads, int n_kv_heads, int head_dim, cudaStream_t stream) {
+    int T, int pos0, int max_ctx, int n_q_heads, int n_kv_heads, int head_dim, cudaStream_t stream) {
   dim3 grid(T, n_q_heads);
   nope_gqa_attn_kernel<true><<<grid, 32, 0, stream>>>(
-      q, k_cache_fp8, v_cache_fp8, k_scales, v_scales, out, T, pos0, n_q_heads, n_kv_heads, head_dim);
+      q, k_cache_fp8, v_cache_fp8, k_scales, v_scales, out, T, pos0, max_ctx, n_q_heads, n_kv_heads, head_dim);
 }
 
 }  // namespace autobrane::kernels

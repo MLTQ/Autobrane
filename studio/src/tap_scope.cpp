@@ -501,27 +501,39 @@ QString TapScopeItem::resolveTokenText(int tokenId) const {
 }
 
 void TapScopeItem::setTapLensPath(const QString &path) {
-    if (m_tapLensPath == path) return;
+    if (m_tapLensPath == path && !m_tapLensPendingReload) return;
     m_tapLensPath = path;
+    const std::uint64_t gen = ++m_tapLensLoadGen;
     emit tapLensChanged();
     if (path.isEmpty() || !QFileInfo::exists(path)) {
+        m_tapLensPendingReload = false;
         m_tapLens.reset();
         m_tapLensActive = false;
         m_wordAnchors.clear();
         emit tapLensChanged();
         return;
     }
-    if (m_tapLensLoading->exchange(true)) return;
+    if (m_tapLensLoading->exchange(true)) {
+        m_tapLensPendingReload = true;
+        return;
+    }
+    m_tapLensPendingReload = false;
     QPointer<TapScopeItem> self(this);
     auto loadFlag = m_tapLensLoading;
-    std::thread([self, loadFlag, path]() {
+    std::thread([self, loadFlag, path, gen]() {
         auto bundle = std::make_shared<TapLensBundle>();
         const bool ok = bundle->loadFile(path);
         loadFlag->store(false);
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, ok, bundle]() {
+        QMetaObject::invokeMethod(self, [self, ok, bundle, gen]() {
             if (!self) return;
-            if (!ok) return;
+            if (self->m_tapLensPendingReload) {
+                self->m_tapLensPendingReload = false;
+                const QString p = self->m_tapLensPath;
+                self->setTapLensPath(p);
+                return;
+            }
+            if (gen != self->m_tapLensLoadGen || !ok) return;
             self->m_tapLens = bundle;
             self->m_tapLensActive = true;
             self->rebuildWordAnchors();

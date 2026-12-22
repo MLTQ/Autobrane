@@ -711,13 +711,25 @@ void SpaceViewerItem::setPlaySpeed(double v) {
 }
 
 void SpaceViewerItem::reloadSpaceAsync() {
+    const std::uint64_t gen = ++m_loadGen;
+    auto resetSearchAndSelection = [this]() {
+        m_hasMatches = false;
+        m_matchMask.clear();
+        m_matchList.clear();
+        m_focusId = -1;
+        m_showingNNStar = false;
+        m_hoverId = -1;
+        m_selectionText.clear();
+    };
     if (m_spacePath.isEmpty() || !QFileInfo::exists(m_spacePath)) {
+        m_pendingReload = false;
         m_bundle.reset();
         m_catHidden.clear();
         m_colorLut.clear();
+        resetSearchAndSelection();
         rebuildCategoryList();
         resolveXiAtomPositions();
-        m_statusText = "No space file yet — click BUILD SPACE or run tools/embed_space.py";
+        m_statusText = "No space pack loaded yet — click Build Space pack (C++/CUDA) or Open .bin";
         emit dataChanged();
         emit statusChanged();
         update();
@@ -735,7 +747,7 @@ void SpaceViewerItem::reloadSpaceAsync() {
     auto busyFlag = m_loading;
     QPointer<SpaceViewerItem> self(this);
 
-    std::thread([path, busyFlag, self] {
+    std::thread([path, busyFlag, self, gen] {
         auto bundle = std::make_shared<SpaceBundle>();
         bool ok = false;
         QString errMsg;
@@ -875,11 +887,14 @@ void SpaceViewerItem::reloadSpaceAsync() {
 
         busyFlag->store(false);
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, ok, bundle, errMsg] {
+        QMetaObject::invokeMethod(self, [self, ok, bundle, errMsg, gen] {
             if (!self) return;
             if (self->m_pendingReload) {
                 self->m_pendingReload = false;
                 self->reloadSpaceAsync();
+                return;
+            }
+            if (gen != self->m_loadGen) {
                 return;
             }
             if (!ok) {
@@ -888,6 +903,13 @@ void SpaceViewerItem::reloadSpaceAsync() {
                 return;
             }
             self->m_bundle = bundle;
+            self->m_hasMatches = false;
+            self->m_matchMask.clear();
+            self->m_matchList.clear();
+            self->m_focusId = -1;
+            self->m_showingNNStar = false;
+            self->m_hoverId = -1;
+            self->m_selectionText.clear();
             self->m_catHidden.assign(static_cast<std::size_t>(bundle->categories.size()), 0);
             self->rebuildCategoryList();
             self->rebuildColorLut();

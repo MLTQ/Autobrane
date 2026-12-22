@@ -1,6 +1,34 @@
 find_path(NEMOCHONK_LIBURING_INCLUDE_DIR liburing.h)
 find_library(NEMOCHONK_LIBURING_LIBRARY uring)
 
+# Sidecar L1B peer pool + dp4a MXFP4 MoE kernels compiled for sm_75 + primary architectures when ENABLE_SIDECAR=ON.
+set(_nemochonk_sidecar_archs ${CMAKE_CUDA_ARCHITECTURES})
+if(NOT DEFINED ENABLE_SIDECAR OR ENABLE_SIDECAR)
+  list(FIND _nemochonk_sidecar_archs "75" _nemochonk_has_75)
+  if(_nemochonk_has_75 EQUAL -1)
+    list(PREPEND _nemochonk_sidecar_archs "75")
+  endif()
+endif()
+
+add_library(autobrane_nemochonk_sidecar_kernels STATIC
+  src/cache/peer_pool.cu
+  src/kernels/moe/moe.cu
+)
+autobrane_public_includes(autobrane_nemochonk_sidecar_kernels)
+autobrane_cuda_target(autobrane_nemochonk_sidecar_kernels)
+set_target_properties(autobrane_nemochonk_sidecar_kernels PROPERTIES
+  CUDA_ARCHITECTURES "${_nemochonk_sidecar_archs}"
+)
+target_include_directories(autobrane_nemochonk_sidecar_kernels PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/third_party
+)
+target_link_libraries(autobrane_nemochonk_sidecar_kernels PUBLIC
+  autobrane_core
+)
+
 add_library(autobrane_model_nemochonk STATIC
   nemochonk_backend.cpp
   src/core/safetensors.cpp
@@ -12,12 +40,10 @@ add_library(autobrane_model_nemochonk STATIC
   src/cache/cpu_expert_avx2.cpp
   src/cache/cpu_expert_avx2_kernels.cpp
   src/cache/expert_cache.cpp
-  src/cache/peer_pool.cu
   src/kernels/common/trunk_gemm.cu
   src/kernels/resid/wide_residual.cu
   src/kernels/gdp/gdp.cu
   src/kernels/dsa/dsa.cu
-  src/kernels/moe/moe.cu
   src/kernels/moe/moe_grouped_i8.cu
   src/kernels/head/head.cu
   src/kernels/head/mtp_fast.cu
@@ -55,6 +81,7 @@ else()
 endif()
 
 target_link_libraries(autobrane_model_nemochonk PUBLIC
+  autobrane_nemochonk_sidecar_kernels
   autobrane_core
   autobrane_interp
 )

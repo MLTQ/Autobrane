@@ -419,6 +419,18 @@ class NemoChonkBackend final : public ModelBackend {
     runtime_->set_spec_mtp(params.enable_spec && runtime_->spine().mtp().loaded);
 
     const bool prev_sup = ext_tap_streamer_ ? ext_tap_streamer_->suppressed() : false;
+    struct GenRestoreGuard {
+      lechaton::NemoChonkRuntime* rt;
+      bool prev_spec;
+      TapStreamer* ts;
+      bool restore_ts;
+      bool prev_sup;
+      ~GenRestoreGuard() {
+        if (restore_ts && ts) ts->set_suppressed(prev_sup);
+        if (rt) rt->set_spec_mtp(prev_spec);
+      }
+    } gen_guard{runtime_.get(), prev_spec, ext_tap_streamer_, ext_tap_streamer_ && !params.stream_taps,
+                prev_sup};
     if (ext_tap_streamer_ && !params.stream_taps) {
       ext_tap_streamer_->set_suppressed(true);
     }
@@ -481,10 +493,6 @@ class NemoChonkBackend final : public ModelBackend {
         &lstats, nullptr, nullptr);
 
     if (use_mistral_parser) parser.flush_pending_tool_calls();
-    if (ext_tap_streamer_ && !params.stream_taps) {
-      ext_tap_streamer_->set_suppressed(prev_sup);
-    }
-    runtime_->set_spec_mtp(prev_spec);
 
     // Record last run for counterfactual branch_steer()
     last_run_prompt_ids_ = prompt_ids;
@@ -1280,6 +1288,7 @@ class NemoChonkBackend final : public ModelBackend {
   }
 
   std::string decode_token_text(int32_t token_id) const override {
+    std::lock_guard<std::mutex> lk(mu_);
     return tokenizer_ ? tokenizer_->decode_token(token_id, false) : std::string{};
   }
 
@@ -1288,7 +1297,11 @@ class NemoChonkBackend final : public ModelBackend {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_loaded_locked();
     BusyGuard bg(busy_);
-    if (count <= 0 || vecs_f32.empty()) return {};
+    const int H = manifest_.config.dim;
+    if (count <= 0 || H <= 0 ||
+        vecs_f32.size() < static_cast<std::size_t>(count) * static_cast<std::size_t>(H)) {
+      return {};
+    }
     return runtime_->project_residuals_to_logits(vecs_f32.data(), count, /*apply_final_norm=*/true);
   }
 
@@ -1534,7 +1547,7 @@ class NemoChonkBackend final : public ModelBackend {
                 if (fn.contains("arguments")) {
                   tc.arguments_json = fn["arguments"].is_string()
                                           ? fn["arguments"].get<std::string>()
-                                          : fn["arguments"].dump();
+                                          : fn["arguments"].dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
                 }
                 cm.tool_calls.push_back(std::move(tc));
               }

@@ -28,8 +28,21 @@ std::size_t write_string_cb(char* ptr, std::size_t size, std::size_t nmemb, void
   return size * nmemb;
 }
 
+struct ProgCtx {
+  std::string filename;
+  std::size_t base_offset = 0;
+  const DownloadProgressCb* cb = nullptr;
+  std::atomic<bool>* cancel = nullptr;
+};
+
 struct FileWriteCtx {
-  std::ofstream* ofs = nullptr;
+  std::filesystem::path part_path;
+  std::size_t existing = 0;
+  CURL* curl = nullptr;
+  ProgCtx* prog = nullptr;
+  std::ofstream ofs;
+  bool opened = false;
+  bool saw_non_2xx = false;
   std::size_t written = 0;
   std::atomic<bool>* cancel = nullptr;
 };
@@ -38,18 +51,28 @@ std::size_t write_file_cb(char* ptr, std::size_t size, std::size_t nmemb, void* 
   auto* ctx = static_cast<FileWriteCtx*>(userdata);
   if (ctx->cancel && ctx->cancel->load()) return 0;
   const std::size_t n = size * nmemb;
-  ctx->ofs->write(ptr, static_cast<std::streamsize>(n));
-  if (!ctx->ofs->good()) return 0;
+  if (!ctx->opened) {
+    long code = 0;
+    if (ctx->curl) curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &code);
+    // Do not corrupt .part with HTTP error pages/JSON (401/403/404/416/5xx).
+    if (code != 200 && code != 206) {
+      ctx->saw_non_2xx = true;
+      return n;
+    }
+    const bool append = (code == 206 && ctx->existing > 0);
+    if (!append && ctx->prog) {
+      // Server returned 200 OK (ignored Range) — overwrite cleanly instead of appending onto stale bytes.
+      ctx->prog->base_offset = 0;
+    }
+    ctx->ofs.open(ctx->part_path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+    if (!ctx->ofs) return 0;
+    ctx->opened = true;
+  }
+  ctx->ofs.write(ptr, static_cast<std::streamsize>(n));
+  if (!ctx->ofs.good()) return 0;
   ctx->written += n;
   return n;
 }
-
-struct ProgCtx {
-  std::string filename;
-  std::size_t base_offset = 0;
-  const DownloadProgressCb* cb = nullptr;
-  std::atomic<bool>* cancel = nullptr;
-};
 
 int xferinfo_cb(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t, curl_off_t) {
   auto* ctx = static_cast<ProgCtx*>(clientp);
@@ -128,7 +151,8 @@ HfDownloader::HfDownloader(std::string token) : token_(resolve_token(token)) {}
 
 std::vector<HfRepoFile> HfDownloader::list_repo_files(const std::string& repo_id,
                                                      const std::string& revision) const {
-  const std::string url = "https://huggingface.co/api/models/" + repo_id + "/tree/" + revision;
+  const std::string url =
+      "https://huggingface.co/api/models/" + repo_id + "/tree/" + revision + "?recursive=true";
   const std::string raw = http_get_string(url, token_);
   const auto j = nlohmann::json::parse(raw);
 
@@ -163,9 +187,6 @@ void HfDownloader::download_file(const std::string& repo_id, const std::string& 
     existing = std::filesystem::file_size(part_path);
   }
 
-  std::ofstream ofs(part_path, std::ios::binary | (existing > 0 ? std::ios::app : std::ios::trunc));
-  if (!ofs) throw std::runtime_error("Cannot open download destination: " + part_path.string());
-
   const std::string url =
       "https://huggingface.co/" + repo_id + "/resolve/" + revision + "/" + remote_path;
 
@@ -178,8 +199,13 @@ void HfDownloader::download_file(const std::string& repo_id, const std::string& 
     hdrs = curl_slist_append(hdrs, ("Authorization: Bearer " + token_).c_str());
   }
 
-  FileWriteCtx wctx{&ofs, 0, &cancel};
   ProgCtx pctx{remote_path, existing, &cb, &cancel};
+  FileWriteCtx wctx;
+  wctx.part_path = part_path;
+  wctx.existing = existing;
+  wctx.curl = curl;
+  wctx.prog = &pctx;
+  wctx.cancel = &cancel;
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
@@ -201,19 +227,24 @@ void HfDownloader::download_file(const std::string& repo_id, const std::string& 
   curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
   curl_slist_free_all(hdrs);
   curl_easy_cleanup(curl);
-  ofs.close();
+  if (wctx.ofs.is_open()) wctx.ofs.close();
 
   if (cancel.load()) throw std::runtime_error("Download cancelled");
   if (rc != CURLE_OK) {
     throw std::runtime_error("Download failed (" + remote_path + "): " + curl_easy_strerror(rc));
   }
-  // HTTP 416 means already completely downloaded in .part
-  if (http_code != 200 && http_code != 206 && http_code != 416) {
+  // HTTP 416 with an existing untouched .part means the file was already completely downloaded.
+  const bool resumed_complete = (http_code == 416 && existing > 0 && std::filesystem::exists(part_path));
+  if (http_code != 200 && http_code != 206 && !resumed_complete) {
     std::string hint;
     if (http_code == 401 || http_code == 403) {
       hint = " (gated or private repo: accept terms on huggingface.co and set HF_TOKEN or ~/.cache/huggingface/token)";
     }
     throw std::runtime_error("HTTP " + std::to_string(http_code) + " downloading " + remote_path + hint);
+  }
+  if (http_code == 200 && !wctx.opened) {
+    std::ofstream empty_ofs(part_path, std::ios::binary | std::ios::trunc);
+    if (!empty_ofs) throw std::runtime_error("Cannot create download destination: " + part_path.string());
   }
   std::filesystem::rename(part_path, local_path);
 }
@@ -238,28 +269,38 @@ void HfDownloader::download_model_repo(const std::string& repo_id,
   };
 
   std::vector<HfRepoFile> files;
+  std::string list_err;
+  bool used_fallback = false;
+  bool fallback_got_any = false;
   try {
     for (auto& f : list_repo_files(repo_id, revision)) {
       if (is_needed(f.path)) files.push_back(std::move(f));
     }
   } catch (const std::exception& ex) {
+    list_err = ex.what();
     // Re-throw auth errors immediately instead of hiding gated-repo 401/403 behind a fallback.
-    const std::string msg = ex.what();
-    if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
+    if (list_err.find("HTTP 401") != std::string::npos ||
+        list_err.find("HTTP 403") != std::string::npos) {
       throw;
     }
+    used_fallback = true;
     // Fallback: download config/adapter_config + index/adapter_model directly
     const std::vector<std::string> core_files = {
         "config.json", "adapter_config.json", "generation_config.json", "tokenizer.json",
         "tokenizer_config.json", "model.safetensors.index.json", "adapter_model.safetensors.index.json"
     };
     for (const auto& cf : core_files) {
+      if (cancel.load()) throw std::runtime_error("Download cancelled");
       const auto dst = target_dir / cf;
-      if (!std::filesystem::exists(dst)) {
-        try {
-          download_file(repo_id, cf, dst, revision, cb, cancel);
-        } catch (...) {
-        }
+      if (std::filesystem::exists(dst)) {
+        fallback_got_any = true;
+        continue;
+      }
+      try {
+        download_file(repo_id, cf, dst, revision, cb, cancel);
+        fallback_got_any = true;
+      } catch (...) {
+        if (cancel.load()) throw;
       }
     }
     const auto idx_path = std::filesystem::exists(target_dir / "adapter_model.safetensors.index.json")
@@ -277,7 +318,16 @@ void HfDownloader::download_model_repo(const std::string& repo_id,
       for (const auto& s : shards) files.push_back(HfRepoFile{s, 0, {}});
     } else if (std::filesystem::exists(target_dir / "adapter_config.json")) {
       files.push_back(HfRepoFile{"adapter_model.safetensors", 0, {}});
+    } else if (std::filesystem::exists(target_dir / "config.json")) {
+      files.push_back(HfRepoFile{"model.safetensors", 0, {}});
     }
+    if (files.empty() && !fallback_got_any) {
+      throw std::runtime_error("Failed to fetch repository '" + repo_id + "': " + list_err);
+    }
+  }
+  if (!used_fallback && files.empty()) {
+    throw std::runtime_error("No downloadable model or adapter files found in repository '" +
+                             repo_id + "'");
   }
 
   std::size_t total_bytes = 0;

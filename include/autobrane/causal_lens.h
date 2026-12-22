@@ -67,6 +67,7 @@ struct SwapCellInspectReq {
   std::string subspace_mode = "full";
   int layer = 0;
   int pos = 0;
+  int max_positions = 32;
   int top_k = 8;
   bool arm_sculpt_pin = false;    // Optional: drop the causal diff Δh directly as a Sculpt Pin
   float pin_strength = 1.0f;

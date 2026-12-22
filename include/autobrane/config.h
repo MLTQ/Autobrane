@@ -60,7 +60,7 @@ struct ProfileConfig {
 };
 
 struct HermesWatchConfig {
-  bool enabled = true;
+  bool enabled = false;
   std::filesystem::path home;       // Defaults to ~/.hermes
   double poll_interval_seconds = 0.5;
   bool unload_on_cloud = true;

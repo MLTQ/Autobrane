@@ -219,6 +219,7 @@ private:
 
     std::shared_ptr<const SpaceBundle> m_bundle;
     std::shared_ptr<std::atomic<bool>> m_loading = std::make_shared<std::atomic<bool>>(false);
+    std::uint64_t m_loadGen = 0;
     bool m_pendingReload = false;
     QString m_statusText = "No space pack loaded — browse or select a model space pack (.bin)";
     QString m_selectionText;

@@ -7092,7 +7092,8 @@ PerturbedEvalResult DeepSeekV41Runtime::eval_perturbed(
   const int T = std::min<int>(static_cast<int>(prompt.size()), kMaxBatch);
   const int slot = std::clamp(tok_slot, 0, T - 1);
   const int src_l = std::clamp(src_layer, -1, L - 1);
-  const int dst_l = std::clamp(dst_layer, 0, L - 1);
+  const bool want_final_mix = (dst_layer < 0 || dst_layer >= L);
+  const int dst_l = want_final_mix ? (L - 1) : dst_layer;
 
   struct EvalGuard {
     bool& s1; bool& s2; bool& ab; bool& st;
@@ -7137,7 +7138,7 @@ PerturbedEvalResult DeepSeekV41Runtime::eval_perturbed(
   cap.traj_tokens_offset = 0;
   cap.traj_total_tokens = T;
   cap.traj_out = &traj;
-  if (!want_logits) cap.stop_after_layer = dst_l;
+  if (!want_logits && !want_final_mix) cap.stop_after_layer = dst_l;
   probe_state_ = &cap;
 
   forward_batch_layers(prompt.data(), 0, T, LogitsMode::None, L3BudgetMode::Exact, patch_ptr);
@@ -7151,18 +7152,20 @@ PerturbedEvalResult DeepSeekV41Runtime::eval_perturbed(
     return f;
   };
 
-  const std::size_t layer_off = static_cast<std::size_t>(dst_l) * T * D;
+  const std::uint16_t* src_base =
+      want_final_mix ? traj.final_mix_bf16.data()
+                     : (traj.layer_mix_bf16.data() + static_cast<std::size_t>(dst_l) * T * D);
   if (all_positions) {
     out.dst_residuals.resize(static_cast<std::size_t>(T) * D);
     for (int t = 0; t < T; ++t) {
-      const std::uint16_t* row = traj.layer_mix_bf16.data() + layer_off + static_cast<std::size_t>(t) * D;
+      const std::uint16_t* row = src_base + static_cast<std::size_t>(t) * D;
       for (int i = 0; i < D; ++i) {
         out.dst_residuals[static_cast<std::size_t>(t) * D + i] = bf16_to_f(row[i]);
       }
     }
   } else {
     out.dst_residuals.resize(static_cast<std::size_t>(D));
-    const std::uint16_t* row = traj.layer_mix_bf16.data() + layer_off + static_cast<std::size_t>(slot) * D;
+    const std::uint16_t* row = src_base + static_cast<std::size_t>(slot) * D;
     for (int i = 0; i < D; ++i) {
       out.dst_residuals[static_cast<std::size_t>(i)] = bf16_to_f(row[i]);
     }

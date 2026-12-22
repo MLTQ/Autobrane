@@ -82,7 +82,7 @@ Rectangle {
                     onClicked: overlay.closeRequested()
                 }
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: overlay.borderCol }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: overlay.borderCol }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 36

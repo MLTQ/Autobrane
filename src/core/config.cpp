@@ -73,6 +73,7 @@ AutobraneConfig build_default_config() {
   });
   if (cfg.probe_dir.empty()) cfg.probe_dir = cfg.data_dir / "probes";
   cfg.hermes.home = home / ".hermes";
+  cfg.hermes.enabled = std::filesystem::exists(cfg.hermes.home);
 
   // 1. Qwen 4 (qwen4)
   {
@@ -262,6 +263,7 @@ AutobraneConfig build_default_config() {
     m.display_name = "Braid Toroid";
     m.model_id = "braid-toroid-520m";
     m.model_dir = first_existing({
+        cfg.data_dir / "models/braid-520m-chat",
         cfg.data_dir / "models/braid",
         home / "Code/Braid/checkpoints/braid-520m-chat",
         home / "Code/Braid/checkpoints/braid-520m-base-80k",
@@ -420,9 +422,13 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
           m.autobrane_pack_path = def_m->autobrane_pack_path;
         }
         if ((m.steering_dir.empty() || !std::filesystem::exists(m.steering_dir)) &&
-            !def_m->steering_dir.empty() && std::filesystem::exists(def_m->steering_dir)) {
+            !def_m->steering_dir.empty() &&
+            (m.steering_dir.empty() || std::filesystem::exists(def_m->steering_dir))) {
           m.steering_dir = def_m->steering_dir;
         }
+      }
+      if (m.steering_dir.empty() && !m.id.empty()) {
+        m.steering_dir = cfg.data_dir / "steering" / m.id;
       }
       m.preferred_primary_gpu = n["preferred_primary_gpu"].as<int>(-1);
       m.preferred_sidecar_gpu = n["preferred_sidecar_gpu"].as<int>(-1);

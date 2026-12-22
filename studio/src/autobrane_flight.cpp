@@ -3864,6 +3864,11 @@ void AutobraneFlightItem::extractConceptQuery(const QString &queryText) {
         const float invN = 1.f / std::max(1e-8f, float(std::sqrt(n2)));
 
         const auto &pk = *m_pack;
+        if (dAnchor < 0 || dAnchor >= pk.numTaps) {
+            m_sculptStatus = QStringLiteral("Pack changed during extract — retry");
+            emit sculptChanged();
+            return;
+        }
         const float *muX = pk.muX.data() + static_cast<std::size_t>(dAnchor) * H;
         std::vector<float> hCentered(static_cast<std::size_t>(H));
         double cSq = 0.0;
@@ -4232,9 +4237,15 @@ void AutobraneFlightItem::syncSculptLocksToServer(bool forceClear) {
 }
 
 void AutobraneFlightItem::ingestServerSculptLocks(const QVariantList &locks) {
-    // Keep unlocked local draft pins; replace locked/server-reported pins cleanly so Xenobrane-ported pins appear.
+    // Preserve existing local steerVec/zVec by ID so server syncs never wipe GPU steering directions.
+    std::unordered_map<QString, std::vector<float>> prevSteerById;
+    std::unordered_map<QString, std::vector<float>> prevZById;
     std::vector<SculptPin> kept;
     for (const auto &p : m_sculptPins) {
+        if (!p.id.isEmpty()) {
+            if (!p.steerVec.empty()) prevSteerById[p.id] = p.steerVec;
+            if (!p.zVec.empty()) prevZById[p.id] = p.zVec;
+        }
         if (!p.locked && p.origin == QLatin1String("local")) {
             kept.push_back(p);
         }
@@ -4256,6 +4267,21 @@ void AutobraneFlightItem::ingestServerSculptLocks(const QVariantList &locks) {
         sp.color = sp.origin.startsWith(QStringLiteral("xenobrane:"))
                        ? QColor(QStringLiteral("#F59E0B"))
                        : m_accent;
+        // Restore exact GPU steering vector from server payload or previous in-memory pin.
+        const QString vecB64 = lm.value(QStringLiteral("vector_b64")).toString();
+        if (!vecB64.isEmpty()) {
+            const QByteArray raw = QByteArray::fromBase64(vecB64.toLatin1());
+            const std::size_t nF = static_cast<std::size_t>(raw.size()) / sizeof(float);
+            if (nF > 0) {
+                sp.steerVec.resize(nF);
+                std::memcpy(sp.steerVec.data(), raw.constData(), nF * sizeof(float));
+            }
+        } else if (auto it = prevSteerById.find(sp.id); it != prevSteerById.end()) {
+            sp.steerVec = it->second;
+        }
+        if (auto zit = prevZById.find(sp.id); zit != prevZById.end()) {
+            sp.zVec = zit->second;
+        }
         if (m_pack) {
             int matchedId = (sp.conceptId >= 0 && sp.conceptId < m_pack->numConcepts) ? sp.conceptId : -1;
             if (matchedId < 0) {
@@ -4271,15 +4297,22 @@ void AutobraneFlightItem::ingestServerSculptLocks(const QVariantList &locks) {
                 sp.conceptId = matchedId;
                 sp.lon = m_pack->lon[static_cast<std::size_t>(matchedId)];
                 sp.lat = m_pack->lat[static_cast<std::size_t>(matchedId)];
-                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(matchedId) * K;
-                sp.zVec.assign(u, u + K);
+                if (sp.zVec.empty()) {
+                    const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(matchedId) * K;
+                    sp.zVec.assign(u, u + K);
+                }
             } else {
                 const std::uint32_t h = qHash(sp.label);
                 const int fallbackIdx = int(h % std::uint32_t(std::max(1, m_pack->numConcepts)));
                 sp.lon = m_pack->lon[static_cast<std::size_t>(fallbackIdx)];
                 sp.lat = m_pack->lat[static_cast<std::size_t>(fallbackIdx)];
-                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(fallbackIdx) * K;
-                sp.zVec.assign(u, u + K);
+                if (sp.zVec.empty()) {
+                    const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(fallbackIdx) * K;
+                    sp.zVec.assign(u, u + K);
+                }
+            }
+            if (sp.steerVec.empty() && static_cast<int>(sp.zVec.size()) >= K) {
+                sp.steerVec = buildContrastiveVecFromZ(sp.zVec.data(), K);
             }
         }
         kept.push_back(std::move(sp));

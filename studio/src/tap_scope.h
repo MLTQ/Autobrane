@@ -286,6 +286,8 @@ private:
     std::shared_ptr<const TapLensBundle> m_tapLens;
     std::shared_ptr<std::atomic<bool>> m_tapLensBusy = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> m_tapLensLoading = std::make_shared<std::atomic<bool>>(false);
+    std::uint64_t m_tapLensLoadGen = 0;
+    bool m_tapLensPendingReload = false;
     std::array<DepthPred, 4> m_depthPreds{};
     std::deque<DepthSnapshot> m_depthHistory;
     std::vector<WordAnchor> m_wordAnchors;

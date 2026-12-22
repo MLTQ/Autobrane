@@ -223,6 +223,11 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
           }
         }
       }
+      if (probe_path.empty() || !std::filesystem::exists(probe_path)) {
+        throw std::runtime_error(
+            "No FHK probe bank JSON found in " + probe_dir_.string() +
+            " (expected full_human_knowledge_1000.json or full_human_knowledge_10000.json)");
+      }
       std::vector<DomainMeta> domains;
       std::vector<ConceptMeta> concepts;
       load_probe_bank_json(probe_path, req.max_concepts, domains, concepts);
@@ -782,9 +787,15 @@ ModelFlightTrace XenobraneService::run_single_model_flight(
   }
 
   if (req.use_cache) {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (auto it = flight_cache_.find(cache_key); it != flight_cache_.end()) {
-      const auto& cached = it->second;
+    std::optional<ModelFlightTrace> cached_opt;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (auto it = flight_cache_.find(cache_key); it != flight_cache_.end()) {
+        cached_opt = it->second;
+      }
+    }
+    if (cached_opt.has_value()) {
+      const auto& cached = *cached_opt;
       prog.state = cached.error.empty() ? "done" : "error";
       prog.output_text = cached.output_text;
       prog.reasoning_text = cached.reasoning_text;
@@ -801,7 +812,7 @@ ModelFlightTrace XenobraneService::run_single_model_flight(
       prog.mean_out_of_brane = cached.mean_out_of_brane;
       prog.autobrane_mean_oob = cached.autobrane_mean_oob;
       emit_prog(prog);
-      return cached;
+      return *cached_opt;
     }
   }
 

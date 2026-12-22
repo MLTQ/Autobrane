@@ -1247,8 +1247,18 @@ Item {
                                             color: engine.xenoFlightBusy ? "#86EFAC" : theme.textMuted
                                             text: {
                                                 if (engine.xenoFlightBusy && engine.xenoFlightJob) {
-                                                    const done = Number(engine.xenoFlightJob.completed_models || 0)
-                                                    const tot = Number(engine.xenoFlightJob.total_models || root.selectedFlightModels.length)
+                                                    const job = engine.xenoFlightJob
+                                                    let done = Number(job.completed_models || 0)
+                                                    let tot = Number(job.total_models || 0)
+                                                    if (tot === 0 && job.models && job.models.length > 0) {
+                                                        tot = job.models.length
+                                                        done = 0
+                                                        for (let i = 0; i < job.models.length; ++i) {
+                                                            const ms = job.models[i].state
+                                                            if (ms === "done" || ms === "error" || ms === "cancelled") ++done
+                                                        }
+                                                    }
+                                                    if (tot === 0) tot = root.selectedFlightModels.length
                                                     return qsTr("%1 / %2 done").arg(done).arg(tot)
                                                 }
                                                 return qsTr("%1 models").arg(xenoCanvas.modelOutputs.length)
@@ -1264,9 +1274,13 @@ Item {
                                         font.family: "monospace"; font.pixelSize: 10
                                         color: engine.xenoFlightBusy ? "#7DD3FC" : theme.textMuted
                                         text: {
-                                            if (engine.xenoFlightBusy && engine.xenoFlightJob && engine.xenoFlightJob.active_model) {
-                                                const st = engine.xenoFlightJob.active_state || "running"
-                                                return qsTr("Active: %1 (%2)…").arg(engine.xenoFlightJob.active_model, root.stateLabel(st))
+                                            if (engine.xenoFlightBusy && engine.xenoFlightJob) {
+                                                const job = engine.xenoFlightJob
+                                                const activeMid = job.active_model || job.active_model_id || ""
+                                                if (activeMid.length > 0) {
+                                                    const st = job.active_state || job.state || "running"
+                                                    return qsTr("Active: %1 (%2)…").arg(activeMid, root.stateLabel(st))
+                                                }
                                             }
                                             if (xenoCanvas.activePrompt.length > 0)
                                                 return qsTr("Prompt: \"%1\"").arg(xenoCanvas.activePrompt)

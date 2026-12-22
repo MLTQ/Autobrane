@@ -13,7 +13,7 @@ Rectangle {
     readonly property bool compact: width < 1180
     readonly property var info: modelId && engine.backends ? engine.backends[modelId] : null
     readonly property bool loaded: modelId !== "" && (engine.activeModel === modelId || !!info?.telemetry?.loaded)
-    readonly property string state: engine.serverBusy ? qsTr("Switching…") : !engine.connected ? qsTr("Offline")
+    readonly property string statusText: engine.serverBusy ? qsTr("Switching…") : !engine.connected ? qsTr("Offline")
                                   : engine.swapping ? qsTr("Swapping…") : engine.activeModel || qsTr("Online")
     readonly property string gpu: engine.primaryGpuName.length ? qsTr("GPU %1 / %2 GB")
         .arg((engine.primaryVramUsedMb / 1024).toLocaleString(Qt.locale(), "f", 1))
@@ -36,7 +36,7 @@ Rectangle {
             color: theme.textPrimary
             Layout.rightMargin: 14
         }
-        Rectangle { visible: !bar.compact; width: 1; height: 24; color: theme.studio.border; Layout.rightMargin: 8 }
+        Rectangle { visible: !bar.compact; Layout.preferredWidth: 1; Layout.preferredHeight: 24; color: theme.studio.border; Layout.rightMargin: 8 }
         Row {
             spacing: bar.compact ? 2 : 6
             Repeater {
@@ -139,7 +139,7 @@ Rectangle {
                     color: engine.swapping || engine.serverBusy ? "#f7bd6c" : engine.connected ? "#58d7a0" : "#8792a7"
                 }
                 Text {
-                    text: bar.state
+                    text: bar.statusText
                     font.pixelSize: 13
                     width: Math.min(implicitWidth, bar.compact ? 95 : 145)
                     color: "#c6cedb"
@@ -149,7 +149,7 @@ Rectangle {
             HoverHandler { id: statusHover }
             ToolTip.visible: statusHover.hovered
             ToolTip.delay: 220
-            ToolTip.text: [engine.apiBaseUrl + " · " + bar.state, engine.primaryGpuName, bar.gpu,
+            ToolTip.text: [engine.apiBaseUrl + " · " + bar.statusText, engine.primaryGpuName, bar.gpu,
                            engine.hasSidecarGpu ? engine.sidecarGpuName : "", bar.ram].filter(Boolean).join("\n")
         }
         StudioButton {

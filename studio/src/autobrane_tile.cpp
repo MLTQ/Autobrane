@@ -126,8 +126,17 @@ void AutobraneTileItem::hoverLeaveEvent(QHoverEvent *) {
     }
 }
 
+void AutobraneTileItem::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        event->accept();
+    } else {
+        event->ignore();
+    }
+}
+
 void AutobraneTileItem::mouseReleaseEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton && !m_modelId.isEmpty()) {
+    if (event->button() == Qt::LeftButton && !m_modelId.isEmpty() &&
+        boundingRect().contains(event->position())) {
         emit inspectRequested(m_modelId);
     }
 }

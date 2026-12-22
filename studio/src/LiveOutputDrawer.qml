@@ -150,7 +150,7 @@ Rectangle {
                 RowLayout {
                     spacing: 6
                     Rectangle {
-                        width: 7; height: 7; radius: 4
+                        Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4
                         color: root.statusColor
                         SequentialAnimation on opacity {
                             loops: Animation.Infinite

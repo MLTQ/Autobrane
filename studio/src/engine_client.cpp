@@ -662,14 +662,23 @@ void EngineClient::setAutoThink(bool v) {
 }
 
 bool EngineClient::hasSystemdUserUnit() const {
-    const QString unitPath = QDir::homePath() + QStringLiteral("/.config/systemd/user/autobrane-serve.service");
-    return QFileInfo::exists(unitPath);
+    const QStringList candidates = {
+        QDir::homePath() + QStringLiteral("/.config/systemd/user/autobrane-serve.service"),
+        QStringLiteral("/etc/systemd/user/autobrane-serve.service"),
+        QStringLiteral("/usr/lib/systemd/user/autobrane-serve.service"),
+    };
+    for (const QString &unitPath : candidates) {
+        if (QFileInfo::exists(unitPath)) return true;
+    }
+    return false;
 }
 
 QString EngineClient::findServeBinary() const {
     const QStringList candidates = {
         QDir::homePath() + QStringLiteral("/.local/bin/autobrane-serve"),
         QCoreApplication::applicationDirPath() + QStringLiteral("/autobrane-serve"),
+        QCoreApplication::applicationDirPath() + QStringLiteral("/../../build/apps/serve/autobrane-serve"),
+        QCoreApplication::applicationDirPath() + QStringLiteral("/../../build-sm120a/apps/serve/autobrane-serve"),
         QCoreApplication::applicationDirPath() + QStringLiteral("/../../build/release/autobrane-serve"),
         QStringLiteral("/usr/local/bin/autobrane-serve"),
         QStringLiteral("/usr/bin/autobrane-serve"),
@@ -715,8 +724,11 @@ void EngineClient::startServer(const QString &optionalModelToLoad) {
 
     if (hasSystemdUserUnit()) {
         auto *proc = new QProcess(this);
+        auto done = std::make_shared<bool>(false);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc, loadAfter](int code, QProcess::ExitStatus) {
+                [this, proc, loadAfter, done](int code, QProcess::ExitStatus) {
+                    if (*done) return;
+                    *done = true;
                     const QString stderrText = QString::fromUtf8(proc->readAllStandardError()).trimmed();
                     proc->deleteLater();
                     if (code != 0) {
@@ -731,6 +743,16 @@ void EngineClient::startServer(const QString &optionalModelToLoad) {
                                    : tr("Autobrane server started unloaded (0 B GPU VRAM)"),
                                false);
                     scheduleStartupPollBurst();
+                });
+        connect(proc, &QProcess::errorOccurred, this,
+                [this, proc, done](QProcess::ProcessError err) {
+                    if (err != QProcess::FailedToStart || *done) return;
+                    *done = true;
+                    proc->deleteLater();
+                    m_serverBusy = false;
+                    m_pendingLoadAfterStart.clear();
+                    emit serverControlChanged();
+                    emit toast(tr("Failed to launch systemctl"), true);
                 });
         proc->start(QStringLiteral("systemctl"),
                     {QStringLiteral("--user"), QStringLiteral("start"),
@@ -777,8 +799,11 @@ void EngineClient::stopServer() {
 
     if (hasSystemdUserUnit()) {
         auto *proc = new QProcess(this);
+        auto done = std::make_shared<bool>(false);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc](int code, QProcess::ExitStatus) {
+                [this, proc, done](int code, QProcess::ExitStatus) {
+                    if (*done) return;
+                    *done = true;
                     const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
                     proc->deleteLater();
                     m_serverBusy = false;
@@ -793,20 +818,37 @@ void EngineClient::stopServer() {
                     }
                     QTimer::singleShot(400, this, &EngineClient::pollStatus);
                 });
+        connect(proc, &QProcess::errorOccurred, this,
+                [this, proc, done](QProcess::ProcessError err) {
+                    if (err != QProcess::FailedToStart || *done) return;
+                    *done = true;
+                    proc->deleteLater();
+                    m_serverBusy = false;
+                    emit serverControlChanged();
+                    emit toast(tr("Failed to launch systemctl"), true);
+                });
         proc->start(QStringLiteral("systemctl"),
                     {QStringLiteral("--user"), QStringLiteral("stop"),
                      QStringLiteral("autobrane-serve.service")});
     } else {
         auto *proc = new QProcess(this);
+        auto done = std::make_shared<bool>(false);
+        auto finishStop = [this, proc, done]() {
+            if (*done) return;
+            *done = true;
+            proc->deleteLater();
+            m_serverBusy = false;
+            m_connected = false;
+            m_activeModel.clear();
+            emit serverControlChanged();
+            emit statusChanged();
+            emit toast(tr("Autobrane server stopped"), false);
+        };
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc](int, QProcess::ExitStatus) {
-                    proc->deleteLater();
-                    m_serverBusy = false;
-                    m_connected = false;
-                    m_activeModel.clear();
-                    emit serverControlChanged();
-                    emit statusChanged();
-                    emit toast(tr("Autobrane server stopped"), false);
+                [finishStop](int, QProcess::ExitStatus) { finishStop(); });
+        connect(proc, &QProcess::errorOccurred, this,
+                [finishStop](QProcess::ProcessError err) {
+                    if (err == QProcess::FailedToStart) finishStop();
                 });
         proc->start(QStringLiteral("pkill"), {QStringLiteral("-TERM"), QStringLiteral("autobrane-serve")});
     }
@@ -822,8 +864,11 @@ void EngineClient::restartServer(const QString &optionalModelToLoad) {
 
     if (hasSystemdUserUnit()) {
         auto *proc = new QProcess(this);
+        auto done = std::make_shared<bool>(false);
         connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                [this, proc](int code, QProcess::ExitStatus) {
+                [this, proc, done](int code, QProcess::ExitStatus) {
+                    if (*done) return;
+                    *done = true;
                     const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
                     proc->deleteLater();
                     if (code != 0) {
@@ -836,12 +881,42 @@ void EngineClient::restartServer(const QString &optionalModelToLoad) {
                     emit toast(tr("Restarting Autobrane server (unloaded standby)…"), false);
                     scheduleStartupPollBurst();
                 });
+        connect(proc, &QProcess::errorOccurred, this,
+                [this, proc, done](QProcess::ProcessError err) {
+                    if (err != QProcess::FailedToStart || *done) return;
+                    *done = true;
+                    proc->deleteLater();
+                    m_serverBusy = false;
+                    m_pendingLoadAfterStart.clear();
+                    emit serverControlChanged();
+                    emit toast(tr("Failed to launch systemctl"), true);
+                });
         proc->start(QStringLiteral("systemctl"),
                     {QStringLiteral("--user"), QStringLiteral("restart"),
                      QStringLiteral("autobrane-serve.service")});
     } else {
-        stopServer();
-        QTimer::singleShot(900, this, [this, optionalModelToLoad] { startServer(optionalModelToLoad); });
+        auto *proc = new QProcess(this);
+        auto done = std::make_shared<bool>(false);
+        auto finishStopThenStart = [this, proc, done, optionalModelToLoad]() {
+            if (*done) return;
+            *done = true;
+            proc->deleteLater();
+            m_connected = false;
+            m_activeModel.clear();
+            emit statusChanged();
+            QTimer::singleShot(700, this, [this, optionalModelToLoad] {
+                m_serverBusy = false;
+                emit serverControlChanged();
+                startServer(optionalModelToLoad);
+            });
+        };
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [finishStopThenStart](int, QProcess::ExitStatus) { finishStopThenStart(); });
+        connect(proc, &QProcess::errorOccurred, this,
+                [finishStopThenStart](QProcess::ProcessError err) {
+                    if (err == QProcess::FailedToStart) finishStopThenStart();
+                });
+        proc->start(QStringLiteral("pkill"), {QStringLiteral("-TERM"), QStringLiteral("autobrane-serve")});
     }
 }
 
@@ -2117,6 +2192,16 @@ void EngineClient::startMultiModelFlight(const QString &bundleId, const QString 
             return;
         }
         m_activeFlightJobId = obj.value(QStringLiteral("job_id")).toString();
+        m_flightPollErrors = 0;
+        if (m_activeFlightJobId.isEmpty()) {
+            m_xenoFlightBusy = false;
+            m_xenoFlightJob.insert(QStringLiteral("state"), QStringLiteral("error"));
+            m_xenoFlightJob.insert(QStringLiteral("error"), tr("Server returned empty flight job_id"));
+            emit xenoChanged();
+            emit xenoFlightJobUpdated(m_xenoFlightJob);
+            emit toast(tr("Multi-model flight failed: empty job ID"), true);
+            return;
+        }
         m_xenoFlightJob = obj.toVariantMap();
         emit xenoChanged();
         emit xenoFlightJobUpdated(m_xenoFlightJob);
@@ -2142,11 +2227,27 @@ void EngineClient::pollActiveFlightJob() {
         m_flightStatusInFlight = false;
         if (jid != m_activeFlightJobId) return;
 
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         const QJsonObject obj = doc.object();
         if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            ++m_flightPollErrors;
+            const bool fatal = (httpStatus == 404 || httpStatus == 400 || m_flightPollErrors >= 5);
+            if (fatal) {
+                m_flightPollTimer.stop();
+                m_xenoFlightBusy = false;
+                const QString err = obj.value(QStringLiteral("error")).toString(
+                    httpStatus == 404 ? tr("Flight job expired or server restarted") : reply->errorString());
+                m_xenoFlightJob.insert(QStringLiteral("state"), QStringLiteral("error"));
+                m_xenoFlightJob.insert(QStringLiteral("error"), err);
+                m_xenoFlightJob.insert(QStringLiteral("stage"), tr("Lost connection: %1").arg(err));
+                emit xenoChanged();
+                emit xenoFlightJobUpdated(m_xenoFlightJob);
+                emit toast(tr("Multi-model flight interrupted: %1").arg(err), true);
+            }
             return;
         }
+        m_flightPollErrors = 0;
 
         m_xenoFlightJob = obj.toVariantMap();
         const QVariantList models = m_xenoFlightJob.value(QStringLiteral("models")).toList();
@@ -2223,13 +2324,32 @@ void EngineClient::fetchFlightModelTrace(const QString &jobId, const QString &mo
 }
 
 void EngineClient::cancelMultiModelFlight() {
-    if (m_activeFlightJobId.isEmpty()) return;
+    if (m_activeFlightJobId.isEmpty()) {
+        if (m_xenoFlightBusy) {
+            m_flightPollTimer.stop();
+            m_xenoFlightBusy = false;
+            emit xenoChanged();
+        }
+        return;
+    }
+    const QString jid = m_activeFlightJobId;
     QJsonObject body;
-    body.insert(QStringLiteral("job_id"), m_activeFlightJobId);
+    body.insert(QStringLiteral("job_id"), jid);
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/flight/cancel"));
     req.setTransferTimeout(10000);
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, jid] {
+        reply->deleteLater();
+        if (jid != m_activeFlightJobId) return;
+        const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || httpStatus == 404) {
+            m_flightPollTimer.stop();
+            m_xenoFlightBusy = false;
+            m_xenoFlightJob.insert(QStringLiteral("state"), QStringLiteral("cancelled"));
+            emit xenoChanged();
+            emit xenoFlightJobUpdated(m_xenoFlightJob);
+        }
+    });
     emit toast(tr("Stopping multi-model flight…"), false);
 }
 
@@ -2979,6 +3099,7 @@ void EngineClient::inspectSwapCell(const QString &modelId, const QString &donorP
         {QStringLiteral("subspace_mode"), subspaceMode},
         {QStringLiteral("layer"), layer},
         {QStringLiteral("pos"), pos},
+        {QStringLiteral("max_positions"), 32},
         {QStringLiteral("top_k"), 8},
         {QStringLiteral("arm_sculpt_pin"), armSculptPin},
         {QStringLiteral("pin_strength"), pinStrength},

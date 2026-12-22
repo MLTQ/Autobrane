@@ -33,7 +33,7 @@ void nope_gqa_attn_bf16(
     const __nv_bfloat16* k_cache,
     const __nv_bfloat16* v_cache,
     __nv_bfloat16* out,
-    int T, int pos0, int n_q_heads, int n_kv_heads, int head_dim,
+    int T, int pos0, int max_ctx, int n_q_heads, int n_kv_heads, int head_dim,
     cudaStream_t stream);
 
 void nope_gqa_attn_fp8(
@@ -43,7 +43,7 @@ void nope_gqa_attn_fp8(
     const float* k_scales,
     const float* v_scales,
     __nv_bfloat16* out,
-    int T, int pos0, int n_q_heads, int n_kv_heads, int head_dim,
+    int T, int pos0, int max_ctx, int n_q_heads, int n_kv_heads, int head_dim,
     cudaStream_t stream);
 
 }  // namespace autobrane::kernels

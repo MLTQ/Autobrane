@@ -17,6 +17,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -136,6 +137,7 @@ class DeepSeekV4Backend final : public ModelBackend {
   }
 
   ModelInfo info() const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
     ModelInfo mi;
     mi.id = profile_.id.empty() ? "deepseek" : profile_.id;
     mi.family = "deepseek_v4";
@@ -195,6 +197,7 @@ class DeepSeekV4Backend final : public ModelBackend {
   void load(const ProfileConfig& cfg, const HardwareInventory& hw,
             ProgressCb progress = nullptr) override {
     std::lock_guard<std::mutex> lk(mu_);
+    std::unique_lock<std::shared_mutex> llk(life_mu_);
     if (loaded_.load(std::memory_order_acquire)) return;
     if (!hw.has_primary_gpu()) {
       throw std::runtime_error("DeepSeek-V4.1 backend requires a CUDA-capable primary GPU");
@@ -336,6 +339,7 @@ class DeepSeekV4Backend final : public ModelBackend {
 
   void unload() override {
     std::lock_guard<std::mutex> lk(mu_);
+    std::unique_lock<std::shared_mutex> llk(life_mu_);
     if (!loaded_.load(std::memory_order_acquire) && !facade_.is_loaded()) {
       state_str_ = "unloaded";
       return;
@@ -350,6 +354,7 @@ class DeepSeekV4Backend final : public ModelBackend {
   bool is_loaded() const override { return loaded_.load(std::memory_order_acquire); }
 
   TelemetrySnapshot telemetry() const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
     TelemetrySnapshot t;
     t.loaded = loaded_.load(std::memory_order_acquire);
     t.active_requests = active_reqs_.load(std::memory_order_relaxed);
@@ -1313,6 +1318,7 @@ class DeepSeekV4Backend final : public ModelBackend {
   }
 
   std::string decode_token_text(int32_t token_id) const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
     return facade_.is_loaded() ? facade_.decode_token(token_id) : std::string{};
   }
 
@@ -1351,7 +1357,9 @@ class DeepSeekV4Backend final : public ModelBackend {
     const int H = dc.dim;
     const int V = dc.vocab_size;
     std::vector<int> ids(req.token_ids.begin(), req.token_ids.end());
-    const int T = static_cast<int>(ids.size());
+    constexpr int kMaxPerturbedBatch = 512;
+    const int T = std::min<int>(static_cast<int>(ids.size()), kMaxPerturbedBatch);
+    ids.resize(static_cast<std::size_t>(T));
     const int slot = (req.patch_pos < 0) ? (T - 1) : std::clamp(req.patch_pos, 0, T - 1);
     const int src_l = (req.patch_layer < 0) ? -1 : std::clamp(req.patch_layer, 0, L - 1);
     const int l_pos = (req.logits_pos < 0) ? (T - 1) : std::clamp(req.logits_pos, 0, T - 1);
@@ -1362,7 +1370,8 @@ class DeepSeekV4Backend final : public ModelBackend {
     std::vector<float> delta = req.delta_vec;
     float sc = req.scale;
     if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == H) {
-      const auto base = facade_.eval_perturbed(ids, -1, src_l, slot, {}, 0.0f, false, false);
+      const int probe_dst = (src_l == L - 1) ? -1 : src_l;
+      const auto base = facade_.eval_perturbed(ids, -1, probe_dst, slot, {}, 0.0f, false, false);
       if (static_cast<int>(base.dst_residuals.size()) == H) {
         double dot = 0.0;
         for (int i = 0; i < H; ++i) dot += static_cast<double>(base.dst_residuals[i]) * delta[i];
@@ -1379,7 +1388,8 @@ class DeepSeekV4Backend final : public ModelBackend {
 
     std::vector<float> final_all;
     for (std::size_t ci = 0; ci < cap_layers.size(); ++ci) {
-      const auto r = facade_.eval_perturbed(ids, src_l, cap_layers[ci], slot, delta, sc, true, false);
+      const int dst_arg = (cap_layers[ci] == L - 1) ? -1 : cap_layers[ci];
+      const auto r = facade_.eval_perturbed(ids, src_l, dst_arg, slot, delta, sc, true, false);
       if (r.dst_residuals.size() >= static_cast<std::size_t>(T) * H) {
         std::copy_n(r.dst_residuals.data(), static_cast<std::size_t>(T) * H,
                     out.captured_residuals.data() + ci * static_cast<std::size_t>(T) * H);
@@ -1388,7 +1398,7 @@ class DeepSeekV4Backend final : public ModelBackend {
     }
     if (req.return_logits) {
       if (final_all.size() < static_cast<std::size_t>(T) * H) {
-        const auto r = facade_.eval_perturbed(ids, src_l, L - 1, slot, delta, sc, true, false);
+        const auto r = facade_.eval_perturbed(ids, src_l, -1, slot, delta, sc, true, false);
         final_all = r.dst_residuals;
       }
       if (final_all.size() >= static_cast<std::size_t>(l_pos + 1) * H) {
@@ -1507,6 +1517,7 @@ class DeepSeekV4Backend final : public ModelBackend {
   }
 
   mutable std::mutex mu_;
+  mutable std::shared_mutex life_mu_;
   mutable std::mutex ctrl_mu_;
 
   ProfileConfig profile_;

@@ -1656,7 +1656,7 @@ ProjectAtomXenobraneResult ConceptLibraryService::project_to_xenobrane(
     res.k_dim = K;
     res.tap_index = tap_idx;
     res.in_brane_norm = static_cast<float>(std::sqrt(z_n2));
-    res.out_of_brane_ratio = static_cast<float>(std::clamp(perp_n2, 0.0, 1.0));
+    res.out_of_brane_ratio = static_cast<float>(std::sqrt(std::clamp(perp_n2, 0.0, 1.0)));
 
     res.z_proj = z_raw;
     const bool z_valid = normalize_unit(res.z_proj);

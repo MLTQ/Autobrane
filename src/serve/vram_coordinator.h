@@ -99,13 +99,25 @@ class VRAMCoordinator {
   // Executes `fn(ModelBackend&)` while holding active-request tracking and ensuring `model_key` is loaded.
   template <typename Fn>
   auto with_model(const std::string& model_key, const std::string& reason, Fn&& fn) {
-    bind_primary_device();
-    ModelBackend* b = ensure_loaded(model_key, reason);
-    std::lock_guard<std::mutex> exec_lk(exec_mu_);
-    bind_primary_device();
-    active_cancel_.store(false);
-    return fn(*b, active_cancel_);
+    std::string canonical = model_key;
+    if (const auto prof = model_profile(model_key)) canonical = prof->id;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      bind_primary_device();
+      ModelBackend* b = ensure_loaded(model_key, reason);
+      std::unique_lock<std::mutex> exec_lk(exec_mu_);
+      if (!b || !b->is_loaded() || active_model_id() != canonical) {
+        exec_lk.unlock();
+        continue;
+      }
+      bind_primary_device();
+      active_cancel_.store(false);
+      return fn(*b, active_cancel_);
+    }
+    throw std::runtime_error("Model '" + model_key + "' was concurrently unloaded before execution");
   }
+
+  // Serializes LoopExtension::set_loop_passes under swap_mu_ + exec_mu_ and re-attaches coordinator hooks.
+  bool apply_loop_passes(const std::string& model_key, int passes);
 
   // Ensures the calling HTTP/worker thread is bound to the discovered primary CUDA device.
   void bind_primary_device() const;
@@ -143,6 +155,7 @@ class VRAMCoordinator {
 
   AutobraneConfig cfg_;
   mutable std::mutex cfg_mu_;
+  mutable std::mutex hw_mu_;
   mutable HardwareInventory hw_;
   TapStreamer* tap_streamer_ = nullptr;
   PostLoadHook post_load_hook_;

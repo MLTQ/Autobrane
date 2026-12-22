@@ -4,7 +4,10 @@ pkgrel=1
 pkgdesc='Native desktop studio for Autobrane multi-model inference, Xenobrane consensus, and mechanistic interpretability'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'xdg-desktop-portal'
+         'curl' 'openssl' 'sqlite' 'zlib' 'yaml-cpp')
+optdepends=('cuda: NVIDIA CUDA runtime for autobrane-serve and autobrane-pack'
+            'liburing: io_uring O_DIRECT striped NVMe expert streaming')
 makedepends=('gcc' 'make')
 source=()
 sha256sums=()
@@ -17,13 +20,24 @@ build() {
 package() {
   cd "$startdir/.."
   install -Dm755 build/autobrane "$pkgdir/usr/bin/autobrane"
-  for bin in serve ctl pack inspect bench; do
-    if [ -x "../build/apps/$bin/autobrane-$bin" ]; then
-      install -Dm755 "../build/apps/$bin/autobrane-$bin" "$pkgdir/usr/bin/autobrane-$bin"
+  local engine_build=""
+  for cand in ../build ../build-sm120a ../build-dev; do
+    if [ -x "$cand/apps/serve/autobrane-serve" ]; then
+      engine_build="$cand"
+      break
     fi
   done
-  if [ -f "../systemd/autobrane-serve.service" ]; then
-    install -Dm644 "../systemd/autobrane-serve.service" "$pkgdir/usr/lib/systemd/user/autobrane-serve.service"
+  if [ -n "$engine_build" ]; then
+    for bin in serve ctl pack inspect bench; do
+      if [ -x "$engine_build/apps/$bin/autobrane-$bin" ]; then
+        install -Dm755 "$engine_build/apps/$bin/autobrane-$bin" "$pkgdir/usr/bin/autobrane-$bin"
+      fi
+    done
+    if [ -f "../systemd/autobrane-serve.service" ]; then
+      install -Dm644 "../systemd/autobrane-serve.service" "$pkgdir/usr/lib/systemd/user/autobrane-serve.service"
+    fi
+  else
+    echo "WARNING: engine binaries not found in ../build (run 'cmake --build --preset release' first); skipping autobrane-serve and systemd unit." >&2
   fi
   if [ -f "../config/autobrane.example.yaml" ]; then
     install -Dm644 "../config/autobrane.example.yaml" "$pkgdir/usr/share/autobrane/config.example.yaml"

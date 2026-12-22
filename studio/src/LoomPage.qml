@@ -1083,6 +1083,9 @@ Item {
                 sb.commitInput()
                 focus = false
             }
+            Keys.onShortcutOverride: (event) => {
+                if (event.key === Qt.Key_Escape) event.accepted = true
+            }
             Keys.onEscapePressed: {
                 cancelled = true
                 focus = false

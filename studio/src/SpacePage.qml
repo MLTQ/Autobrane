@@ -69,7 +69,7 @@ Item {
         function onSpacePackReady(mid, path) {
             if (mid === root.modelId) {
                 if (path && path.length > 0 && root.manualSpacePath.length === 0) {
-                    spaceView.spacePath = path
+                    root.manualSpacePath = path
                 }
                 spaceView.reload()
             }
@@ -271,7 +271,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 Rectangle {
-                    width: 8; height: 8; radius: 4
+                    Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
                     color: root.spaceBuildBusy ? "#f59e0b" : root.accentCol
                 }
                 Text {
@@ -400,7 +400,7 @@ Item {
                         anchors.fill: parent
                         spacing: 5
                         Rectangle {
-                            width: 7; height: 7; radius: 4
+                            Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4
                             color: modelData.color
                         }
                         Text {
