@@ -1150,7 +1150,8 @@ AutointerpResult ConceptLibraryService::run_autointerp_falsify(const AutointerpR
 
         Prompt p;
         p.raw_text = msg;
-        p.messages_json = json::array({json{{"role", "user"}, {"content", msg}}}).dump();
+        p.messages_json = json::array({json{{"role", "user"}, {"content", msg}}})
+                              .dump(-1, ' ', false, json::error_handler_t::replace);
         p.enable_thinking = false;
 
         GenerateParams gp;
@@ -1187,7 +1188,8 @@ AutointerpResult ConceptLibraryService::run_autointerp_falsify(const AutointerpR
             "\n\nDoes this description fit the marked token [[...]] in this excerpt? Answer Yes or No.";
         DecisionRequest dr;
         dr.prompt.raw_text = jmsg;
-        dr.prompt.messages_json = json::array({json{{"role", "user"}, {"content", jmsg}}}).dump();
+        dr.prompt.messages_json = json::array({json{{"role", "user"}, {"content", jmsg}}})
+                                      .dump(-1, ' ', false, json::error_handler_t::replace);
         dr.prompt.enable_thinking = false;
         dr.choices = {DecisionChoice{"Yes", yes_tok}, DecisionChoice{"No", no_tok}};
         dr.return_entropy = false;

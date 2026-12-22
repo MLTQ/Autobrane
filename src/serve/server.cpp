@@ -404,7 +404,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       j["tap_blocks"] = mi.default_tap_layers;
       j["tap_labels"] = mi.tap_labels;
       j["active_sculpt_locks"] = coord_.armed_sculpt_locks(pinned_model_key).size();
-      res.set_content(j.dump(), "application/json");
+      res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
       return;
     }
     json j = {
@@ -415,7 +415,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         {"active_operation", st.active_operation},
         {"loaded", !st.active_model.empty()},
     };
-    res.set_content(j.dump(), "application/json");
+    res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   };
   svr.Get("/health", health_handler);
   svr.Get("/v1/health", health_handler);
@@ -423,7 +423,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   svr.Get("/v1/hardware", [this](const httplib::Request&, httplib::Response& res) {
     auto hw = coord_.hardware();
     refresh_vram_free(hw);
-    res.set_content(hw_to_json(hw).dump(), "application/json");
+    res.set_content(hw_to_json(hw).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Get("/status", [this](const httplib::Request&, httplib::Response& res) {
@@ -537,7 +537,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                    {"reason", st.last_watcher_event->reason},
                                    {"ok", st.last_watcher_event->ok}};
     }
-    res.set_content(out.dump(), "application/json");
+    res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Get("/v1/models", [this, pinned_model_key](const httplib::Request&, httplib::Response& res) {
@@ -555,7 +555,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"max_model_len", mc.max_ctx},
       });
     }
-    res.set_content(json({{"object", "list"}, {"data", std::move(data)}}).dump(),
+    res.set_content(json({{"object", "list"}, {"data", std::move(data)}}).dump(-1, ' ', false, json::error_handler_t::replace),
                     "application/json");
   });
 
@@ -566,13 +566,13 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             const auto out = model_config_json(id);
             if (out.empty()) {
               res.status = 404;
-              res.set_content(json({{"ok", false}, {"error", "Unknown model: " + id}}).dump(),
+              res.set_content(json({{"ok", false}, {"error", "Unknown model: " + id}}).dump(-1, ' ', false, json::error_handler_t::replace),
                               "application/json");
               return;
             }
             json resp = out;
             resp["ok"] = true;
-            res.set_content(resp.dump(), "application/json");
+            res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
           });
 
   svr.Post(R"(/v1/models/([A-Za-z0-9_.-]+)/config)",
@@ -724,7 +724,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
                if (!found) {
                  res.status = 404;
-                 res.set_content(json({{"ok", false}, {"error", "Unknown model: " + id}}).dump(),
+                 res.set_content(json({{"ok", false}, {"error", "Unknown model: " + id}}).dump(-1, ' ', false, json::error_handler_t::replace),
                                  "application/json");
                  return;
                }
@@ -748,10 +748,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                json resp = model_config_json(id);
                resp["ok"] = true;
                resp["reloaded"] = do_reload;
-               res.set_content(resp.dump(), "application/json");
+               res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
              } catch (const std::exception& ex) {
                res.status = 400;
-               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                                "application/json");
              }
            });
@@ -760,14 +760,14 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     std::lock_guard<std::mutex> lk(log_mu_);
     json arr = json::array();
     for (const auto& l : log_ring_) arr.push_back(l);
-    res.set_content(json({{"logs", std::move(arr)}}).dump(), "application/json");
+    res.set_content(json({{"logs", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   // ── Server API Configuration & Continuous Decision-Mode Auto-Think (/v1/server/config, /v1/auto_think) ──
   svr.Get("/v1/server/config", [this](const httplib::Request&, httplib::Response& res) {
     json out = server_config_json();
     out["ok"] = true;
-    res.set_content(out.dump(), "application/json");
+    res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Post("/v1/server/config", [this](const httplib::Request& req, httplib::Response& res) {
@@ -795,10 +795,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                std::string(auto_think_config_snapshot().enabled ? "true" : "false"));
       json out = server_config_json();
       out["ok"] = true;
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(),
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     }
   });
@@ -806,7 +806,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   svr.Get("/v1/auto_think", [this](const httplib::Request&, httplib::Response& res) {
     json out = decision_api::auto_think_config_to_json(auto_think_config_snapshot());
     out["ok"] = true;
-    res.set_content(out.dump(), "application/json");
+    res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Post("/v1/auto_think", [this](const httplib::Request& req, httplib::Response& res) {
@@ -823,10 +823,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                std::to_string(snap.max_budget) + " debias=" + snap.debias);
       json out = decision_api::auto_think_config_to_json(snap);
       out["ok"] = true;
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(),
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     }
   });
@@ -838,18 +838,18 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                const std::string target = req.matches[1];
                coord_.ensure_loaded(target, "api:/swap");
                push_log("Swapped active model -> " + target);
-               res.set_content(json({{"ok", true}, {"active_model", coord_.active_model_id()}}).dump(),
+               res.set_content(json({{"ok", true}, {"active_model", coord_.active_model_id()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                                "application/json");
              } catch (const std::exception& ex) {
                res.status = 400;
-               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
              }
            });
 
   auto unload_handler = [this](const httplib::Request&, httplib::Response& res) {
     coord_.unload_all("api:/unload");
     push_log("Unloaded all models (0 B GPU VRAM)");
-    res.set_content(json({{"ok", true}, {"active_model", ""}}).dump(), "application/json");
+    res.set_content(json({{"ok", true}, {"active_model", ""}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   };
   svr.Post("/unload-all", unload_handler);
   svr.Post("/v1/unload", unload_handler);
@@ -860,11 +860,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const std::string target = resolve_target_model(req, body, pinned_model_key);
       coord_.ensure_loaded(target, "api:/v1/load");
       push_log("Loaded model " + target);
-      res.set_content(json({{"ok", true}, {"active_model", coord_.active_model_id()}}).dump(),
+      res.set_content(json({{"ok", true}, {"active_model", coord_.active_model_id()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -884,7 +884,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       DecisionBatchReq dbreq;
       dbreq.system_prompt = decision_api::kDefaultSystemPrompt;
       if (body.contains("messages") && body["messages"].is_array() && !body["messages"].empty()) {
-        dbreq.messages_json = body["messages"].dump();
+        dbreq.messages_json = body["messages"].dump(-1, ' ', false, json::error_handler_t::replace);
       } else {
         dbreq.input_text = prompt.raw_text;
       }
@@ -952,7 +952,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                    {{"message", "model '" + target +
                                     "' is unloaded; POST /v1/load, click LOAD (L), or pass \"load\": true"},
                     {"type", "server_error"}}}})
-                .dump(),
+                .dump(-1, ' ', false, json::error_handler_t::replace),
             "application/json");
         return;
       }
@@ -961,8 +961,8 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
       Prompt prompt;
       prompt.raw_text = build_prompt_text_from_messages(body);
-      if (body.contains("messages")) prompt.messages_json = body["messages"].dump();
-      if (body.contains("tools")) prompt.tools_json = body["tools"].dump();
+      if (body.contains("messages")) prompt.messages_json = body["messages"].dump(-1, ' ', false, json::error_handler_t::replace);
+      if (body.contains("tools")) prompt.tools_json = body["tools"].dump(-1, ' ', false, json::error_handler_t::replace);
       if (body.contains("enable_thinking") && body["enable_thinking"].is_boolean()) {
         prompt.enable_thinking = body["enable_thinking"].get<bool>();
       }
@@ -1025,7 +1025,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         if (at_dec.has_value()) {
           resp["auto_think"] = decision_api::auto_think_to_json(*at_dec);
         }
-        res.set_content(resp.dump(), "application/json");
+        res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
       } else {
         res.set_chunked_content_provider(
             "text/event-stream",
@@ -1044,7 +1044,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", nullptr}}})},
                             {"auto_think", decision_api::auto_think_to_json(*at_dec)},
                         };
-                        const std::string line = "data: " + at_chunk.dump() + "\n\n";
+                        const std::string line = "data: " + at_chunk.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
                         sink.write(line.data(), line.size());
                       }
                       int gen_n = 0;
@@ -1076,7 +1076,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                                {"has_logprob", d.has_logprob},
                                                {"is_thinking", d.is_thinking}}},
                             };
-                            const std::string line = "data: " + chunk.dump() + "\n\n";
+                            const std::string line = "data: " + chunk.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
                             return sink.write(line.data(), line.size()) && !cancel.load();
                           },
                           cancel);
@@ -1088,7 +1088,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
               } catch (const std::exception& ex) {
                 if (unload_after) coord_.unload_all("post-request-error");
                 const std::string err =
-                    "data: " + json({{"error", ex.what()}}).dump() + "\n\n";
+                    "data: " + json({{"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
                 sink.write(err.data(), err.size());
               }
               sink.done();
@@ -1097,7 +1097,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       }
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1115,14 +1115,14 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             json({{"error",
                    {{"message", "model '" + target +
                                     "' is unloaded; POST /v1/load, click LOAD (L), or pass \"load\": true"}}}})
-                .dump(),
+                .dump(-1, ' ', false, json::error_handler_t::replace),
             "application/json");
         return;
       }
 
       Prompt prompt;
       prompt.raw_text = build_prompt_text_from_messages(body);
-      if (body.contains("messages")) prompt.messages_json = body["messages"].dump();
+      if (body.contains("messages")) prompt.messages_json = body["messages"].dump(-1, ' ', false, json::error_handler_t::replace);
       GenerateParams gp;
       gp.max_new_tokens = body.value("max_tokens", 1024);
       gp.sampling.temperature = body.value("temperature", 0.7f);
@@ -1172,10 +1172,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (at_dec.has_value()) {
         out["auto_think"] = decision_api::auto_think_to_json(*at_dec);
       }
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1194,7 +1194,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                   {"error",
                    {{"message", "model '" + target +
                                     "' is unloaded; POST /v1/load, click LOAD (L), or pass \"load\": true"}}}})
-                .dump(),
+                .dump(-1, ' ', false, json::error_handler_t::replace),
             "application/json");
         return;
       }
@@ -1221,7 +1221,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             DecisionBatchReq dbreq;
             dbreq.system_prompt = dreq.system_prompt;
             dbreq.input_text = dreq.input_text;
-            if (dreq.has_messages) dbreq.messages_json = dreq.messages.dump();
+            if (dreq.has_messages) dbreq.messages_json = dreq.messages.dump(-1, ' ', false, json::error_handler_t::replace);
             dbreq.enable_thinking = dreq.enable_thinking;
             dbreq.reuse_prefix = dreq.reuse_prefix;
             dbreq.answer_prefix = dreq.answer_prefix;
@@ -1273,7 +1273,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
         if (batch_res.cancelled) {
           res.status = 503;
-          res.set_content(json({{"ok", false}, {"error", {{"message", "decision scoring cancelled"}}}}).dump(),
+          res.set_content(json({{"ok", false}, {"error", {{"message", "decision scoring cancelled"}}}}).dump(-1, ' ', false, json::error_handler_t::replace),
                           "application/json");
           return;
         }
@@ -1344,17 +1344,17 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"probs", result.probs},
                             {"entropy", result.entropy},
                             {"usage", {{"output_tokens", 0}}}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(),
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     }
   });
 
   svr.Get("/v1/live/snapshot", [this](const httplib::Request&, httplib::Response& res) {
-    res.set_content(live_hub_.snapshot_json().dump(), "application/json");
+    res.set_content(live_hub_.snapshot_json().dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   // Real-time HTTP SSE live output stream (/v1/live)
@@ -1371,7 +1371,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             sent_initial = true;
             const auto snap = live_hub_.snapshot_json();
             last_ver = snap.value("version", uint64_t{0});
-            const std::string evt = "data: " + snap.dump() + "\n\n";
+            const std::string evt = "data: " + snap.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
             return sink.write(evt.data(), evt.size());
           }
           const uint64_t next_ver = live_hub_.wait_update(last_ver, 500);
@@ -1381,7 +1381,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           }
           if (next_ver != last_ver) {
             last_ver = next_ver;
-            const std::string evt = "data: " + live_hub_.snapshot_json().dump() + "\n\n";
+            const std::string evt = "data: " + live_hub_.snapshot_json().dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
             return sink.write(evt.data(), evt.size());
           }
           const std::string ping = ": ping\n\n";
@@ -1421,11 +1421,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"nll", nll},
                             {"perplexity", ppl},
                             {"elapsed_ms", ms}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1449,11 +1449,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"loop_passes", passes},
                             {"supported_loop_passes", supported},
                             {"loaded", b != nullptr && b->is_loaded()}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1478,11 +1478,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"model", target},
                             {"loop_passes", passes},
                             {"applied_live", applied_live}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1537,10 +1537,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                                                           httplib::Response& res) {
     try {
       const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
-      res.set_content(build_lora_status_payload(target).dump(), "application/json");
+      res.set_content(build_lora_status_payload(target).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1623,10 +1623,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       resp["applied_live"] = applied_live;
       resp["reloaded"] = reloaded;
       resp["requires_reload"] = requires_reload;
-      res.set_content(resp.dump(), "application/json");
+      res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1653,10 +1653,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
 
       json resp = build_lora_status_payload(target);
       resp["applied_live"] = applied_live;
-      res.set_content(resp.dump(), "application/json");
+      res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1697,10 +1697,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json resp = build_lora_status_payload(target);
       resp["applied_live"] = applied_live;
       resp["reloaded"] = reloaded;
-      res.set_content(resp.dump(), "application/json");
+      res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1755,11 +1755,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"repo_id", repo_id},
                             {"target_dir", sr.target_dir.string()},
                             {"model", target}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1804,11 +1804,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"prompt_tokens", out.prompt_token_texts},
                             {"cells", std::move(cells)},
                             {"elapsed_ms", out.elapsed_ms}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1871,11 +1871,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"r_lens_top", ser_toks(out.r_lens_top)},
                             {"s_lens_top", ser_toks(out.s_lens_top)},
                             {"elapsed_ms", out.elapsed_ms}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1887,11 +1887,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const auto locks = coord_.armed_sculpt_locks(target);
       json arr = json::array();
       for (const auto& sp : locks) arr.push_back(lock_to_json(sp));
-      res.set_content(json({{"ok", true}, {"model", target}, {"count", arr.size()}, {"locks", std::move(arr)}}).dump(),
+      res.set_content(json({{"ok", true}, {"model", target}, {"count", arr.size()}, {"locks", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1925,11 +1925,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       coord_.set_armed_sculpt_locks(target, locks, true);
       json arr = json::array();
       for (const auto& sp : locks) arr.push_back(lock_to_json(sp));
-      res.set_content(json({{"ok", true}, {"model", target}, {"count", arr.size()}, {"locks", std::move(arr)}}).dump(),
+      res.set_content(json({{"ok", true}, {"model", target}, {"count", arr.size()}, {"locks", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1958,11 +1958,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"token_texts", batch.token_texts},
                             {"data_b64", b64_encode(reinterpret_cast<const uint8_t*>(batch.data.data()),
                                                     batch.data.size() * sizeof(float))}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -1991,7 +1991,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                               {"unloaded", true},
                               {"model", target},
                               {"error", "Model not loaded in VRAM"}})
-                            .dump(),
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
                         "application/json");
         return;
       }
@@ -2000,7 +2000,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                               {"busy", true},
                               {"model", target},
                               {"error", "GPU busy"}})
-                            .dump(),
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
                         "application/json");
         return;
       }
@@ -2009,7 +2009,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                               {"busy", true},
                               {"model", target},
                               {"error", "GPU busy"}})
-                            .dump(),
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
                         "application/json");
         return;
       }
@@ -2019,14 +2019,14 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"raw", out.verbalization},
                             {"token_ids", out.token_ids},
                             {"latency_ms", out.latency_ms}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       const std::string msg = ex.what();
       const bool is_busy = (msg.find("busy") != std::string::npos ||
                             msg.find("Busy") != std::string::npos);
       res.status = is_busy ? 200 : 400;
-      res.set_content(json({{"ok", false}, {"busy", is_busy}, {"error", msg}}).dump(),
+      res.set_content(json({{"ok", false}, {"busy", is_busy}, {"error", msg}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     }
   });
@@ -2040,10 +2040,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       snap["requested_model"] = target;
       snap["tap_recorded_model"] = tap_streamer_.active_model();
       snap["tap_recorded_packets"] = tap_streamer_.recorded_packet_count();
-      res.set_content(snap.dump(), "application/json");
+      res.set_content(snap.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2064,11 +2064,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"requested_model", target},
                             {"active_model", tap_streamer_.active_model()},
                             {"replayed_packets", replayed}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2096,11 +2096,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"model", target},
                             {"max_concepts", br.max_concepts},
                             {"output_path", br.output_path.string()}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2118,7 +2118,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"error", j.error},
       });
     }
-    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
+    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Post("/v1/autobrane/branch_steer", [this, pinned_model_key](const httplib::Request& req,
@@ -2182,11 +2182,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"text", out.text},
                             {"reasoning", out.reasoning},
                             {"token_ids", out.token_ids}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2219,11 +2219,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"active_count", steering_store_.active_count(target)},
                             {"apply_ms", apply_ms},
                             {"vectors", steering_store_.list_json(target, include_vec)}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2280,11 +2280,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"active_count", steering_store_.active_count(target)},
                             {"apply_ms", apply_ms},
                             {"vectors", steering_store_.list_json(target, false)}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2439,11 +2439,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"elapsed_ms", total_ms},
                             {"apply_ms", apply_ms},
                             {"vectors", steering_store_.list_json(target, false)}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2462,11 +2462,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"count", ls.token_ids.size()},
                             {"token_ids", ls.token_ids},
                             {"biases", ls.biases}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2485,11 +2485,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (auto* b = coord_.find_backend(target); b && b->is_loaded()) {
         b->set_lexotomy(ls);
       }
-      res.set_content(json({{"ok", true}, {"model", target}, {"count", ls.token_ids.size()}}).dump(),
+      res.set_content(json({{"ok", true}, {"model", target}, {"count", ls.token_ids.size()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2571,11 +2571,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"job_id", job->job_id},
                             {"model", target},
                             {"output_path", out_path.string()}})
-                          .dump(),
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2596,7 +2596,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"error", j->error},
       });
     }
-    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
+    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   // ── True Cross-Model Xenobrane Tab API (/v1/xenobrane/*) ─────────────────────────────────────
@@ -2621,7 +2621,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"member_effective_rank", b.member_effective_rank},
       });
     }
-    res.set_content(json({{"ok", true}, {"bundles", std::move(arr)}}).dump(), "application/json");
+    res.set_content(json({{"ok", true}, {"bundles", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Post("/v1/xenobrane/build", [this](const httplib::Request& req, httplib::Response& res) {
@@ -2640,10 +2640,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       br.also_export_v1_packs = body.value("also_export_v1_packs", true);
       const std::string jid = xeno_.start_build(br);
       push_log("Started native Xenobrane build job " + jid + " (" + br.bundle_name + ")");
-      res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(), "application/json");
+      res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2658,7 +2658,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                      {"output_path", j.output_path.string()},
                      {"error", j.error}});
     }
-    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
+    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   auto parse_flight_req = [](const json& body) {
@@ -2777,11 +2777,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                      {"prompt", out.prompt},
                                      {"k_dim", out.k_dim},
                                      {"traces", std::move(traces)}})
-                                   .dump(),
+                                   .dump(-1, ' ', false, json::error_handler_t::replace),
                                "application/json");
              } catch (const std::exception& ex) {
                res.status = 400;
-               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                                "application/json");
              }
            });
@@ -2796,13 +2796,13 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                push_log("Started multi-model flight " + jid + " across " +
                         std::to_string(fr.model_ids.size()) + " model(s)");
                if (const auto st = xeno_.flight_job_status(jid)) {
-                 res.set_content(flight_job_status_to_json(*st).dump(), "application/json");
+                 res.set_content(flight_job_status_to_json(*st).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
                } else {
-                 res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(), "application/json");
+                 res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
                }
              } catch (const std::exception& ex) {
                res.status = 400;
-               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                                "application/json");
              }
            });
@@ -2814,11 +2814,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                 jid.empty() ? xeno_.latest_flight_job_status() : xeno_.flight_job_status(jid);
             if (!st) {
               res.status = 404;
-              res.set_content(json({{"ok", false}, {"error", "Flight job not found"}}).dump(),
+              res.set_content(json({{"ok", false}, {"error", "Flight job not found"}}).dump(-1, ' ', false, json::error_handler_t::replace),
                               "application/json");
               return;
             }
-            res.set_content(flight_job_status_to_json(*st).dump(), "application/json");
+            res.set_content(flight_job_status_to_json(*st).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
           });
 
   svr.Get("/v1/xenobrane/flight/trace",
@@ -2829,7 +2829,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             if (jid.empty() || mid.empty()) {
               res.status = 400;
               res.set_content(
-                  json({{"ok", false}, {"error", "job_id and model_id are required"}}).dump(),
+                  json({{"ok", false}, {"error", "job_id and model_id are required"}}).dump(-1, ' ', false, json::error_handler_t::replace),
                   "application/json");
               return;
             }
@@ -2837,7 +2837,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             const auto tr = xeno_.flight_job_trace(jid, mid);
             if (!st || !tr) {
               res.status = 404;
-              res.set_content(json({{"ok", false}, {"error", "Flight trace not found"}}).dump(),
+              res.set_content(json({{"ok", false}, {"error", "Flight trace not found"}}).dump(-1, ' ', false, json::error_handler_t::replace),
                               "application/json");
               return;
             }
@@ -2847,7 +2847,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                   {"prompt", st->prompt},
                                   {"k_dim", st->k_dim},
                                   {"trace", flight_trace_to_json(*tr)}})
-                                .dump(),
+                                .dump(-1, ' ', false, json::error_handler_t::replace),
                             "application/json");
           });
 
@@ -2856,10 +2856,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const json body = req.body.empty() ? json::object() : json::parse(req.body);
       const std::string jid = body.value("job_id", std::string{});
       const bool cancelled = xeno_.cancel_flight_job(jid);
-      res.set_content(json({{"ok", true}, {"cancelled", cancelled}}).dump(), "application/json");
+      res.set_content(json({{"ok", true}, {"cancelled", cancelled}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2896,11 +2896,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                            {"applied_live", t.applied_live},
                            {"locks", std::move(lks)}});
       }
-      res.set_content(json({{"ok", out.ok}, {"error", out.error}, {"targets", std::move(targets)}}).dump(),
+      res.set_content(json({{"ok", out.ok}, {"error", out.error}, {"targets", std::move(targets)}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2910,7 +2910,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     try {
       auto* b = coord_.find_backend("braid");
       if (!b || !b->is_loaded()) {
-        res.set_content(json({{"ok", true}, {"loaded", false}, {"strand_k", 5}}).dump(),
+        res.set_content(json({{"ok", true}, {"loaded", false}, {"strand_k", 5}}).dump(-1, ' ', false, json::error_handler_t::replace),
                         "application/json");
         return;
       }
@@ -2918,11 +2918,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         res.set_content(ext->state_json(), "application/json");
         return;
       }
-      res.set_content(json({{"ok", false}, {"error", "Braid extension unavailable"}}).dump(),
+      res.set_content(json({{"ok", false}, {"error", "Braid extension unavailable"}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
   svr.Get("/v1/braid/checkpoints", [this](const httplib::Request&, httplib::Response& res) {
@@ -2934,11 +2934,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           return;
         }
       }
-      res.set_content(json({{"ok", true}, {"checkpoints", json::array()}}).dump(),
+      res.set_content(json({{"ok", true}, {"checkpoints", json::array()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -2961,7 +2961,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.set_content(out, "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   };
   svr.Post("/v1/braid/control", [braid_post](const auto& req, auto& res) { braid_post("control", req, res); });
@@ -2987,10 +2987,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       sr.hf_token = body.value("hf_token", "");
       const std::string jid = setup_.start_prepare(sr);
       push_log("Started native first-time setup job " + jid + " for " + sr.model_key);
-      res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(), "application/json");
+      res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3010,13 +3010,13 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                      {"expert_pack_path", j.expert_pack_path.string()},
                      {"error", j.error}});
     }
-    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
+    res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
   });
 
   svr.Post(R"(/v1/setup/cancel/([A-Za-z0-9_.-]+))",
            [this](const httplib::Request& req, httplib::Response& res) {
              const bool ok = setup_.cancel_job(req.matches[1]);
-             res.set_content(json({{"ok", ok}}).dump(), "application/json");
+             res.set_content(json({{"ok", ok}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
            });
 
   // ── Living Concept Library & Non-Verbal Xeno-Atom Routes (/v1/concepts/*) ────────────────────
@@ -3037,10 +3037,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json arr = json::array();
       for (const auto& a : atoms) arr.push_back(ConceptLibraryService::atom_to_json(a, false));
       out["atoms"] = std::move(arr);
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3065,10 +3065,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                std::to_string(static_cast<int>(r.mean_verbal_share * 100.0f)) + "% unexplained=" +
                std::to_string(static_cast<int>(r.mean_unexplained_share * 100.0f)) + "% (+" +
                std::to_string(r.pool_appended) + " pool)");
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3092,10 +3092,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       push_log("Harvested Representations on " + target + ": +" +
                std::to_string(r.new_atoms_added) + " atoms (total=" +
                std::to_string(r.total_atoms) + ")");
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3121,10 +3121,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       push_log("Autointerp falsification on " + target + ": verified=" +
                std::to_string(r.verified_count) + " xeno=" + std::to_string(r.xeno_count) +
                " candidate=" + std::to_string(r.candidate_count));
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3147,10 +3147,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       push_log("Knockout verify " + kr.atom_id + " on " + target + ": ratio=" +
                std::to_string(r.causal_ratio) +
                (r.causal_verified ? " [VERIFIED]" : " [BELOW CONTROL]"));
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3172,10 +3172,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json out = ConceptLibraryService::xenobrane_project_to_json(r);
       const float oob = std::clamp(r.out_of_brane_ratio, 0.0f, 1.0f);
       out["brane_explained_var"] = std::max(0.0f, 1.0f - oob * oob);
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3191,11 +3191,11 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       for (const auto& s : loom_.list_sessions(filter_model)) {
         arr.push_back(LoomService::session_summary_to_json(s));
       }
-      res.set_content(json({{"ok", true}, {"sessions", std::move(arr)}}).dump(),
+      res.set_content(json({{"ok", true}, {"sessions", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3207,17 +3207,17 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
               if (!sess) {
                 res.status = 404;
                 res.set_content(
-                    json({{"ok", false}, {"error", "Loom session not found: " + sid}}).dump(),
+                    json({{"ok", false}, {"error", "Loom session not found: " + sid}}).dump(-1, ' ', false, json::error_handler_t::replace),
                     "application/json");
                 return;
               }
               json out = LoomService::session_to_json(*sess, true);
               out["ok"] = true;
               out["session"] = LoomService::session_to_json(*sess, true);
-              res.set_content(out.dump(), "application/json");
+              res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
             } catch (const std::exception& ex) {
               res.status = 400;
-              res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+              res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                               "application/json");
             }
           });
@@ -3246,10 +3246,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                std::string((!r.session.nodes.empty() && r.session.nodes[0].has_rs_lens) ? "on"
                                                                                         : "off") +
                ")");
-      res.set_content(LoomService::analyze_result_to_json(r).dump(), "application/json");
+      res.set_content(LoomService::analyze_result_to_json(r).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3278,10 +3278,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                std::to_string(fr.fork_pos) +
                (r.has_control_sibling ? (" (causal_ratio=" + std::to_string(r.node.causal_ratio) + ")")
                                       : ""));
-      res.set_content(LoomService::fork_result_to_json(r).dump(), "application/json");
+      res.set_content(LoomService::fork_result_to_json(r).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3298,10 +3298,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const auto r = loom_.continue_follow_up(fr);
       push_log("Loom follow-up on " + fr.session_id + " from " + fr.parent_node_id +
                (r.ok ? (" -> " + r.node.node_id) : (" [error: " + r.error + "]")));
-      res.set_content(LoomService::fork_result_to_json(r).dump(), "application/json");
+      res.set_content(LoomService::fork_result_to_json(r).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3320,10 +3320,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const auto r = loom_.rollout_branches(rr);
       push_log("Loom rollout x" + std::to_string(r.nodes.size()) + " on " + rr.session_id +
                " from " + rr.parent_node_id + " @t" + std::to_string(rr.fork_pos));
-      res.set_content(LoomService::rollout_result_to_json(r).dump(), "application/json");
+      res.set_content(LoomService::rollout_result_to_json(r).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3336,17 +3336,17 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (!sess) {
         res.status = 404;
         res.set_content(
-            json({{"ok", false}, {"error", "Could not toggle bookmark for node " + nid}}).dump(),
+            json({{"ok", false}, {"error", "Could not toggle bookmark for node " + nid}}).dump(-1, ' ', false, json::error_handler_t::replace),
             "application/json");
         return;
       }
       json out = LoomService::session_to_json(*sess, true);
       out["ok"] = true;
       out["session"] = LoomService::session_to_json(*sess, true);
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3368,12 +3368,12 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const json meta = LoomService::to_autobrane_meta_json(r);
       if (!r.ok || fmt == "json") {
         if (!r.ok) res.status = 400;
-        res.set_content(meta.dump(), "application/json");
+        res.set_content(meta.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
         return;
       }
 
       // Compact binary framing ("ABFL" + uint32 LE json_len + JSON meta + raw BF16 [T, num_taps, H])
-      const std::string meta_bytes = meta.dump();
+      const std::string meta_bytes = meta.dump(-1, ' ', false, json::error_handler_t::replace);
       const uint32_t meta_len = static_cast<uint32_t>(meta_bytes.size());
       const std::size_t taps_bytes = r.taps_bf16.size() * sizeof(uint16_t);
       std::string out;
@@ -3387,7 +3387,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.set_content(std::move(out), "application/octet-stream");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 
@@ -3399,7 +3399,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const bool ok = loom_.prune_node(sid, nid);
       if (!ok) {
         res.status = 400;
-        res.set_content(json({{"ok", false}, {"error", "Could not prune node " + nid}}).dump(),
+        res.set_content(json({{"ok", false}, {"error", "Could not prune node " + nid}}).dump(-1, ' ', false, json::error_handler_t::replace),
                         "application/json");
         return;
       }
@@ -3407,10 +3407,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json out = sess ? LoomService::session_to_json(*sess, true) : json::object();
       out["ok"] = true;
       if (sess) out["session"] = LoomService::session_to_json(*sess, true);
-      res.set_content(out.dump(), "application/json");
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
-      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   });
 

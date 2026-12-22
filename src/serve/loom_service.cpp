@@ -1850,7 +1850,8 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
 
       if (is_chat) {
         seed_prompt.messages_json =
-            json::array({json{{"role", "user"}, {"content", req.prompt}}}).dump();
+            json::array({json{{"role", "user"}, {"content", req.prompt}}})
+                .dump(-1, ' ', false, json::error_handler_t::replace);
         // Capture exact chat-rendered prefix (with native special tokens) so recursive forks
         // inside the assistant's reply preserve the exact instruct chat template!
         try {
@@ -2484,7 +2485,7 @@ LoomForkResult LoomService::continue_follow_up(const LoomFollowUpReq& req) {
       if (is_chat) {
         const json msgs =
             build_chat_messages_for_lineage(sess_snap, req.parent_node_id, req.user_message);
-        follow_prompt.messages_json = msgs.dump();
+        follow_prompt.messages_json = msgs.dump(-1, ' ', false, json::error_handler_t::replace);
         follow_prompt.raw_text = req.user_message;
         rendered_prefix = parent.prompt_prefix + parent.text + "\n\n" + req.user_message + "\n";
         try {

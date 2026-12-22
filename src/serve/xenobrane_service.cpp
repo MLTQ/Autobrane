@@ -838,7 +838,8 @@ ModelFlightTrace XenobraneService::run_single_model_flight(
 
             Prompt p;
             p.messages_json =
-                nlohmann::json::array({{{"role", "user"}, {"content", req.prompt}}}).dump();
+                nlohmann::json::array({{{"role", "user"}, {"content", req.prompt}}})
+                    .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
             p.raw_text = req.prompt;
             p.enable_thinking = think_flag;
 

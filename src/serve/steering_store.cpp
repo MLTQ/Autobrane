@@ -398,7 +398,7 @@ void SteeringStore::upsert_and_save(const std::string& model_key, const std::fil
     {
       std::ofstream ofs(tmp_path);
       if (ofs) {
-        ofs << j.dump(2);
+        ofs << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
         ofs.flush();
       }
     }

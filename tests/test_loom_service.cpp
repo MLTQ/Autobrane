@@ -1232,6 +1232,31 @@ int main() {
                  "segment boundaries\n";
   }
 
+  // Test 7: Byte-level BPE partial UTF-8 fragments (e.g. lone 0x82 byte) serialize cleanly with
+  // error_handler_t::replace and round-trip through JSON parsing without throwing type_error.316.
+  {
+    LoomRolloutResult bad_utf8;
+    bad_utf8.ok = true;
+    bad_utf8.session.session_id = "utf8_bpe_test";
+    LoomNode nd;
+    nd.node_id = "n1";
+    nd.text = std::string("partial ") + "\x82" + " token";
+    LoomTokenColumn col;
+    col.pos = 0;
+    col.token_id = 42;
+    col.token_text = std::string("\xE2\x80");  // truncated 3-byte UTF-8 sequence
+    nd.ribbon.push_back(col);
+    bad_utf8.session.nodes.push_back(nd);
+    bad_utf8.nodes.push_back(nd);
+    const std::string dumped =
+        LoomService::rollout_result_to_json(bad_utf8).dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+    const auto parsed = nlohmann::json::parse(dumped);
+    assert(parsed.value("ok", false) == true);
+    assert(parsed["nodes"].size() == 1);
+    std::cout << "[PASS] Test 7: partial UTF-8 BPE byte serialization safety\n";
+  }
+
   std::filesystem::remove_all(tmp, ec);
   std::cout << "ALL test_loom_service TESTS PASSED\n";
   return 0;
