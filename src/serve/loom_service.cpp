@@ -246,6 +246,125 @@ std::string to_lower_trimmed(const std::string& s) {
   return t;
 }
 
+std::string truncate_label(const std::string& raw, std::size_t max_chars = 48) {
+  std::string s;
+  s.reserve(std::min(raw.size(), max_chars + 4));
+  bool prev_space = false;
+  for (char ch : raw) {
+    if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' ') {
+      if (!s.empty() && !prev_space) {
+        s.push_back(' ');
+        prev_space = true;
+      }
+    } else {
+      s.push_back(ch);
+      prev_space = false;
+    }
+  }
+  while (!s.empty() && s.back() == ' ') s.pop_back();
+  if (s.size() <= max_chars) return s;
+  std::size_t cut = max_chars;
+  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0u) == 0x80u) --cut;
+  return s.substr(0, cut) + "...";
+}
+
+int resolve_generated_start_pos(const LoomNode& node, int known_prefix_tokens,
+                                const std::string& prefix_str, ModelBackend& b) {
+  if (!node.ribbon.empty() && node.ribbon.front().pos == 0 && !prefix_str.empty()) {
+    std::size_t acc_len = 0;
+    for (const auto& col : node.ribbon) {
+      acc_len += col.token_text.size();
+      if (acc_len == prefix_str.size()) return col.pos + 1;
+      if (acc_len > prefix_str.size()) return col.pos;
+    }
+    return node.ribbon.back().pos + 1;
+  }
+  if (known_prefix_tokens >= 0) return known_prefix_tokens;
+  if (!node.ribbon.empty() && !node.text.empty()) {
+    std::size_t suf_len = 0;
+    for (int i = static_cast<int>(node.ribbon.size()) - 1; i >= 0; --i) {
+      suf_len += node.ribbon[static_cast<std::size_t>(i)].token_text.size();
+      if (suf_len >= node.text.size()) {
+        return node.ribbon[static_cast<std::size_t>(i)].pos;
+      }
+    }
+    return node.ribbon.front().pos;
+  }
+  if (!prefix_str.empty()) {
+    try {
+      return static_cast<int>(b.encode_plain_text(prefix_str).size());
+    } catch (...) {
+    }
+  }
+  return 0;
+}
+
+json build_chat_messages_for_lineage(const LoomSession& sess, const std::string& parent_node_id,
+                                     const std::string& new_user_message) {
+  std::unordered_map<std::string, const LoomNode*> by_id;
+  by_id.reserve(sess.nodes.size());
+  for (const auto& n : sess.nodes) by_id[n.node_id] = &n;
+
+  std::vector<const LoomNode*> lineage;
+  std::unordered_set<std::string> visited;
+  std::string cur = parent_node_id;
+  while (!cur.empty()) {
+    if (!visited.insert(cur).second) break;
+    auto it = by_id.find(cur);
+    if (it == by_id.end()) break;
+    lineage.push_back(it->second);
+    cur = it->second->parent_id;
+  }
+  std::reverse(lineage.begin(), lineage.end());
+
+  auto reconstruct_turn_assistant = [](const LoomNode* anchor,
+                                       const LoomNode& node) -> std::string {
+    const std::string full = node.prompt_prefix + node.text;
+    if (anchor != nullptr && !anchor->prompt_prefix.empty()) {
+      const std::string& ap = anchor->prompt_prefix;
+      if (full.size() >= ap.size() && full.compare(0, ap.size(), ap) == 0) {
+        return full.substr(ap.size());
+      }
+    }
+    return node.text;
+  };
+
+  json msgs = json::array();
+  const LoomNode* turn_anchor = nullptr;
+
+  for (std::size_t i = 0; i < lineage.size(); ++i) {
+    const LoomNode& node = *lineage[i];
+    if (i == 0 || node.op == LoomForkOp::Root) {
+      const std::string u = !node.user_turn.empty() ? node.user_turn : sess.root_prompt;
+      msgs.push_back(json{{"role", "user"}, {"content", u}});
+      if (!node.text.empty()) {
+        msgs.push_back(json{{"role", "assistant"}, {"content", node.text}});
+      }
+      turn_anchor = &node;
+    } else if (node.op == LoomForkOp::FollowUp) {
+      if (!node.user_turn.empty()) {
+        msgs.push_back(json{{"role", "user"}, {"content", node.user_turn}});
+      }
+      if (!node.text.empty()) {
+        msgs.push_back(json{{"role", "assistant"}, {"content", node.text}});
+      }
+      turn_anchor = &node;
+    } else {
+      const std::string asst = reconstruct_turn_assistant(turn_anchor, node);
+      if (!asst.empty()) {
+        if (!msgs.empty() && msgs.back().value("role", "") == "assistant") {
+          msgs.back()["content"] = asst;
+        } else {
+          msgs.push_back(json{{"role", "assistant"}, {"content", asst}});
+        }
+      }
+    }
+  }
+
+  msgs.push_back(json{{"role", "user"}, {"content", new_user_message}});
+  return msgs;
+}
+
 struct ParentSplit {
   std::string prefix;
   std::string post_fork_text;
@@ -319,13 +438,40 @@ ParentSplit reconstruct_parent_split(const LoomNode& parent, int req_fork_pos) {
 
 struct GenOutput {
   std::string text;
+  std::string reasoning;
   float mean_perplexity = 1.0f;
   int generated_tokens = 0;
 };
 
+struct LiveMirrorContext {
+  LiveOutputHub* hub = nullptr;
+  std::string endpoint;
+  std::string model_id;
+  std::string model_key;
+  std::string prompt_preview;
+  int prompt_tokens = 0;
+};
+
+LiveMirrorContext make_live_ctx(LiveOutputHub* hub, const std::string& endpoint,
+                                const ModelBackend& b, const std::string& model_key,
+                                const std::string& prompt_preview, int prompt_tokens = 0) {
+  LiveMirrorContext ctx;
+  ctx.hub = hub;
+  if (!hub) return ctx;
+  const ModelInfo mi = b.info();
+  ctx.endpoint = endpoint;
+  ctx.model_id = !mi.model_id.empty() ? mi.model_id : model_key;
+  ctx.model_key = model_key;
+  ctx.prompt_preview = prompt_preview;
+  ctx.prompt_tokens = std::max(0, prompt_tokens);
+  return ctx;
+}
+
 GenOutput run_generation_and_ppl_prompt(ModelBackend& backend, const Prompt& p,
                                         const std::string& fallback_prefix_text, int max_tokens,
-                                        float temperature, std::atomic<bool>& cancel) {
+                                        float temperature, std::atomic<bool>& cancel,
+                                        float top_p = 0.95f, uint64_t seed = 0,
+                                        const LiveMirrorContext* live = nullptr) {
   GenOutput out;
 
   GenerateParams gp;
@@ -333,23 +479,64 @@ GenOutput run_generation_and_ppl_prompt(ModelBackend& backend, const Prompt& p,
   gp.think_budget = 0;
   gp.sampling.temperature = std::max(0.0f, temperature);
   gp.sampling.top_k = (temperature <= 1e-6f) ? 1 : 64;
-  gp.sampling.top_p = (temperature <= 1e-6f) ? 1.0f : 0.95f;
+  gp.sampling.top_p = (temperature <= 1e-6f) ? 1.0f : std::clamp(top_p, 0.05f, 1.0f);
+  if (seed != 0) gp.sampling.seed = seed;
   gp.stream_taps = false;
 
+  struct LiveRunGuard {
+    LiveOutputHub* hub = nullptr;
+    int run_id = 0;
+    double final_tps = 0.0;
+    bool active = false;
+    ~LiveRunGuard() {
+      if (active && hub != nullptr && run_id > 0) {
+        try {
+          hub->finish_run(run_id, final_tps);
+        } catch (...) {
+        }
+      }
+    }
+  } live_guard;
+
+  if (live != nullptr && live->hub != nullptr) {
+    live_guard.hub = live->hub;
+    live_guard.run_id = live->hub->begin_run(live->endpoint, live->model_id, live->prompt_preview,
+                                             live->prompt_tokens, live->model_key);
+    live_guard.active = (live_guard.run_id > 0);
+  }
+
+  const auto t_gen0 = std::chrono::steady_clock::now();
   std::string streamed;
+  std::string streamed_reasoning;
   double sum_lp = 0.0;
   int n_lp = 0;
+  int gen_n = 0;
   TokenCallback cb = [&](const TokenDelta& td) {
+    ++gen_n;
     if (!td.text.empty()) streamed += td.text;
+    if (!td.reasoning_text.empty()) streamed_reasoning += td.reasoning_text;
     if (td.has_logprob && std::isfinite(td.logprob)) {
       sum_lp += static_cast<double>(td.logprob);
       ++n_lp;
+    }
+    if (live_guard.active) {
+      const double dt =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t_gen0).count();
+      const double tps = (dt > 1e-4) ? (static_cast<double>(gen_n) / dt) : 0.0;
+      live_guard.final_tps = tps;
+      live_guard.hub->append_delta(live_guard.run_id, td.reasoning_text, td.text, gen_n, tps,
+                                   td.token_id, td.logprob, td.has_logprob, td.is_thinking);
     }
     return !cancel.load();
   };
 
   const GenerateStats gs = backend.generate(p, gp, cb, cancel);
+  if (live_guard.active) {
+    const double tps = gs.decode_tps();
+    if (tps > 0.0) live_guard.final_tps = tps;
+  }
   out.text = !gs.full_text.empty() ? gs.full_text : streamed;
+  out.reasoning = !gs.full_reasoning.empty() ? gs.full_reasoning : streamed_reasoning;
   out.generated_tokens = gs.generated_tokens;
 
   if (n_lp > 0) {
@@ -377,11 +564,14 @@ GenOutput run_generation_and_ppl_prompt(ModelBackend& backend, const Prompt& p,
 }
 
 GenOutput run_generation_and_ppl(ModelBackend& backend, const std::string& prompt_text,
-                                 int max_tokens, float temperature, std::atomic<bool>& cancel) {
+                                 int max_tokens, float temperature, std::atomic<bool>& cancel,
+                                 float top_p = 0.95f, uint64_t seed = 0,
+                                 const LiveMirrorContext* live = nullptr) {
   Prompt p;
   p.raw_text = prompt_text;
   p.enable_thinking = false;
-  return run_generation_and_ppl_prompt(backend, p, prompt_text, max_tokens, temperature, cancel);
+  return run_generation_and_ppl_prompt(backend, p, prompt_text, max_tokens, temperature, cancel,
+                                       top_p, seed, live);
 }
 
 LoomChip chip_from_json(const json& j) {
@@ -443,7 +633,12 @@ LoomNode node_from_json(const json& j) {
   n.layer_end = j.value("layer_end", -1);
   n.strength = j.value("strength", 1.0f);
   n.prompt_prefix = j.value("prompt_prefix", "");
+  n.user_turn = j.value("user_turn", "");
+  n.injected_text = j.value("injected_text", "");
   n.text = j.value("text", "");
+  n.reasoning = j.value("reasoning", "");
+  n.generated_start_pos = j.value("generated_start_pos", 0);
+  n.bookmarked = j.value("bookmarked", false);
   n.mean_perplexity = j.value("mean_perplexity", 0.0f);
   n.kl_delta = j.value("kl_delta", 0.0f);
   n.control_kl_delta = j.value("control_kl_delta", 0.0f);
@@ -511,8 +706,13 @@ void LoomService::VerbalLruCache::clear() {
 // ── Lifecycle & Persistence Helpers ───────────────────────────────────────────────────────────────
 
 LoomService::LoomService(VRAMCoordinator& coord, XenobraneService& xeno,
-                         ConceptLibraryService& concepts, std::filesystem::path data_dir)
-    : coord_(coord), xeno_(xeno), concepts_(concepts), data_dir_(std::move(data_dir)) {
+                         ConceptLibraryService& concepts, std::filesystem::path data_dir,
+                         LiveOutputHub* live_hub)
+    : coord_(coord),
+      xeno_(xeno),
+      concepts_(concepts),
+      data_dir_(std::move(data_dir)),
+      live_hub_(live_hub) {
   std::error_code ec;
   std::filesystem::create_directories(data_dir_ / "loom", ec);
   reload_from_disk();
@@ -1638,12 +1838,14 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
     root.op = LoomForkOp::Root;
     root.intervention_label = is_chat ? "Chat Baseline" : "Raw Completion Baseline";
     root.prompt_prefix = req.prompt;
+    root.user_turn = req.prompt;
 
     coord_.with_model(req.model_id, "loom_analyze", [&](ModelBackend& b, std::atomic<bool>& cancel) {
       Prompt seed_prompt;
       seed_prompt.raw_text = req.prompt;
       seed_prompt.enable_thinking = false;
       std::string rendered_prefix = req.prompt;
+      int prefix_tok_count = -1;
 
       if (is_chat) {
         seed_prompt.messages_json =
@@ -1659,6 +1861,9 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
           pre_ll.top_k = 1;
           pre_ll.max_positions = 256;
           const auto pre_res = b.run_logit_lens(pre_ll);
+          if (!pre_res.prompt_token_ids.empty()) {
+            prefix_tok_count = static_cast<int>(pre_res.prompt_token_ids.size());
+          }
           if (!pre_res.prompt_token_texts.empty()) {
             std::string joined;
             for (const auto& t : pre_res.prompt_token_texts) joined += t;
@@ -1671,9 +1876,14 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
       root.prompt_prefix = rendered_prefix;
       std::string full_text = rendered_prefix;
       if (req.generate_tokens > 0) {
+        const LiveMirrorContext live_ctx = make_live_ctx(
+            live_hub_, "/v1/loom/analyze", b, req.model_id, req.prompt,
+            std::max(0, prefix_tok_count));
         const GenOutput gen = run_generation_and_ppl_prompt(
-            b, seed_prompt, rendered_prefix, req.generate_tokens, req.temperature, cancel);
+            b, seed_prompt, rendered_prefix, req.generate_tokens, req.temperature, cancel, 0.95f, 0,
+            &live_ctx);
         root.text = gen.text;
+        root.reasoning = gen.reasoning;
         root.mean_perplexity = gen.mean_perplexity;
         full_text += gen.text;
       } else {
@@ -1691,6 +1901,8 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
       }
 
       analyze_text_on_backend(b, req.model_id, full_text, req, root, cancel);
+      root.generated_start_pos =
+          resolve_generated_start_pos(root, prefix_tok_count, rendered_prefix, b);
 
       if (root.mean_perplexity <= 0.0f && !root.ribbon.empty()) {
         double sum_ent = 0.0;
@@ -1743,6 +1955,21 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
     res.error = "Cannot fork with op=root";
     return res;
   }
+  if (req.op == LoomForkOp::FollowUp) {
+    res.ok = false;
+    res.error = "Use continue_follow_up for op=follow_up";
+    return res;
+  }
+  if (req.op == LoomForkOp::Rollout) {
+    res.ok = false;
+    res.error = "Use rollout_branches for op=rollout";
+    return res;
+  }
+  if (req.op == LoomForkOp::Inject && req.injected_text.empty() && req.target_label.empty()) {
+    res.ok = false;
+    res.error = "injected_text is required for op=inject";
+    return res;
+  }
 
   // Snapshot parent node and session analysis options under lock.
   std::string model_id;
@@ -1781,6 +2008,7 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
   }
 
   const ParentSplit split = reconstruct_parent_split(parent, req.fork_pos);
+  const int prefix_tok_hint = !parent.ribbon.empty() ? (split.resolved_fork_pos + 1) : -1;
   const float strength = (req.strength > 0.0f) ? req.strength : 1.0f;
   const int max_tokens = std::clamp(req.max_tokens, 1, 512);
 
@@ -1826,6 +2054,59 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
           }
         }
       } restore_guard{b, saved_locks};
+
+      if (req.op == LoomForkOp::Inject || req.op == LoomForkOp::Edit) {
+        const std::string inj = !req.injected_text.empty() ? req.injected_text : req.target_label;
+        child.injected_text = inj;
+        child.layer_start = 0;
+        child.layer_end = final_layer;
+        if (req.op == LoomForkOp::Inject) {
+          child.intervention_label = "Inject \"" + truncate_label(inj, 40) + "\"";
+        } else {
+          child.intervention_label = "Edit branch";
+        }
+
+        b.set_sculpt_locks({});
+        const std::string spliced_prefix = split.prefix + inj;
+        if (req.max_tokens > 0) {
+          const int gen_max = std::clamp(req.max_tokens, 1, 512);
+          const LiveMirrorContext live_ctx = make_live_ctx(
+              live_hub_, "/v1/loom/fork", b, model_id, spliced_prefix,
+              std::max(0, prefix_tok_hint));
+          const GenOutput gen = run_generation_and_ppl(
+              b, spliced_prefix, gen_max, req.temperature, cancel, 0.95f, 0, &live_ctx);
+          child.text = inj + gen.text;
+          child.reasoning = gen.reasoning;
+          child.mean_perplexity = gen.mean_perplexity;
+        } else {
+          child.text = inj;
+          child.reasoning.clear();
+          try {
+            const auto ids = b.encode_plain_text(spliced_prefix);
+            if (ids.size() >= 2) {
+              const double nll = b.eval_nll(ids);
+              if (std::isfinite(nll) && nll >= 0.0) {
+                child.mean_perplexity = static_cast<float>(std::exp(std::clamp(nll, 0.0, 12.0)));
+              }
+            }
+          } catch (...) {
+          }
+        }
+
+        if (req.analyze_child) {
+          analyze_text_on_backend(b, model_id, split.prefix + child.text, analyze_opts, child,
+                                  cancel);
+        }
+        child.generated_start_pos =
+            resolve_generated_start_pos(child, prefix_tok_hint, split.prefix, b);
+        if (child.mean_perplexity <= 0.0f && !child.ribbon.empty()) {
+          double sum_ent = 0.0;
+          for (const auto& col : child.ribbon) sum_ent += static_cast<double>(col.entropy);
+          child.mean_perplexity = static_cast<float>(
+              std::exp(std::clamp(sum_ent / static_cast<double>(child.ribbon.size()), 0.0, 12.0)));
+        }
+        return 0;
+      }
 
       if (req.op == LoomForkOp::SurfaceToken) {
         // Resolve exact forced token text (preserving word-boundary spacing cleanly).
@@ -1877,15 +2158,21 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
 
         b.set_sculpt_locks({});
         const std::string forced_prefix = split.prefix + forced_text;
-        const GenOutput gen =
-            run_generation_and_ppl(b, forced_prefix, max_tokens, req.temperature, cancel);
+        const LiveMirrorContext live_ctx = make_live_ctx(
+            live_hub_, "/v1/loom/fork", b, model_id, forced_prefix,
+            std::max(0, prefix_tok_hint));
+        const GenOutput gen = run_generation_and_ppl(
+            b, forced_prefix, max_tokens, req.temperature, cancel, 0.95f, 0, &live_ctx);
         child.text = forced_text + gen.text;
+        child.reasoning = gen.reasoning;
         child.mean_perplexity = gen.mean_perplexity;
 
         if (req.analyze_child) {
           analyze_text_on_backend(b, model_id, split.prefix + child.text, analyze_opts, child,
                                   cancel);
         }
+        child.generated_start_pos =
+            resolve_generated_start_pos(child, prefix_tok_hint, split.prefix, b);
         return 0;
       }
 
@@ -1988,9 +2275,12 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
 
       // 1. Run target intervention generation.
       b.set_sculpt_locks(target_locks);
-      const GenOutput target_gen =
-          run_generation_and_ppl(b, split.prefix, max_tokens, req.temperature, cancel);
+      const LiveMirrorContext live_ctx = make_live_ctx(
+          live_hub_, "/v1/loom/fork", b, model_id, split.prefix, std::max(0, prefix_tok_hint));
+      const GenOutput target_gen = run_generation_and_ppl(
+          b, split.prefix, max_tokens, req.temperature, cancel, 0.95f, 0, &live_ctx);
       child.text = target_gen.text;
+      child.reasoning = target_gen.reasoning;
       child.mean_perplexity = target_gen.mean_perplexity;
 
       // 2. Evaluate exact NLL under baseline vs intervened locks.
@@ -2018,6 +2308,8 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
         analyze_text_on_backend(b, model_id, split.prefix + child.text, analyze_opts, child,
                                 cancel);
       }
+      child.generated_start_pos =
+          resolve_generated_start_pos(child, prefix_tok_hint, split.prefix, b);
 
       // 4. Automatic matched-norm orthogonal RandomControl sibling for Knockout / Rescue.
       if (req.include_random_control &&
@@ -2068,6 +2360,9 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
         ctrl_node.strength = strength;
         ctrl_node.prompt_prefix = split.prefix;
         ctrl_node.text = ctrl_gen.text;
+        ctrl_node.reasoning = ctrl_gen.reasoning;
+        ctrl_node.generated_start_pos =
+            resolve_generated_start_pos(ctrl_node, prefix_tok_hint, split.prefix, b);
         ctrl_node.mean_perplexity = ctrl_gen.mean_perplexity;
         ctrl_node.kl_delta = ctrl_kl;
         ctrl_node.control_kl_delta = ctrl_kl;
@@ -2109,7 +2404,329 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
   return res;
 }
 
+// ── 2b. Multi-Turn Follow-Up Continuation ─────────────────────────────────────────────────────────
+
+LoomForkResult LoomService::continue_follow_up(const LoomFollowUpReq& req) {
+  const auto t0 = std::chrono::steady_clock::now();
+  LoomForkResult res;
+  res.session_id = req.session_id;
+
+  if (req.session_id.empty() || req.parent_node_id.empty()) {
+    res.ok = false;
+    res.error = "session_id and parent_node_id are required";
+    return res;
+  }
+  if (req.user_message.empty()) {
+    res.ok = false;
+    res.error = "user_message is required";
+    return res;
+  }
+
+  LoomSession sess_snap;
+  LoomNode parent;
+  LoomAnalyzeReq analyze_opts;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto sit = sessions_.find(req.session_id);
+    if (sit == sessions_.end()) {
+      res.ok = false;
+      res.error = "Session not found: " + req.session_id;
+      return res;
+    }
+    sess_snap = sit->second;
+    bool found_parent = false;
+    for (const auto& n : sess_snap.nodes) {
+      if (n.node_id == req.parent_node_id) {
+        parent = n;
+        found_parent = true;
+        break;
+      }
+    }
+    if (!found_parent) {
+      res.ok = false;
+      res.error = "Parent node not found: " + req.parent_node_id;
+      return res;
+    }
+    if (auto oit = session_opts_.find(req.session_id); oit != session_opts_.end()) {
+      analyze_opts = oit->second;
+    } else {
+      analyze_opts.model_id = sess_snap.model_id;
+    }
+  }
+
+  const bool is_chat = (to_lower_trimmed(sess_snap.prompt_mode) != "raw");
+  const int max_tokens = std::clamp(req.max_tokens, 1, 512);
+  const std::string model_id = sess_snap.model_id;
+
+  try {
+    LoomNode child;
+    child.parent_id = req.parent_node_id;
+    child.fork_pos = !parent.ribbon.empty() ? parent.ribbon.back().pos : -1;
+    child.op = LoomForkOp::FollowUp;
+    child.user_turn = req.user_message;
+    child.intervention_label = "Follow-up: " + truncate_label(req.user_message, 48);
+
+    coord_.with_model(model_id, "loom_continue", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+      const ModelInfo mi = b.info();
+      const int L = (mi.num_layers > 0)
+                        ? mi.num_layers
+                        : (!mi.default_tap_layers.empty() ? (mi.default_tap_layers.back() + 1) : 12);
+      const int final_layer = std::max(0, L - 1);
+      child.layer_start = 0;
+      child.layer_end = final_layer;
+
+      Prompt follow_prompt;
+      follow_prompt.enable_thinking = false;
+      std::string rendered_prefix;
+      int prefix_tok_count = -1;
+
+      if (is_chat) {
+        const json msgs =
+            build_chat_messages_for_lineage(sess_snap, req.parent_node_id, req.user_message);
+        follow_prompt.messages_json = msgs.dump();
+        follow_prompt.raw_text = req.user_message;
+        rendered_prefix = parent.prompt_prefix + parent.text + "\n\n" + req.user_message + "\n";
+        try {
+          LogitLensReq pre_ll;
+          pre_ll.prompt = follow_prompt;
+          pre_ll.layers = {final_layer};
+          pre_ll.top_k = 1;
+          pre_ll.max_positions = 256;
+          const auto pre_res = b.run_logit_lens(pre_ll);
+          if (!pre_res.prompt_token_ids.empty()) {
+            prefix_tok_count = static_cast<int>(pre_res.prompt_token_ids.size());
+          }
+          if (!pre_res.prompt_token_texts.empty()) {
+            std::string joined;
+            for (const auto& t : pre_res.prompt_token_texts) joined += t;
+            if (!joined.empty()) rendered_prefix = std::move(joined);
+          }
+        } catch (...) {
+        }
+      } else {
+        rendered_prefix = parent.prompt_prefix + parent.text + "\n\n" + req.user_message + "\n";
+        follow_prompt.raw_text = rendered_prefix;
+      }
+
+      child.prompt_prefix = rendered_prefix;
+      const LiveMirrorContext live_ctx = make_live_ctx(
+          live_hub_, "/v1/loom/continue", b, model_id, req.user_message,
+          std::max(0, prefix_tok_count));
+      const GenOutput gen = run_generation_and_ppl_prompt(
+          b, follow_prompt, rendered_prefix, max_tokens, req.temperature, cancel, 0.95f, 0,
+          &live_ctx);
+      child.text = gen.text;
+      child.reasoning = gen.reasoning;
+      child.mean_perplexity = gen.mean_perplexity;
+
+      if (req.analyze_child) {
+        analyze_text_on_backend(b, model_id, rendered_prefix + child.text, analyze_opts, child,
+                                cancel);
+      }
+      child.generated_start_pos =
+          resolve_generated_start_pos(child, prefix_tok_count, rendered_prefix, b);
+
+      if (child.mean_perplexity <= 0.0f && !child.ribbon.empty()) {
+        double sum_ent = 0.0;
+        for (const auto& col : child.ribbon) sum_ent += static_cast<double>(col.entropy);
+        child.mean_perplexity = static_cast<float>(
+            std::exp(std::clamp(sum_ent / static_cast<double>(child.ribbon.size()), 0.0, 12.0)));
+      }
+      return 0;
+    });
+
+    LoomSession updated_session;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      auto sit = sessions_.find(req.session_id);
+      if (sit == sessions_.end()) {
+        res.ok = false;
+        res.error = "Session disappeared during follow-up: " + req.session_id;
+        return res;
+      }
+      child.node_id = next_node_id(sit->second);
+      sit->second.nodes.push_back(child);
+      save_session_atomic_locked(sit->second);
+      updated_session = sit->second;
+    }
+
+    res.node = std::move(child);
+    res.has_control_sibling = false;
+    res.session = std::move(updated_session);
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+
+  res.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return res;
+}
+
+// ── 2c. Multi-Sample Rollout ×N ───────────────────────────────────────────────────────────────────
+
+LoomRolloutResult LoomService::rollout_branches(const LoomRolloutReq& req) {
+  const auto t0 = std::chrono::steady_clock::now();
+  LoomRolloutResult res;
+  res.session_id = req.session_id;
+
+  if (req.session_id.empty() || req.parent_node_id.empty()) {
+    res.ok = false;
+    res.error = "session_id and parent_node_id are required";
+    return res;
+  }
+
+  std::string model_id;
+  LoomNode parent;
+  LoomAnalyzeReq analyze_opts;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto sit = sessions_.find(req.session_id);
+    if (sit == sessions_.end()) {
+      res.ok = false;
+      res.error = "Session not found: " + req.session_id;
+      return res;
+    }
+    const auto& sess = sit->second;
+    model_id = sess.model_id;
+    bool found_parent = false;
+    for (const auto& n : sess.nodes) {
+      if (n.node_id == req.parent_node_id) {
+        parent = n;
+        found_parent = true;
+        break;
+      }
+    }
+    if (!found_parent) {
+      res.ok = false;
+      res.error = "Parent node not found: " + req.parent_node_id;
+      return res;
+    }
+    if (auto oit = session_opts_.find(req.session_id); oit != session_opts_.end()) {
+      analyze_opts = oit->second;
+    } else {
+      analyze_opts.model_id = model_id;
+    }
+  }
+
+  const ParentSplit split = reconstruct_parent_split(parent, req.fork_pos);
+  const int prefix_tok_hint = !parent.ribbon.empty() ? (split.resolved_fork_pos + 1) : -1;
+  const int count = std::clamp(req.count, 1, 6);
+  const int max_tokens = std::clamp(req.max_tokens, 1, 512);
+  const float temp = std::max(0.25f, req.temperature);
+  const float top_p = std::clamp(req.top_p, 0.05f, 1.0f);
+
+  std::ostringstream t_oss;
+  t_oss << std::fixed << std::setprecision(2) << temp;
+  const std::string temp_str = t_oss.str();
+
+  const uint64_t now_ns =
+      static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+  uint64_t base_seed =
+      fnv1a_64(req.session_id + "|" + req.parent_node_id + "|" +
+               std::to_string(split.resolved_fork_pos)) ^
+      now_ns ^ 0x517CC1B727220A95ULL;
+  if (base_seed == 0) base_seed = 1ULL;
+
+  try {
+    std::vector<LoomNode> created_nodes;
+    created_nodes.reserve(static_cast<std::size_t>(count));
+
+    coord_.with_model(model_id, "loom_rollout", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+      const ModelInfo mi = b.info();
+      const int L = (mi.num_layers > 0)
+                        ? mi.num_layers
+                        : (!mi.default_tap_layers.empty() ? (mi.default_tap_layers.back() + 1) : 12);
+      const int final_layer = std::max(0, L - 1);
+
+      for (int i = 0; i < count; ++i) {
+        if (cancel.load()) break;
+
+        uint64_t sample_seed = base_seed + static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL;
+        if (sample_seed == 0) sample_seed = static_cast<uint64_t>(i + 1);
+
+        LoomNode child;
+        child.parent_id = req.parent_node_id;
+        child.fork_pos = split.resolved_fork_pos;
+        child.op = LoomForkOp::Rollout;
+        child.intervention_label =
+            "Rollout #" + std::to_string(i + 1) + " (T=" + temp_str + ")";
+        child.layer_start = 0;
+        child.layer_end = final_layer;
+        child.prompt_prefix = split.prefix;
+
+        const LiveMirrorContext live_ctx = make_live_ctx(
+            live_hub_, "/v1/loom/rollout", b, model_id, split.prefix,
+            std::max(0, prefix_tok_hint));
+        const GenOutput gen = run_generation_and_ppl(
+            b, split.prefix, max_tokens, temp, cancel, top_p, sample_seed, &live_ctx);
+        child.text = gen.text;
+        child.reasoning = gen.reasoning;
+        child.mean_perplexity = gen.mean_perplexity;
+
+        if (req.analyze_children) {
+          analyze_text_on_backend(b, model_id, split.prefix + child.text, analyze_opts, child,
+                                  cancel);
+        }
+        child.generated_start_pos =
+            resolve_generated_start_pos(child, prefix_tok_hint, split.prefix, b);
+
+        if (child.mean_perplexity <= 0.0f && !child.ribbon.empty()) {
+          double sum_ent = 0.0;
+          for (const auto& col : child.ribbon) sum_ent += static_cast<double>(col.entropy);
+          child.mean_perplexity = static_cast<float>(
+              std::exp(std::clamp(sum_ent / static_cast<double>(child.ribbon.size()), 0.0, 12.0)));
+        }
+        created_nodes.push_back(std::move(child));
+      }
+      return 0;
+    });
+
+    LoomSession updated_session;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      auto sit = sessions_.find(req.session_id);
+      if (sit == sessions_.end()) {
+        res.ok = false;
+        res.error = "Session disappeared during rollout: " + req.session_id;
+        return res;
+      }
+      for (auto& child : created_nodes) {
+        child.node_id = next_node_id(sit->second);
+        sit->second.nodes.push_back(child);
+      }
+      save_session_atomic_locked(sit->second);
+      updated_session = sit->second;
+    }
+
+    res.nodes = std::move(created_nodes);
+    res.session = std::move(updated_session);
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+
+  res.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return res;
+}
+
 // ── 3. Session & Tree Management ──────────────────────────────────────────────────────────────────
+
+std::optional<LoomSession> LoomService::toggle_bookmark(const std::string& session_id,
+                                                        const std::string& node_id) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto sit = sessions_.find(session_id);
+  if (sit == sessions_.end()) return std::nullopt;
+  for (auto& n : sit->second.nodes) {
+    if (n.node_id == node_id) {
+      n.bookmarked = !n.bookmarked;
+      save_session_atomic_locked(sit->second);
+      return sit->second;
+    }
+  }
+  return std::nullopt;
+}
 
 std::vector<LoomSessionSummary> LoomService::list_sessions(const std::string& model_id) const {
   std::lock_guard<std::mutex> lk(mu_);
@@ -2256,7 +2873,12 @@ nlohmann::json LoomService::node_to_json(const LoomNode& node, bool include_ribb
       {"layer_end", node.layer_end},
       {"strength", node.strength},
       {"prompt_prefix", node.prompt_prefix},
+      {"user_turn", node.user_turn},
+      {"injected_text", node.injected_text},
       {"text", node.text},
+      {"reasoning", node.reasoning},
+      {"generated_start_pos", node.generated_start_pos},
+      {"bookmarked", node.bookmarked},
       {"mean_perplexity", node.mean_perplexity},
       {"kl_delta", node.kl_delta},
       {"control_kl_delta", node.control_kl_delta},
@@ -2327,6 +2949,23 @@ nlohmann::json LoomService::fork_result_to_json(const LoomForkResult& res) {
       {"node", res.ok ? node_to_json(res.node, true) : json(nullptr)},
       {"has_control_sibling", res.has_control_sibling},
       {"control_node", res.has_control_sibling ? node_to_json(res.control_node, true) : json(nullptr)},
+      {"session", res.ok ? session_to_json(res.session, true) : json(nullptr)},
+  };
+}
+
+nlohmann::json LoomService::rollout_result_to_json(const LoomRolloutResult& res) {
+  json nodes_arr = json::array();
+  if (res.ok) {
+    for (const auto& n : res.nodes) {
+      nodes_arr.push_back(node_to_json(n, true));
+    }
+  }
+  return json{
+      {"ok", res.ok},
+      {"error", res.error},
+      {"session_id", res.session_id},
+      {"elapsed_ms", res.elapsed_ms},
+      {"nodes", std::move(nodes_arr)},
       {"session", res.ok ? session_to_json(res.session, true) : json(nullptr)},
   };
 }

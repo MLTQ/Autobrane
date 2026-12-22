@@ -10,6 +10,7 @@
 #include <QUrl>
 
 #include "autobrane_flight.h"
+#include "autobrane_tile.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
 #include "lens_widget.h"
@@ -76,6 +77,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<PerplexityHistogramItem>("Autobrane", 1, 0, "PerplexityHistogramItem");
     qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
     qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
+    qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

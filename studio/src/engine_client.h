@@ -104,6 +104,7 @@ class EngineClient : public QObject {
     Q_PROPERTY(QVariantList xenoBundles READ xenoBundles NOTIFY xenoChanged)
     Q_PROPERTY(QVariantList xenoBuildJobs READ xenoBuildJobs NOTIFY xenoChanged)
     Q_PROPERTY(bool xenoFlightBusy READ xenoFlightBusy NOTIFY xenoChanged)
+    Q_PROPERTY(QVariantMap xenoFlightJob READ xenoFlightJob NOTIFY xenoChanged)
     Q_PROPERTY(bool xenoPortBusy READ xenoPortBusy NOTIFY xenoChanged)
 
     // Living Concept Library (xi)
@@ -211,6 +212,7 @@ public:
     QVariantList xenoBundles() const { return m_xenoBundles; }
     QVariantList xenoBuildJobs() const { return m_xenoBuildJobs; }
     bool xenoFlightBusy() const { return m_xenoFlightBusy; }
+    QVariantMap xenoFlightJob() const { return m_xenoFlightJob; }
     bool xenoPortBusy() const { return m_xenoPortBusy; }
     bool conceptLibraryBusy() const { return m_conceptBusyCount > 0; }
     bool loomBusy() const { return m_loomBusyCount > 0; }
@@ -338,6 +340,11 @@ public:
                                          bool alsoExportV1Packs = true);
     Q_INVOKABLE void runXenobraneQueryFlight(const QString &bundleId, const QString &prompt,
                                              const QStringList &modelIds, bool useCache = true);
+    Q_INVOKABLE void startMultiModelFlight(const QString &bundleId, const QString &prompt,
+                                           const QStringList &modelIds, int maxTokens = 256,
+                                           double temperature = 0.7, bool enableThinking = false,
+                                           bool useCache = true);
+    Q_INVOKABLE void cancelMultiModelFlight();
     Q_INVOKABLE void portXenobranePins(const QString &bundleId, const QVariantList &pins,
                                        const QStringList &targetModelIds, int layerStart = -1,
                                        int layerEnd = -1, bool refineExactOnLoad = false,
@@ -366,6 +373,17 @@ public:
                                     const QString &targetAtomId, int forcedTokenId,
                                     double strength, int maxTokens, bool includeRandomControl,
                                     bool analyzeChild);
+    Q_INVOKABLE void continueLoomFollowUp(const QString &sessionId, const QString &parentNodeId,
+                                          const QString &userMessage, int maxTokens = 48,
+                                          double temperature = 0.7, bool analyzeChild = true);
+    Q_INVOKABLE void rolloutLoomBranches(const QString &sessionId, const QString &parentNodeId,
+                                         int forkPos, int count = 3, int maxTokens = 48,
+                                         double temperature = 0.85, bool analyzeChildren = true);
+    Q_INVOKABLE void injectLoomBranch(const QString &sessionId, const QString &parentNodeId,
+                                      int forkPos, const QString &injectedText,
+                                      int maxTokens = 48, double temperature = 0.7,
+                                      bool isEdit = false, bool analyzeChild = true);
+    Q_INVOKABLE void toggleLoomBookmark(const QString &sessionId, const QString &nodeId);
     Q_INVOKABLE void pruneLoomNode(const QString &sessionId, const QString &nodeId);
     Q_INVOKABLE void injectLoomSessionForTest(const QString &modelId, const QVariantMap &session);
 
@@ -425,6 +443,9 @@ signals:
     void affectVectorDiscovered(const QString &modelId, const QString &label,
                                 const QVariantList &direction);
     void xenoFlightReady(const QVariantMap &result);
+    void xenoFlightJobUpdated(const QVariantMap &job);
+    void xenoModelTraceReady(const QString &bundleId, const QString &prompt, int kDim,
+                             const QVariantMap &trace);
     void xenoPinsPorted(const QVariantMap &result);
     void conceptLibraryBusyChanged();
     void conceptLibraryLoaded(const QString &modelId, const QVariantMap &data);
@@ -452,8 +473,12 @@ private:
     QString findServeBinary() const;
     void scheduleStartupPollBurst();
 
+    void pollActiveFlightJob();
+    void fetchFlightModelTrace(const QString &jobId, const QString &modelId);
+
     QNetworkAccessManager m_net;
     QTimer m_pollTimer;
+    QTimer m_flightPollTimer;
     QPointer<QProcess> m_localServeProc;
     bool m_serverBusy = false;
     bool m_startUnloaded = true;
@@ -542,6 +567,10 @@ private:
     QVariantList m_xenoBundles;
     QVariantList m_xenoBuildJobs;
     bool m_xenoFlightBusy = false;
+    QVariantMap m_xenoFlightJob;
+    QString m_activeFlightJobId;
+    QStringList m_fetchedFlightTraceModels;
+    bool m_flightStatusInFlight = false;
     bool m_xenoPortBusy = false;
     int m_conceptBusyCount = 0;
     int m_loomBusyCount = 0;

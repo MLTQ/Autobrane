@@ -703,7 +703,45 @@ class NemotronCascadeBackend : public ModelBackend {
     reset_states();
 
     std::vector<int32_t> ids = prompt.token_ids;
-    if (ids.empty() && tok_.loaded()) ids = tok_.encode(prompt.raw_text, true);
+    std::string rendered_prompt = prompt.raw_text;
+    if (ids.empty() && tok_.loaded()) {
+      if (!prompt.messages_json.empty()) {
+        try {
+          const auto jmsgs = nlohmann::json::parse(prompt.messages_json);
+          auto append_special = [&](const std::string& s) {
+            const auto t = tok_.encode(s, /*allow_special=*/true);
+            ids.insert(ids.end(), t.begin(), t.end());
+          };
+          auto append_data = [&](const std::string& s) {
+            const auto t = tok_.encode(s, /*allow_special=*/false);
+            ids.insert(ids.end(), t.begin(), t.end());
+          };
+          for (const auto& jm : jmsgs) {
+            if (!jm.is_object()) continue;
+            const std::string role = jm.value("role", "user");
+            std::string content;
+            if (jm.contains("content") && jm["content"].is_string()) {
+              content = jm["content"].get<std::string>();
+            }
+            append_special("<|im_start|>" + role + "\n");
+            append_data(content);
+            append_special("<|im_end|>\n");
+          }
+          append_special("<|im_start|>assistant\n");
+          if (prompt.enable_thinking.has_value() && !*prompt.enable_thinking) {
+            append_special("<think>\n</think>\n");
+            rendered_prompt = "<think>\n</think>\n";
+          } else {
+            append_special("<think>\n");
+            rendered_prompt = "<think>\n";
+          }
+        } catch (...) {
+          ids = tok_.encode(prompt.raw_text, true);
+        }
+      } else {
+        ids = tok_.encode(prompt.raw_text, true);
+      }
+    }
     if (ids.empty()) ids.push_back(tok_.bos_id());
 
     GenerateStats st;
@@ -719,8 +757,13 @@ class NemotronCascadeBackend : public ModelBackend {
     last_prefill_tps_ = st.prefill_tps();
 
     std::mt19937_64 rng(params.sampling.seed.value_or(2026));
-    bool in_thinking = (prompt.raw_text.find("<think>") != std::string::npos &&
-                        prompt.raw_text.rfind("</think>") == std::string::npos);
+    bool in_thinking = (rendered_prompt.find("<think>") != std::string::npos &&
+                        rendered_prompt.rfind("</think>") == std::string::npos);
+    int32_t im_end_id = -1;
+    if (tok_.loaded()) {
+      const auto im_end_toks = tok_.encode("<|im_end|>", /*allow_special=*/true);
+      if (im_end_toks.size() == 1) im_end_id = im_end_toks[0];
+    }
     const auto td0 = std::chrono::steady_clock::now();
     for (int step = 0; step < params.max_new_tokens; ++step) {
       if (cancel.load()) { st.finish_reason = "cancelled"; break; }
@@ -735,31 +778,43 @@ class NemotronCascadeBackend : public ModelBackend {
         tok_logprob = static_cast<float>(static_cast<double>(logits[tok_id] - mx) -
                                          std::log(std::max(sum_e, 1e-30)));
       }
-      st.generated_tokens++;
-      const std::string piece = tok_.loaded() ? tok_.decode_token(tok_id) : ("[" + std::to_string(tok_id) + "]");
-      if (piece.find("<think>") != std::string::npos) in_thinking = true;
-      st.full_text += piece;
-
-      if (on_tokens) {
-        TokenDelta d;
-        d.token_id = tok_id;
-        d.text = piece;
-        d.logprob = tok_logprob;
-        d.has_logprob = true;
-        if (!on_tokens(d)) { st.finish_reason = "cancelled"; break; }
-      }
-      const bool closing_think = (piece.find("</think>") != std::string::npos);
       const int32_t eos_id = tok_.loaded() ? tok_.eos_id() : mcfg_.eos_token_id;
       if ((eos_id >= 0 && tok_id == eos_id) ||
+          (im_end_id >= 0 && tok_id == im_end_id) ||
           std::find(params.stop_ids.begin(), params.stop_ids.end(), tok_id) != params.stop_ids.end()) {
         st.finish_reason = "stop";
         break;
       }
+      st.generated_tokens++;
+      const std::string piece = tok_.loaded() ? tok_.decode_token(tok_id) : ("[" + std::to_string(tok_id) + "]");
+      const bool opening_think = (piece.find("<think>") != std::string::npos);
+      const bool closing_think = (piece.find("</think>") != std::string::npos);
+      if (opening_think) in_thinking = true;
+      const bool tok_is_thinking = in_thinking && !closing_think;
+      if (tok_is_thinking) {
+        if (!opening_think) st.full_reasoning += piece;
+      } else if (!closing_think) {
+        st.full_text += piece;
+      }
+
+      if (on_tokens) {
+        TokenDelta d;
+        d.token_id = tok_id;
+        if (tok_is_thinking) {
+          if (!opening_think) d.reasoning_text = piece;
+          d.is_thinking = true;
+        } else if (!closing_think) {
+          d.text = piece;
+        }
+        d.logprob = tok_logprob;
+        d.has_logprob = true;
+        if (!on_tokens(d)) { st.finish_reason = "cancelled"; break; }
+      }
+      if (closing_think) in_thinking = false;
       if (seq_len_ >= max_ctx_ - 1) { st.finish_reason = "length"; break; }
       const uint32_t dec_meta = pack_tap_meta(params.sampling.temperature, in_thinking, 0.0f);
       forward_tokens({tok_id}, seq_len_, logits.data(), nullptr, nullptr, -1, nullptr, nullptr,
                      params.stream_taps, TapPhase::Decode, dec_meta);
-      if (closing_think) in_thinking = false;
     }
     st.decode_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();

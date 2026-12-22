@@ -38,6 +38,9 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
             pollXenobraneBundles();
         }
     });
+
+    m_flightPollTimer.setInterval(320);
+    connect(&m_flightPollTimer, &QTimer::timeout, this, &EngineClient::pollActiveFlightJob);
 }
 
 EngineClient::~EngineClient() {
@@ -2047,35 +2050,187 @@ void EngineClient::startXenobraneBuild(const QString &bundleName, const QString 
 
 void EngineClient::runXenobraneQueryFlight(const QString &bundleId, const QString &prompt,
                                            const QStringList &modelIds, bool useCache) {
+    startMultiModelFlight(bundleId, prompt, modelIds, 256, 0.7, false, useCache);
+}
+
+void EngineClient::startMultiModelFlight(const QString &bundleId, const QString &prompt,
+                                         const QStringList &modelIds, int maxTokens,
+                                         double temperature, bool enableThinking, bool useCache) {
+    if (modelIds.isEmpty()) {
+        emit toast(tr("Select at least one model to run a flight"), true);
+        return;
+    }
+
+    m_flightPollTimer.stop();
+    m_activeFlightJobId.clear();
+    m_fetchedFlightTraceModels.clear();
+    m_flightStatusInFlight = false;
     m_xenoFlightBusy = true;
+
+    // Seed immediate UI progress state so the bottom outputs deck opens cleanly right away
+    QVariantList queuedModels;
+    for (const QString &mid : modelIds) {
+        QVariantMap mm;
+        mm.insert(QStringLiteral("model_id"), mid);
+        const QVariantMap bMeta = m_backends.value(mid).toMap();
+        mm.insert(QStringLiteral("display_name"), bMeta.value(QStringLiteral("display_name"), mid));
+        mm.insert(QStringLiteral("state"), QStringLiteral("queued"));
+        queuedModels.append(mm);
+    }
+    m_xenoFlightJob = {
+        {QStringLiteral("bundle_id"), bundleId},
+        {QStringLiteral("prompt"), prompt},
+        {QStringLiteral("state"), QStringLiteral("running")},
+        {QStringLiteral("progress"), 0.0},
+        {QStringLiteral("stage"), tr("Starting flight across %1 model(s)…").arg(modelIds.size())},
+        {QStringLiteral("models"), queuedModels},
+    };
     emit xenoChanged();
+    emit xenoFlightJobUpdated(m_xenoFlightJob);
 
     QJsonObject body;
     body.insert(QStringLiteral("bundle_id"), bundleId);
     body.insert(QStringLiteral("prompt"), prompt);
     body.insert(QStringLiteral("model_ids"), QJsonArray::fromStringList(modelIds));
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 16, 2048));
+    body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
+    body.insert(QStringLiteral("enable_thinking"), enableThinking);
+    body.insert(QStringLiteral("generate_output"), true);
     body.insert(QStringLiteral("use_cache"), useCache);
 
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/query_flight"));
-    req.setTransferTimeout(180000);
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/flight/start"));
+    req.setTransferTimeout(30000);
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
-        m_xenoFlightBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            m_xenoFlightBusy = false;
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_xenoFlightJob.insert(QStringLiteral("state"), QStringLiteral("error"));
+            m_xenoFlightJob.insert(QStringLiteral("error"), err);
+            m_xenoFlightJob.insert(QStringLiteral("stage"), tr("Error: %1").arg(err));
+            emit xenoChanged();
+            emit xenoFlightJobUpdated(m_xenoFlightJob);
+            emit toast(tr("Multi-model flight failed: %1").arg(err), true);
+            return;
+        }
+        m_activeFlightJobId = obj.value(QStringLiteral("job_id")).toString();
+        m_xenoFlightJob = obj.toVariantMap();
         emit xenoChanged();
+        emit xenoFlightJobUpdated(m_xenoFlightJob);
+        m_flightPollTimer.start();
+        pollActiveFlightJob();
+    });
+}
+
+void EngineClient::pollActiveFlightJob() {
+    if (m_activeFlightJobId.isEmpty() || m_flightStatusInFlight) return;
+    m_flightStatusInFlight = true;
+
+    const QString jid = m_activeFlightJobId;
+    QUrl url(m_apiBaseUrl + QStringLiteral("/v1/xenobrane/flight/status"));
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("job_id"), jid);
+    url.setQuery(q);
+    QNetworkRequest req(url);
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, jid] {
+        reply->deleteLater();
+        m_flightStatusInFlight = false;
+        if (jid != m_activeFlightJobId) return;
 
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         const QJsonObject obj = doc.object();
         if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
-            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
-            emit toast(tr("Multi-model flight failed: %1").arg(err), true);
             return;
         }
-        emit xenoFlightReady(obj.toVariantMap());
-        emit toast(tr("Loaded %1 model flight trace(s)")
-                       .arg(obj.value(QStringLiteral("traces")).toArray().size()),
-                   false);
+
+        m_xenoFlightJob = obj.toVariantMap();
+        const QVariantList models = m_xenoFlightJob.value(QStringLiteral("models")).toList();
+        for (const QVariant &mv : models) {
+            const QVariantMap mm = mv.toMap();
+            const QString mid = mm.value(QStringLiteral("model_id")).toString();
+            const bool ready = mm.value(QStringLiteral("trace_ready")).toBool();
+            if (ready && !mid.isEmpty() && !m_fetchedFlightTraceModels.contains(mid)) {
+                m_fetchedFlightTraceModels.append(mid);
+                fetchFlightModelTrace(jid, mid);
+            }
+        }
+
+        const QString st = obj.value(QStringLiteral("state")).toString();
+        const bool terminal = (st == QLatin1String("done") || st == QLatin1String("cancelled") ||
+                               st == QLatin1String("error"));
+        if (terminal) {
+            m_flightPollTimer.stop();
+            m_xenoFlightBusy = false;
+            int okCount = 0;
+            int errCount = 0;
+            for (const QVariant &mv : models) {
+                const QString mst = mv.toMap().value(QStringLiteral("state")).toString();
+                if (mst == QLatin1String("done")) ++okCount;
+                else if (mst == QLatin1String("error")) ++errCount;
+            }
+            if (st == QLatin1String("cancelled")) {
+                emit toast(tr("Multi-model flight stopped (%1/%2 completed)")
+                               .arg(okCount)
+                               .arg(models.size()),
+                           false);
+            } else if (st == QLatin1String("error")) {
+                emit toast(tr("Multi-model flight error: %1")
+                               .arg(obj.value(QStringLiteral("error")).toString()),
+                           true);
+            } else {
+                emit toast(errCount > 0
+                               ? tr("Flight finished: %1 succeeded, %2 failed")
+                                     .arg(okCount)
+                                     .arg(errCount)
+                               : tr("Completed multi-model flight across %1 model(s)").arg(okCount),
+                           errCount > 0 && okCount == 0);
+            }
+            pollStatus();
+        }
+
+        emit xenoChanged();
+        emit xenoFlightJobUpdated(m_xenoFlightJob);
     });
+}
+
+void EngineClient::fetchFlightModelTrace(const QString &jobId, const QString &modelId) {
+    QUrl url(m_apiBaseUrl + QStringLiteral("/v1/xenobrane/flight/trace"));
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("job_id"), jobId);
+    q.addQueryItem(QStringLiteral("model_id"), modelId);
+    url.setQuery(q);
+    QNetworkRequest req(url);
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, jobId] {
+        reply->deleteLater();
+        if (jobId != m_activeFlightJobId) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            return;
+        }
+        emit xenoModelTraceReady(obj.value(QStringLiteral("bundle_id")).toString(),
+                                 obj.value(QStringLiteral("prompt")).toString(),
+                                 obj.value(QStringLiteral("k_dim")).toInt(),
+                                 obj.value(QStringLiteral("trace")).toObject().toVariantMap());
+    });
+}
+
+void EngineClient::cancelMultiModelFlight() {
+    if (m_activeFlightJobId.isEmpty()) return;
+    QJsonObject body;
+    body.insert(QStringLiteral("job_id"), m_activeFlightJobId);
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/flight/cancel"));
+    req.setTransferTimeout(10000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
+    emit toast(tr("Stopping multi-model flight…"), false);
 }
 
 void EngineClient::portXenobranePins(const QString &bundleId, const QVariantList &pins,
@@ -2484,6 +2639,178 @@ void EngineClient::forkLoomBranch(const QString &sessionId, const QString &paren
                        .arg(forkPos)
                        .arg(sessObj.value(QStringLiteral("nodes")).toArray().size()),
                    false);
+    });
+}
+
+void EngineClient::continueLoomFollowUp(const QString &sessionId, const QString &parentNodeId,
+                                        const QString &userMessage, int maxTokens,
+                                        double temperature, bool analyzeChild) {
+    if (sessionId.trimmed().isEmpty() || parentNodeId.trimmed().isEmpty() ||
+        userMessage.trimmed().isEmpty()) {
+        return;
+    }
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("parent_node_id"), parentNodeId.trimmed());
+    body.insert(QStringLiteral("user_message"), userMessage);
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 512));
+    body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
+    body.insert(QStringLiteral("analyze_child"), analyzeChild);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/continue"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, parentNodeId] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom follow-up failed: %1").arg(err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        emit toast(tr("Branched follow-up off %1 (%2 nodes)")
+                       .arg(parentNodeId)
+                       .arg(sessObj.value(QStringLiteral("nodes")).toArray().size()),
+                   false);
+    });
+}
+
+void EngineClient::rolloutLoomBranches(const QString &sessionId, const QString &parentNodeId,
+                                       int forkPos, int count, int maxTokens, double temperature,
+                                       bool analyzeChildren) {
+    if (sessionId.trimmed().isEmpty() || parentNodeId.trimmed().isEmpty()) return;
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    const int nRoll = std::clamp(count, 1, 8);
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("parent_node_id"), parentNodeId.trimmed());
+    body.insert(QStringLiteral("fork_pos"), forkPos);
+    body.insert(QStringLiteral("count"), nRoll);
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 512));
+    body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
+    body.insert(QStringLiteral("analyze_children"), analyzeChildren);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/rollout"));
+    req.setTransferTimeout(240000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, nRoll] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom rollout failed: %1").arg(err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        emit toast(tr("Rolled out ×%1 branches (%2 nodes)")
+                       .arg(nRoll)
+                       .arg(sessObj.value(QStringLiteral("nodes")).toArray().size()),
+                   false);
+    });
+}
+
+void EngineClient::injectLoomBranch(const QString &sessionId, const QString &parentNodeId,
+                                    int forkPos, const QString &injectedText, int maxTokens,
+                                    double temperature, bool isEdit, bool analyzeChild) {
+    if (sessionId.trimmed().isEmpty() || parentNodeId.trimmed().isEmpty() ||
+        injectedText.trimmed().isEmpty()) {
+        return;
+    }
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    const QString opStr = isEdit ? QStringLiteral("edit") : QStringLiteral("inject");
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("parent_node_id"), parentNodeId.trimmed());
+    body.insert(QStringLiteral("fork_pos"), forkPos);
+    body.insert(QStringLiteral("op"), opStr);
+    body.insert(QStringLiteral("injected_text"), injectedText);
+    body.insert(QStringLiteral("target_label"), injectedText);
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 0, 512));
+    body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
+    body.insert(QStringLiteral("include_random_control"), false);
+    body.insert(QStringLiteral("analyze_child"), analyzeChild);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/fork"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, isEdit] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom %1 failed: %2").arg(isEdit ? tr("rewrite") : tr("inject"), err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        emit toast(tr("%1 branch saved (%2 nodes)")
+                       .arg(isEdit ? tr("Edited") : tr("Injected"))
+                       .arg(sessObj.value(QStringLiteral("nodes")).toArray().size()),
+                   false);
+    });
+}
+
+void EngineClient::toggleLoomBookmark(const QString &sessionId, const QString &nodeId) {
+    if (sessionId.trimmed().isEmpty() || nodeId.trimmed().isEmpty()) return;
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("node_id"), nodeId.trimmed());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/bookmark"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, nodeId] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom bookmark (%1) failed: %2").arg(nodeId, err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        emit toast(tr("Toggled bookmark on %1").arg(nodeId), false);
     });
 }
 

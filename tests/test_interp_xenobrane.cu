@@ -484,6 +484,18 @@ int main() {
         assert(std::fabs(lv1.layout_fidelity[i] - b256.layout_fidelity[i]) < 1e-5f);
         assert(std::fabs(lv1.layout_fidelity_wide[i] - b256.layout_fidelity_wide[i]) < 1e-5f);
       }
+      // Verify XbrnV1Pack residual projection matches XenobraneMemberModel projection bit-for-bit
+      {
+        std::vector<float> h_probe(static_cast<std::size_t>(lv1.hidden_dim), 0.0f);
+        for (int i = 0; i < lv1.hidden_dim; ++i) h_probe[static_cast<std::size_t>(i)] = std::sin(float(i + 1) * 0.13f);
+        const auto p_v2 = XenobraneMath::project_residual_full(lv2.members[0], 1, h_probe.data(), lv2.k_dim);
+        const auto p_v1 = XenobraneMath::project_residual_full(lv1, 1, h_probe.data());
+        assert(p_v1.z_unit.size() == p_v2.z_unit.size());
+        for (std::size_t k = 0; k < p_v1.z_unit.size(); ++k) {
+          assert(std::fabs(p_v1.z_unit[k] - p_v2.z_unit[k]) < 1e-5f);
+        }
+        assert(std::fabs(p_v1.out_of_brane_ratio - p_v2.out_of_brane_ratio) < 1e-5f);
+      }
 
       std::filesystem::remove_all(tmp);
       std::cout << "[PASS] xenobrane_k256_honesty_roundtrip (fid15=" << b256.mean_layout_fidelity

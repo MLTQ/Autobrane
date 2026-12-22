@@ -13,6 +13,10 @@ enum class LoomForkOp : uint8_t {
   Knockout = 2,
   Rescue = 3,
   RandomControl = 4,
+  FollowUp = 5,
+  Rollout = 6,
+  Inject = 7,
+  Edit = 8,
 };
 
 inline std::string loom_fork_op_to_string(LoomForkOp op) {
@@ -22,6 +26,10 @@ inline std::string loom_fork_op_to_string(LoomForkOp op) {
     case LoomForkOp::Knockout:      return "knockout";
     case LoomForkOp::Rescue:        return "rescue";
     case LoomForkOp::RandomControl: return "random_control";
+    case LoomForkOp::FollowUp:      return "follow_up";
+    case LoomForkOp::Rollout:       return "rollout";
+    case LoomForkOp::Inject:        return "inject";
+    case LoomForkOp::Edit:          return "edit";
   }
   return "root";
 }
@@ -31,6 +39,10 @@ inline LoomForkOp loom_fork_op_from_string(const std::string& s) {
   if (s == "knockout")       return LoomForkOp::Knockout;
   if (s == "rescue")         return LoomForkOp::Rescue;
   if (s == "random_control") return LoomForkOp::RandomControl;
+  if (s == "follow_up")      return LoomForkOp::FollowUp;
+  if (s == "rollout")        return LoomForkOp::Rollout;
+  if (s == "inject")         return LoomForkOp::Inject;
+  if (s == "edit")           return LoomForkOp::Edit;
   return LoomForkOp::Root;
 }
 
@@ -88,7 +100,12 @@ struct LoomNode {
   int layer_end = -1;
   float strength = 1.0f;
   std::string prompt_prefix;
+  std::string user_turn;      // Clean user message text for Root and FollowUp nodes
+  std::string injected_text;  // User-injected splice or edited text for Inject / Edit nodes
   std::string text;
+  std::string reasoning;      // Captured thinking/reasoning trace if any (kept separate from text)
+  int generated_start_pos = 0;  // First token pos in ribbon belonging to newly emitted output
+  bool bookmarked = false;
   float mean_perplexity = 0.0f;
   float kl_delta = 0.0f;
   float control_kl_delta = 0.0f;
@@ -128,9 +145,9 @@ struct LoomAnalyzeReq {
   std::string model_id;
   std::string prompt;
   std::string prompt_mode = "chat";  // "chat" (instruct template) | "raw" (base completion)
-  int generate_tokens = 32;
+  int generate_tokens = 48;
   float temperature = 0.0f;
-  int max_positions = 64;
+  int max_positions = 160;
   int max_rs_positions = 10;
   float rival_prob_thresh = 0.05f;
   float veto_delta_thresh = 0.12f;
@@ -153,6 +170,7 @@ struct LoomForkReq {
   LoomForkOp op = LoomForkOp::Knockout;
   std::string target_label;
   std::string target_atom_id;
+  std::string injected_text;
   int32_t forced_token_id = -1;
   float strength = 1.0f;
   int layer_start = -1;
@@ -174,6 +192,38 @@ struct LoomForkResult {
   LoomNode control_node;
   LoomSession session;
   double elapsed_ms = 0.0;
+};
+
+// Request to sample N distinct stochastic continuation rollouts from a node & token position.
+struct LoomRolloutReq {
+  std::string session_id;
+  std::string parent_node_id;
+  int fork_pos = -1;
+  int count = 3;
+  int max_tokens = 48;
+  float temperature = 0.85f;
+  float top_p = 0.95f;
+  bool analyze_children = true;
+};
+
+// Result of sampling N independent rollout branches.
+struct LoomRolloutResult {
+  bool ok = true;
+  std::string error;
+  std::string session_id;
+  std::vector<LoomNode> nodes;
+  LoomSession session;
+  double elapsed_ms = 0.0;
+};
+
+// Request to continue a Loom branch with a genuine multi-turn user follow-up message.
+struct LoomFollowUpReq {
+  std::string session_id;
+  std::string parent_node_id;
+  std::string user_message;
+  int max_tokens = 48;
+  float temperature = 0.7f;
+  bool analyze_child = true;
 };
 
 }  // namespace autobrane

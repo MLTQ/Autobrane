@@ -97,6 +97,10 @@ class XenobraneMath {
   static BraneProjection project_residual_full(const XenobraneMemberModel& member, int depth_idx,
                                                const float* h_f32, int K);
 
+  // Projects a single residual vector h [H] through a single-model XBRN v1 Autobrane pack at depth `d`.
+  static BraneProjection project_residual_full(const XbrnV1Pack& pack, int depth_idx,
+                                               const float* h_f32);
+
   // Projects a single residual vector h [H] through member's Plato's Key at depth `d` -> unit z [K].
   static std::vector<float> project_residual(const XenobraneMemberModel& member, int depth_idx,
                                              const float* h_f32, int K);

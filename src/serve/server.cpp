@@ -157,7 +157,7 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       hermes_(cfg_.hermes, coord_),
       xeno_(coord_, cfg_.xenobrane_dir, cfg_.probe_dir),
       concepts_(coord_, xeno_, cfg_.data_dir),
-      loom_(coord_, xeno_, concepts_, cfg_.data_dir),
+      loom_(coord_, xeno_, concepts_, cfg_.data_dir, &live_hub_),
       setup_(hw_),
       start_unloaded_(cfg_.start_unloaded),
       auto_load_(cfg_.auto_load) {
@@ -2294,39 +2294,202 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     res.set_content(json({{"ok", true}, {"jobs", std::move(arr)}}).dump(), "application/json");
   });
 
-  svr.Post("/v1/xenobrane/query_flight", [this](const httplib::Request& req, httplib::Response& res) {
+  auto parse_flight_req = [](const json& body) {
+    MultiModelFlightReq fr;
+    fr.bundle_id = body.value("bundle_id", std::string{});
+    fr.prompt = body.at("prompt").get<std::string>();
+    fr.model_ids = body.at("model_ids").get<std::vector<std::string>>();
+    fr.use_cache = body.value("use_cache", true);
+    fr.generate_output = body.value("generate_output", true);
+    fr.max_tokens = body.value("max_tokens", 256);
+    fr.temperature = body.value("temperature", 0.7f);
+    if (body.contains("enable_thinking") && body["enable_thinking"].is_boolean()) {
+      fr.enable_thinking = body["enable_thinking"].get<bool>();
+    }
+    return fr;
+  };
+
+  auto flight_trace_to_json = [](const ModelFlightTrace& tr) {
+    return json{
+        {"model_id", tr.model_id},
+        {"display_name", tr.display_name},
+        {"theme_hex", tr.theme_hex},
+        {"num_tokens", tr.num_tokens},
+        {"num_taps", tr.num_taps},
+        {"tap_labels", tr.tap_labels},
+        {"token_texts", tr.token_texts},
+        {"z_proj_b64", b64_encode(reinterpret_cast<const uint8_t*>(tr.z_proj.data()),
+                                  tr.z_proj.size() * sizeof(float))},
+        {"out_of_brane_b64", b64_encode(reinterpret_cast<const uint8_t*>(tr.out_of_brane_ratios.data()),
+                                        tr.out_of_brane_ratios.size() * sizeof(float))},
+        {"mean_out_of_brane", tr.mean_out_of_brane},
+        {"has_xenobrane", tr.has_xenobrane},
+        {"output_text", tr.output_text},
+        {"reasoning_text", tr.reasoning_text},
+        {"finish_reason", tr.finish_reason},
+        {"prompt_tokens", tr.prompt_tokens},
+        {"trace_prompt_tokens", tr.trace_prompt_tokens},
+        {"generated_tokens", tr.generated_tokens},
+        {"prefill_tps", tr.prefill_tps},
+        {"decode_tps", tr.decode_tps},
+        {"elapsed_ms", tr.elapsed_ms},
+        {"error", tr.error},
+        {"has_autobrane", tr.has_autobrane},
+        {"autobrane_pack_path", tr.autobrane_pack_path},
+        {"autobrane_fam_tag", tr.autobrane_fam_tag},
+        {"autobrane_mode", tr.autobrane_mode},
+        {"autobrane_concept_count", tr.autobrane_concept_count},
+        {"autobrane_k_dim", tr.autobrane_k_dim},
+        {"autobrane_num_taps", tr.autobrane_num_taps},
+        {"autobrane_tap_labels", tr.autobrane_tap_labels},
+        {"autobrane_z_proj_b64",
+         b64_encode(reinterpret_cast<const uint8_t*>(tr.autobrane_z_proj.data()),
+                    tr.autobrane_z_proj.size() * sizeof(float))},
+        {"autobrane_out_of_brane_b64",
+         b64_encode(reinterpret_cast<const uint8_t*>(tr.autobrane_out_of_brane.data()),
+                    tr.autobrane_out_of_brane.size() * sizeof(float))},
+        {"autobrane_mean_oob", tr.autobrane_mean_oob},
+    };
+  };
+
+  auto flight_job_status_to_json = [](const MultiModelFlightJobStatus& st) {
+    json models = json::array();
+    for (const auto& m : st.models) {
+      models.push_back({
+          {"model_id", m.model_id},
+          {"display_name", m.display_name},
+          {"theme_hex", m.theme_hex},
+          {"state", m.state},
+          {"output_text", m.output_text},
+          {"reasoning_text", m.reasoning_text},
+          {"finish_reason", m.finish_reason},
+          {"prompt_tokens", m.prompt_tokens},
+          {"generated_tokens", m.generated_tokens},
+          {"prefill_tps", m.prefill_tps},
+          {"decode_tps", m.decode_tps},
+          {"elapsed_ms", m.elapsed_ms},
+          {"error", m.error},
+          {"has_xenobrane", m.has_xenobrane},
+          {"has_autobrane", m.has_autobrane},
+          {"trace_ready", m.trace_ready},
+          {"autobrane_pack_path", m.autobrane_pack_path},
+          {"autobrane_k_dim", m.autobrane_k_dim},
+          {"autobrane_num_taps", m.autobrane_num_taps},
+          {"mean_out_of_brane", m.mean_out_of_brane},
+          {"autobrane_mean_oob", m.autobrane_mean_oob},
+      });
+    }
+    return json{
+        {"ok", true},
+        {"job_id", st.job_id},
+        {"bundle_id", st.bundle_id},
+        {"prompt", st.prompt},
+        {"k_dim", st.k_dim},
+        {"state", st.state},
+        {"progress", st.progress},
+        {"stage", st.stage},
+        {"active_model_id", st.active_model_id},
+        {"error", st.error},
+        {"models", std::move(models)},
+    };
+  };
+
+  svr.Post("/v1/xenobrane/query_flight",
+           [this, parse_flight_req, flight_trace_to_json](const httplib::Request& req,
+                                                          httplib::Response& res) {
+             try {
+               const json body = json::parse(req.body);
+               const auto fr = parse_flight_req(body);
+               const auto out = xeno_.run_query_flight(fr);
+               json traces = json::array();
+               for (const auto& tr : out.traces) {
+                 traces.push_back(flight_trace_to_json(tr));
+               }
+               res.set_content(json({{"ok", true},
+                                     {"bundle_id", out.bundle_id},
+                                     {"prompt", out.prompt},
+                                     {"k_dim", out.k_dim},
+                                     {"traces", std::move(traces)}})
+                                   .dump(),
+                               "application/json");
+             } catch (const std::exception& ex) {
+               res.status = 400;
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+                               "application/json");
+             }
+           });
+
+  svr.Post("/v1/xenobrane/flight/start",
+           [this, parse_flight_req, flight_job_status_to_json](const httplib::Request& req,
+                                                               httplib::Response& res) {
+             try {
+               const json body = json::parse(req.body);
+               const auto fr = parse_flight_req(body);
+               const std::string jid = xeno_.start_flight_job(fr);
+               push_log("Started multi-model flight " + jid + " across " +
+                        std::to_string(fr.model_ids.size()) + " model(s)");
+               if (const auto st = xeno_.flight_job_status(jid)) {
+                 res.set_content(flight_job_status_to_json(*st).dump(), "application/json");
+               } else {
+                 res.set_content(json({{"ok", true}, {"job_id", jid}}).dump(), "application/json");
+               }
+             } catch (const std::exception& ex) {
+               res.status = 400;
+               res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+                               "application/json");
+             }
+           });
+
+  svr.Get("/v1/xenobrane/flight/status",
+          [this, flight_job_status_to_json](const httplib::Request& req, httplib::Response& res) {
+            const std::string jid = req.has_param("job_id") ? req.get_param_value("job_id") : "";
+            const auto st =
+                jid.empty() ? xeno_.latest_flight_job_status() : xeno_.flight_job_status(jid);
+            if (!st) {
+              res.status = 404;
+              res.set_content(json({{"ok", false}, {"error", "Flight job not found"}}).dump(),
+                              "application/json");
+              return;
+            }
+            res.set_content(flight_job_status_to_json(*st).dump(), "application/json");
+          });
+
+  svr.Get("/v1/xenobrane/flight/trace",
+          [this, flight_trace_to_json](const httplib::Request& req, httplib::Response& res) {
+            const std::string jid = req.has_param("job_id") ? req.get_param_value("job_id") : "";
+            const std::string mid =
+                req.has_param("model_id") ? req.get_param_value("model_id") : "";
+            if (jid.empty() || mid.empty()) {
+              res.status = 400;
+              res.set_content(
+                  json({{"ok", false}, {"error", "job_id and model_id are required"}}).dump(),
+                  "application/json");
+              return;
+            }
+            const auto st = xeno_.flight_job_status(jid);
+            const auto tr = xeno_.flight_job_trace(jid, mid);
+            if (!st || !tr) {
+              res.status = 404;
+              res.set_content(json({{"ok", false}, {"error", "Flight trace not found"}}).dump(),
+                              "application/json");
+              return;
+            }
+            res.set_content(json({{"ok", true},
+                                  {"job_id", st->job_id},
+                                  {"bundle_id", st->bundle_id},
+                                  {"prompt", st->prompt},
+                                  {"k_dim", st->k_dim},
+                                  {"trace", flight_trace_to_json(*tr)}})
+                                .dump(),
+                            "application/json");
+          });
+
+  svr.Post("/v1/xenobrane/flight/cancel", [this](const httplib::Request& req, httplib::Response& res) {
     try {
-      const json body = json::parse(req.body);
-      MultiModelFlightReq fr;
-      fr.bundle_id = body.at("bundle_id").get<std::string>();
-      fr.prompt = body.at("prompt").get<std::string>();
-      fr.model_ids = body.at("model_ids").get<std::vector<std::string>>();
-      fr.use_cache = body.value("use_cache", true);
-      const auto out = xeno_.run_query_flight(fr);
-      json traces = json::array();
-      for (const auto& tr : out.traces) {
-        traces.push_back({
-            {"model_id", tr.model_id},
-            {"display_name", tr.display_name},
-            {"theme_hex", tr.theme_hex},
-            {"num_tokens", tr.num_tokens},
-            {"num_taps", tr.num_taps},
-            {"tap_labels", tr.tap_labels},
-            {"token_texts", tr.token_texts},
-            {"z_proj_b64", b64_encode(reinterpret_cast<const uint8_t*>(tr.z_proj.data()),
-                                      tr.z_proj.size() * sizeof(float))},
-            {"out_of_brane_b64", b64_encode(reinterpret_cast<const uint8_t*>(tr.out_of_brane_ratios.data()),
-                                            tr.out_of_brane_ratios.size() * sizeof(float))},
-            {"mean_out_of_brane", tr.mean_out_of_brane},
-        });
-      }
-      res.set_content(json({{"ok", true},
-                            {"bundle_id", out.bundle_id},
-                            {"prompt", out.prompt},
-                            {"k_dim", out.k_dim},
-                            {"traces", std::move(traces)}})
-                          .dump(),
-                      "application/json");
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string jid = body.value("job_id", std::string{});
+      const bool cancelled = xeno_.cancel_flight_job(jid);
+      res.set_content(json({{"ok", true}, {"cancelled", cancelled}}).dump(), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
@@ -2559,7 +2722,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json out = ConceptLibraryService::harvest_to_json(r);
       out["created_atoms"] = r.new_atom_ids;
       out["machinery_filtered"] = r.machinery_flagged;
-      push_log("Harvested Living Library on " + target + ": +" +
+      push_log("Harvested Representations on " + target + ": +" +
                std::to_string(r.new_atoms_added) + " atoms (total=" +
                std::to_string(r.total_atoms) + ")");
       res.set_content(out.dump(), "application/json");
@@ -2701,9 +2864,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       ar.model_id = target;
       ar.prompt = body.value("prompt", "");
       ar.prompt_mode = body.value("prompt_mode", "chat");
-      ar.generate_tokens = std::clamp(body.value("generate_tokens", 32), 0, 256);
+      ar.generate_tokens = std::clamp(body.value("generate_tokens", 48), 0, 512);
       ar.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
-      ar.max_positions = std::clamp(body.value("max_positions", 64), 4, 256);
+      ar.max_positions = std::clamp(body.value("max_positions", 160), 4, 512);
       ar.max_rs_positions = std::clamp(body.value("max_rs_positions", 10), 0, 32);
       ar.rival_prob_thresh = body.value("rival_prob_thresh", 0.05f);
       ar.veto_delta_thresh = body.value("veto_delta_thresh", 0.12f);
@@ -2732,11 +2895,12 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       fr.op = loom_fork_op_from_string(body.value("op", "knockout"));
       fr.target_label = body.value("target_label", "");
       fr.target_atom_id = body.value("target_atom_id", "");
+      fr.injected_text = body.value("injected_text", "");
       fr.forced_token_id = body.value("forced_token_id", -1);
       fr.strength = std::clamp(body.value("strength", 1.0f), 0.05f, 4.0f);
       fr.layer_start = body.value("layer_start", -1);
       fr.layer_end = body.value("layer_end", -1);
-      fr.max_tokens = std::clamp(body.value("max_tokens", 32), 1, 256);
+      fr.max_tokens = std::clamp(body.value("max_tokens", 48), 0, 512);
       fr.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
       fr.include_random_control = body.value("include_random_control", true);
       fr.ablate_winner_on_rescue = body.value("ablate_winner_on_rescue", false);
@@ -2747,6 +2911,71 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                (r.has_control_sibling ? (" (causal_ratio=" + std::to_string(r.node.causal_ratio) + ")")
                                       : ""));
       res.set_content(LoomService::fork_result_to_json(r).dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/loom/continue", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      LoomFollowUpReq fr;
+      fr.session_id = body.at("session_id").get<std::string>();
+      fr.parent_node_id = body.value("parent_node_id", "root");
+      fr.user_message = body.at("user_message").get<std::string>();
+      fr.max_tokens = std::clamp(body.value("max_tokens", 48), 1, 512);
+      fr.temperature = std::clamp(body.value("temperature", 0.7f), 0.0f, 2.0f);
+      fr.analyze_child = body.value("analyze_child", true);
+      const auto r = loom_.continue_follow_up(fr);
+      push_log("Loom follow-up on " + fr.session_id + " from " + fr.parent_node_id +
+               (r.ok ? (" -> " + r.node.node_id) : (" [error: " + r.error + "]")));
+      res.set_content(LoomService::fork_result_to_json(r).dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/loom/rollout", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      LoomRolloutReq rr;
+      rr.session_id = body.at("session_id").get<std::string>();
+      rr.parent_node_id = body.value("parent_node_id", "root");
+      rr.fork_pos = body.value("fork_pos", -1);
+      rr.count = std::clamp(body.value("count", 3), 1, 6);
+      rr.max_tokens = std::clamp(body.value("max_tokens", 48), 1, 512);
+      rr.temperature = std::clamp(body.value("temperature", 0.85f), 0.0f, 2.0f);
+      rr.top_p = std::clamp(body.value("top_p", 0.95f), 0.05f, 1.0f);
+      rr.analyze_children = body.value("analyze_children", true);
+      const auto r = loom_.rollout_branches(rr);
+      push_log("Loom rollout x" + std::to_string(r.nodes.size()) + " on " + rr.session_id +
+               " from " + rr.parent_node_id + " @t" + std::to_string(rr.fork_pos));
+      res.set_content(LoomService::rollout_result_to_json(r).dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/loom/bookmark", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string sid = body.at("session_id").get<std::string>();
+      const std::string nid = body.at("node_id").get<std::string>();
+      const auto sess = loom_.toggle_bookmark(sid, nid);
+      if (!sess) {
+        res.status = 404;
+        res.set_content(
+            json({{"ok", false}, {"error", "Could not toggle bookmark for node " + nid}}).dump(),
+            "application/json");
+        return;
+      }
+      json out = LoomService::session_to_json(*sess, true);
+      out["ok"] = true;
+      out["session"] = LoomService::session_to_json(*sess, true);
+      res.set_content(out.dump(), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");

@@ -9,6 +9,7 @@ Row {
     property bool showLegend: false
     property bool showInspector: true
     property bool multiModel: false
+    readonly property bool distinctAutobrane: tools.multiModel && tools.surface.braneSpace === "autobrane"
     readonly property bool in3D: surface.displayMode === "stack"
     readonly property bool terrain: in3D || surface.displayMode === "map"
     spacing: 3
@@ -28,7 +29,7 @@ Row {
         ]
         Tool {
             required property var modelData
-            visible: modelData.id !== "models" || tools.multiModel
+            visible: modelData.id !== "models" || (tools.multiModel && !tools.distinctAutobrane)
             objectName: "view_" + modelData.id
             text: modelData.title
             tip: modelData.tip
@@ -85,7 +86,7 @@ Row {
     }
     Tool {
         objectName: "toggleProbes"
-        visible: tools.surface.displayMode === "map"
+        visible: tools.surface.displayMode === "map" && !tools.distinctAutobrane
         text: qsTr("SelfIE probes")
         active: tools.surface.probing
         tip: qsTr("Mark concepts for SelfIE without applying steering")

@@ -1,10 +1,16 @@
 #include "serve/xenobrane_service.h"
 #include "core/npz_io.h"
 
+#include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
 #include <functional>
+#include <sstream>
+#include <unordered_map>
 
 namespace autobrane {
 
@@ -30,6 +36,81 @@ std::string theme_for_model(const std::string& id) {
   return "#F59E0B";
 }
 
+// Resolves real transformer block indices when cached-NPZ builds stored ordinal tap indices
+// [0, 1, ..., T-1] alongside explicit layer labels such as "L9", "B4", "L39 (Final)", or "Final".
+std::vector<int> resolve_real_tap_blocks(const std::vector<int32_t>& stored_blocks,
+                                         const std::vector<std::string>& labels,
+                                         const std::vector<int>& backend_defaults,
+                                         int num_layers) {
+  std::vector<int> out(stored_blocks.begin(), stored_blocks.end());
+  if (out.empty()) return backend_defaults;
+
+  bool looks_ordinal = (out.size() >= 2);
+  for (std::size_t i = 0; i < out.size() && looks_ordinal; ++i) {
+    if (out[i] != static_cast<int>(i)) looks_ordinal = false;
+  }
+  if (!looks_ordinal) return out;
+
+  if (labels.size() == out.size()) {
+    std::vector<int> parsed;
+    parsed.reserve(out.size());
+    bool all_ok = true;
+    bool differs = false;
+    for (std::size_t i = 0; i < labels.size(); ++i) {
+      const std::string& lbl = labels[i];
+      int val = -1;
+      if (lbl.size() >= 2 && (lbl[0] == 'L' || lbl[0] == 'l' || lbl[0] == 'B' || lbl[0] == 'b') &&
+          std::isdigit(static_cast<unsigned char>(lbl[1]))) {
+        std::size_t pos = 1;
+        int acc = 0;
+        while (pos < lbl.size() && std::isdigit(static_cast<unsigned char>(lbl[pos]))) {
+          acc = acc * 10 + (lbl[pos] - '0');
+          ++pos;
+        }
+        val = acc;
+      } else {
+        std::string low = lbl;
+        for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.find("final") != std::string::npos && num_layers > 0) {
+          val = num_layers - 1;
+        }
+      }
+      if (val < 0) {
+        all_ok = false;
+        break;
+      }
+      if (val != out[i]) differs = true;
+      parsed.push_back(val);
+    }
+    if (all_ok && differs) return parsed;
+  }
+
+  if (backend_defaults.size() == out.size()) return backend_defaults;
+  return out;
+}
+
+std::string truncate_utf8_bytes(const std::string& s, std::size_t max_bytes) {
+  if (s.size() <= max_bytes) return s;
+  std::size_t cut = max_bytes;
+  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0u) == 0x80u) {
+    --cut;
+  }
+  return s.substr(0, cut);
+}
+
+int estimate_prompt_token_boundary(const std::vector<std::string>& token_texts,
+                                   const std::string& prompt) {
+  if (token_texts.empty() || prompt.empty()) return 0;
+  std::size_t acc = 0;
+  for (std::size_t i = 0; i < token_texts.size(); ++i) {
+    acc += token_texts[i].size();
+    if (acc >= prompt.size()) {
+      return static_cast<int>(std::min<std::size_t>(i + 1, token_texts.size()));
+    }
+  }
+  return static_cast<int>(token_texts.size());
+}
+
 }  // namespace
 
 XenobraneService::XenobraneService(VRAMCoordinator& coord, std::filesystem::path xenobrane_dir,
@@ -48,6 +129,10 @@ XenobraneService::~XenobraneService() {
       if (j->worker.joinable()) to_join.push_back(std::move(j->worker));
     }
     for (auto& [_, j] : autobrane_jobs_) {
+      j->cancel.store(true);
+      if (j->worker.joinable()) to_join.push_back(std::move(j->worker));
+    }
+    for (auto& [_, j] : flight_jobs_) {
       j->cancel.store(true);
       if (j->worker.joinable()) to_join.push_back(std::move(j->worker));
     }
@@ -583,80 +668,614 @@ std::vector<AutobraneBuildJobStatus> XenobraneService::list_autobrane_build_jobs
   return out;
 }
 
-MultiModelFlightResult XenobraneService::run_query_flight(const MultiModelFlightReq& req) {
-  auto bundle = load_bundle(req.bundle_id);
-  MultiModelFlightResult res;
-  res.bundle_id = bundle->bundle_id;
-  res.prompt = req.prompt;
-  res.k_dim = static_cast<int>(bundle->k_dim);
+std::shared_ptr<const XbrnV2Bundle> XenobraneService::try_load_bundle(const std::string& bundle_id) {
+  if (bundle_id.empty() || bundle_id == "preview_atlas") return nullptr;
+  try {
+    return load_bundle(bundle_id);
+  } catch (const std::exception& ex) {
+    spdlog::warn("[XenobraneService] Optional bundle '{}' not loaded: {}", bundle_id, ex.what());
+    return nullptr;
+  }
+}
 
-  const std::size_t p_hash = std::hash<std::string>{}(req.prompt);
+std::pair<std::filesystem::path, std::shared_ptr<const XbrnV1Pack>>
+XenobraneService::load_v1_pack_for_model(const std::string& model_id,
+                                         const std::string& bundle_id) {
+  std::vector<std::filesystem::path> candidates;
+  if (const auto prof = coord_.model_profile(model_id);
+      prof && !prof->autobrane_pack_path.empty()) {
+    candidates.push_back(prof->autobrane_pack_path);
+  }
+  if (!bundle_id.empty() && bundle_id != "preview_atlas") {
+    candidates.push_back(xeno_dir_ / "autobrane_packs" /
+                         (model_id + "-" + bundle_id + "-autobrane.bin"));
+  }
+  const auto managed_dir = xeno_dir_.parent_path() / "autobrane";
+  std::error_code ec;
+  if (std::filesystem::exists(managed_dir, ec)) {
+    const std::string prefix = model_id + "-";
+    for (const auto& ent : std::filesystem::directory_iterator(managed_dir, ec)) {
+      if (!ent.is_regular_file()) continue;
+      const std::string fn = ent.path().filename().string();
+      if (fn.rfind(prefix, 0) == 0 && ent.path().extension() == ".bin") {
+        candidates.push_back(ent.path());
+      }
+    }
+  }
 
-  for (const auto& mid : req.model_ids) {
-    const XenobraneMemberModel* member = nullptr;
+  for (const auto& p : candidates) {
+    if (p.empty() || !std::filesystem::exists(p, ec)) continue;
+    const auto mtime = std::filesystem::last_write_time(p, ec);
+    const std::string key = p.string();
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (auto it = v1_pack_cache_.find(key); it != v1_pack_cache_.end() && it->second.mtime == mtime) {
+        return {p, it->second.pack};
+      }
+    }
+    try {
+      auto pk = std::make_shared<XbrnV1Pack>(load_xbrn_v1(p));
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        v1_pack_cache_[key] = CachedV1Pack{mtime, pk};
+      }
+      return {p, pk};
+    } catch (const std::exception& ex) {
+      spdlog::warn("[XenobraneService] Could not load Autobrane pack {} for {}: {}",
+                   p.string(), model_id, ex.what());
+    }
+  }
+  return {{}, nullptr};
+}
+
+ModelFlightTrace XenobraneService::run_single_model_flight(
+    const MultiModelFlightReq& req, const std::string& model_id,
+    const std::shared_ptr<const XbrnV2Bundle>& bundle, std::atomic<bool>* cancel_flag,
+    const std::function<void(const ModelFlightModelProgress&)>& on_progress) {
+  ModelFlightTrace tr;
+  tr.model_id = model_id;
+  tr.theme_hex = theme_for_model(model_id);
+  if (const auto prof = coord_.model_profile(model_id)) {
+    tr.display_name = prof->display_name;
+  } else {
+    tr.display_name = model_id;
+  }
+
+  const XenobraneMemberModel* member = nullptr;
+  if (bundle) {
     for (const auto& mm : bundle->members) {
-      if (mm.model_id == mid) {
+      if (mm.model_id == model_id) {
         member = &mm;
+        if (!mm.display_name.empty()) tr.display_name = mm.display_name;
+        if (!mm.theme_hex.empty()) tr.theme_hex = mm.theme_hex;
         break;
       }
     }
-    if (!member) continue;
+  }
 
-    const std::string cache_key = bundle->bundle_id + "|" + mid + "|" + std::to_string(p_hash);
-    if (req.use_cache) {
-      std::lock_guard<std::mutex> lk(mu_);
-      if (auto it = flight_cache_.find(cache_key); it != flight_cache_.end()) {
-        res.traces.push_back(it->second);
-        continue;
-      }
+  const auto [v1_path, v1_pack] =
+      load_v1_pack_for_model(model_id, bundle ? bundle->bundle_id : req.bundle_id);
+
+  const int clamped_max = std::clamp(req.max_tokens, 16, 2048);
+  const float clamped_temp = std::clamp(req.temperature, 0.0f, 2.0f);
+  const bool think_flag = req.enable_thinking.value_or(false);
+
+  std::ostringstream ck;
+  ck << (bundle ? bundle->bundle_id : std::string("none")) << "|" << model_id << "|"
+     << std::hash<std::string>{}(req.prompt) << "|g=" << (req.generate_output ? 1 : 0)
+     << "|m=" << clamped_max << "|t=" << static_cast<int>(std::lround(clamped_temp * 100.0f))
+     << "|th=" << (think_flag ? 1 : 0) << "|ab=" << v1_path.string();
+  const std::string cache_key = ck.str();
+
+  auto emit_prog = [&](const ModelFlightModelProgress& mp) {
+    if (on_progress) on_progress(mp);
+  };
+
+  ModelFlightModelProgress prog;
+  prog.model_id = tr.model_id;
+  prog.display_name = tr.display_name;
+  prog.theme_hex = tr.theme_hex;
+  prog.autobrane_pack_path = v1_path.string();
+  if (v1_pack) {
+    prog.autobrane_k_dim = static_cast<int>(v1_pack->k_dim);
+    prog.autobrane_num_taps = static_cast<int>(v1_pack->num_taps);
+  }
+
+  if (req.use_cache) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (auto it = flight_cache_.find(cache_key); it != flight_cache_.end()) {
+      const auto& cached = it->second;
+      prog.state = cached.error.empty() ? "done" : "error";
+      prog.output_text = cached.output_text;
+      prog.reasoning_text = cached.reasoning_text;
+      prog.finish_reason = cached.finish_reason;
+      prog.prompt_tokens = cached.prompt_tokens;
+      prog.generated_tokens = cached.generated_tokens;
+      prog.prefill_tps = cached.prefill_tps;
+      prog.decode_tps = cached.decode_tps;
+      prog.elapsed_ms = cached.elapsed_ms;
+      prog.error = cached.error;
+      prog.has_xenobrane = cached.has_xenobrane;
+      prog.has_autobrane = cached.has_autobrane;
+      prog.trace_ready = true;
+      prog.mean_out_of_brane = cached.mean_out_of_brane;
+      prog.autobrane_mean_oob = cached.autobrane_mean_oob;
+      emit_prog(prog);
+      return cached;
+    }
+  }
+
+  const auto t_start = std::chrono::steady_clock::now();
+  try {
+    if (cancel_flag && cancel_flag->load()) {
+      tr.error = "Cancelled";
+      prog.state = "cancelled";
+      prog.error = tr.error;
+      emit_prog(prog);
+      return tr;
     }
 
-    auto batch = coord_.with_model(
-        mid, "xenobrane_query_flight", [&](ModelBackend& b, std::atomic<bool>&) {
-          ResidualExtractReq er;
-          er.prompts = {req.prompt};
-          er.layers = member->tap_blocks;
-          er.pool = "all_tokens";
-          er.readout = "final";
-          return b.extract_residuals(er);
+    prog.state = "loading";
+    emit_prog(prog);
+
+    struct ModelRunOut {
+      GenerateStats gen_stats;
+      ResidualBatch batch;
+      std::vector<int> xeno_col_idx;
+      std::vector<int> ab_col_idx;
+      bool ran_generate = false;
+      bool had_layers = false;
+    };
+
+    auto run_out = coord_.with_model(
+        model_id, "xenobrane_query_flight", [&](ModelBackend& b, std::atomic<bool>& coord_cancel) {
+          ModelRunOut mo;
+          const auto minfo = b.info();
+          if (req.generate_output) {
+            mo.ran_generate = true;
+            prog.state = "generating";
+            emit_prog(prog);
+
+            Prompt p;
+            p.messages_json =
+                nlohmann::json::array({{{"role", "user"}, {"content", req.prompt}}}).dump();
+            p.raw_text = req.prompt;
+            p.enable_thinking = think_flag;
+
+            GenerateParams gp;
+            gp.max_new_tokens = clamped_max;
+            gp.sampling.temperature = clamped_temp;
+            gp.sampling.top_p = 0.95f;
+            gp.sampling.top_k = 64;
+            gp.stream_taps = false;
+
+            const auto gen_t0 = std::chrono::steady_clock::now();
+            int gen_toks = 0;
+            mo.gen_stats = b.generate(
+                p, gp,
+                [&](const TokenDelta& d) {
+                  if ((cancel_flag && cancel_flag->load()) || coord_cancel.load()) {
+                    coord_cancel.store(true);
+                    return false;
+                  }
+                  ++gen_toks;
+                  if (!d.reasoning_text.empty()) prog.reasoning_text += d.reasoning_text;
+                  if (!d.text.empty()) prog.output_text += d.text;
+                  prog.generated_tokens = gen_toks;
+                  const double dt = std::chrono::duration<double>(
+                                        std::chrono::steady_clock::now() - gen_t0)
+                                        .count();
+                  prog.decode_tps = dt > 1e-4 ? static_cast<double>(gen_toks) / dt : 0.0;
+                  prog.elapsed_ms = std::chrono::duration<double, std::milli>(
+                                        std::chrono::steady_clock::now() - t_start)
+                                        .count();
+                  emit_prog(prog);
+                  return true;
+                },
+                coord_cancel);
+
+            if (!mo.gen_stats.full_text.empty()) prog.output_text = mo.gen_stats.full_text;
+            if (!mo.gen_stats.full_reasoning.empty()) {
+              prog.reasoning_text = mo.gen_stats.full_reasoning;
+            }
+            prog.prompt_tokens = mo.gen_stats.prompt_tokens;
+            prog.generated_tokens = mo.gen_stats.generated_tokens;
+            prog.prefill_tps = mo.gen_stats.prefill_tps();
+            prog.decode_tps = mo.gen_stats.decode_tps();
+            prog.finish_reason = mo.gen_stats.finish_reason;
+          }
+
+          if (cancel_flag && cancel_flag->load()) return mo;
+
+          // Resolve exact tap layers for BOTH the shared Xenobrane member and the model's distinct
+          // Autobrane pack, then extract their union in a single fast forward pass.
+          std::vector<int> xeno_layers;
+          if (member && member->hidden_dim == minfo.hidden_dim && member->num_taps > 0) {
+            xeno_layers = resolve_real_tap_blocks(member->tap_blocks, member->tap_labels,
+                                                  minfo.default_tap_layers, minfo.num_layers);
+          }
+          std::vector<int> ab_layers;
+          if (v1_pack && static_cast<int>(v1_pack->hidden_dim) == minfo.hidden_dim &&
+              v1_pack->num_taps > 0) {
+            ab_layers = resolve_real_tap_blocks(v1_pack->tap_blocks, v1_pack->tap_labels,
+                                                minfo.default_tap_layers, minfo.num_layers);
+          }
+
+          std::vector<int> union_layers;
+          std::unordered_map<int, int> layer_to_col;
+          auto add_layer = [&](int l) {
+            auto it = layer_to_col.find(l);
+            if (it != layer_to_col.end()) return it->second;
+            const int col = static_cast<int>(union_layers.size());
+            union_layers.push_back(l);
+            layer_to_col[l] = col;
+            return col;
+          };
+          for (int l : xeno_layers) mo.xeno_col_idx.push_back(add_layer(l));
+          for (int l : ab_layers) mo.ab_col_idx.push_back(add_layer(l));
+
+          if (!union_layers.empty()) {
+            mo.had_layers = true;
+            prog.state = "extracting";
+            emit_prog(prog);
+
+            std::string trace_text = req.prompt;
+            if (mo.ran_generate) {
+              std::string generated_body;
+              if (!mo.gen_stats.full_reasoning.empty()) {
+                generated_body += "[THINK]\n" + mo.gen_stats.full_reasoning + "\n[/THINK]\n";
+              }
+              if (!mo.gen_stats.full_text.empty()) {
+                generated_body += mo.gen_stats.full_text;
+              }
+              if (!generated_body.empty()) {
+                trace_text = req.prompt + "\n\n" + generated_body;
+              }
+              trace_text = truncate_utf8_bytes(trace_text, 2400);
+            }
+
+            ResidualExtractReq er;
+            er.prompts = {trace_text};
+            er.layers = union_layers;
+            er.pool = "all_tokens";
+            er.readout = "final";
+            er.cancel = cancel_flag;
+            mo.batch = b.extract_residuals(er);
+          }
+          return mo;
         });
 
-    ModelFlightTrace tr;
-    tr.model_id = member->model_id;
-    tr.display_name = member->display_name;
-    tr.theme_hex = member->theme_hex;
-    tr.num_tokens = batch.num_items;
-    tr.num_taps = std::min(batch.num_layers, member->num_taps);
-    tr.tap_labels = member->tap_labels;
-    tr.token_texts = batch.token_texts;
+    tr.elapsed_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t_start)
+                        .count();
 
-    const int K = static_cast<int>(bundle->k_dim);
-    const int H = member->hidden_dim;
-    const std::size_t n_pts = static_cast<std::size_t>(tr.num_tokens) * tr.num_taps;
-    tr.z_proj.resize(n_pts * K);
-    tr.out_of_brane_ratios.resize(n_pts, 0.0f);
-    double oob_sum = 0.0;
-    for (int t = 0; t < tr.num_tokens; ++t) {
-      for (int d = 0; d < tr.num_taps; ++d) {
-        const float* h_ptr =
-            batch.data.data() + (static_cast<std::size_t>(t) * batch.num_layers + d) * H;
-        const auto proj = XenobraneMath::project_residual_full(*member, d, h_ptr, K);
-        const std::size_t pt_idx = static_cast<std::size_t>(t) * tr.num_taps + d;
-        std::copy(proj.z_unit.begin(), proj.z_unit.end(), tr.z_proj.begin() + pt_idx * K);
-        tr.out_of_brane_ratios[pt_idx] = proj.out_of_brane_ratio;
-        oob_sum += static_cast<double>(proj.out_of_brane_ratio);
-      }
+    if (run_out.ran_generate) {
+      tr.output_text = run_out.gen_stats.full_text;
+      tr.reasoning_text = run_out.gen_stats.full_reasoning;
+      tr.finish_reason = run_out.gen_stats.finish_reason;
+      tr.prompt_tokens = run_out.gen_stats.prompt_tokens;
+      tr.generated_tokens = run_out.gen_stats.generated_tokens;
+      tr.prefill_tps = run_out.gen_stats.prefill_tps();
+      tr.decode_tps = run_out.gen_stats.decode_tps();
     }
-    tr.mean_out_of_brane =
-        n_pts > 0 ? static_cast<float>(oob_sum / static_cast<double>(n_pts)) : 0.0f;
+
+    if (cancel_flag && cancel_flag->load()) {
+      tr.error = "Cancelled";
+      prog.state = "cancelled";
+      prog.error = tr.error;
+      prog.elapsed_ms = tr.elapsed_ms;
+      emit_prog(prog);
+      return tr;
+    }
+
+    const auto& batch = run_out.batch;
+    tr.num_tokens = batch.num_items;
+    tr.token_texts = batch.token_texts;
+    tr.trace_prompt_tokens = req.generate_output
+                                 ? estimate_prompt_token_boundary(tr.token_texts, req.prompt)
+                                 : tr.num_tokens;
+
+    const int H = batch.hidden_dim;
+    // 1. Project into shared Xenobrane consensus space (when model is a bundle member)
+    if (bundle && member && !run_out.xeno_col_idx.empty() && H == member->hidden_dim &&
+        tr.num_tokens > 0 && batch.num_layers > 0) {
+      const int K = static_cast<int>(bundle->k_dim);
+      const int nT = std::min<int>(static_cast<int>(run_out.xeno_col_idx.size()), member->num_taps);
+      tr.num_taps = nT;
+      tr.tap_labels.assign(member->tap_labels.begin(),
+                           member->tap_labels.begin() +
+                               std::min<std::size_t>(member->tap_labels.size(),
+                                                     static_cast<std::size_t>(nT)));
+      const std::size_t n_pts = static_cast<std::size_t>(tr.num_tokens) * nT;
+      tr.z_proj.resize(n_pts * K);
+      tr.out_of_brane_ratios.resize(n_pts, 0.0f);
+      double oob_sum = 0.0;
+      for (int t = 0; t < tr.num_tokens; ++t) {
+        for (int d = 0; d < nT; ++d) {
+          const int col = run_out.xeno_col_idx[static_cast<std::size_t>(d)];
+          const float* h_ptr =
+              batch.data.data() + (static_cast<std::size_t>(t) * batch.num_layers + col) * H;
+          const auto proj = XenobraneMath::project_residual_full(*member, d, h_ptr, K);
+          const std::size_t pt_idx = static_cast<std::size_t>(t) * nT + d;
+          std::copy(proj.z_unit.begin(), proj.z_unit.end(), tr.z_proj.begin() + pt_idx * K);
+          tr.out_of_brane_ratios[pt_idx] = proj.out_of_brane_ratio;
+          oob_sum += static_cast<double>(proj.out_of_brane_ratio);
+        }
+      }
+      tr.mean_out_of_brane =
+          n_pts > 0 ? static_cast<float>(oob_sum / static_cast<double>(n_pts)) : -1.0f;
+      tr.has_xenobrane = true;
+    }
+
+    // 2. Project into this model's distinct single-model Autobrane pack (XBRN v1)
+    if (v1_pack && !run_out.ab_col_idx.empty() && H == static_cast<int>(v1_pack->hidden_dim) &&
+        tr.num_tokens > 0 && batch.num_layers > 0) {
+      const int abK = static_cast<int>(v1_pack->k_dim);
+      const int abT = std::min<int>(static_cast<int>(run_out.ab_col_idx.size()),
+                                    static_cast<int>(v1_pack->num_taps));
+      tr.has_autobrane = true;
+      tr.autobrane_pack_path = v1_path.string();
+      tr.autobrane_fam_tag = v1_pack->fam_tag;
+      tr.autobrane_mode = v1_pack->mode;
+      tr.autobrane_concept_count = static_cast<int>(v1_pack->concept_count);
+      tr.autobrane_k_dim = abK;
+      tr.autobrane_num_taps = abT;
+      tr.autobrane_tap_labels.assign(
+          v1_pack->tap_labels.begin(),
+          v1_pack->tap_labels.begin() +
+              std::min<std::size_t>(v1_pack->tap_labels.size(), static_cast<std::size_t>(abT)));
+      const std::size_t n_pts = static_cast<std::size_t>(tr.num_tokens) * abT;
+      tr.autobrane_z_proj.resize(n_pts * abK);
+      tr.autobrane_out_of_brane.resize(n_pts, 0.0f);
+      double ab_oob_sum = 0.0;
+      for (int t = 0; t < tr.num_tokens; ++t) {
+        for (int d = 0; d < abT; ++d) {
+          const int col = run_out.ab_col_idx[static_cast<std::size_t>(d)];
+          const float* h_ptr =
+              batch.data.data() + (static_cast<std::size_t>(t) * batch.num_layers + col) * H;
+          const auto proj = XenobraneMath::project_residual_full(*v1_pack, d, h_ptr);
+          const std::size_t pt_idx = static_cast<std::size_t>(t) * abT + d;
+          std::copy(proj.z_unit.begin(), proj.z_unit.end(),
+                    tr.autobrane_z_proj.begin() + pt_idx * abK);
+          tr.autobrane_out_of_brane[pt_idx] = proj.out_of_brane_ratio;
+          ab_oob_sum += static_cast<double>(proj.out_of_brane_ratio);
+        }
+      }
+      tr.autobrane_mean_oob =
+          n_pts > 0 ? static_cast<float>(ab_oob_sum / static_cast<double>(n_pts)) : -1.0f;
+    }
 
     {
       std::lock_guard<std::mutex> lk(mu_);
       flight_cache_[cache_key] = tr;
     }
-    res.traces.push_back(std::move(tr));
+
+    prog.state = "done";
+    prog.output_text = tr.output_text;
+    prog.reasoning_text = tr.reasoning_text;
+    prog.finish_reason = tr.finish_reason;
+    prog.prompt_tokens = tr.prompt_tokens;
+    prog.generated_tokens = tr.generated_tokens;
+    prog.prefill_tps = tr.prefill_tps;
+    prog.decode_tps = tr.decode_tps;
+    prog.elapsed_ms = tr.elapsed_ms;
+    prog.has_xenobrane = tr.has_xenobrane;
+    prog.has_autobrane = tr.has_autobrane;
+    prog.trace_ready = true;
+    prog.autobrane_pack_path = tr.autobrane_pack_path;
+    prog.autobrane_k_dim = tr.autobrane_k_dim;
+    prog.autobrane_num_taps = tr.autobrane_num_taps;
+    prog.mean_out_of_brane = tr.mean_out_of_brane;
+    prog.autobrane_mean_oob = tr.autobrane_mean_oob;
+    emit_prog(prog);
+  } catch (const std::exception& ex) {
+    tr.elapsed_ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - t_start)
+                        .count();
+    tr.error = ex.what();
+    spdlog::error("[XenobraneService] Multi-model flight failed for {}: {}", model_id, tr.error);
+    prog.state = "error";
+    prog.error = tr.error;
+    prog.elapsed_ms = tr.elapsed_ms;
+    prog.trace_ready = true;
+    emit_prog(prog);
+  }
+
+  return tr;
+}
+
+MultiModelFlightResult XenobraneService::run_query_flight(const MultiModelFlightReq& req) {
+  auto bundle = try_load_bundle(req.bundle_id);
+  MultiModelFlightResult res;
+  res.bundle_id = bundle ? bundle->bundle_id : req.bundle_id;
+  res.prompt = req.prompt;
+  res.k_dim = bundle ? static_cast<int>(bundle->k_dim) : 0;
+
+  for (const auto& mid : req.model_ids) {
+    res.traces.push_back(run_single_model_flight(req, mid, bundle, nullptr, nullptr));
   }
   return res;
+}
+
+std::string XenobraneService::start_flight_job(const MultiModelFlightReq& req) {
+  if (req.model_ids.empty()) {
+    throw std::invalid_argument("Multi-model flight requires at least one highlighted model");
+  }
+
+  auto bundle = try_load_bundle(req.bundle_id);
+
+  std::lock_guard<std::mutex> lk(mu_);
+  const std::string jid = "xflight-" + std::to_string(next_job_id_++);
+  auto job = std::make_unique<FlightJob>();
+  job->status.job_id = jid;
+  job->status.bundle_id = bundle ? bundle->bundle_id : req.bundle_id;
+  job->status.prompt = req.prompt;
+  job->status.k_dim = bundle ? static_cast<int>(bundle->k_dim) : 0;
+  job->status.state = "running";
+  job->status.progress = 0.0;
+  job->status.stage = "Starting multi-model flight across " +
+                      std::to_string(req.model_ids.size()) + " model(s)";
+
+  for (const auto& mid : req.model_ids) {
+    ModelFlightModelProgress mp;
+    mp.model_id = mid;
+    mp.theme_hex = theme_for_model(mid);
+    if (const auto prof = coord_.model_profile(mid)) {
+      mp.display_name = prof->display_name;
+    } else {
+      mp.display_name = mid;
+    }
+    if (bundle) {
+      for (const auto& mm : bundle->members) {
+        if (mm.model_id == mid && !mm.display_name.empty()) {
+          mp.display_name = mm.display_name;
+          break;
+        }
+      }
+    }
+    mp.state = "queued";
+    job->status.models.push_back(std::move(mp));
+  }
+
+  FlightJob* raw = job.get();
+  latest_flight_job_id_ = jid;
+
+  // Run the currently-loaded model first if it's in the highlighted set (avoids an extra swap)
+  // while keeping job->status.models strictly in the user's highlighted display order.
+  std::vector<std::size_t> exec_order(req.model_ids.size());
+  for (std::size_t i = 0; i < exec_order.size(); ++i) exec_order[i] = i;
+  const std::string active_now = coord_.active_model_id();
+  if (!active_now.empty()) {
+    auto it = std::find(req.model_ids.begin(), req.model_ids.end(), active_now);
+    if (it != req.model_ids.end() && it != req.model_ids.begin()) {
+      const std::size_t active_idx = static_cast<std::size_t>(it - req.model_ids.begin());
+      exec_order.erase(exec_order.begin() + static_cast<std::ptrdiff_t>(active_idx));
+      exec_order.insert(exec_order.begin(), active_idx);
+    }
+  }
+
+  job->worker = std::thread([this, raw, req, bundle, exec_order]() {
+    const std::size_t total = exec_order.size();
+    std::size_t done_count = 0;
+    try {
+      for (std::size_t step = 0; step < total; ++step) {
+        if (raw->cancel.load()) break;
+        const std::size_t idx = exec_order[step];
+        const std::string& mid = req.model_ids[idx];
+
+        auto on_prog = [&](const ModelFlightModelProgress& mp) {
+          std::lock_guard<std::mutex> g(mu_);
+          if (idx < raw->status.models.size()) {
+            raw->status.models[idx] = mp;
+          }
+          raw->status.active_model_id = mid;
+          double sub = 0.0;
+          if (mp.state == "loading") sub = 0.15;
+          else if (mp.state == "generating") {
+            const int cap = std::max(1, std::clamp(req.max_tokens, 16, 2048));
+            sub = 0.20 + 0.65 * std::min(1.0, static_cast<double>(mp.generated_tokens) / cap);
+          } else if (mp.state == "extracting") sub = 0.90;
+          else if (mp.state == "done" || mp.state == "error") sub = 1.0;
+
+          raw->status.progress =
+              std::clamp((static_cast<double>(done_count) + sub) / static_cast<double>(total),
+                         0.0, 1.0);
+          std::ostringstream stg;
+          stg << "(" << (done_count + 1) << "/" << total << ") " << mp.display_name << " · ";
+          if (mp.state == "loading") stg << "Loading into VRAM…";
+          else if (mp.state == "generating") {
+            stg << "Generating (" << mp.generated_tokens << " tok";
+            if (mp.decode_tps > 0.1) {
+              stg << " · " << static_cast<int>(std::lround(mp.decode_tps)) << " t/s";
+            }
+            stg << ")";
+          } else if (mp.state == "extracting") stg << "Extracting Autobrane & Xenobrane…";
+          else if (mp.state == "done") stg << "Done";
+          else if (mp.state == "error") stg << "Error: " << mp.error;
+          else stg << mp.state;
+          raw->status.stage = stg.str();
+        };
+
+        auto tr = run_single_model_flight(req, mid, bundle, &raw->cancel, on_prog);
+        {
+          std::lock_guard<std::mutex> g(mu_);
+          raw->traces[mid] = std::move(tr);
+          if (idx < raw->status.models.size()) {
+            raw->status.models[idx].trace_ready = true;
+          }
+        }
+        ++done_count;
+      }
+
+      std::lock_guard<std::mutex> g(mu_);
+      raw->status.active_model_id.clear();
+      if (raw->cancel.load()) {
+        for (auto& m : raw->status.models) {
+          if (m.state == "queued") m.state = "cancelled";
+        }
+        raw->status.state = "cancelled";
+        raw->status.stage = "Stopped (" + std::to_string(done_count) + "/" +
+                            std::to_string(total) + " completed)";
+      } else {
+        raw->status.state = "done";
+        raw->status.progress = 1.0;
+        raw->status.stage = "Completed " + std::to_string(done_count) + "/" +
+                            std::to_string(total) + " models";
+      }
+    } catch (const std::exception& ex) {
+      std::lock_guard<std::mutex> g(mu_);
+      raw->status.active_model_id.clear();
+      raw->status.state = "error";
+      raw->status.error = ex.what();
+      raw->status.stage = std::string("Error: ") + ex.what();
+    }
+  });
+
+  flight_jobs_.emplace(jid, std::move(job));
+  return jid;
+}
+
+std::optional<MultiModelFlightJobStatus> XenobraneService::flight_job_status(
+    const std::string& job_id) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = flight_jobs_.find(job_id);
+  if (it == flight_jobs_.end()) return std::nullopt;
+  return it->second->status;
+}
+
+std::optional<MultiModelFlightJobStatus> XenobraneService::latest_flight_job_status() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  if (latest_flight_job_id_.empty()) return std::nullopt;
+  auto it = flight_jobs_.find(latest_flight_job_id_);
+  if (it == flight_jobs_.end()) return std::nullopt;
+  return it->second->status;
+}
+
+std::optional<ModelFlightTrace> XenobraneService::flight_job_trace(
+    const std::string& job_id, const std::string& model_id) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = flight_jobs_.find(job_id);
+  if (it == flight_jobs_.end()) return std::nullopt;
+  auto tit = it->second->traces.find(model_id);
+  if (tit == it->second->traces.end()) return std::nullopt;
+  return tit->second;
+}
+
+bool XenobraneService::cancel_flight_job(const std::string& job_id) {
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    const std::string target_id = job_id.empty() ? latest_flight_job_id_ : job_id;
+    auto it = flight_jobs_.find(target_id);
+    if (it != flight_jobs_.end()) {
+      it->second->cancel.store(true);
+      found = true;
+    }
+  }
+  if (found) {
+    coord_.cancel_active_generation();
+  }
+  return found;
 }
 
 PortPinsResult XenobraneService::port_pins(const PortPinsReq& req) {

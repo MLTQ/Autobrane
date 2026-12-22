@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -84,9 +85,18 @@ class XenobraneService {
   std::string start_autobrane_build(const AutobranePackBuildReq& req);
   std::vector<AutobraneBuildJobStatus> list_autobrane_build_jobs() const;
 
-  // Runs a query across 1..7 models sequentially (auto-swapping VRAM + caching per-model flights)
-  // and projects all models' Autobrane activations into the shared Xenobrane space.
+  // Runs a query across 1..7 models sequentially (auto-swapping VRAM + caching per-model flights),
+  // optionally generating each model's response and projecting activations into both the shared
+  // Xenobrane space and each model's distinct Autobrane XBRN v1 pack.
   MultiModelFlightResult run_query_flight(const MultiModelFlightReq& req);
+
+  // Async multi-model flight job with live per-model streaming output, incremental traces, and cancel.
+  std::string start_flight_job(const MultiModelFlightReq& req);
+  std::optional<MultiModelFlightJobStatus> flight_job_status(const std::string& job_id) const;
+  std::optional<MultiModelFlightJobStatus> latest_flight_job_status() const;
+  std::optional<ModelFlightTrace> flight_job_trace(const std::string& job_id,
+                                                   const std::string& model_id) const;
+  bool cancel_flight_job(const std::string& job_id);
 
   // Lifts shared Xenobrane concept pins through each target model's W_PK^+ and arms/applies them
   // on the target model tab(s) via VRAMCoordinator.
@@ -103,6 +113,24 @@ class XenobraneService {
     std::atomic<bool> cancel{false};
     std::thread worker;
   };
+  struct FlightJob {
+    MultiModelFlightJobStatus status;
+    std::map<std::string, ModelFlightTrace> traces;
+    std::atomic<bool> cancel{false};
+    std::thread worker;
+  };
+  struct CachedV1Pack {
+    std::filesystem::file_time_type mtime{};
+    std::shared_ptr<const XbrnV1Pack> pack;
+  };
+
+  std::shared_ptr<const XbrnV2Bundle> try_load_bundle(const std::string& bundle_id);
+  std::pair<std::filesystem::path, std::shared_ptr<const XbrnV1Pack>> load_v1_pack_for_model(
+      const std::string& model_id, const std::string& bundle_id);
+  ModelFlightTrace run_single_model_flight(
+      const MultiModelFlightReq& req, const std::string& model_id,
+      const std::shared_ptr<const XbrnV2Bundle>& bundle, std::atomic<bool>* cancel_flag,
+      const std::function<void(const ModelFlightModelProgress&)>& on_progress);
 
   VRAMCoordinator& coord_;
   std::filesystem::path xeno_dir_;
@@ -110,9 +138,12 @@ class XenobraneService {
 
   mutable std::mutex mu_;
   std::map<std::string, std::shared_ptr<const XbrnV2Bundle>> bundle_cache_;
+  std::map<std::string, CachedV1Pack> v1_pack_cache_;
   std::map<std::string, ModelFlightTrace> flight_cache_;
   std::map<std::string, std::unique_ptr<BuildJob>> jobs_;
   std::map<std::string, std::unique_ptr<AutobraneJob>> autobrane_jobs_;
+  std::map<std::string, std::unique_ptr<FlightJob>> flight_jobs_;
+  std::string latest_flight_job_id_;
   uint64_t next_job_id_ = 1;
 };
 

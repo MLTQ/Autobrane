@@ -1313,14 +1313,26 @@ XbrnV1Pack XenobraneMath::extract_v1_pack(const XbrnV2Bundle& bundle, int member
   return p;
 }
 
-BraneProjection XenobraneMath::project_residual_full(const XenobraneMemberModel& member,
-                                                     int depth_idx, const float* h_f32, int K) {
+namespace {
+
+BraneProjection project_residual_impl(int H, int num_taps, int K,
+                                      const std::vector<float>& mu_x_all,
+                                      const std::vector<float>& w_pk_all,
+                                      const std::vector<float>& mu_t_all,
+                                      int depth_idx, const float* h_f32) {
   BraneProjection res;
   res.z_unit.assign(static_cast<std::size_t>(std::max(0, K)), 0.0f);
-  const int H = member.hidden_dim;
-  if (H <= 0 || K <= 0 || !h_f32) return res;
+  if (H <= 0 || K <= 0 || num_taps <= 0 || !h_f32) return res;
 
-  const int d = std::clamp(depth_idx, 0, std::max(0, member.num_taps - 1));
+  const int d = std::clamp(depth_idx, 0, std::max(0, num_taps - 1));
+  const std::size_t mu_x_off = static_cast<std::size_t>(d) * H;
+  const std::size_t w_pk_off = static_cast<std::size_t>(d) * H * K;
+  const std::size_t mu_t_off = static_cast<std::size_t>(d) * K;
+  if (mu_x_off + H > mu_x_all.size() || w_pk_off + static_cast<std::size_t>(H) * K > w_pk_all.size() ||
+      mu_t_off + K > mu_t_all.size()) {
+    return res;
+  }
+
   std::vector<double> u(static_cast<std::size_t>(H));
   double s2 = 0.0;
   for (int i = 0; i < H; ++i) {
@@ -1329,7 +1341,7 @@ BraneProjection XenobraneMath::project_residual_full(const XenobraneMemberModel&
     s2 += v * v;
   }
   const double inv = 1.0 / std::max(std::sqrt(s2), 1e-8);
-  const float* mu_x = member.mu_x.data() + static_cast<std::size_t>(d) * H;
+  const float* mu_x = mu_x_all.data() + mu_x_off;
   double total_norm_sq = 0.0;
   for (int i = 0; i < H; ++i) {
     const double c = u[static_cast<std::size_t>(i)] * inv - static_cast<double>(mu_x[i]);
@@ -1337,8 +1349,8 @@ BraneProjection XenobraneMath::project_residual_full(const XenobraneMemberModel&
     total_norm_sq += c * c;
   }
 
-  const float* w_pk = member.w_pk.data() + static_cast<std::size_t>(d) * H * K;
-  const float* mu_t = member.mu_t.data() + static_cast<std::size_t>(d) * K;
+  const float* w_pk = w_pk_all.data() + w_pk_off;
+  const float* mu_t = mu_t_all.data() + mu_t_off;
   double proj_norm_sq = 0.0;
   double zn2 = 0.0;
   for (int k = 0; k < K; ++k) {
@@ -1359,6 +1371,21 @@ BraneProjection XenobraneMath::project_residual_full(const XenobraneMemberModel&
   res.brane_explained_var = static_cast<float>(explained);
   res.out_of_brane_ratio = static_cast<float>(std::sqrt(std::max(0.0, 1.0 - explained)));
   return res;
+}
+
+}  // namespace
+
+BraneProjection XenobraneMath::project_residual_full(const XenobraneMemberModel& member,
+                                                     int depth_idx, const float* h_f32, int K) {
+  return project_residual_impl(member.hidden_dim, member.num_taps, K,
+                               member.mu_x, member.w_pk, member.mu_t, depth_idx, h_f32);
+}
+
+BraneProjection XenobraneMath::project_residual_full(const XbrnV1Pack& pack, int depth_idx,
+                                                     const float* h_f32) {
+  return project_residual_impl(static_cast<int>(pack.hidden_dim), static_cast<int>(pack.num_taps),
+                               static_cast<int>(pack.k_dim), pack.mu_x, pack.w_pk, pack.mu_t,
+                               depth_idx, h_f32);
 }
 
 std::vector<float> XenobraneMath::project_residual(const XenobraneMemberModel& member,

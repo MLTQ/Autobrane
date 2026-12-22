@@ -3,8 +3,10 @@
 #include <QColor>
 #include <QImage>
 #include <QPointF>
+#include "brane_atlas.h"
 #include "flight_canvas.h"
 #include <QRectF>
+#include <QSharedPointer>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -44,6 +46,8 @@ class XenobraneStudioItem : public FlightCanvas {
     Q_PROPERTY(QString statusText READ statusText NOTIFY bundleChanged)
 
     // Camera, Projection & Cortical Stack Optics
+    Q_PROPERTY(QString braneSpace READ braneSpace WRITE setBraneSpace NOTIFY viewChanged)  // "xenobrane" | "autobrane"
+    Q_PROPERTY(QString activeBraneKind READ activeBraneKind NOTIFY flightChanged)
     Q_PROPERTY(bool wrapGlobe READ wrapGlobe WRITE setWrapGlobe NOTIFY viewChanged)
     Q_PROPERTY(QString compareMode READ compareMode WRITE setCompareMode NOTIFY viewChanged)  // "overlay" | "diff" | "consensus_delta"
     Q_PROPERTY(QString modelA READ modelA WRITE setModelA NOTIFY viewChanged)
@@ -82,6 +86,10 @@ class XenobraneStudioItem : public FlightCanvas {
 
     Q_PROPERTY(QStringList visibleModels READ visibleModels WRITE setVisibleModels NOTIFY flightChanged)
     Q_PROPERTY(QVariantList traceSummaries READ traceSummaries NOTIFY flightChanged)
+    Q_PROPERTY(QVariantList modelOutputs READ modelOutputs NOTIFY flightOutputsChanged)
+    Q_PROPERTY(QString activePrompt READ activePrompt NOTIFY flightOutputsChanged)
+    Q_PROPERTY(bool hasRealOutputs READ hasRealOutputs NOTIFY flightOutputsChanged)
+    Q_PROPERTY(int maxOutputTokens READ maxOutputTokens NOTIFY flightOutputsChanged)
     Q_PROPERTY(QString hoverText READ hoverText NOTIFY hoverChanged)
     Q_PROPERTY(int hoveredConceptId READ hoveredConceptId WRITE setHoveredConceptId NOTIFY hoverChanged)
     Q_PROPERTY(int pinnedConceptId READ pinnedConceptId WRITE setPinnedConceptId NOTIFY viewChanged)
@@ -95,9 +103,32 @@ class XenobraneStudioItem : public FlightCanvas {
     Q_PROPERTY(QString sculptStatus READ sculptStatus NOTIFY pinsChanged)
 
 public:
+    struct TileSnapshot {
+        bool valid = false;
+        bool hasDistinctAutobrane = false;
+        QString modelId;
+        QString displayName;
+        QColor color;
+        QString state;
+        QString error;
+        QString braneTag;
+        QString depthLabel;
+        QString tokenText;
+        QString topConcept;
+        float peakCosine = 0.f;
+        float outOfBrane = -1.f;
+        int generatedTokens = 0;
+        double decodeTps = 0.0;
+        QSharedPointer<BraneAtlas> atlas;
+        std::vector<float> terrain;  // [BraneAtlas::kNLon * BraneAtlas::kNLat]
+        std::vector<int> topIds;
+        std::vector<float> topSims;
+    };
+
     explicit XenobraneStudioItem(QQuickItem *parent = nullptr);
 
     void paint(QPainter *painter) override;
+    TileSnapshot buildAutobraneTile(const QString &modelId) const;
 
     QString bundlePath() const { return m_bundlePath; }
     void setBundlePath(const QString &path);
@@ -106,9 +137,13 @@ public:
     QString bundleName() const { return m_bundleName; }
     QVariantMap bundleSummary() const { return m_bundleSummary; }
     QString famTag() const { return m_famTag; }
-    int conceptCount() const { return static_cast<int>(m_concepts.size()); }
-    int kDim() const { return m_kDim; }
-    double meanLayoutFidelity() const { return m_hasLayoutFidelity ? double(m_meanLayoutFidelity) : -1.0; }
+    int conceptCount() const { return m_activeAtlas ? m_activeAtlas->conceptCount() : 0; }
+    int kDim() const { return m_activeAtlas ? m_activeAtlas->kDim : 64; }
+    double meanLayoutFidelity() const {
+        return (m_activeAtlas && m_activeAtlas->hasLayoutFidelity)
+                   ? double(m_activeAtlas->meanLayoutFidelity)
+                   : -1.0;
+    }
     double liveOutOfBrane() const { return m_liveOutOfBrane; }
     bool showFidelityOverlay() const { return m_showFidelityOverlay; }
     void setShowFidelityOverlay(bool v);
@@ -117,6 +152,10 @@ public:
     QStringList tapLabels() const;
     bool bundleLoaded() const { return m_bundleLoaded; }
     QString statusText() const { return m_statusText; }
+
+    QString braneSpace() const { return m_braneSpace; }
+    void setBraneSpace(const QString &space);
+    QString activeBraneKind() const { return m_activeBraneKind; }
 
     bool wrapGlobe() const { return m_wrapTarget > 0.5; }
     void setWrapGlobe(bool v);
@@ -202,6 +241,10 @@ public:
     void setVisibleModels(const QStringList &models);
 
     QVariantList traceSummaries() const { return m_traceSummaries; }
+    QVariantList modelOutputs() const { return m_modelOutputs; }
+    QString activePrompt() const { return m_activePrompt; }
+    bool hasRealOutputs() const { return m_hasRealOutputs; }
+    int maxOutputTokens() const { return m_maxOutputTokens; }
     QString hoverText() const { return m_hoverText; }
     int hoveredConceptId() const { return m_sidebarHoverId; }
     void setHoveredConceptId(int conceptId);
@@ -218,7 +261,12 @@ public:
 
     Q_INVOKABLE bool loadBundleFile(const QString &path);
     Q_INVOKABLE void ingestFlightResult(const QVariantMap &result);
+    Q_INVOKABLE void syncFlightJobStatus(const QVariantMap &job);
+    Q_INVOKABLE void ingestModelTrace(const QString &bundleId, const QString &prompt, int kDim,
+                                      const QVariantMap &trace);
     Q_INVOKABLE void loadPreviewFlight(const QString &prompt, const QStringList &modelIds);
+    Q_INVOKABLE void openModelAutobrane(const QString &modelId);
+    Q_INVOKABLE void openXenobraneView();
     Q_INVOKABLE void toggleWrapGlobe();
     Q_INVOKABLE void setCameraPreset(const QString &preset);
     Q_INVOKABLE void resetCamera();
@@ -246,6 +294,7 @@ signals:
     void viewChanged();
     void flightChanged();
     void flightTokensChanged();
+    void flightOutputsChanged();
     void hoverChanged();
     void searchChanged();
     void pinsChanged();
@@ -269,33 +318,17 @@ private:
     qint64 m_projectionTime = 0;
     void prepareProbe(SelfieComparison::Reading &reading, int tap, int id,
                       const std::vector<float> &context) const;
-    static constexpr int kNLon = 120;
-    static constexpr int kNLat = 60;
-    static constexpr int kNGrid = kNLon * kNLat;
-    static constexpr int kCoarseLon = 64;
-    static constexpr int kCoarseLat = 32;
-    static constexpr int kCoarseGrid = kCoarseLon * kCoarseLat;
+    static constexpr int kNLon = BraneAtlas::kNLon;
+    static constexpr int kNLat = BraneAtlas::kNLat;
+    static constexpr int kNGrid = BraneAtlas::kNGrid;
+    static constexpr int kCoarseLon = BraneAtlas::kCoarseLon;
+    static constexpr int kCoarseLat = BraneAtlas::kCoarseLat;
+    static constexpr int kCoarseGrid = BraneAtlas::kCoarseGrid;
     static constexpr int kWLon = 40;
     static constexpr int kWLat = 20;
 
-    struct Domain {
-        QString name;
-        QColor color;
-        float lon = 0.f;
-        float lat = 0.f;
-    };
-
-    struct Concept {
-        int id = 0;
-        QString name;
-        QString fullName;
-        int domainId = 0;
-        float lon = 0.f;
-        float lat = 0.f;
-        float canopyH = 0.25f;
-        float layoutFidelity = -1.f;
-        std::array<float, 3> u3{1.f, 0.f, 0.f};
-    };
+    using Domain = BraneAtlas::Domain;
+    using Concept = BraneAtlas::Concept;
 
     struct ModelTrace {
         QString modelId;
@@ -306,11 +339,45 @@ private:
         int kDim = 64;
         QStringList tapLabels;
         QStringList tokenTexts;
-        std::vector<float> zProj;               // [numTokens * numTaps * kDim] raw
-        std::vector<float> zEma;                // [numTokens * numTaps * kDim] EMA-smoothed
+        std::vector<float> zProj;               // [numTokens * numTaps * kDim] shared Xenobrane raw
+        std::vector<float> zEma;                // [numTokens * numTaps * kDim] shared Xenobrane EMA
         std::vector<float> outOfBrane;          // [numTokens * numTaps] optional ||h_perp|| / ||h_c||
         float meanOutOfBrane = -1.f;
         float activeOutOfBrane = -1.f;
+        bool hasXenobrane = false;
+
+        // Generated output & execution telemetry for this prompt
+        QString state = QStringLiteral("done"); // "queued" | "loading" | "generating" | "extracting" | "done" | "error" | "cancelled"
+        QString outputText;
+        QString reasoningText;
+        QString finishReason;
+        int promptTokens = 0;
+        int tracePromptTokens = 0;
+        int generatedTokens = 0;
+        double prefillTps = 0.0;
+        double decodeTps = 0.0;
+        double elapsedMs = 0.0;
+        QString error;
+
+        // Distinct per-model Autobrane (projected through this model's own XbrnV1Pack)
+        bool hasAutobrane = false;
+        QString autobranePackPath;
+        QString autobraneFamTag;
+        QString autobraneMode;
+        int autobraneConceptCount = 0;
+        int autobraneKDim = 0;
+        int autobraneNumTaps = 0;
+        QStringList autobraneTapLabels;
+        std::vector<float> autobraneZProj;      // [numTokens * autobraneNumTaps * autobraneKDim]
+        std::vector<float> autobraneZEma;       // [numTokens * autobraneNumTaps * autobraneKDim]
+        std::vector<float> autobraneOutOfBrane; // [numTokens * autobraneNumTaps]
+        float autobraneMeanOob = -1.f;
+        float autobraneActiveOob = -1.f;
+        QString autobraneTopConcept;
+        float autobranePeak = 0.f;
+        QString autobraneActiveDepthLabel;
+        QSharedPointer<BraneAtlas> autobraneAtlas;
+
         std::vector<float> activeCoarse;        // [kCoarseGrid] active layer coarse heightmap
         std::vector<QPointF> ribbonLonLat;      // [numTokens] peak lon/lat trajectory at active depth
         std::vector<QPointF> pillarLonLat;      // [numTaps] peak lon/lat across depth layers at active token
@@ -359,14 +426,18 @@ private:
         bool visible = false;
     };
 
-    void initUnitGrids();
-    void ensureKernel(float deg);
-    void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
+    BraneAtlas &activeAtlas() { return *m_activeAtlas; }
+    const BraneAtlas &activeAtlas() const { return *m_activeAtlas; }
+    const ModelTrace *activeAutobraneTrace() const;
+    const ModelTrace *tokenReferenceTrace() const;
+    void syncActiveAtlas();
     void buildDefaultAtlas();
-    void rebuildCanopyField();
-    void rebuildFidelityField();
     void rebuildAllEma();
     void rebuildTokenList();
+    void rebuildModelOutputs();
+    ModelTrace parseTraceMap(const QVariantMap &tm, int defaultKDim) const;
+    static void sampleVecZ(const std::vector<float> &zBuf, int numTokens, int numTaps, int kDim,
+                           double tFrac, double dFrac, std::vector<float> &outZ);
     void sampleTraceZ(const ModelTrace &tr, double tFrac, double dFrac, std::vector<float> &outZ) const;
     void evalZToCoarse(const float *z, int kDim, std::vector<float> &outCoarse,
                        bool captureActiveSims, QString *topConceptOut = nullptr,
@@ -400,34 +471,19 @@ private:
     QString m_bundleId = QStringLiteral("preview_atlas");
     QString m_bundleName = QStringLiteral("Canonical Concept Atlas (Preview)");
     QString m_famTag = QStringLiteral("XBRN-v2 · Shared Consensus");
+    QString m_braneSpace = QStringLiteral("xenobrane");
+    QString m_activeBraneKind = QStringLiteral("Xenobrane · Consensus");
     bool m_bundleLoaded = false;
     QVariantMap m_bundleSummary;
     QString m_statusText =
         QStringLiteral("Shared Xenobrane Cortical Stack · Hover spikes, drag 3D orbs, or port pins to models");
 
-    int m_kDim = 64;
-    std::vector<Domain> m_domains;
-    std::vector<Concept> m_concepts;
-    std::vector<float> m_uXeno;         // [C * kDim]
-    std::vector<float> m_vGridCoarse;   // [kCoarseGrid * 3]
+    QSharedPointer<BraneAtlas> m_xenoAtlas;
+    QSharedPointer<BraneAtlas> m_activeAtlas;
 
-    // Sparse Gaussian splat table for 60 FPS even at C=10,000
-    std::vector<int> m_kernOff;
-    std::vector<int> m_kernCell;
-    std::vector<float> m_kernW;
-    std::vector<float> m_kernDen;
-    float m_kernSig = -1.f;
-
-    std::vector<float> m_coarseCan;     // [kCoarseGrid]
-    std::vector<float> m_curZCan;       // [kNGrid]
-    std::vector<float> m_coarseFid;     // [kCoarseGrid]
-    std::vector<float> m_curZFid;       // [kNGrid]
     std::vector<float> m_coarseAct;     // [kCoarseGrid]
     std::vector<float> m_curZAct;       // [kNGrid] (signed in diff/delta modes, [0..1] in overlay)
-    bool m_hasLayoutFidelity = false;
-    float m_meanLayoutFidelity = -1.f;
     bool m_showFidelityOverlay = false;
-    bool m_fidelityDirty = true;
     double m_liveOutOfBrane = -1.0;
     QVariantList m_memberStats;
     bool m_curTerrainDiverging = false;
@@ -443,6 +499,11 @@ private:
     std::vector<ModelTrace> m_traces;
     QStringList m_visibleModels;
     QVariantList m_traceSummaries;
+    QVariantList m_modelOutputs;
+    QString m_activeJobId;
+    QString m_activePrompt;
+    bool m_hasRealOutputs = false;
+    int m_maxOutputTokens = 0;
     QVariantList m_flightTokens;
     QVariantList m_topConcepts;
 
@@ -506,7 +567,6 @@ private:
     std::vector<std::uint8_t> m_pickValid;
     double m_animSec = 0.0;
     bool m_fbDirty = true;
-    bool m_canopyDirty = true;
 
     // Hover & focus beacon state
     bool m_hoverActive = false;

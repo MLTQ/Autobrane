@@ -25,6 +25,8 @@
 #include <vector>
 
 #include "autobrane_flight.h"
+#include "autobrane_tile.h"
+#include "brane_atlas.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
 #include "lens_widget.h"
@@ -739,6 +741,195 @@ private slots:
         QVERIFY(map.probes()->points().isEmpty());
     }
 
+    void multiModelFlightOutputsAndDistinctAutobranes() {
+        QTemporaryDir dir;
+        auto writeV1Pack = [&](const QString &filename, const QString &famTag,
+                               const QStringList &conceptNames, int numTaps,
+                               const QStringList &tapLabels) -> QString {
+            const QString path = dir.filePath(filename);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) return {};
+            const int C = conceptNames.size();
+            const int K = 2;
+            const int H = 4;
+            QJsonArray concepts;
+            for (int i = 0; i < C; ++i) {
+                concepts.append(QJsonObject{{QStringLiteral("n"), conceptNames[i]},
+                                            {QStringLiteral("d"), 0}});
+            }
+            QJsonArray taps;
+            for (const auto &tl : tapLabels) taps.append(tl);
+            QJsonObject meta{
+                {QStringLiteral("fam_tag"), famTag},
+                {QStringLiteral("mode"), QStringLiteral("single_model_autobrane")},
+                {QStringLiteral("tap_labels"), taps},
+                {QStringLiteral("domains"),
+                 QJsonArray{QJsonObject{{QStringLiteral("n"), QStringLiteral("Geometry")},
+                                        {QStringLiteral("c"), QStringLiteral("#38BDF8")},
+                                        {QStringLiteral("lon"), 0.0},
+                                        {QStringLiteral("lat"), 0.0}}}},
+                {QStringLiteral("concepts"), concepts},
+            };
+            const QByteArray metaBytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+            const quint32 hdr[7] = {1u, quint32(C), quint32(K), quint32(numTaps), quint32(H), 1u,
+                                    quint32(metaBytes.size())};
+            f.write("XBRN", 4);
+            f.write(reinterpret_cast<const char *>(hdr), sizeof(hdr));
+            // tap_blocks[T], probe_cos[T]
+            std::vector<qint32> blocks(static_cast<std::size_t>(numTaps), 1);
+            f.write(reinterpret_cast<const char *>(blocks.data()), qint64(blocks.size() * 4));
+            std::vector<float> probeCos(static_cast<std::size_t>(numTaps), 0.9f);
+            f.write(reinterpret_cast<const char *>(probeCos.data()), qint64(probeCos.size() * 4));
+            // lon[C], lat[C], canopy[C], u_xeno[C*K]
+            std::vector<float> lon(static_cast<std::size_t>(C), 0.f);
+            std::vector<float> lat(static_cast<std::size_t>(C), 0.f);
+            std::vector<float> can(static_cast<std::size_t>(C), 0.5f);
+            std::vector<float> u(static_cast<std::size_t>(C * K), 0.f);
+            for (int i = 0; i < C; ++i) {
+                lon[static_cast<std::size_t>(i)] = (i == 0) ? -0.45f : 0.45f;
+                lat[static_cast<std::size_t>(i)] = (i == 0) ? 0.35f : -0.35f;
+                u[static_cast<std::size_t>(i * K + (i % K))] = 1.f;
+            }
+            auto writeF = [&](const std::vector<float> &v) {
+                f.write(reinterpret_cast<const char *>(v.data()), qint64(v.size() * 4));
+            };
+            writeF(lon);
+            writeF(lat);
+            writeF(can);
+            writeF(u);
+            // mu_x[T*H], w_pk[T*H*K], mu_t[T*K]
+            std::vector<float> skip(static_cast<std::size_t>(numTaps) * (H + H * K + K), 0.f);
+            writeF(skip);
+            f.write(metaBytes);
+            f.close();
+            return path;
+        };
+
+        const QString packA = writeV1Pack(QStringLiteral("qwen4_auto.bin"), QStringLiteral("Qwen4-1K"),
+                                          {QStringLiteral("AlphaWave"), QStringLiteral("BetaField")}, 2,
+                                          {QStringLiteral("L4"), QStringLiteral("L12")});
+        const QString packB = writeV1Pack(QStringLiteral("inkling_auto.bin"), QStringLiteral("Inkling-1K"),
+                                          {QStringLiteral("GammaOrbit"), QStringLiteral("DeltaSpin")}, 3,
+                                          {QStringLiteral("V5"), QStringLiteral("V17"), QStringLiteral("V41")});
+        QVERIFY(!packA.isEmpty() && !packB.isEmpty());
+
+        auto atlasA = BraneAtlas::loadV1Pack(packA);
+        auto atlasB = BraneAtlas::loadV1Pack(packB);
+        QVERIFY(atlasA && atlasA->conceptCount() == 2 && atlasA->kDim == 2);
+        QVERIFY(atlasB && atlasB->conceptCount() == 2 && atlasB->kDim == 2);
+        QCOMPARE(atlasA->concepts[0].name, QStringLiteral("AlphaWave"));
+        QCOMPARE(atlasB->concepts[0].name, QStringLiteral("GammaOrbit"));
+
+        auto encodeF = [](const std::vector<float> &v) -> QString {
+            return QString::fromLatin1(
+                QByteArray(reinterpret_cast<const char *>(v.data()), int(v.size() * sizeof(float))).toBase64());
+        };
+
+        // Qwen4 has both shared Xenobrane (64D) and distinct packA Autobrane (2D, pointing at AlphaWave [1,0])
+        std::vector<float> zXeno(64, 0.f);
+        zXeno[0] = 1.f;
+        std::vector<float> zAutoA = {1.f, 0.f, 1.f, 0.f};  // 1 tok * 2 taps * 2D -> AlphaWave
+        std::vector<float> zAutoB = {0.f, 1.f, 0.f, 1.f, 0.f, 1.f};  // 1 tok * 3 taps * 2D -> DeltaSpin
+
+        XenobraneStudioItem studio;
+        studio.ingestFlightResult(QVariantMap{
+            {QStringLiteral("bundle_id"), QStringLiteral("preview_atlas")},
+            {QStringLiteral("prompt"), QStringLiteral("Explain symmetry across models")},
+            {QStringLiteral("k_dim"), 64},
+            {QStringLiteral("traces"),
+             QVariantList{
+                 QVariantMap{
+                     {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+                     {QStringLiteral("display_name"), QStringLiteral("Qwen 4")},
+                     {QStringLiteral("has_xenobrane"), true},
+                     {QStringLiteral("num_tokens"), 1},
+                     {QStringLiteral("num_taps"), 1},
+                     {QStringLiteral("k_dim"), 64},
+                     {QStringLiteral("tap_labels"), QVariantList{QStringLiteral("L34")}},
+                     {QStringLiteral("token_texts"), QVariantList{QStringLiteral("Symmetry")}},
+                     {QStringLiteral("z_proj_b64"), encodeF(zXeno)},
+                     {QStringLiteral("output_text"), QStringLiteral("Qwen explains orthogonal symmetry cleanly.")},
+                     {QStringLiteral("generated_tokens"), 80},
+                     {QStringLiteral("decode_tps"), 72.5},
+                     {QStringLiteral("elapsed_ms"), 1100.0},
+                     {QStringLiteral("has_autobrane"), true},
+                     {QStringLiteral("autobrane_pack_path"), packA},
+                     {QStringLiteral("autobrane_fam_tag"), QStringLiteral("Qwen4-1K")},
+                     {QStringLiteral("autobrane_concept_count"), 2},
+                     {QStringLiteral("autobrane_k_dim"), 2},
+                     {QStringLiteral("autobrane_num_taps"), 2},
+                     {QStringLiteral("autobrane_tap_labels"), QVariantList{QStringLiteral("L4"), QStringLiteral("L12")}},
+                     {QStringLiteral("autobrane_z_proj_b64"), encodeF(zAutoA)},
+                     {QStringLiteral("autobrane_oob_b64"), encodeF({0.20f, 0.15f})},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("model_id"), QStringLiteral("inkling")},
+                     {QStringLiteral("display_name"), QStringLiteral("Inkling-1B")},
+                     {QStringLiteral("has_xenobrane"), false},
+                     {QStringLiteral("num_tokens"), 1},
+                     {QStringLiteral("num_taps"), 0},
+                     {QStringLiteral("token_texts"), QVariantList{QStringLiteral("Invariance")}},
+                     {QStringLiteral("output_text"), QStringLiteral("Inkling focuses on group invariance.")},
+                     {QStringLiteral("generated_tokens"), 40},
+                     {QStringLiteral("decode_tps"), 115.0},
+                     {QStringLiteral("elapsed_ms"), 420.0},
+                     {QStringLiteral("has_autobrane"), true},
+                     {QStringLiteral("autobrane_pack_path"), packB},
+                     {QStringLiteral("autobrane_fam_tag"), QStringLiteral("Inkling-1K")},
+                     {QStringLiteral("autobrane_concept_count"), 2},
+                     {QStringLiteral("autobrane_k_dim"), 2},
+                     {QStringLiteral("autobrane_num_taps"), 3},
+                     {QStringLiteral("autobrane_tap_labels"), QVariantList{QStringLiteral("V5"), QStringLiteral("V17"), QStringLiteral("V41")}},
+                     {QStringLiteral("autobrane_z_proj_b64"), encodeF(zAutoB)},
+                     {QStringLiteral("autobrane_oob_b64"), encodeF({0.30f, 0.25f, 0.18f})},
+                 },
+             }},
+        });
+
+        QCOMPARE(studio.hasRealOutputs(), true);
+        QCOMPARE(studio.maxOutputTokens(), 80);
+        const QVariantList outs = studio.modelOutputs();
+        QCOMPARE(outs.size(), 2);
+        QCOMPARE(outs[0].toMap().value(QStringLiteral("model_id")).toString(), QStringLiteral("qwen4"));
+        QCOMPARE(outs[0].toMap().value(QStringLiteral("rel_length_ratio")).toDouble(), 1.0);
+        QCOMPARE(outs[1].toMap().value(QStringLiteral("model_id")).toString(), QStringLiteral("inkling"));
+        QCOMPARE(outs[1].toMap().value(QStringLiteral("rel_length_ratio")).toDouble(), 0.5);
+
+        // Distinct per-model tiles return distinct atlases & peaks
+        const auto tileA = studio.buildAutobraneTile(QStringLiteral("qwen4"));
+        const auto tileB = studio.buildAutobraneTile(QStringLiteral("inkling"));
+        QVERIFY(tileA.valid && tileA.hasDistinctAutobrane);
+        QVERIFY(tileB.valid && tileB.hasDistinctAutobrane);
+        QCOMPARE(tileA.topConcept, QStringLiteral("AlphaWave"));
+        QCOMPARE(tileB.topConcept, QStringLiteral("DeltaSpin"));
+
+        // Inspect Inkling's distinct Autobrane even though it is NOT in the Xenobrane bundle
+        studio.openModelAutobrane(QStringLiteral("inkling"));
+        QCOMPARE(studio.braneSpace(), QStringLiteral("autobrane"));
+        QCOMPARE(studio.focusModel(), QStringLiteral("inkling"));
+        QCOMPARE(studio.conceptCount(), 2);
+        QCOMPARE(studio.tapLabels(), QStringList({QStringLiteral("V5"), QStringLiteral("V17"), QStringLiteral("V41")}));
+        QCOMPARE(studio.topConcepts().first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("DeltaSpin"));
+        renderReadout(studio, QStringLiteral("map"));
+        renderReadout(studio, QStringLiteral("layers"));
+
+        // Paint AutobraneTileItem offscreen cleanly
+        AutobraneTileItem tileItem;
+        tileItem.setStudio(&studio);
+        tileItem.setModelId(QStringLiteral("inkling"));
+        tileItem.setSize(QSizeF(420, 220));
+        QImage tileImg(420, 220, QImage::Format_ARGB32_Premultiplied);
+        QPainter tilePainter(&tileImg);
+        tileItem.paint(&tilePainter);
+        QCOMPARE(tileItem.topConcept(), QStringLiteral("DeltaSpin"));
+        QCOMPARE(tileItem.hasDistinctAutobrane(), true);
+
+        // Switch back to shared Xenobrane view
+        studio.openXenobraneView();
+        QCOMPARE(studio.braneSpace(), QStringLiteral("xenobrane"));
+        QVERIFY(studio.conceptCount() >= 64);
+    }
+
     void selfieGroupsKeepOriginalsAndRejectMeaningChanges() {
         QVERIFY(SelfieComparison::similar("Social context.", " SOCIAL   context!"));
         QVERIFY(SelfieComparison::similar("geometric symmetries", "geometric symetries"));
@@ -973,6 +1164,7 @@ private slots:
         qmlRegisterType<PerplexityHistogramItem>("Autobrane", 1, 0, "PerplexityHistogramItem");
         qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
         qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
+        qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
 
         g_qmlWarnings.clear();
         g_prevHandler = qInstallMessageHandler(captureQmlMessages);
@@ -1280,6 +1472,24 @@ private slots:
             xenoItem->addPinForConcept(12, 1.2);
             xenoItem->addPinForConcept(24, -0.9);
         }
+
+        // Verify Multi-Model Relative Outputs deck + All-Autobranes Grid + Single Distinct Autobrane
+        click(QStringLiteral("outputsToggleBtn"));
+        QTRY_VERIFY(find(QStringLiteral("outputsLayoutSide")));
+        click(QStringLiteral("space_autobranes"));
+        QTRY_VERIFY(find(QStringLiteral("autobraneGridView")));
+        grab(QStringLiteral("35_multimodel_autobranes_grid.png"));
+        click(QStringLiteral("openAutobrane_qwen4"));
+        QTest::qWait(120);
+        QVERIFY(canvas && canvas->braneSpace() == QStringLiteral("autobrane"));
+        grab(QStringLiteral("36_multimodel_distinct_autobrane.png"));
+        click(QStringLiteral("outputsLayoutFocus"));
+        QTest::qWait(80);
+        click(QStringLiteral("outputsLayoutSide"));
+        click(QStringLiteral("space_xenobrane"));
+        click(QStringLiteral("outputsToggleBtn"));
+        QTest::qWait(80);
+
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 2));
         grab(QStringLiteral("03_xenobrane_sculpt_port.png"));
 
@@ -1414,6 +1624,14 @@ private slots:
                             {QStringLiteral("origin"), QStringLiteral("xenobrane:frontier_v1")}},
             });
         grab(QStringLiteral("07_qwen4_autobrane_ported_pins.png"));
+        auto *repBtn = find(QStringLiteral("showLibrary"));
+        QVERIFY(repBtn != nullptr);
+        QCOMPARE(repBtn->property("text").toString(), QStringLiteral("Representations"));
+        click(QStringLiteral("showLibrary"));
+        QTest::qWait(80);
+        grab(QStringLiteral("07b_qwen4_representations.png"));
+        click(QStringLiteral("showInspector"));
+        QTest::qWait(60);
         click(QStringLiteral("view_map"));
         grab(QStringLiteral("26_auto_map.png"));
         click(QStringLiteral("toggleProbes"));
@@ -1602,14 +1820,16 @@ private slots:
             };
         };
         const QVariantList richRibbon{
-            makeRibbonTok(0, 791, QStringLiteral("The"), 0.42, 0.89, 1.12, 0.08, false, {}, {}, {}, 0.72, 0.14, 0.06, 0.08, 0.18),
-            makeRibbonTok(1, 3224, QStringLiteral(" country"), 0.68, 0.78, 1.28, 0.14, false, {}, {}, {}, 0.66, 0.06, 0.14, 0.14, 0.24),
-            makeRibbonTok(2, 11842, QStringLiteral(" shaped"), 1.12, 0.64, 1.56, 0.28, false,
+            makeRibbonTok(0, 151644, QStringLiteral("<|im_start|>"), 0.05, 0.99, 1.01, 0.01, false, {}, {}, {}, 0.90, 0.08, 0.01, 0.01, 0.08),
+            makeRibbonTok(1, 882, QStringLiteral("user"), 0.08, 0.98, 1.02, 0.01, false, {}, {}, {}, 0.88, 0.08, 0.02, 0.02, 0.10),
+            makeRibbonTok(2, 791, QStringLiteral("The"), 0.42, 0.89, 1.12, 0.08, false, {}, {}, {}, 0.72, 0.14, 0.06, 0.08, 0.18),
+            makeRibbonTok(3, 3224, QStringLiteral(" country"), 0.68, 0.78, 1.28, 0.14, false, {}, {}, {}, 0.66, 0.06, 0.14, 0.14, 0.24),
+            makeRibbonTok(4, 11842, QStringLiteral(" shaped"), 1.12, 0.64, 1.56, 0.28, false,
                           QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" curved")}, {QStringLiteral("token_id"), 19201}, {QStringLiteral("score"), 0.21}, {QStringLiteral("merged_variants"), QVariantList{QStringLiteral(" curved"), QStringLiteral("Curved")}}}},
                           {}, {}, 0.61, 0.05, 0.16, 0.18, 0.29),
-            makeRibbonTok(3, 1093, QStringLiteral(" like"), 0.31, 0.93, 1.07, 0.06, false, {}, {}, {}, 0.76, 0.09, 0.07, 0.08, 0.16),
-            makeRibbonTok(4, 264, QStringLiteral(" a"), 0.24, 0.95, 1.05, 0.05, false, {}, {}, {}, 0.79, 0.10, 0.05, 0.06, 0.14),
-            makeRibbonTok(5, 4210, QStringLiteral(" boot"), 1.94, 0.42, 2.38, 0.68, true,
+            makeRibbonTok(5, 1093, QStringLiteral(" like"), 0.31, 0.93, 1.07, 0.06, false, {}, {}, {}, 0.76, 0.09, 0.07, 0.08, 0.16),
+            makeRibbonTok(6, 264, QStringLiteral(" a"), 0.24, 0.95, 1.05, 0.05, false, {}, {}, {}, 0.79, 0.10, 0.05, 0.06, 0.14),
+            makeRibbonTok(7, 4210, QStringLiteral(" boot"), 1.94, 0.42, 2.38, 0.68, true,
                           QVariantList{
                               QVariantMap{{QStringLiteral("label"), QStringLiteral(" shoe")}, {QStringLiteral("token_id"), 9912}, {QStringLiteral("score"), 0.24}, {QStringLiteral("merged_variants"), QVariantList{QStringLiteral(" shoe"), QStringLiteral("Shoe")}}},
                               QVariantMap{{QStringLiteral("label"), QStringLiteral(" horn")}, {QStringLiteral("token_id"), 14320}, {QStringLiteral("score"), 0.11}},
@@ -1623,14 +1843,16 @@ private slots:
                               QVariantMap{{QStringLiteral("label"), QStringLiteral(" geo_bridge")}, {QStringLiteral("token_id"), -1}, {QStringLiteral("atom_id"), QStringLiteral("xi_014")}, {QStringLiteral("score"), 0.36}, {QStringLiteral("detail_val"), 0.41}, {QStringLiteral("source"), QStringLiteral("living_xeno")}, {QStringLiteral("peak_layer"), 22}},
                           },
                           0.52, 0.04, 0.18, 0.26, 0.39),
-            makeRibbonTok(6, 5829, QStringLiteral(" uses"), 0.54, 0.84, 1.19, 0.11, false, {}, {}, {}, 0.69, 0.07, 0.12, 0.12, 0.22),
-            makeRibbonTok(7, 8920, QStringLiteral(" currency"), 1.62, 0.51, 1.96, 0.54, true,
+            makeRibbonTok(8, 5829, QStringLiteral(" uses"), 0.54, 0.84, 1.19, 0.11, false, {}, {}, {}, 0.69, 0.07, 0.12, 0.12, 0.22),
+            makeRibbonTok(9, 8920, QStringLiteral(" currency"), 1.62, 0.51, 1.96, 0.54, true,
                           QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" coin")}, {QStringLiteral("token_id"), 18021}, {QStringLiteral("score"), 0.19}}},
                           QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" lira")}, {QStringLiteral("token_id"), 28411}, {QStringLiteral("score"), 0.37}, {QStringLiteral("detail_val"), 0.44}, {QStringLiteral("source"), QStringLiteral("r_lens_veto")}, {QStringLiteral("peak_layer"), 21}}},
                           QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" monetary_unit")}, {QStringLiteral("token_id"), -1}, {QStringLiteral("atom_id"), QStringLiteral("xi_007")}, {QStringLiteral("score"), 0.44}, {QStringLiteral("detail_val"), 0.51}, {QStringLiteral("source"), QStringLiteral("living_verified")}, {QStringLiteral("peak_layer"), 19}}},
                           0.56, 0.04, 0.21, 0.19, 0.31),
-            makeRibbonTok(8, 279, QStringLiteral(" the"), 0.28, 0.94, 1.06, 0.05, false, {}, {}, {}, 0.78, 0.08, 0.07, 0.07, 0.15),
-            makeRibbonTok(9, 18244, QStringLiteral(" dollar"), 2.31, 0.34, 2.94, 0.79, true,
+            makeRibbonTok(10, 151667, QStringLiteral("<think>"), 0.06, 0.99, 1.01, 0.01, false, {}, {}, {}, 0.90, 0.06, 0.02, 0.02, 0.09),
+            makeRibbonTok(11, 151668, QStringLiteral("</think>"), 0.06, 0.99, 1.01, 0.01, false, {}, {}, {}, 0.90, 0.06, 0.02, 0.02, 0.09),
+            makeRibbonTok(12, 279, QStringLiteral(" the"), 0.28, 0.94, 1.06, 0.05, false, {}, {}, {}, 0.78, 0.08, 0.07, 0.07, 0.15),
+            makeRibbonTok(13, 18244, QStringLiteral(" dollar"), 2.31, 0.34, 2.94, 0.79, true,
                           QVariantList{
                               QVariantMap{{QStringLiteral("label"), QStringLiteral(" euro")}, {QStringLiteral("token_id"), 5002}, {QStringLiteral("score"), 0.31}},
                               QVariantMap{{QStringLiteral("label"), QStringLiteral(" lira")}, {QStringLiteral("token_id"), 28411}, {QStringLiteral("score"), 0.14}},
@@ -1643,6 +1865,11 @@ private slots:
                               QVariantMap{{QStringLiteral("label"), QStringLiteral(" lira")}, {QStringLiteral("token_id"), 28411}, {QStringLiteral("atom_id"), QString()}, {QStringLiteral("score"), 0.33}, {QStringLiteral("detail_val"), 0.38}, {QStringLiteral("source"), QStringLiteral("s_minus_r")}, {QStringLiteral("peak_layer"), 22}},
                           },
                           0.41, 0.05, 0.16, 0.38, 0.54),
+            makeRibbonTok(14, 304, QStringLiteral(" in"), 0.44, 0.87, 1.15, 0.09, false, {}, {}, {}, 0.74, 0.08, 0.09, 0.09, 0.18),
+            makeRibbonTok(15, 19822, QStringLiteral(" informal"), 1.08, 0.61, 1.64, 0.25, false, {}, {}, {}, 0.62, 0.05, 0.17, 0.16, 0.28),
+            makeRibbonTok(16, 21401, QStringLiteral(" geography"), 0.72, 0.79, 1.26, 0.15, false, {}, {}, {}, 0.68, 0.06, 0.14, 0.12, 0.23),
+            makeRibbonTok(17, 41209, QStringLiteral(" quizzes"), 0.85, 0.74, 1.35, 0.19, false, {}, {}, {}, 0.65, 0.06, 0.15, 0.14, 0.25),
+            makeRibbonTok(18, 13, QStringLiteral("."), 0.18, 0.96, 1.04, 0.03, false, {}, {}, {}, 0.84, 0.09, 0.04, 0.03, 0.12),
         };
         const QVariantMap loomSession{
             {QStringLiteral("ok"), true},
@@ -1666,6 +1893,11 @@ private slots:
                      {QStringLiteral("strength"), 1.0},
                      {QStringLiteral("prompt_prefix"), QStringLiteral("The country shaped like a boot uses the currency called the")},
                      {QStringLiteral("text"), QStringLiteral("euro, which replaced the Italian lira in 1999 across the republic.")},
+                     {QStringLiteral("user_turn"), QString()},
+                     {QStringLiteral("injected_text"), QString()},
+                     {QStringLiteral("reasoning"), QStringLiteral("Boot-shaped peninsula -> Italy -> Eurozone member since 1999.")},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), true},
                      {QStringLiteral("mean_perplexity"), 2.84},
                      {QStringLiteral("kl_delta"), 0.0},
                      {QStringLiteral("control_kl_delta"), 0.0},
@@ -1681,15 +1913,17 @@ private slots:
                      {QStringLiteral("node_id"), QStringLiteral("n1")},
                      {QStringLiteral("parent_id"), QStringLiteral("n0")},
                      {QStringLiteral("control_sibling_id"), QString()},
-                     {QStringLiteral("fork_pos"), 5},
-                     {QStringLiteral("op"), QStringLiteral("surface_token")},
-                     {QStringLiteral("intervention_label"), QStringLiteral("Surface rival ' shoe'")},
-                     {QStringLiteral("target_chip_label"), QStringLiteral(" shoe")},
-                     {QStringLiteral("forced_token_id"), 9912},
-                     {QStringLiteral("strength"), 1.0},
-                     {QStringLiteral("text"), QStringLiteral("shoe is often compared to Italy's Mediterranean peninsula, using the euro.")},
-                     {QStringLiteral("mean_perplexity"), 6.40},
-                     {QStringLiteral("kl_delta"), 1.32},
+                     {QStringLiteral("fork_pos"), -1},
+                     {QStringLiteral("op"), QStringLiteral("follow_up")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Follow-up turn")},
+                     {QStringLiteral("user_turn"), QStringLiteral("When did the euro replace the Italian lira?")},
+                     {QStringLiteral("injected_text"), QString()},
+                     {QStringLiteral("reasoning"), QStringLiteral("Accounting euro launched Jan 1, 1999; physical banknotes entered Jan 1, 2002.")},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), true},
+                     {QStringLiteral("text"), QStringLiteral("The euro became Italy's accounting currency on January 1, 1999, with physical coins and notes replacing the lira in 2002.")},
+                     {QStringLiteral("mean_perplexity"), 2.18},
+                     {QStringLiteral("kl_delta"), 0.0},
                      {QStringLiteral("control_kl_delta"), 0.0},
                      {QStringLiteral("causal_ratio"), 0.0},
                      {QStringLiteral("causal_clears_control"), false},
@@ -1703,13 +1937,18 @@ private slots:
                      {QStringLiteral("node_id"), QStringLiteral("n2")},
                      {QStringLiteral("parent_id"), QStringLiteral("n0")},
                      {QStringLiteral("control_sibling_id"), QStringLiteral("n3")},
-                     {QStringLiteral("fork_pos"), 5},
+                     {QStringLiteral("fork_pos"), 7},
                      {QStringLiteral("op"), QStringLiteral("knockout")},
                      {QStringLiteral("intervention_label"), QStringLiteral("Knockout ' Italy' (1.20×)")},
                      {QStringLiteral("target_chip_label"), QStringLiteral(" Italy")},
                      {QStringLiteral("forced_token_id"), 12041},
                      {QStringLiteral("strength"), 1.20},
-                     {QStringLiteral("text"), QStringLiteral("dollar in informal geography quizzes, though coastal maps vary widely.")},
+                     {QStringLiteral("user_turn"), QString()},
+                     {QStringLiteral("injected_text"), QString()},
+                     {QStringLiteral("reasoning"), QStringLiteral("Mid-layer Italy representation ablated; surface prior drifts toward default reserve currency.")},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), true},
+                     {QStringLiteral("text"), QStringLiteral("the dollar in informal geography quizzes.")},
                      {QStringLiteral("mean_perplexity"), 4.15},
                      {QStringLiteral("kl_delta"), 2.18},
                      {QStringLiteral("control_kl_delta"), 0.49},
@@ -1725,10 +1964,12 @@ private slots:
                      {QStringLiteral("node_id"), QStringLiteral("n3")},
                      {QStringLiteral("parent_id"), QStringLiteral("n0")},
                      {QStringLiteral("control_sibling_id"), QString()},
-                     {QStringLiteral("fork_pos"), 5},
+                     {QStringLiteral("fork_pos"), 7},
                      {QStringLiteral("op"), QStringLiteral("random_control")},
                      {QStringLiteral("intervention_label"), QStringLiteral("Matched-norm rand orth ctrl")},
                      {QStringLiteral("strength"), 1.20},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), false},
                      {QStringLiteral("text"), QStringLiteral("euro, adopted across the Italian republic after replacing the lira in 1999.")},
                      {QStringLiteral("mean_perplexity"), 2.91},
                      {QStringLiteral("kl_delta"), 0.49},
@@ -1745,18 +1986,60 @@ private slots:
                      {QStringLiteral("node_id"), QStringLiteral("n4")},
                      {QStringLiteral("parent_id"), QStringLiteral("n2")},
                      {QStringLiteral("control_sibling_id"), QString()},
-                     {QStringLiteral("fork_pos"), 9},
-                     {QStringLiteral("op"), QStringLiteral("rescue")},
-                     {QStringLiteral("intervention_label"), QStringLiteral("Rescue ' lira' (1.35×)")},
-                     {QStringLiteral("target_chip_label"), QStringLiteral(" lira")},
-                     {QStringLiteral("forced_token_id"), 28411},
-                     {QStringLiteral("strength"), 1.35},
-                     {QStringLiteral("text"), QStringLiteral("lira historically prior to adopting the European single currency.")},
-                     {QStringLiteral("mean_perplexity"), 5.80},
-                     {QStringLiteral("kl_delta"), 1.74},
-                     {QStringLiteral("control_kl_delta"), 0.44},
-                     {QStringLiteral("causal_ratio"), 3.95},
-                     {QStringLiteral("causal_clears_control"), true},
+                     {QStringLiteral("fork_pos"), 13},
+                     {QStringLiteral("op"), QStringLiteral("rollout")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Rollout #1 (T=0.9)")},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), false},
+                     {QStringLiteral("text"), QStringLiteral("lira historically before Italy joined the Eurozone monetary union.")},
+                     {QStringLiteral("mean_perplexity"), 3.65},
+                     {QStringLiteral("kl_delta"), 0.92},
+                     {QStringLiteral("control_kl_delta"), 0.0},
+                     {QStringLiteral("causal_ratio"), 0.0},
+                     {QStringLiteral("causal_clears_control"), false},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n5")},
+                     {QStringLiteral("parent_id"), QStringLiteral("n2")},
+                     {QStringLiteral("control_sibling_id"), QString()},
+                     {QStringLiteral("fork_pos"), 13},
+                     {QStringLiteral("op"), QStringLiteral("rollout")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Rollout #2 (T=0.9)")},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), false},
+                     {QStringLiteral("text"), QStringLiteral("florin during Renaissance trade along the Arno river valley.")},
+                     {QStringLiteral("mean_perplexity"), 4.90},
+                     {QStringLiteral("kl_delta"), 1.41},
+                     {QStringLiteral("control_kl_delta"), 0.0},
+                     {QStringLiteral("causal_ratio"), 0.0},
+                     {QStringLiteral("causal_clears_control"), false},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n6")},
+                     {QStringLiteral("parent_id"), QStringLiteral("n1")},
+                     {QStringLiteral("control_sibling_id"), QString()},
+                     {QStringLiteral("fork_pos"), 14},
+                     {QStringLiteral("op"), QStringLiteral("inject")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Inject 'Earlier, Venetian ducats'")},
+                     {QStringLiteral("injected_text"), QStringLiteral("Earlier, Venetian ducats")},
+                     {QStringLiteral("generated_start_pos"), 12},
+                     {QStringLiteral("bookmarked"), false},
+                     {QStringLiteral("text"), QStringLiteral("Earlier, Venetian ducats served as a gold standard across Mediterranean ports for centuries.")},
+                     {QStringLiteral("mean_perplexity"), 3.12},
+                     {QStringLiteral("kl_delta"), 0.78},
+                     {QStringLiteral("control_kl_delta"), 0.0},
+                     {QStringLiteral("causal_ratio"), 0.0},
+                     {QStringLiteral("causal_clears_control"), false},
                      {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
                      {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
                      {QStringLiteral("has_rs_lens"), true},
@@ -1771,6 +2054,27 @@ private slots:
         QVERIFY(loomTab && loomTab->property("selected").toBool());
         QCOMPARE(loomTab->property("badge").toString(),
                  QString::number(loomSession.value("nodes").toList().size()) + "N");
+        // Verify special boilerplate tokens are hidden by default & clicking an emitted word arms fork slice
+        QVERIFY(!find(QStringLiteral("transcriptTok_0")));
+        QVERIFY(!find(QStringLiteral("transcriptTok_10")));
+        QVERIFY(find(QStringLiteral("transcriptTok_13")));
+        click(QStringLiteral("transcriptTok_13"));
+        QTest::qWait(120);
+        QVERIFY(find(QStringLiteral("loomResetForkEnd")));
+        // Exercise FULL LINEAGE & SHOW SPECIALS & CAUSAL & TELEMETRY tabs with zero warnings
+        click(QStringLiteral("loomViewFullLineage"));
+        QTest::qWait(80);
+        click(QStringLiteral("loomToggleSpecials"));
+        QTest::qWait(80);
+        QVERIFY(find(QStringLiteral("transcriptTok_0")));
+        click(QStringLiteral("loomToggleSpecials"));
+        QTest::qWait(60);
+        click(QStringLiteral("loomViewActiveNode"));
+        QTest::qWait(60);
+        click(QStringLiteral("loomSidebarCausalTab"));
+        QTest::qWait(80);
+        click(QStringLiteral("loomSidebarBranchTab"));
+        QTest::qWait(120);
         grab(QStringLiteral("15_qwen4_loom.png"));
 
         // 9. Keyboard Shortcuts (?) overlay

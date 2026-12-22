@@ -781,7 +781,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     for (std::size_t pi = 0; pi < total_p; ++pi) {
       if (req.cancel && req.cancel->load()) throw std::runtime_error("Extraction cancelled");
       const auto& prompt_str = req.prompts[pi];
-      auto ids = chat_->tokenizer().encode(prompt_str, /*allow_special=*/false);
+      auto ids = chat_->tokenizer().encode(prompt_str, /*allow_special=*/true);
       if (ids.empty()) ids = chat_->tokenizer().encode(" ", /*allow_special=*/false);
       if (ids.empty()) ids.push_back(model_cfg_.bos_token_id);
 

@@ -8,6 +8,8 @@ INCLUDEPATH += ../src
 HEADERS += \
     ../src/selfie_comparison.h \
     ../src/flight_canvas.h \
+    ../src/brane_atlas.h \
+    ../src/autobrane_tile.h \
     ../src/autobrane_flight.h \
     ../src/engine_client.h \
     ../src/filepicker.h \
@@ -27,6 +29,8 @@ SOURCES += \
     autobrane_studio_tests.cpp \
     ../src/selfie_comparison.cpp \
     ../src/flight_canvas.cpp \
+    ../src/brane_atlas.cpp \
+    ../src/autobrane_tile.cpp \
     ../src/autobrane_flight.cpp \
     ../src/engine_client.cpp \
     ../src/jacobian_lens_canvas.cpp \

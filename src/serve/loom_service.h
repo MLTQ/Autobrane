@@ -4,6 +4,7 @@
 #include "interp/nonverbal_engine.h"
 #include "interp/xenobrane_engine.h"
 #include "serve/concept_library_service.h"
+#include "serve/live_hub.h"
 #include "serve/vram_coordinator.h"
 #include "serve/xenobrane_service.h"
 
@@ -35,18 +36,31 @@ class LoomService {
   static constexpr std::size_t kMaxVerbalCacheEntries = 2048;
 
   LoomService(VRAMCoordinator& coord, XenobraneService& xeno, ConceptLibraryService& concepts,
-              std::filesystem::path data_dir);
+              std::filesystem::path data_dir, LiveOutputHub* live_hub = nullptr);
 
   // Creates a new Loom session, optionally generates continuation tokens from `req.prompt`,
   // computes the root Stratified Activation Ribbon, and atomically persists to disk.
   LoomAnalyzeResult analyze_session(const LoomAnalyzeReq& req);
 
-  // Forks a counterfactual branch (SurfaceToken, Knockout, Rescue, or RandomControl) from any
-  // existing node & token position in the session tree. Automatically generates a matched-norm
-  // orthogonal RandomControl sibling for Knockout/Rescue when `req.include_random_control` is true,
-  // computes exact NLL shift (`kl_delta`, `control_kl_delta`, `causal_ratio`), optionally analyzes
-  // the new child's Stratified Activation Ribbon, and persists atomically.
+  // Forks a counterfactual branch (SurfaceToken, Knockout, Rescue, RandomControl, Inject, or Edit)
+  // from any existing node & token position in the session tree. Automatically generates a
+  // matched-norm orthogonal RandomControl sibling for Knockout/Rescue when
+  // `req.include_random_control` is true, computes exact NLL shift (`kl_delta`,
+  // `control_kl_delta`, `causal_ratio`), optionally analyzes the new child's Stratified Activation
+  // Ribbon, and persists atomically.
   LoomForkResult fork_branch(const LoomForkReq& req);
+
+  // Continues an active Loom branch with a genuine multi-turn user follow-up message (chat mode
+  // reconstructs full OpenAI messages along the root -> parent lineage; raw mode appends the turn).
+  LoomForkResult continue_follow_up(const LoomFollowUpReq& req);
+
+  // Samples `count` (1..6) independent stochastic continuations with distinct seeds from any node
+  // & token position (or end of parent when `fork_pos < 0`).
+  LoomRolloutResult rollout_branches(const LoomRolloutReq& req);
+
+  // Toggles `bookmarked` on a node and atomically persists the updated session.
+  std::optional<LoomSession> toggle_bookmark(const std::string& session_id,
+                                             const std::string& node_id);
 
   // Thread-safe session & tree management (never trigger GPU model swaps).
   std::vector<LoomSessionSummary> list_sessions(const std::string& model_id = "") const;
@@ -64,6 +78,7 @@ class LoomService {
   static nlohmann::json session_summary_to_json(const LoomSessionSummary& summary);
   static nlohmann::json analyze_result_to_json(const LoomAnalyzeResult& res);
   static nlohmann::json fork_result_to_json(const LoomForkResult& res);
+  static nlohmann::json rollout_result_to_json(const LoomRolloutResult& res);
 
  private:
   struct BraneHandle {
@@ -110,6 +125,7 @@ class LoomService {
   XenobraneService& xeno_;
   ConceptLibraryService& concepts_;
   std::filesystem::path data_dir_;
+  LiveOutputHub* live_hub_ = nullptr;
 
   mutable std::mutex mu_;
   std::map<std::string, LoomSession> sessions_;

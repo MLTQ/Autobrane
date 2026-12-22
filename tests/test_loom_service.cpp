@@ -6,9 +6,12 @@
 #include "autobrane/loom.h"
 #include "autobrane/xenobrane.h"
 #include "serve/concept_library_service.h"
+#include "serve/live_hub.h"
 #include "serve/loom_service.h"
 #include "serve/vram_coordinator.h"
 #include "serve/xenobrane_service.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -16,7 +19,9 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -196,9 +201,16 @@ class MockLoomBackend : public ModelBackend {
     return ids;
   }
 
-  GenerateStats generate(const Prompt& prompt, const GenerateParams&,
+  GenerateStats generate(const Prompt& prompt, const GenerateParams& params,
                          const TokenCallback& on_tokens, std::atomic<bool>&) override {
     last_generate_prompt = prompt.raw_text;
+    last_messages_json = prompt.messages_json;
+    last_generate_seed = params.sampling.seed;
+    last_generate_top_p = params.sampling.top_p;
+    last_generate_temp = params.sampling.temperature;
+    if (params.sampling.seed.has_value()) observed_seeds.push_back(*params.sampling.seed);
+    ++generate_calls;
+
     GenerateStats gs;
     gs.prompt_tokens = static_cast<int>(encode_plain_text(prompt.raw_text).size());
 
@@ -216,7 +228,10 @@ class MockLoomBackend : public ModelBackend {
     }
 
     std::vector<std::string> emitted;
-    if (knock_align > 0.80) {
+    if (params.sampling.seed.has_value() && *params.sampling.seed != 0) {
+      const uint64_t tag = *params.sampling.seed % 9973ULL;
+      emitted = {" rollout", " path_" + std::to_string(tag)};
+    } else if (knock_align > 0.80) {
       emitted = {" Lisbon", " is", " coastal"};
     } else if (rescue_align > 0.80) {
       emitted = {" Berlin", " rises", " again"};
@@ -226,8 +241,25 @@ class MockLoomBackend : public ModelBackend {
       emitted = {" Rome"};
     } else if (prompt.raw_text == "The capital of") {
       emitted = {" France", " is", " Paris"};
+    } else if (prompt.raw_text == "What about Germany?") {
+      emitted = {" Berlin", " is", " German"};
+    } else if (prompt.raw_text == "And Spain?") {
+      emitted = {" Madrid", " shines"};
     } else {
       emitted = {" stays", " steady"};
+    }
+
+    if (!mock_reasoning.empty()) {
+      gs.full_reasoning = mock_reasoning;
+      if (on_tokens) {
+        TokenDelta rtd;
+        rtd.token_id = 299;
+        rtd.reasoning_text = mock_reasoning;
+        rtd.is_thinking = true;
+        rtd.logprob = -0.20f;
+        rtd.has_logprob = true;
+        on_tokens(rtd);
+      }
     }
 
     std::string full;
@@ -461,7 +493,14 @@ class MockLoomBackend : public ModelBackend {
 
   bool enable_rs_pack = true;
   int rs_probe_count = 0;
+  int generate_calls = 0;
   std::string last_generate_prompt;
+  std::string last_messages_json;
+  std::optional<uint64_t> last_generate_seed;
+  float last_generate_top_p = 0.0f;
+  float last_generate_temp = 0.0f;
+  std::vector<uint64_t> observed_seeds;
+  std::string mock_reasoning;
   std::vector<SculptLockSpec> locks_;
   std::vector<float> last_control_dir;
 
@@ -897,6 +936,239 @@ int main() {
     }
 
     std::cout << "[PASS] Test 2c: No-brane fallback badge (no_calibrated_lens, out_of_brane=-1)\n";
+  }
+
+  // ── Test 5: Interactive Loom (FollowUp lineage, Rollout x3, Inject, Edit, Bookmark, LiveHub) ──
+  {
+    LiveOutputHub live_hub;
+    const auto interactive_dir = tmp / "interactive_data";
+    XenobraneService empty_xeno(coord, tmp / "empty_xeno", tmp / "probes");
+    LoomService iloom(coord, empty_xeno, concepts, interactive_dir, &live_hub);
+
+    mock_ptr->enable_rs_pack = true;
+    mock_ptr->mock_reasoning = "checking European geography";
+
+    // 5a. Analyze root with reasoning + LiveOutputHub mirroring + generated_start_pos
+    LoomAnalyzeReq req;
+    req.model_id = "mock_loom";
+    req.prompt = "The capital of";
+    req.prompt_mode = "chat";
+    req.generate_tokens = 24;
+    req.temperature = 0.0f;
+    const LoomAnalyzeResult ares = iloom.analyze_session(req);
+    assert(ares.ok);
+    const std::string sid = ares.session.session_id;
+    const auto& root = ares.session.nodes[0];
+    assert(root.user_turn == "The capital of");
+    assert(root.text == " France is Paris");
+    assert(root.reasoning == "checking European geography");
+    assert(root.generated_start_pos == 3);  // "The" (0), " capital" (1), " of" (2) -> " France" (3)
+    assert(root.bookmarked == false);
+
+    // Verify LiveOutputHub captured reasoning, content, and finished cleanly!
+    const auto snap = live_hub.snapshot_json();
+    assert(snap["finished"] == true);
+    assert(snap["endpoint"] == "/v1/loom/analyze");
+    assert(snap["reasoning"] == "checking European geography");
+    assert(snap["content"] == " France is Paris");
+    assert(snap["token_ppls"].size() == 4);  // 1 reasoning delta + 3 content tokens
+
+    mock_ptr->mock_reasoning.clear();
+
+    // 5b. SurfaceToken fork then Multi-Turn FollowUp lineage (verifying messages_json!)
+    const auto* col_of = find_column_by_word(root, "of");
+    assert(col_of != nullptr);
+
+    LoomForkReq f_surf;
+    f_surf.session_id = sid;
+    f_surf.parent_node_id = "root";
+    f_surf.fork_pos = col_of->pos;
+    f_surf.op = LoomForkOp::SurfaceToken;
+    f_surf.target_label = "Italy";
+    f_surf.max_tokens = 16;
+    f_surf.analyze_child = true;
+    const LoomForkResult r_surf = iloom.fork_branch(f_surf);
+    assert(r_surf.ok);
+    assert(r_surf.node.generated_start_pos == col_of->pos + 1);
+
+    LoomFollowUpReq fu1;
+    fu1.session_id = sid;
+    fu1.parent_node_id = r_surf.node.node_id;
+    fu1.user_message = "What about Germany?";
+    fu1.max_tokens = 24;
+    fu1.temperature = 0.6f;
+    fu1.analyze_child = true;
+    const LoomForkResult r_fu1 = iloom.continue_follow_up(fu1);
+    assert(r_fu1.ok);
+    assert(r_fu1.node.op == LoomForkOp::FollowUp);
+    assert(r_fu1.node.parent_id == r_surf.node.node_id);
+    assert(r_fu1.node.user_turn == "What about Germany?");
+    assert(r_fu1.node.intervention_label == "Follow-up: What about Germany?");
+    assert(r_fu1.node.text == " Berlin is German");
+    assert(r_fu1.node.generated_start_pos == 3);  // "What" (0), " about" (1), " Germany?" (2)
+    assert(!r_fu1.node.ribbon.empty());
+
+    // Inspect OpenAI messages_json sent to backend: MUST contain forked assistant response!
+    const auto msgs1 = nlohmann::json::parse(mock_ptr->last_messages_json);
+    assert(msgs1.is_array() && msgs1.size() == 3);
+    assert(msgs1[0]["role"] == "user" && msgs1[0]["content"] == "The capital of");
+    assert(msgs1[1]["role"] == "assistant" && msgs1[1]["content"] == " Italy is Rome");
+    assert(msgs1[2]["role"] == "user" && msgs1[2]["content"] == "What about Germany?");
+
+    // Second FollowUp turn from r_fu1 -> MUST accumulate 5 turns cleanly!
+    LoomFollowUpReq fu2;
+    fu2.session_id = sid;
+    fu2.parent_node_id = r_fu1.node.node_id;
+    fu2.user_message = "And Spain?";
+    fu2.max_tokens = 24;
+    fu2.temperature = 0.5f;
+    fu2.analyze_child = true;
+    const LoomForkResult r_fu2 = iloom.continue_follow_up(fu2);
+    assert(r_fu2.ok);
+    assert(r_fu2.node.op == LoomForkOp::FollowUp);
+    assert(r_fu2.node.text == " Madrid shines");
+    const auto msgs2 = nlohmann::json::parse(mock_ptr->last_messages_json);
+    assert(msgs2.is_array() && msgs2.size() == 5);
+    assert(msgs2[0]["role"] == "user" && msgs2[0]["content"] == "The capital of");
+    assert(msgs2[1]["role"] == "assistant" && msgs2[1]["content"] == " Italy is Rome");
+    assert(msgs2[2]["role"] == "user" && msgs2[2]["content"] == "What about Germany?");
+    assert(msgs2[3]["role"] == "assistant" && msgs2[3]["content"] == " Berlin is German");
+    assert(msgs2[4]["role"] == "user" && msgs2[4]["content"] == "And Spain?");
+
+    // 5c. Rollout x3 from end of r_fu2 (fork_pos = -1) with distinct seeds!
+    mock_ptr->observed_seeds.clear();
+    LoomRolloutReq rreq;
+    rreq.session_id = sid;
+    rreq.parent_node_id = r_fu2.node.node_id;
+    rreq.fork_pos = -1;
+    rreq.count = 3;
+    rreq.max_tokens = 24;
+    rreq.temperature = 0.85f;
+    rreq.top_p = 0.92f;
+    rreq.analyze_children = true;
+    const LoomRolloutResult r_roll = iloom.rollout_branches(rreq);
+    assert(r_roll.ok);
+    assert(r_roll.nodes.size() == 3);
+    assert(mock_ptr->observed_seeds.size() == 3);
+    std::set<uint64_t> unique_seeds(mock_ptr->observed_seeds.begin(), mock_ptr->observed_seeds.end());
+    assert(unique_seeds.size() == 3);
+    for (uint64_t s : unique_seeds) assert(s != 0);
+    std::set<std::string> unique_texts;
+    for (int i = 0; i < 3; ++i) {
+      const auto& rn = r_roll.nodes[static_cast<std::size_t>(i)];
+      assert(rn.op == LoomForkOp::Rollout);
+      assert(rn.parent_id == r_fu2.node.node_id);
+      assert(rn.intervention_label.find("Rollout #" + std::to_string(i + 1)) == 0);
+      assert(!rn.ribbon.empty());
+      assert(rn.generated_start_pos == r_fu2.node.ribbon.back().pos + 1);
+      unique_texts.insert(rn.text);
+    }
+    assert(unique_texts.size() == 3);
+    assert(std::fabs(mock_ptr->last_generate_top_p - 0.92f) < 1e-4f);
+    const auto rj = LoomService::rollout_result_to_json(r_roll);
+    assert(rj["ok"] == true);
+    assert(rj["nodes"].size() == 3);
+    assert(rj["session"]["nodes"].size() == 7);  // root + surf + fu1 + fu2 + 3 rollouts
+
+    // 5d. Inject splice + continuation
+    LoomForkReq f_inj;
+    f_inj.session_id = sid;
+    f_inj.parent_node_id = "root";
+    f_inj.fork_pos = col_of->pos;
+    f_inj.op = LoomForkOp::Inject;
+    f_inj.injected_text = " Belgium";
+    f_inj.max_tokens = 12;
+    f_inj.analyze_child = true;
+    const LoomForkResult r_inj = iloom.fork_branch(f_inj);
+    assert(r_inj.ok);
+    assert(r_inj.node.op == LoomForkOp::Inject);
+    assert(r_inj.node.injected_text == " Belgium");
+    assert(r_inj.node.intervention_label == "Inject \"Belgium\"");
+    assert(r_inj.node.text == " Belgium stays steady");
+    assert(r_inj.node.generated_start_pos == col_of->pos + 1);
+    assert(!r_inj.node.ribbon.empty());
+
+    // 5e. Edit non-destructive rewrite with max_tokens = 0 (no generation!) AND max_tokens > 0
+    const int calls_before_edit0 = mock_ptr->generate_calls;
+    LoomForkReq f_edit0;
+    f_edit0.session_id = sid;
+    f_edit0.parent_node_id = "root";
+    f_edit0.fork_pos = col_of->pos;
+    f_edit0.op = LoomForkOp::Edit;
+    f_edit0.injected_text = " Austria is Vienna";
+    f_edit0.max_tokens = 0;
+    f_edit0.analyze_child = true;
+    const LoomForkResult r_edit0 = iloom.fork_branch(f_edit0);
+    assert(r_edit0.ok);
+    assert(mock_ptr->generate_calls == calls_before_edit0);  // ZERO generation calls!
+    assert(r_edit0.node.op == LoomForkOp::Edit);
+    assert(r_edit0.node.injected_text == " Austria is Vienna");
+    assert(r_edit0.node.intervention_label == "Edit branch");
+    assert(r_edit0.node.text == " Austria is Vienna");
+    assert(r_edit0.node.generated_start_pos == col_of->pos + 1);
+    assert(!r_edit0.node.ribbon.empty());
+
+    LoomForkReq f_edit1 = f_edit0;
+    f_edit1.max_tokens = 12;
+    const LoomForkResult r_edit1 = iloom.fork_branch(f_edit1);
+    assert(r_edit1.ok);
+    assert(mock_ptr->generate_calls == calls_before_edit0 + 1);
+    assert(r_edit1.node.text == " Austria is Vienna stays steady");
+
+    // 5f. Raw-mode FollowUp check
+    LoomAnalyzeReq raw_req;
+    raw_req.model_id = "mock_loom";
+    raw_req.prompt = "The capital of";
+    raw_req.prompt_mode = "raw";
+    raw_req.generate_tokens = 16;
+    const LoomAnalyzeResult raw_res = iloom.analyze_session(raw_req);
+    assert(raw_res.ok);
+    assert(raw_res.session.nodes[0].generated_start_pos == 3);
+    LoomFollowUpReq raw_fu;
+    raw_fu.session_id = raw_res.session.session_id;
+    raw_fu.parent_node_id = "root";
+    raw_fu.user_message = "Next question";
+    raw_fu.max_tokens = 12;
+    const LoomForkResult raw_fu_res = iloom.continue_follow_up(raw_fu);
+    assert(raw_fu_res.ok);
+    assert(raw_fu_res.node.prompt_prefix == "The capital of France is Paris\n\nNext question\n");
+    assert(raw_fu_res.node.user_turn == "Next question");
+
+    // 5g. toggle_bookmark + persistence round-trip for ALL new fields!
+    const auto bm_on = iloom.toggle_bookmark(sid, r_inj.node.node_id);
+    assert(bm_on.has_value());
+    const auto* bm_node = find_node_by_id(*bm_on, r_inj.node.node_id);
+    assert(bm_node != nullptr && bm_node->bookmarked == true);
+
+    LoomService iloom_reloaded(coord, empty_xeno, concepts, interactive_dir);
+    const auto reloaded_sess = iloom_reloaded.get_session(sid);
+    assert(reloaded_sess.has_value());
+    const auto* r_root_r = find_node_by_id(*reloaded_sess, "root");
+    assert(r_root_r != nullptr);
+    assert(r_root_r->user_turn == "The capital of");
+    assert(r_root_r->reasoning == "checking European geography");
+    assert(r_root_r->generated_start_pos == 3);
+    const auto* r_fu1_r = find_node_by_id(*reloaded_sess, r_fu1.node.node_id);
+    assert(r_fu1_r != nullptr && r_fu1_r->op == LoomForkOp::FollowUp);
+    assert(r_fu1_r->user_turn == "What about Germany?");
+    const auto* r_inj_r = find_node_by_id(*reloaded_sess, r_inj.node.node_id);
+    assert(r_inj_r != nullptr && r_inj_r->op == LoomForkOp::Inject);
+    assert(r_inj_r->injected_text == " Belgium");
+    assert(r_inj_r->bookmarked == true);
+    const auto* r_edit0_r = find_node_by_id(*reloaded_sess, r_edit0.node.node_id);
+    assert(r_edit0_r != nullptr && r_edit0_r->op == LoomForkOp::Edit);
+    assert(r_edit0_r->injected_text == " Austria is Vienna");
+    const auto* r_roll0_r = find_node_by_id(*reloaded_sess, r_roll.nodes[0].node_id);
+    assert(r_roll0_r != nullptr && r_roll0_r->op == LoomForkOp::Rollout);
+
+    // Toggle bookmark OFF and verify persistence!
+    const auto bm_off = iloom_reloaded.toggle_bookmark(sid, r_inj.node.node_id);
+    assert(bm_off.has_value());
+    assert(find_node_by_id(*bm_off, r_inj.node.node_id)->bookmarked == false);
+    assert(!iloom_reloaded.toggle_bookmark(sid, "nonexistent_node").has_value());
+
+    std::cout << "[PASS] Test 5: FollowUp multi-turn lineage, Rollout x3, Inject, Edit, "
+                 "toggle_bookmark, LiveOutputHub mirroring, reasoning & generated_start_pos\n";
   }
 
   std::filesystem::remove_all(tmp, ec);

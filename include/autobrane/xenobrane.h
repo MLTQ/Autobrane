@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -116,6 +117,10 @@ struct MultiModelFlightReq {
   std::string prompt;
   std::vector<std::string> model_ids;
   bool use_cache = true;
+  bool generate_output = true;
+  int max_tokens = 256;
+  float temperature = 0.7f;
+  std::optional<bool> enable_thinking;
 };
 
 struct ModelFlightTrace {
@@ -126,10 +131,36 @@ struct ModelFlightTrace {
   int num_taps = 0;
   std::vector<std::string> tap_labels;
   std::vector<std::string> token_texts;
-  std::vector<float> z_proj;        // [num_tokens * num_taps * K] projected into shared Xenobrane space
-  std::vector<float> top_concept_scores; // Summary resonance per token/depth
+  std::vector<float> z_proj;              // [num_tokens * num_taps * K] projected into shared Xenobrane space
+  std::vector<float> top_concept_scores;  // Summary resonance per token/depth
   std::vector<float> out_of_brane_ratios; // [num_tokens * num_taps]
-  float mean_out_of_brane = 0.0f;
+  float mean_out_of_brane = -1.0f;
+  bool has_xenobrane = false;
+
+  // Generated response & telemetry for this prompt
+  std::string output_text;
+  std::string reasoning_text;
+  std::string finish_reason;
+  int prompt_tokens = 0;
+  int trace_prompt_tokens = 0;            // Token index in token_texts where generated response starts
+  int generated_tokens = 0;
+  double prefill_tps = 0.0;
+  double decode_tps = 0.0;
+  double elapsed_ms = 0.0;
+  std::string error;
+
+  // Distinct per-model Autobrane projection (projected through this model's own XbrnV1Pack)
+  bool has_autobrane = false;
+  std::string autobrane_pack_path;
+  std::string autobrane_fam_tag;
+  std::string autobrane_mode;
+  int autobrane_concept_count = 0;
+  int autobrane_k_dim = 0;
+  int autobrane_num_taps = 0;
+  std::vector<std::string> autobrane_tap_labels;
+  std::vector<float> autobrane_z_proj;       // [num_tokens * autobrane_num_taps * autobrane_k_dim]
+  std::vector<float> autobrane_out_of_brane; // [num_tokens * autobrane_num_taps]
+  float autobrane_mean_oob = -1.0f;
 };
 
 struct MultiModelFlightResult {
@@ -137,6 +168,43 @@ struct MultiModelFlightResult {
   std::string prompt;
   int k_dim = 64;
   std::vector<ModelFlightTrace> traces;
+};
+
+struct ModelFlightModelProgress {
+  std::string model_id;
+  std::string display_name;
+  std::string theme_hex;
+  std::string state = "queued";  // "queued" | "loading" | "generating" | "extracting" | "done" | "error" | "cancelled"
+  std::string output_text;
+  std::string reasoning_text;
+  std::string finish_reason;
+  int prompt_tokens = 0;
+  int generated_tokens = 0;
+  double prefill_tps = 0.0;
+  double decode_tps = 0.0;
+  double elapsed_ms = 0.0;
+  std::string error;
+  bool has_xenobrane = false;
+  bool has_autobrane = false;
+  bool trace_ready = false;
+  std::string autobrane_pack_path;
+  int autobrane_k_dim = 0;
+  int autobrane_num_taps = 0;
+  float mean_out_of_brane = -1.0f;
+  float autobrane_mean_oob = -1.0f;
+};
+
+struct MultiModelFlightJobStatus {
+  std::string job_id;
+  std::string bundle_id;
+  std::string prompt;
+  int k_dim = 0;
+  std::string state = "pending";  // "pending" | "running" | "done" | "cancelled" | "error"
+  double progress = 0.0;
+  std::string stage;
+  std::string active_model_id;
+  std::string error;
+  std::vector<ModelFlightModelProgress> models;
 };
 
 struct XenobranePin {

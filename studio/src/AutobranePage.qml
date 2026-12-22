@@ -31,7 +31,7 @@ Item {
         autobraneJob &&
         (autobraneJob.state === "pending" || autobraneJob.state === "extracting" || autobraneJob.state === "fitting"))
 
-    // Right sidebar mode: 0 = SCULPT & READER, 1 = LIVING LIBRARY (xi)
+    // Right sidebar mode: 0 = SCULPT & READER, 1 = REPRESENTATIONS (xi)
     property int sidebarMode: 0
     property string conceptFilter: "all"  // "all" | "verified" | "xeno" | "candidate"
     property var conceptLibraryData: ({})
@@ -206,7 +206,7 @@ Item {
             var ratio = Number(data.causal_ratio || 0).toFixed(2)
             root.conceptActionNote = qsTr("Knockout %1: %2 · ratio %3×")
                 .arg(String(data.atom_id || ""))
-                .arg(okCausal ? "CAUSAL ✓" : "sub-threshold")
+                .arg(okCausal ? "CAUSAL VERIFIED" : "sub-threshold")
                 .arg(ratio)
         }
         function onConceptProjectedToXenobrane(mid, data) {
@@ -870,12 +870,13 @@ Item {
                 id: modes
                 x: 8; y: 7; spacing: 4
                 StudioButton {
+                    objectName: "showInspector"
                     text: qsTr("Inspector"); compact: true; active: root.sidebarMode === 0
                     onClicked: root.sidebarMode = 0
                 }
                 StudioButton {
                     objectName: "showLibrary"
-                    text: qsTr("Living library") + "  ξ"; compact: true; active: root.sidebarMode === 1
+                    text: qsTr("Representations"); compact: true; active: root.sidebarMode === 1
                     onClicked: root.sidebarMode = 1
                 }
             }
@@ -1109,7 +1110,7 @@ Item {
                                     border.width: 1; border.color: isPinned ? "#FDE047" : root.borderCol
                                     RowLayout {
                                         anchors.fill: parent; anchors.leftMargin: 5; anchors.rightMargin: 3; spacing: 4
-                                        Text { Layout.fillWidth: true; text: (isPinned ? "★ " : "") + modelData.name; font.family: "monospace"; font.pixelSize: 11; font.bold: isPinned; color: isPinned ? "#FEF08A" : theme.textPrimary; elide: Text.ElideRight }
+                                        Text { Layout.fillWidth: true; text: (isPinned ? "* " : "") + modelData.name; font.family: "monospace"; font.pixelSize: 11; font.bold: isPinned; color: isPinned ? "#FEF08A" : theme.textPrimary; elide: Text.ElideRight }
                                         Text { text: modelData.domain || ""; font.family: "monospace"; font.pixelSize: 10; color: modelData.color || theme.textMuted; elide: Text.ElideRight; Layout.maximumWidth: 72 }
                                         Rectangle {
                                             width: 18; height: 15; radius: 3; color: "#162D26"; border.width: 1; border.color: "#34D399"
@@ -1308,7 +1309,7 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 6
                                 Text {
-                                    text: qsTr("LIVING LIBRARY (ξ) · R^H SPLIT")
+                                    text: qsTr("REPRESENTATIONS · R^H SPLIT")
                                     font.family: "monospace"; font.pixelSize: 11; font.bold: true
                                     color: root.accentCol
                                 }
@@ -1328,9 +1329,9 @@ Item {
                                     }
                                 }
                                 AbPill {
-                                    text: "↻"
+                                    text: qsTr("SYNC")
                                     pillEnabled: engine.connected
-                                    tip: qsTr("Refresh Living Concept Library for %1").arg(root.displayName)
+                                    tip: qsTr("Refresh Representations for %1").arg(root.displayName)
                                     onClicked: engine.fetchConceptLibrary(root.modelId)
                                 }
                             }
@@ -1460,7 +1461,7 @@ Item {
 
                             AbPill {
                                 Layout.fillWidth: true
-                                text: engine.conceptLibraryBusy ? qsTr("WORKING…") : qsTr("⚡ DECOMPOSE & HARVEST")
+                                text: engine.conceptLibraryBusy ? qsTr("WORKING…") : qsTr("DECOMPOSE & HARVEST")
                                 active: !engine.conceptLibraryBusy && libPromptField.text.trim().length > 0
                                 activeColor: root.accentCol
                                 pillEnabled: engine.connected && !engine.conceptLibraryBusy && libPromptField.text.trim().length > 0
@@ -1583,7 +1584,7 @@ Item {
                                         anchors.margins: 6
                                         spacing: 4
 
-                                        // Row 1: atom_id + status pill + optional CAUSAL ✓ pill
+                                        // Row 1: atom_id + status pill + optional CAUSAL pill
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 4
                                             Text {
@@ -1609,7 +1610,7 @@ Item {
                                                 border.width: 1; border.color: "#10B981"
                                                 Text {
                                                     id: cauLbl; anchors.centerIn: parent
-                                                    text: qsTr("CAUSAL ✓")
+                                                    text: qsTr("CAUSAL")
                                                     font.family: "monospace"; font.pixelSize: 7; font.bold: true
                                                     color: "#6EE7B7"
                                                 }

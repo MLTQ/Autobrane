@@ -184,20 +184,84 @@ Item {
     }
 
     property bool opticsExpanded: false
+    property bool autobraneGridView: true
+    property int flightMaxTokens: 256
+    property bool flightEnableThinking: false
+    property bool outputsExpanded: false
+    property int outputsHeight: 196
+    property string outputsLayout: "side"   // "side" | "focus"
+    property bool outputsShowThinking: true
+
+    readonly property bool inAutobraneGrid: xenoCanvas.braneSpace === "autobrane" && root.autobraneGridView
+
+    function ensureBundleLoaded(bundleId) {
+        if (!bundleId || bundleId.length === 0 || bundleId === "preview_atlas") return true
+        const bundle = engine.xenoBundles.find(b => b.bundle_id === bundleId)
+        if (bundle && bundle.path && (!xenoCanvas.bundleLoaded || xenoCanvas.bundleId !== bundleId)) {
+            if (!xenoCanvas.loadBundleFile(bundle.path)) {
+                root.bundleError = xenoCanvas.statusText
+                return false
+            }
+            root.openedBundle = null
+            root.selectedBundleId = bundleId
+        }
+        return true
+    }
+
+    function stateLabel(st) {
+        if (st === "queued") return qsTr("Queued")
+        if (st === "loading") return qsTr("Loading")
+        if (st === "generating") return qsTr("Generating")
+        if (st === "extracting") return qsTr("Autobrane")
+        if (st === "done") return qsTr("Done")
+        if (st === "error") return qsTr("Error")
+        if (st === "cancelled") return qsTr("Stopped")
+        return qsTr("Ready")
+    }
+
+    function stateColor(st, fallback) {
+        if (st === "generating") return "#4ADE80"
+        if (st === "loading" || st === "extracting") return "#38BDF8"
+        if (st === "error") return "#F87171"
+        if (st === "cancelled") return "#F59E0B"
+        if (st === "done") return fallback || "#94A3B8"
+        return "#94A3B8"
+    }
+
+    function formatElapsed(ms) {
+        const v = Number(ms || 0)
+        if (v <= 0) return ""
+        if (v < 1000) return Math.round(v) + "ms"
+        return (v / 1000.0).toFixed(1) + "s"
+    }
+
+    function focusedOutputEntry() {
+        const outs = xenoCanvas.modelOutputs
+        if (!outs || outs.length === 0) return null
+        if (xenoCanvas.focusModel && xenoCanvas.focusModel.length > 0) {
+            for (var i = 0; i < outs.length; ++i) {
+                if (outs[i].model_id === xenoCanvas.focusModel) return outs[i]
+            }
+        }
+        return outs[0]
+    }
 
     Connections {
         target: engine
         function onXenoFlightReady(result) {
-            const bundle = engine.xenoBundles.find(b => b.bundle_id === result.bundle_id)
-            if (bundle && bundle.path && (!xenoCanvas.bundleLoaded || xenoCanvas.bundleId !== result.bundle_id)) {
-                if (!xenoCanvas.loadBundleFile(bundle.path)) {
-                    root.bundleError = xenoCanvas.statusText
-                    return
-                }
-                root.openedBundle = null
-                root.selectedBundleId = result.bundle_id
-            }
+            root.ensureBundleLoaded(result.bundle_id || "")
             xenoCanvas.ingestFlightResult(result)
+            if (xenoCanvas.hasRealOutputs) root.outputsExpanded = true
+        }
+        function onXenoFlightJobUpdated(job) {
+            xenoCanvas.syncFlightJobStatus(job)
+            if (job && (job.running || (job.models && job.models.length > 0)))
+                root.outputsExpanded = true
+        }
+        function onXenoModelTraceReady(bundleId, prompt, kDim, trace) {
+            root.ensureBundleLoaded(bundleId || "")
+            xenoCanvas.ingestModelTrace(bundleId || "", prompt || "", kDim || 64, trace)
+            if (xenoCanvas.hasRealOutputs) root.outputsExpanded = true
         }
         function onXenoPinsPorted(result) {
             root.lastPortResult = result
@@ -325,12 +389,13 @@ Item {
                                 }
                             }
 
-                            // Quick inline model-logo visibility chips
+                            // Quick inline model-logo highlight chips (all highlighted models run the same prompt)
                             Row {
                                 spacing: 4
                                 Repeater {
                                     model: root.modelTabs
                                     delegate: Rectangle {
+                                        required property var modelData
                                         readonly property bool sel: root.selectedFlightModels.indexOf(modelData.id) >= 0
                                         readonly property color mCol: modelData.accent
                                         width: 28; height: 26; radius: root.cornerRadius
@@ -339,7 +404,7 @@ Item {
                                         Image { anchors.centerIn: parent; width: 16; height: 16; source: modelData.logo; sourceSize: Qt.size(32, 32); opacity: sel ? 1.0 : 0.42 }
                                         HoverHandler { id: mfHov }
                                         ToolTip.visible: mfHov.hovered
-                                        ToolTip.text: modelData.displayName + (sel ? " (visible — click to hide)" : " (hidden — click to include)")
+                                        ToolTip.text: modelData.displayName + (sel ? qsTr(" (highlighted — will run in flight)") : qsTr(" (click to include in flight)"))
                                         MouseArea {
                                             anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                             onClicked: {
@@ -349,6 +414,38 @@ Item {
                                         }
                                     }
                                 }
+                            }
+
+                            // Compact generation budget & thinking controls
+                            XenoPill {
+                                id: maxTokPill
+                                text: root.flightMaxTokens + "t ▾"
+                                active: false
+                                activeColor: root.secondaryCol
+                                tip: qsTr("Max generated tokens per highlighted model")
+                                onClicked: maxTokMenu.open()
+                                Menu {
+                                    id: maxTokMenu
+                                    y: maxTokPill.height + 4
+                                    Repeater {
+                                        model: [128, 256, 512, 1024]
+                                        MenuItem {
+                                            required property int modelData
+                                            text: qsTr("%1 tokens").arg(modelData)
+                                            checkable: true
+                                            checked: root.flightMaxTokens === modelData
+                                            onTriggered: root.flightMaxTokens = modelData
+                                        }
+                                    }
+                                }
+                            }
+
+                            XenoPill {
+                                text: qsTr("Think")
+                                active: root.flightEnableThinking
+                                activeColor: "#EC4899"
+                                tip: qsTr("Enable model reasoning / thinking tokens during multi-model flight")
+                                onClicked: root.flightEnableThinking = !root.flightEnableThinking
                             }
 
                             Rectangle {
@@ -365,10 +462,18 @@ Item {
                                 QtObject {
                                     id: runFlightAction
                                     function run() {
-                                        if (engine.connected && engine.xenoBundles.length > 0) {
-                                            engine.runXenobraneQueryFlight(
-                                                root.activeBundle.bundle_id, flightPromptInput.text,
-                                                root.selectedFlightModels, true)
+                                        root.outputsExpanded = true
+                                        if (engine.connected) {
+                                            var bid = ""
+                                            if (xenoCanvas.bundleLoaded && xenoCanvas.bundleId !== "preview_atlas")
+                                                bid = xenoCanvas.bundleId
+                                            else if (engine.xenoBundles.length > 0 && root.activeBundle &&
+                                                     root.activeBundle.bundle_id && root.activeBundle.bundle_id !== "preview_atlas")
+                                                bid = root.activeBundle.bundle_id
+                                            engine.startMultiModelFlight(
+                                                bid, flightPromptInput.text,
+                                                root.selectedFlightModels, root.flightMaxTokens,
+                                                0.7, root.flightEnableThinking, true)
                                         } else {
                                             xenoCanvas.loadPreviewFlight(flightPromptInput.text, root.selectedFlightModels)
                                         }
@@ -379,6 +484,15 @@ Item {
                                     enabled: !engine.xenoFlightBusy
                                     onClicked: runFlightAction.run()
                                 }
+                            }
+
+                            XenoPill {
+                                visible: engine.xenoFlightBusy
+                                text: qsTr("Stop")
+                                active: true
+                                activeColor: "#EF4444"
+                                tip: qsTr("Cancel remaining models in this multi-model flight")
+                                onClicked: engine.cancelMultiModelFlight()
                             }
                         }
                     }
@@ -506,7 +620,7 @@ Item {
                             }
                         }
 
-                        // ── 3D Flat Cortical Stack / 3D Planet Viewport ──────────────────────────
+                        // ── 3D Flat Cortical Stack / 3D Planet / All-Autobranes Grid Viewport ──
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
@@ -514,12 +628,203 @@ Item {
 
                             XenobraneStudioItem {
                                 id: xenoCanvas
+                                visible: !root.inAutobraneGrid
                                 anchors.fill: parent
                                 anchors.topMargin: tools.in3D ? 0 : xenoTopHud.y + xenoTopHud.height + 2
                             }
 
                             // Floating Top HUD Control & Camera Strip (matching LeChatonFat!)
-                            ReadoutPointer { surface: xenoCanvas; multiModel: true }
+                            ReadoutPointer { visible: !root.inAutobraneGrid; surface: xenoCanvas; multiModel: true }
+
+                            // ── All-Autobranes Live Multi-Pane Grid (one distinct Autobrane per highlighted model) ──
+                            Rectangle {
+                                id: autobraneGridHost
+                                objectName: "autobraneGridView"
+                                visible: root.inAutobraneGrid
+                                anchors.top: xenoTopHud.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 6
+                                anchors.leftMargin: 8
+                                anchors.rightMargin: 8
+                                anchors.bottomMargin: 6
+                                color: root.groundCol
+
+                                Flickable {
+                                    id: autobraneGridFlick
+                                    anchors.fill: parent
+                                    clip: true
+                                    contentWidth: width
+                                    contentHeight: autobraneGrid.implicitHeight + 8
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.vertical: ScrollBar {}
+
+                                    GridLayout {
+                                        id: autobraneGrid
+                                        width: autobraneGridFlick.width
+                                        columnSpacing: 8
+                                        rowSpacing: 8
+                                        readonly property int tileCount: xenoCanvas.modelOutputs.length
+                                        columns: tileCount <= 1 ? 1 : (tileCount <= 4 ? (width >= 520 ? 2 : 1) : (width >= 920 ? 3 : (width >= 520 ? 2 : 1)))
+                                        readonly property int rows: Math.max(1, Math.ceil(tileCount / Math.max(1, columns)))
+                                        readonly property int tileHeight: Math.max(155, Math.min(340, Math.floor((autobraneGridFlick.height - (rows - 1) * 8 - 4) / rows)))
+
+                                        Repeater {
+                                            model: xenoCanvas.modelOutputs
+                                            delegate: Rectangle {
+                                                id: autoTileCard
+                                                required property var modelData
+                                                readonly property var pal: theme.paletteForId(modelData.model_id)
+                                                readonly property color mCol: modelData.color || (pal ? pal.accent : root.secondaryCol)
+                                                readonly property bool isFocused: xenoCanvas.focusModel === modelData.model_id
+
+                                                objectName: "autobraneTileCard_" + modelData.model_id
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: autobraneGrid.tileHeight
+                                                radius: root.cornerRadius
+                                                color: root.panelCol
+                                                border.width: isFocused ? 1.5 : 1
+                                                border.color: isFocused ? mCol : root.borderCol
+                                                clip: true
+
+                                                ColumnLayout {
+                                                    anchors.fill: parent
+                                                    spacing: 0
+
+                                                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 2; color: autoTileCard.mCol }
+
+                                                    // Card header
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 28
+                                                        color: root.cellCol
+                                                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.borderCol }
+
+                                                        RowLayout {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 7; anchors.rightMargin: 6
+                                                            spacing: 6
+
+                                                            Image {
+                                                                visible: !!autoTileCard.pal && !!autoTileCard.pal.logo && autoTileCard.pal.logo.length > 0
+                                                                source: (autoTileCard.pal && autoTileCard.pal.logo) ? autoTileCard.pal.logo : ""
+                                                                Layout.preferredWidth: 14; Layout.preferredHeight: 14
+                                                                sourceSize: Qt.size(28, 28)
+                                                            }
+                                                            Text {
+                                                                text: modelData.display_name || modelData.model_id
+                                                                font.pixelSize: 12; font.weight: Font.DemiBold
+                                                                color: theme.textPrimary
+                                                                elide: Text.ElideRight
+                                                            }
+                                                            Rectangle {
+                                                                height: 17; width: tagLbl.implicitWidth + 10; radius: 3
+                                                                color: autoTile.hasDistinctAutobrane
+                                                                       ? Qt.rgba(autoTileCard.mCol.r, autoTileCard.mCol.g, autoTileCard.mCol.b, 0.16)
+                                                                       : root.groundCol
+                                                                border.width: 1
+                                                                border.color: autoTile.hasDistinctAutobrane
+                                                                              ? Qt.rgba(autoTileCard.mCol.r, autoTileCard.mCol.g, autoTileCard.mCol.b, 0.55)
+                                                                              : root.borderCol
+                                                                Text {
+                                                                    id: tagLbl; anchors.centerIn: parent
+                                                                    text: autoTile.braneTag || qsTr("Autobrane")
+                                                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                                    color: autoTile.hasDistinctAutobrane ? Qt.lighter(autoTileCard.mCol, 1.45) : theme.textMuted
+                                                                }
+                                                            }
+                                                            Item { Layout.fillWidth: true }
+                                                            Text {
+                                                                visible: autoTile.depthLabel.length > 0
+                                                                text: autoTile.depthLabel
+                                                                font.family: "monospace"; font.pixelSize: 10
+                                                                color: "#FDE68A"
+                                                            }
+                                                            Text {
+                                                                visible: autoTile.outOfBrane >= 0
+                                                                text: qsTr("OOB %1%").arg(Math.round(autoTile.outOfBrane * 100))
+                                                                font.family: "monospace"; font.pixelSize: 10
+                                                                color: root.oobBadgeColor(autoTile.outOfBrane)
+                                                            }
+                                                            Rectangle {
+                                                                height: 18; width: inspTxt.implicitWidth + 10; radius: 3
+                                                                color: root.groundCol; border.width: 1; border.color: autoTileCard.mCol
+                                                                Text {
+                                                                    id: inspTxt; anchors.centerIn: parent
+                                                                    text: qsTr("Inspect 3D →")
+                                                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                                    color: theme.textPrimary
+                                                                }
+                                                                MouseArea {
+                                                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                                    onClicked: {
+                                                                        root.autobraneGridView = false
+                                                                        xenoCanvas.openModelAutobrane(modelData.model_id)
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Live 2D distinct Autobrane Concept Map tile
+                                                    AutobraneTile {
+                                                        id: autoTile
+                                                        Layout.fillWidth: true
+                                                        Layout.fillHeight: true
+                                                        studio: xenoCanvas
+                                                        modelId: modelData.model_id
+                                                        onInspectRequested: function(mid) {
+                                                            root.autobraneGridView = false
+                                                            xenoCanvas.openModelAutobrane(mid)
+                                                        }
+                                                    }
+
+                                                    // Card footer
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 22
+                                                        color: root.cellCol
+                                                        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: root.borderCol }
+
+                                                        RowLayout {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 7; anchors.rightMargin: 7
+                                                            spacing: 6
+
+                                                            Text {
+                                                                Layout.fillWidth: true
+                                                                elide: Text.ElideRight
+                                                                font.family: "monospace"; font.pixelSize: 10
+                                                                color: autoTile.hoverTip.length > 0 ? "#FCE8B8" : theme.textPrimary
+                                                                text: autoTile.hoverTip.length > 0
+                                                                      ? autoTile.hoverTip
+                                                                      : (autoTile.topConcept.length > 0
+                                                                         ? (autoTile.topConcept + "  ·  cos " + autoTile.peakCosine.toFixed(3))
+                                                                         : root.stateLabel(modelData.state))
+                                                            }
+                                                            Text {
+                                                                visible: autoTile.tokenText.length > 0
+                                                                Layout.maximumWidth: 96
+                                                                elide: Text.ElideRight
+                                                                font.family: "monospace"; font.pixelSize: 10
+                                                                color: "#7DD3FC"
+                                                                text: "\"" + autoTile.tokenText + "\""
+                                                            }
+                                                            Text {
+                                                                visible: Number(modelData.generated_tokens || 0) > 0
+                                                                font.family: "monospace"; font.pixelSize: 10
+                                                                color: theme.textMuted
+                                                                text: qsTr("%1 tok").arg(modelData.generated_tokens)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             Rectangle {
                                 id: xenoTopHud
@@ -537,46 +842,133 @@ Item {
                                     anchors.fill: parent; anchors.margins: 5
                                     spacing: 6
 
+                                    // Brane Space Switcher: Shared Xenobrane Consensus vs Distinct Per-Model Autobranes
+                                    Row {
+                                        spacing: 3
+                                        XenoPill {
+                                            objectName: "space_xenobrane"
+                                            text: qsTr("Xenobrane")
+                                            active: xenoCanvas.braneSpace === "xenobrane"
+                                            activeColor: root.accentCol
+                                            tip: qsTr("Shared cross-model Xenobrane consensus atlas (Procrustes-aligned)")
+                                            onClicked: xenoCanvas.openXenobraneView()
+                                        }
+                                        XenoPill {
+                                            objectName: "space_autobranes"
+                                            text: qsTr("Autobranes (%1)").arg(Math.max(1, xenoCanvas.modelOutputs.length))
+                                            active: xenoCanvas.braneSpace === "autobrane"
+                                            activeColor: root.secondaryCol
+                                            tip: qsTr("Inspect every highlighted model's own distinct Autobrane for this prompt")
+                                            onClicked: {
+                                                root.autobraneGridView = true
+                                                if (xenoCanvas.braneSpace !== "autobrane")
+                                                    xenoCanvas.braneSpace = "autobrane"
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle { width: 1; height: 18; y: 3; color: root.borderCol }
+
+                                    // Distinct Autobrane selector pills (All Grid vs single model)
+                                    Row {
+                                        visible: xenoCanvas.braneSpace === "autobrane"
+                                        spacing: 3
+                                        XenoPill {
+                                            objectName: "autobraneGridBtn"
+                                            text: qsTr("All grid")
+                                            active: root.autobraneGridView
+                                            activeColor: "#38BDF8"
+                                            tip: qsTr("Show all highlighted models' distinct Autobranes side-by-side")
+                                            onClicked: root.autobraneGridView = true
+                                        }
+                                        Repeater {
+                                            model: xenoCanvas.modelOutputs
+                                            delegate: XenoPill {
+                                                required property var modelData
+                                                text: (modelData.display_name || modelData.model_id).split(" ")[0]
+                                                active: !root.autobraneGridView && xenoCanvas.focusModel === modelData.model_id
+                                                activeColor: modelData.color || root.secondaryCol
+                                                tip: qsTr("Inspect %1's distinct Autobrane in 3D / Map / Layers").arg(modelData.display_name || modelData.model_id)
+                                                onClicked: {
+                                                    root.autobraneGridView = false
+                                                    xenoCanvas.openModelAutobrane(modelData.model_id)
+                                                }
+                                            }
+                                        }
+                                        XenoPill {
+                                            visible: !root.autobraneGridView && xenoCanvas.focusModel.length > 0
+                                            text: qsTr("Tab →")
+                                            active: false
+                                            activeColor: root.secondaryCol
+                                            tip: qsTr("Jump to this model's dedicated Autobrane studio tab")
+                                            onClicked: root.navigateToModelAutobrane(xenoCanvas.focusModel)
+                                        }
+                                    }
+
                                     FlightTools {
                                         id: tools
                                         objectName: "flightTools"
+                                        visible: !root.inAutobraneGrid
                                         surface: xenoCanvas
                                         multiModel: true
-                                        accent: root.accentCol
+                                        accent: xenoCanvas.braneSpace === "autobrane" ? root.secondaryCol : root.accentCol
                                     }
+
+                                    XenoPill {
+                                        visible: root.inAutobraneGrid
+                                        text: qsTr("Inspector")
+                                        active: tools.showInspector
+                                        activeColor: root.secondaryCol
+                                        onClicked: tools.toggleInspector()
+                                    }
+
                                     Text {
+                                        visible: !root.inAutobraneGrid
                                         height: 24; verticalAlignment: Text.AlignVCenter
                                         color: theme.textMuted; font.pixelSize: 11
                                         text: xenoCanvas.kDim + "D" +
                                               (xenoCanvas.meanLayoutFidelity >= 0 ? qsTr(" · Fidelity %1%").arg(Math.round(xenoCanvas.meanLayoutFidelity * 100)) : "") +
                                               (xenoCanvas.liveOutOfBrane >= 0 ? qsTr(" · Outside %1%").arg(Math.round(xenoCanvas.liveOutOfBrane * 100)) : "")
                                     }
-                                    // Consensus Alignment Status Badge (CKA & Mutual-25NN)
+
+                                    // Brane Identity / Consensus Alignment Status Badge
                                     Rectangle {
                                         height: 24; width: alignBadgeTxt.implicitWidth + 14
                                         radius: root.cornerRadius
-                                        color: xenoCanvas.bundleLoaded ? "#14261C" : root.cellCol
-                                        border.width: 1; border.color: xenoCanvas.bundleLoaded ? "#22C55E" : "#D49A4C"
+                                        color: xenoCanvas.braneSpace === "autobrane"
+                                               ? "#102133"
+                                               : (xenoCanvas.bundleLoaded ? "#14261C" : root.cellCol)
+                                        border.width: 1
+                                        border.color: xenoCanvas.braneSpace === "autobrane"
+                                                      ? "#38BDF8"
+                                                      : (xenoCanvas.bundleLoaded ? "#22C55E" : "#D49A4C")
                                         Text {
                                             id: alignBadgeTxt; anchors.centerIn: parent
                                             font.pixelSize: 11; font.weight: Font.Medium
-                                            color: xenoCanvas.bundleLoaded ? "#86EFAC" : "#F5D08E"
+                                            color: xenoCanvas.braneSpace === "autobrane"
+                                                   ? "#7DD3FC"
+                                                   : (xenoCanvas.bundleLoaded ? "#86EFAC" : "#F5D08E")
                                             text: {
+                                                if (xenoCanvas.braneSpace === "autobrane") {
+                                                    return root.inAutobraneGrid
+                                                           ? qsTr("Distinct Autobranes · Synchronized depth & token")
+                                                           : xenoCanvas.activeBraneKind
+                                                }
                                                 var nM = (root.activeBundle.member_names || []).length
                                                 if (nM < 2 || root.activeBundle.cka_matrix?.length !== nM * nM ||
                                                     root.activeBundle.mnn25_matrix?.length !== nM * nM)
-                                                    return qsTr("Alignment unavailable")
+                                                    return qsTr("Xenobrane · Alignment unavailable")
                                                 var cka = root.meanOffDiag(root.activeBundle.cka_matrix, nM)
                                                 var mnn = root.meanOffDiag(root.activeBundle.mnn25_matrix, nM)
-                                                return (root.openedBundle ? qsTr("File") : engine.xenoBundles.length ? qsTr("Bundle") : qsTr("Preview")) +
-                                                       " · CKA " + cka.toFixed(2) + " · MNN25 " + mnn.toFixed(2)
+                                                return (root.openedBundle ? qsTr("Xeno") : engine.xenoBundles.length ? qsTr("Xeno") : qsTr("Preview")) +
+                                                       " · CKA " + cka.toFixed(2) + " · MNN " + mnn.toFixed(2)
                                             }
                                         }
                                     }
 
                                     // Active Armed/Locked Shared Pins Badge
                                     XenoPill {
-                                        visible: xenoCanvas.pins.length > 0
+                                        visible: xenoCanvas.pins.length > 0 && !root.inAutobraneGrid
                                         text: qsTr("%1 pinned ×").arg(xenoCanvas.pins.length)
                                         active: true
                                         activeColor: "#FBBF24"
@@ -588,7 +980,7 @@ Item {
 
                             // Live Flight HUD Title Pill
                             Rectangle {
-                                visible: tools.in3D
+                                visible: !root.inAutobraneGrid && tools.in3D
                                 anchors.top: xenoTopHud.bottom
                                 anchors.left: parent.left
                                 anchors.topMargin: 6; anchors.leftMargin: 8
@@ -607,7 +999,7 @@ Item {
 
                             // Bottom-Left Floating Cortical Stack Legend Card
                             Rectangle {
-                                visible: tools.in3D && tools.showLegend
+                                visible: !root.inAutobraneGrid && tools.in3D && tools.showLegend
                                 anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
                                 width: xLegendCol.implicitWidth + 16; height: xLegendCol.implicitHeight + 12
                                 radius: root.cornerRadius
@@ -660,7 +1052,7 @@ Item {
 
                             // Bottom-Right Floating Hover Concept Callout Pill
                             Rectangle {
-                                visible: tools.in3D && xenoCanvas.hoverText.length > 0
+                                visible: !root.inAutobraneGrid && tools.in3D && xenoCanvas.hoverText.length > 0
                                 anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 8
                                 height: 24
                                 width: Math.min(parent.width - 280, xHovTxt.implicitWidth + 16)
@@ -702,6 +1094,7 @@ Item {
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool isCur: Math.round(xenoCanvas.playT) === modelData.idx
+                                    readonly property bool isPromptTok: !!modelData.isPrompt
                                     height: 20
                                     width: Math.max(20, xtLbl.implicitWidth + 10)
                                     radius: 3
@@ -709,15 +1102,17 @@ Item {
                                            ? "#F59E0B"
                                            : (modelData.thinking
                                               ? Qt.rgba(0.91, 0.47, 0.66, 0.16)
-                                              : Qt.rgba(0.22, 0.74, 0.97, 0.14))
+                                              : (isPromptTok
+                                                 ? Qt.rgba(0.58, 0.64, 0.72, 0.14)
+                                                 : Qt.rgba(0.22, 0.74, 0.97, 0.16)))
                                     border.width: 1
-                                    border.color: isCur ? "#FFFBEB" : (modelData.thinking ? "#C9628B" : root.borderCol)
+                                    border.color: isCur ? "#FFFBEB" : (modelData.thinking ? "#C9628B" : (isPromptTok ? "#334155" : root.borderCol))
 
                                     Text {
                                         id: xtLbl; anchors.centerIn: parent
                                         text: modelData.tok
                                         font.family: "monospace"; font.pixelSize: 11; font.bold: isCur
-                                        color: isCur ? "#070912" : (modelData.thinking ? "#F7CFE0" : theme.textPrimary)
+                                        color: isCur ? "#070912" : (modelData.thinking ? "#F7CFE0" : (isPromptTok ? theme.textMuted : theme.textPrimary))
                                     }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -739,7 +1134,7 @@ Item {
                                     onClicked: xenoCanvas.togglePlayFlight()
                                 }
                                 XenoPill {
-                                    visible: tools.in3D
+                                    visible: !root.inAutobraneGrid && tools.in3D
                                     text: xenoCanvas.playingOrbit ? qsTr("Pause orbit") : qsTr("Orbit")
                                     active: xenoCanvas.playingOrbit
                                     activeColor: "#F472B6"
@@ -780,6 +1175,492 @@ Item {
                                     text: qsTr("Clear")
                                     pillEnabled: xenoCanvas.tokenCount > 0
                                     onClicked: xenoCanvas.clearFlight()
+                                }
+                            }
+                        }
+                    }
+
+                    // ── Bottom Relative Model Outputs Deck (collapsible & drag-resizable) ────────
+                    Rectangle {
+                        id: outputsDeck
+                        objectName: "outputsDeck"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: root.outputsExpanded ? (34 + root.outputsHeight) : 32
+                        color: root.panelCol
+                        clip: true
+
+                        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: root.borderCol }
+
+                        // Drag-to-resize top splitter when expanded
+                        MouseArea {
+                            visible: root.outputsExpanded
+                            anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                            height: 6; z: 5
+                            cursorShape: Qt.SizeVerCursor
+                            property real startY: 0
+                            property int startH: 196
+                            onPressed: function(ev) {
+                                startY = mapToItem(root, ev.x, ev.y).y
+                                startH = root.outputsHeight
+                            }
+                            onPositionChanged: function(ev) {
+                                const curY = mapToItem(root, ev.x, ev.y).y
+                                const maxH = Math.max(150, Math.min(420, Math.round(root.height * 0.50)))
+                                root.outputsHeight = Math.max(120, Math.min(maxH, Math.round(startH + (startY - curY))))
+                            }
+                        }
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 0
+
+                            // Header Strip (32px)
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 32
+                                color: root.cellCol
+                                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.borderCol }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8; anchors.rightMargin: 8
+                                    spacing: 6
+
+                                    Text {
+                                        text: qsTr("Relative outputs")
+                                        font.pixelSize: 12; font.weight: Font.DemiBold
+                                        color: theme.textPrimary
+                                    }
+
+                                    Rectangle {
+                                        height: 18; width: outCntTxt.implicitWidth + 10; radius: 3
+                                        color: root.groundCol; border.width: 1
+                                        border.color: engine.xenoFlightBusy ? "#4ADE80" : root.borderCol
+                                        Text {
+                                            id: outCntTxt; anchors.centerIn: parent
+                                            font.family: "monospace"; font.pixelSize: 10
+                                            color: engine.xenoFlightBusy ? "#86EFAC" : theme.textMuted
+                                            text: {
+                                                if (engine.xenoFlightBusy && engine.xenoFlightJob) {
+                                                    const done = Number(engine.xenoFlightJob.completed_models || 0)
+                                                    const tot = Number(engine.xenoFlightJob.total_models || root.selectedFlightModels.length)
+                                                    return qsTr("%1 / %2 done").arg(done).arg(tot)
+                                                }
+                                                return qsTr("%1 models").arg(xenoCanvas.modelOutputs.length)
+                                            }
+                                        }
+                                    }
+
+                                    // Live progress status when running
+                                    Text {
+                                        visible: engine.xenoFlightBusy || xenoCanvas.activePrompt.length > 0
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        font.family: "monospace"; font.pixelSize: 10
+                                        color: engine.xenoFlightBusy ? "#7DD3FC" : theme.textMuted
+                                        text: {
+                                            if (engine.xenoFlightBusy && engine.xenoFlightJob && engine.xenoFlightJob.active_model) {
+                                                const st = engine.xenoFlightJob.active_state || "running"
+                                                return qsTr("Active: %1 (%2)…").arg(engine.xenoFlightJob.active_model, root.stateLabel(st))
+                                            }
+                                            if (xenoCanvas.activePrompt.length > 0)
+                                                return qsTr("Prompt: \"%1\"").arg(xenoCanvas.activePrompt)
+                                            return ""
+                                        }
+                                    }
+                                    Item { visible: !engine.xenoFlightBusy && xenoCanvas.activePrompt.length === 0; Layout.fillWidth: true }
+
+                                    // Thin live progress bar while running
+                                    Rectangle {
+                                        visible: engine.xenoFlightBusy
+                                        Layout.preferredWidth: 72; Layout.preferredHeight: 6; radius: 3
+                                        color: root.groundCol; border.width: 1; border.color: root.borderCol
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            radius: 2; color: "#38BDF8"
+                                            width: parent.width * Math.max(0.06, Math.min(1.0, Number((engine.xenoFlightJob && engine.xenoFlightJob.progress) || 0.08)))
+                                        }
+                                    }
+
+                                    XenoPill {
+                                        visible: root.outputsExpanded
+                                        objectName: "outputsLayoutSide"
+                                        text: qsTr("Side-by-side")
+                                        active: root.outputsLayout === "side"
+                                        activeColor: root.secondaryCol
+                                        onClicked: root.outputsLayout = "side"
+                                    }
+                                    XenoPill {
+                                        visible: root.outputsExpanded
+                                        objectName: "outputsLayoutFocus"
+                                        text: qsTr("Focused")
+                                        active: root.outputsLayout === "focus"
+                                        activeColor: root.secondaryCol
+                                        onClicked: root.outputsLayout = "focus"
+                                    }
+                                    XenoPill {
+                                        visible: root.outputsExpanded
+                                        text: qsTr("Reasoning")
+                                        active: root.outputsShowThinking
+                                        activeColor: "#EC4899"
+                                        onClicked: root.outputsShowThinking = !root.outputsShowThinking
+                                    }
+                                    XenoPill {
+                                        objectName: "outputsToggleBtn"
+                                        text: root.outputsExpanded ? qsTr("▾ Hide") : qsTr("▴ Show outputs")
+                                        active: root.outputsExpanded
+                                        activeColor: root.accentCol
+                                        onClicked: root.outputsExpanded = !root.outputsExpanded
+                                    }
+                                }
+                            }
+
+                            // Outputs Body — Side-by-Side Relative Comparison Cards
+                            Item {
+                                visible: root.outputsExpanded && root.outputsLayout === "side"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                Flickable {
+                                    id: outputsFlick
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    clip: true
+                                    contentWidth: Math.max(width, outputsRow.implicitWidth)
+                                    contentHeight: height
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    ScrollBar.horizontal: ScrollBar {}
+
+                                    Row {
+                                        id: outputsRow
+                                        height: outputsFlick.height
+                                        spacing: 8
+
+                                        Repeater {
+                                            model: xenoCanvas.modelOutputs
+                                            delegate: Rectangle {
+                                                id: outCard
+                                                required property var modelData
+                                                readonly property var pal: theme.paletteForId(modelData.model_id)
+                                                readonly property color mCol: modelData.color || (pal ? pal.accent : root.secondaryCol)
+                                                readonly property bool isFocused: xenoCanvas.focusModel === modelData.model_id
+                                                readonly property int nCards: Math.max(1, xenoCanvas.modelOutputs.length)
+                                                readonly property int visibleSlots: Math.min(4, nCards)
+                                                readonly property string fullBody: {
+                                                    if (modelData.error && modelData.error.length > 0)
+                                                        return qsTr("Error: %1").arg(modelData.error)
+                                                    var txt = ""
+                                                    if (root.outputsShowThinking && modelData.reasoning_text && modelData.reasoning_text.length > 0)
+                                                        txt += qsTr("[Thinking]\n%1\n\n").arg(modelData.reasoning_text)
+                                                    if (modelData.output_text && modelData.output_text.length > 0)
+                                                        txt += modelData.output_text
+                                                    else if (modelData.state === "loading")
+                                                        txt = qsTr("Loading %1 into VRAM…").arg(modelData.display_name || modelData.model_id)
+                                                    else if (modelData.state === "queued")
+                                                        txt = qsTr("Queued to run the same prompt…")
+                                                    else if (modelData.state === "generating")
+                                                        txt = qsTr("Generating response…")
+                                                    else if (modelData.state === "extracting")
+                                                        txt = qsTr("Capturing distinct Autobrane activations…")
+                                                    else if (modelData.state === "cancelled")
+                                                        txt = qsTr("Cancelled before completion.")
+                                                    else
+                                                        txt = qsTr("Click Run flight to generate this model's output and distinct Autobrane.")
+                                                    return txt
+                                                }
+
+                                                objectName: "outputCard_" + modelData.model_id
+                                                width: Math.max(248, Math.floor((outputsFlick.width - Math.max(0, visibleSlots - 1) * 8) / visibleSlots))
+                                                height: outputsRow.height
+                                                radius: root.cornerRadius
+                                                color: root.groundCol
+                                                border.width: isFocused ? 1.5 : 1
+                                                border.color: (modelData.error && modelData.error.length > 0)
+                                                              ? "#EF4444"
+                                                              : (isFocused ? mCol : root.borderCol)
+                                                clip: true
+
+                                                ColumnLayout {
+                                                    anchors.fill: parent
+                                                    spacing: 0
+
+                                                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 2; color: outCard.mCol }
+
+                                                    // Card Header
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 26
+                                                        color: root.cellCol
+                                                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.borderCol }
+
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: xenoCanvas.focusModel = (xenoCanvas.focusModel === modelData.model_id && xenoCanvas.braneSpace === "xenobrane") ? "" : modelData.model_id
+                                                        }
+
+                                                        RowLayout {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 6; anchors.rightMargin: 5
+                                                            spacing: 5
+
+                                                            Image {
+                                                                visible: !!outCard.pal && !!outCard.pal.logo && outCard.pal.logo.length > 0
+                                                                source: (outCard.pal && outCard.pal.logo) ? outCard.pal.logo : ""
+                                                                Layout.preferredWidth: 14; Layout.preferredHeight: 14
+                                                                sourceSize: Qt.size(28, 28)
+                                                            }
+                                                            Text {
+                                                                Layout.fillWidth: true
+                                                                elide: Text.ElideRight
+                                                                text: modelData.display_name || modelData.model_id
+                                                                font.pixelSize: 11; font.weight: Font.DemiBold
+                                                                color: theme.textPrimary
+                                                            }
+                                                            Rectangle {
+                                                                height: 16; width: stTxt.implicitWidth + 8; radius: 3
+                                                                color: root.groundCol
+                                                                border.width: 1
+                                                                border.color: root.stateColor(modelData.state, outCard.mCol)
+                                                                Text {
+                                                                    id: stTxt; anchors.centerIn: parent
+                                                                    text: root.stateLabel(modelData.state)
+                                                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                                    color: root.stateColor(modelData.state, outCard.mCol)
+                                                                }
+                                                            }
+                                                            Rectangle {
+                                                                objectName: "openAutobrane_" + modelData.model_id
+                                                                height: 17; width: abBtnTxt.implicitWidth + 8; radius: 3
+                                                                color: Qt.rgba(outCard.mCol.r, outCard.mCol.g, outCard.mCol.b, 0.16)
+                                                                border.width: 1; border.color: outCard.mCol
+                                                                Text {
+                                                                    id: abBtnTxt; anchors.centerIn: parent
+                                                                    text: qsTr("Autobrane")
+                                                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                                    color: theme.textPrimary
+                                                                }
+                                                                MouseArea {
+                                                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                                    onClicked: {
+                                                                        root.autobraneGridView = false
+                                                                        xenoCanvas.openModelAutobrane(modelData.model_id)
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Relative Metrics Strip (relative length bar, tokens, tok/s, elapsed, peak concept)
+                                                    Rectangle {
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredHeight: 20
+                                                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.8)
+                                                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.borderCol }
+
+                                                        RowLayout {
+                                                            anchors.fill: parent
+                                                            anchors.leftMargin: 6; anchors.rightMargin: 6
+                                                            spacing: 6
+
+                                                            Text {
+                                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                                color: Qt.lighter(outCard.mCol, 1.4)
+                                                                text: qsTr("%1 tok").arg(Number(modelData.generated_tokens || 0))
+                                                            }
+                                                            // Relative length bar vs longest highlighted model output
+                                                            Rectangle {
+                                                                Layout.preferredWidth: 42; Layout.preferredHeight: 5; radius: 2
+                                                                color: root.cellCol
+                                                                Rectangle {
+                                                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                                                    radius: 2; color: outCard.mCol
+                                                                    width: parent.width * Math.max(0.0, Math.min(1.0, Number(modelData.rel_length_ratio || 0.0)))
+                                                                }
+                                                            }
+                                                            Text {
+                                                                visible: Number(modelData.decode_tps || 0) > 0.1
+                                                                font.family: "monospace"; font.pixelSize: 9
+                                                                color: "#86EFAC"
+                                                                text: Number(modelData.decode_tps || 0).toFixed(1) + " t/s"
+                                                            }
+                                                            Text {
+                                                                visible: Number(modelData.elapsed_ms || 0) > 0
+                                                                font.family: "monospace"; font.pixelSize: 9
+                                                                color: theme.textMuted
+                                                                text: root.formatElapsed(modelData.elapsed_ms)
+                                                            }
+                                                            Text {
+                                                                Layout.fillWidth: true
+                                                                horizontalAlignment: Text.AlignRight
+                                                                elide: Text.ElideRight
+                                                                font.family: "monospace"; font.pixelSize: 9
+                                                                color: "#FDE68A"
+                                                                text: modelData.top_concept || ""
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Scrollable Response Text
+                                                    Flickable {
+                                                        id: cardBodyFlick
+                                                        Layout.fillWidth: true
+                                                        Layout.fillHeight: true
+                                                        clip: true
+                                                        contentWidth: width
+                                                        contentHeight: cardBodyEdit.implicitHeight + 12
+                                                        boundsBehavior: Flickable.StopAtBounds
+                                                        ScrollBar.vertical: ScrollBar {}
+
+                                                        TextEdit {
+                                                            id: cardBodyEdit
+                                                            x: 7; y: 5
+                                                            width: cardBodyFlick.width - 14
+                                                            readOnly: true
+                                                            selectByMouse: true
+                                                            wrapMode: TextEdit.Wrap
+                                                            font.pixelSize: 12
+                                                            color: (modelData.error && modelData.error.length > 0)
+                                                                   ? "#FCA5A5"
+                                                                   : ((modelData.output_text && modelData.output_text.length > 0) ? theme.textPrimary : theme.textMuted)
+                                                            text: outCard.fullBody
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Outputs Body — Focused Single-Model Comparison View
+                            RowLayout {
+                                id: focusedOutputPane
+                                visible: root.outputsExpanded && root.outputsLayout === "focus"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                spacing: 0
+
+                                readonly property var curOut: root.focusedOutputEntry()
+
+                                // Left model list with relative token bars
+                                ListView {
+                                    Layout.preferredWidth: 168
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    spacing: 3
+                                    topMargin: 5; bottomMargin: 5; leftMargin: 6; rightMargin: 4
+                                    model: xenoCanvas.modelOutputs
+
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property color mCol: modelData.color || root.secondaryCol
+                                        readonly property bool isSel: focusedOutputPane.curOut && focusedOutputPane.curOut.model_id === modelData.model_id
+                                        width: ListView.view.width - 10
+                                        height: 36; radius: 3
+                                        color: isSel ? Qt.rgba(mCol.r, mCol.g, mCol.b, 0.16) : root.groundCol
+                                        border.width: 1; border.color: isSel ? mCol : root.borderCol
+
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.margins: 4; spacing: 2
+                                            RowLayout {
+                                                Layout.fillWidth: true; spacing: 4
+                                                Rectangle { width: 6; height: 6; radius: 3; color: mCol }
+                                                Text {
+                                                    Layout.fillWidth: true; elide: Text.ElideRight
+                                                    text: modelData.display_name || modelData.model_id
+                                                    font.pixelSize: 11; font.weight: isSel ? Font.DemiBold : Font.Normal
+                                                    color: theme.textPrimary
+                                                }
+                                                Text {
+                                                    text: qsTr("%1t").arg(Number(modelData.generated_tokens || 0))
+                                                    font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                                }
+                                            }
+                                            Rectangle {
+                                                Layout.fillWidth: true; Layout.preferredHeight: 4; radius: 2
+                                                color: root.cellCol
+                                                Rectangle {
+                                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                                    radius: 2; color: mCol
+                                                    width: parent.width * Math.max(0.0, Math.min(1.0, Number(modelData.rel_length_ratio || 0.0)))
+                                                }
+                                            }
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: xenoCanvas.focusModel = modelData.model_id
+                                        }
+                                    }
+                                }
+
+                                Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: root.borderCol }
+
+                                // Right full focused output reader
+                                ColumnLayout {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
+
+                                    RowLayout {
+                                        Layout.fillWidth: true; Layout.margins: 6; spacing: 8
+                                        Text {
+                                            text: focusedOutputPane.curOut ? (focusedOutputPane.curOut.display_name || focusedOutputPane.curOut.model_id) : qsTr("No model selected")
+                                            font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary
+                                        }
+                                        Text {
+                                            visible: !!focusedOutputPane.curOut
+                                            font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                            text: focusedOutputPane.curOut
+                                                  ? qsTr("%1 tok · %2 t/s · %3 · peak %4")
+                                                        .arg(Number(focusedOutputPane.curOut.generated_tokens || 0))
+                                                        .arg(Number(focusedOutputPane.curOut.decode_tps || 0).toFixed(1))
+                                                        .arg(root.formatElapsed(focusedOutputPane.curOut.elapsed_ms) || "—")
+                                                        .arg(focusedOutputPane.curOut.top_concept || "—")
+                                                  : ""
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        XenoPill {
+                                            visible: !!focusedOutputPane.curOut
+                                            text: qsTr("Inspect distinct Autobrane →")
+                                            active: true
+                                            activeColor: focusedOutputPane.curOut ? (focusedOutputPane.curOut.color || root.secondaryCol) : root.secondaryCol
+                                            onClicked: if (focusedOutputPane.curOut) {
+                                                root.autobraneGridView = false
+                                                xenoCanvas.openModelAutobrane(focusedOutputPane.curOut.model_id)
+                                            }
+                                        }
+                                    }
+
+                                    Flickable {
+                                        id: focusOutFlick
+                                        Layout.fillWidth: true; Layout.fillHeight: true
+                                        clip: true
+                                        contentWidth: width
+                                        contentHeight: focusOutEdit.implicitHeight + 14
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        ScrollBar.vertical: ScrollBar {}
+
+                                        TextEdit {
+                                            id: focusOutEdit
+                                            x: 8; y: 2
+                                            width: focusOutFlick.width - 16
+                                            readOnly: true
+                                            selectByMouse: true
+                                            wrapMode: TextEdit.Wrap
+                                            font.pixelSize: 12
+                                            color: theme.textPrimary
+                                            text: {
+                                                const o = focusedOutputPane.curOut
+                                                if (!o) return ""
+                                                if (o.error && o.error.length > 0) return qsTr("Error: %1").arg(o.error)
+                                                var s = ""
+                                                if (root.outputsShowThinking && o.reasoning_text && o.reasoning_text.length > 0)
+                                                    s += qsTr("[Thinking]\n%1\n\n").arg(o.reasoning_text)
+                                                if (o.output_text && o.output_text.length > 0) s += o.output_text
+                                                else s = qsTr("Click Run flight to generate this model's output and distinct Autobrane.")
+                                                return s
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -831,9 +1712,9 @@ Item {
                                         Text { text: qsTr("Display"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                                         Text {
                                             Layout.fillWidth: true
-                                            text: xenoCanvas.famTag
+                                            text: xenoCanvas.activeBraneKind
                                             font.pixelSize: 11
-                                            color: theme.textMuted
+                                            color: xenoCanvas.braneSpace === "autobrane" ? "#7DD3FC" : theme.textMuted
                                             elide: Text.ElideRight
                                         }
                                         StudioButton {
@@ -847,7 +1728,7 @@ Item {
                                     }
 
                                     RowLayout {
-                                        visible: root.opticsExpanded && tools.in3D
+                                        visible: root.opticsExpanded && tools.in3D && !root.inAutobraneGrid
                                         Layout.fillWidth: true; spacing: 6
                                         Text { text: qsTr("Layer gap"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#C084FC"; Layout.preferredWidth: 67 }
                                         Slider { Layout.fillWidth: true; implicitHeight: 19; from: 0.08; to: 0.72; stepSize: 0.02; value: xenoCanvas.stackGap; onMoved: xenoCanvas.stackGap = value }
@@ -868,14 +1749,14 @@ Item {
                                         Text { text: xenoCanvas.flightSpeed.toFixed(1) + "×"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
                                     }
                                     RowLayout {
-                                        visible: root.opticsExpanded && tools.terrain
+                                        visible: root.opticsExpanded && (tools.terrain || root.inAutobraneGrid)
                                         Layout.fillWidth: true; spacing: 6
                                         Text { text: qsTr("Sharpness"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
                                         Slider { Layout.fillWidth: true; implicitHeight: 19; from: 3.0; to: 24.0; stepSize: 0.5; value: xenoCanvas.fmriSharpness; onMoved: xenoCanvas.fmriSharpness = value }
                                         Text { text: xenoCanvas.fmriSharpness.toFixed(1) + "°"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
                                     }
                                     RowLayout {
-                                        visible: root.opticsExpanded && tools.in3D
+                                        visible: root.opticsExpanded && tools.in3D && !root.inAutobraneGrid
                                         Layout.fillWidth: true; spacing: 6
                                         Text { text: qsTr("Wire"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
                                         Slider { Layout.fillWidth: true; implicitHeight: 19; from: 0.3; to: 3.5; stepSize: 0.1; value: xenoCanvas.wireBoldness; onMoved: xenoCanvas.wireBoldness = value }
@@ -885,29 +1766,29 @@ Item {
                                     // LeChatonFat Toggle Pills Grid (SPIN defaults to OFF!)
                                     Flow {
                                         Layout.fillWidth: true; spacing: 4
-                                        XenoPill { visible: tools.in3D; text: qsTr("Ghosts ±1"); active: xenoCanvas.showAdjGhosts; activeColor: "#38BDF8"; onClicked: xenoCanvas.showAdjGhosts = !xenoCanvas.showAdjGhosts }
-                                        XenoPill { visible: tools.in3D; text: qsTr("Canopy");       active: xenoCanvas.showWire;      activeColor: "#FDE047"; onClicked: xenoCanvas.showWire = !xenoCanvas.showWire }
-                                        XenoPill { visible: tools.in3D; text: qsTr("Ribbon");       active: xenoCanvas.showRibbons;   activeColor: "#E4B267"; onClicked: xenoCanvas.showRibbons = !xenoCanvas.showRibbons }
-                                        XenoPill { visible: tools.in3D; text: qsTr("Pillar");       active: xenoCanvas.showPillar;    activeColor: "#F472B6"; onClicked: xenoCanvas.showPillar = !xenoCanvas.showPillar }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Ghosts ±1"); active: xenoCanvas.showAdjGhosts; activeColor: "#38BDF8"; onClicked: xenoCanvas.showAdjGhosts = !xenoCanvas.showAdjGhosts }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Canopy");       active: xenoCanvas.showWire;      activeColor: "#FDE047"; onClicked: xenoCanvas.showWire = !xenoCanvas.showWire }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Ribbon");       active: xenoCanvas.showRibbons;   activeColor: "#E4B267"; onClicked: xenoCanvas.showRibbons = !xenoCanvas.showRibbons }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Pillar");       active: xenoCanvas.showPillar;    activeColor: "#F472B6"; onClicked: xenoCanvas.showPillar = !xenoCanvas.showPillar }
                                         XenoPill {
-                                            visible: tools.in3D
+                                            visible: tools.in3D && !root.inAutobraneGrid
                                             text: qsTr("Fidelity")
                                             active: xenoCanvas.showFidelityOverlay
                                             activeColor: root.fidelityBadgeColor(root.activeMeanFidelity)
                                             tip: qsTr("Show local layout fidelity. Red indicates more distortion.")
                                             onClicked: xenoCanvas.showFidelityOverlay = !xenoCanvas.showFidelityOverlay
                                         }
-                                        XenoPill { visible: tools.in3D; text: qsTr("Peaks");        active: xenoCanvas.showPeakLabels; activeColor: "#F59E0B"; onClicked: xenoCanvas.showPeakLabels = !xenoCanvas.showPeakLabels }
-                                        XenoPill { visible: tools.in3D; text: qsTr("Domains");      active: xenoCanvas.showDomainLabels; activeColor: "#34D399"; onClicked: xenoCanvas.showDomainLabels = !xenoCanvas.showDomainLabels }
-                                        XenoPill { visible: tools.in3D; text: qsTr("Spin");         active: xenoCanvas.autoSpin;      activeColor: "#4ADE80"; onClicked: xenoCanvas.autoSpin = !xenoCanvas.autoSpin }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Peaks");        active: xenoCanvas.showPeakLabels; activeColor: "#F59E0B"; onClicked: xenoCanvas.showPeakLabels = !xenoCanvas.showPeakLabels }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Domains");      active: xenoCanvas.showDomainLabels; activeColor: "#34D399"; onClicked: xenoCanvas.showDomainLabels = !xenoCanvas.showDomainLabels }
+                                        XenoPill { visible: tools.in3D && !root.inAutobraneGrid; text: qsTr("Spin");         active: xenoCanvas.autoSpin;      activeColor: "#4ADE80"; onClicked: xenoCanvas.autoSpin = !xenoCanvas.autoSpin }
                                         XenoPill { text: qsTr("Loop");         active: xenoCanvas.loopPlayback;  activeColor: root.secondaryCol; onClicked: xenoCanvas.loopPlayback = !xenoCanvas.loopPlayback }
                                     }
 
                                     Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
 
-                                    // Cross-Model Compare Mode Pills
+                                    // Cross-Model Compare Mode Pills (Xenobrane shared consensus space only)
                                     RowLayout {
-                                        visible: tools.terrain
+                                        visible: tools.terrain && xenoCanvas.braneSpace === "xenobrane"
                                         Layout.fillWidth: true; spacing: 4
                                         XenoPill { Layout.fillWidth: true; text: qsTr("Overlay");     active: xenoCanvas.compareMode === "overlay";         activeColor: root.accentCol;    onClicked: xenoCanvas.compareMode = "overlay" }
                                         XenoPill { Layout.fillWidth: true; text: qsTr("Diff A−B");    active: xenoCanvas.compareMode === "diff";            activeColor: "#A855F7";         onClicked: xenoCanvas.compareMode = "diff" }
@@ -915,7 +1796,7 @@ Item {
                                     }
 
                                     RowLayout {
-                                        visible: tools.terrain && xenoCanvas.compareMode !== "overlay"
+                                        visible: tools.terrain && xenoCanvas.braneSpace === "xenobrane" && xenoCanvas.compareMode !== "overlay"
                                         Layout.fillWidth: true; spacing: 5
                                         ComboBox {
                                             Layout.fillWidth: true; implicitHeight: 24
@@ -932,25 +1813,32 @@ Item {
                                         }
                                     }
 
-                                    // Mind Reader Focus Selector (Consensus All vs Individual Model)
+                                    // Mind Reader Focus Selector (Consensus All vs Individual Model / Distinct Autobrane)
                                     Flow {
                                         Layout.fillWidth: true; spacing: 4
                                         XenoPill {
+                                            visible: xenoCanvas.braneSpace === "xenobrane"
                                             text: qsTr("Consensus")
                                             active: xenoCanvas.focusModel === ""
                                             activeColor: "#F59E0B"
                                             onClicked: xenoCanvas.focusModel = ""
                                         }
                                         Repeater {
-                                            model: xenoCanvas.traceSummaries
+                                            model: xenoCanvas.braneSpace === "autobrane" ? xenoCanvas.modelOutputs : xenoCanvas.traceSummaries
                                             delegate: XenoPill {
                                                 required property var modelData
                                                 text: (modelData.display_name || modelData.model_id).split(" ")[0]
-                                                tip: modelData.display_name + " · " + (modelData.top_concept || "—") +
-                                                     (modelData.out_of_brane >= 0 ? qsTr(" · Outside brane %1%").arg(Math.round(modelData.out_of_brane * 100)) : "")
+                                                tip: (modelData.display_name || modelData.model_id) + " · " + (modelData.top_concept || "—") +
+                                                     (Number(modelData.out_of_brane || -1) >= 0 ? qsTr(" · Outside brane %1%").arg(Math.round(Number(modelData.out_of_brane) * 100)) : "")
                                                 active: xenoCanvas.focusModel === modelData.model_id
                                                 activeColor: modelData.color || root.secondaryCol
-                                                onClicked: xenoCanvas.focusModel = (xenoCanvas.focusModel === modelData.model_id ? "" : modelData.model_id)
+                                                onClicked: {
+                                                    if (xenoCanvas.braneSpace === "autobrane") {
+                                                        xenoCanvas.focusModel = modelData.model_id
+                                                    } else {
+                                                        xenoCanvas.focusModel = (xenoCanvas.focusModel === modelData.model_id ? "" : modelData.model_id)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
