@@ -2864,9 +2864,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       ar.model_id = target;
       ar.prompt = body.value("prompt", "");
       ar.prompt_mode = body.value("prompt_mode", "chat");
-      ar.generate_tokens = std::clamp(body.value("generate_tokens", 48), 0, 512);
+      ar.generate_tokens = std::clamp(body.value("generate_tokens", 256), 0, 2048);
       ar.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
-      ar.max_positions = std::clamp(body.value("max_positions", 160), 4, 512);
+      ar.max_positions = std::clamp(
+          body.value("max_positions", std::max(384, ar.generate_tokens + 128)), 4, 2048);
       ar.max_rs_positions = std::clamp(body.value("max_rs_positions", 10), 0, 32);
       ar.rival_prob_thresh = body.value("rival_prob_thresh", 0.05f);
       ar.veto_delta_thresh = body.value("veto_delta_thresh", 0.12f);
@@ -2900,7 +2901,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       fr.strength = std::clamp(body.value("strength", 1.0f), 0.05f, 4.0f);
       fr.layer_start = body.value("layer_start", -1);
       fr.layer_end = body.value("layer_end", -1);
-      fr.max_tokens = std::clamp(body.value("max_tokens", 48), 0, 512);
+      fr.max_tokens = std::clamp(body.value("max_tokens", 128), 0, 2048);
       fr.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
       fr.include_random_control = body.value("include_random_control", true);
       fr.ablate_winner_on_rescue = body.value("ablate_winner_on_rescue", false);
@@ -2924,7 +2925,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       fr.session_id = body.at("session_id").get<std::string>();
       fr.parent_node_id = body.value("parent_node_id", "root");
       fr.user_message = body.at("user_message").get<std::string>();
-      fr.max_tokens = std::clamp(body.value("max_tokens", 48), 1, 512);
+      fr.max_tokens = std::clamp(body.value("max_tokens", 256), 1, 2048);
       fr.temperature = std::clamp(body.value("temperature", 0.7f), 0.0f, 2.0f);
       fr.analyze_child = body.value("analyze_child", true);
       const auto r = loom_.continue_follow_up(fr);
@@ -2945,7 +2946,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       rr.parent_node_id = body.value("parent_node_id", "root");
       rr.fork_pos = body.value("fork_pos", -1);
       rr.count = std::clamp(body.value("count", 3), 1, 6);
-      rr.max_tokens = std::clamp(body.value("max_tokens", 48), 1, 512);
+      rr.max_tokens = std::clamp(body.value("max_tokens", 128), 1, 2048);
       rr.temperature = std::clamp(body.value("temperature", 0.85f), 0.0f, 2.0f);
       rr.top_p = std::clamp(body.value("top_p", 0.95f), 0.05f, 1.0f);
       rr.analyze_children = body.value("analyze_children", true);

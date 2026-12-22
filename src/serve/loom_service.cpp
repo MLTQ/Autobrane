@@ -475,7 +475,7 @@ GenOutput run_generation_and_ppl_prompt(ModelBackend& backend, const Prompt& p,
   GenOutput out;
 
   GenerateParams gp;
-  gp.max_new_tokens = std::clamp(max_tokens, 1, 512);
+  gp.max_new_tokens = std::clamp(max_tokens, 1, 2048);
   gp.think_budget = 0;
   gp.sampling.temperature = std::max(0.0f, temperature);
   gp.sampling.top_k = (temperature <= 1e-6f) ? 1 : 64;
@@ -1859,7 +1859,7 @@ LoomAnalyzeResult LoomService::analyze_session(const LoomAnalyzeReq& req) {
           pre_ll.prompt = seed_prompt;
           pre_ll.layers = {final_l};
           pre_ll.top_k = 1;
-          pre_ll.max_positions = 256;
+          pre_ll.max_positions = 1024;
           const auto pre_res = b.run_logit_lens(pre_ll);
           if (!pre_res.prompt_token_ids.empty()) {
             prefix_tok_count = static_cast<int>(pre_res.prompt_token_ids.size());
@@ -2010,7 +2010,7 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
   const ParentSplit split = reconstruct_parent_split(parent, req.fork_pos);
   const int prefix_tok_hint = !parent.ribbon.empty() ? (split.resolved_fork_pos + 1) : -1;
   const float strength = (req.strength > 0.0f) ? req.strength : 1.0f;
-  const int max_tokens = std::clamp(req.max_tokens, 1, 512);
+  const int max_tokens = std::clamp(req.max_tokens, 1, 2048);
 
   try {
     const auto saved_locks = coord_.armed_sculpt_locks(model_id);
@@ -2069,7 +2069,7 @@ LoomForkResult LoomService::fork_branch(const LoomForkReq& req) {
         b.set_sculpt_locks({});
         const std::string spliced_prefix = split.prefix + inj;
         if (req.max_tokens > 0) {
-          const int gen_max = std::clamp(req.max_tokens, 1, 512);
+          const int gen_max = std::clamp(req.max_tokens, 1, 2048);
           const LiveMirrorContext live_ctx = make_live_ctx(
               live_hub_, "/v1/loom/fork", b, model_id, spliced_prefix,
               std::max(0, prefix_tok_hint));
@@ -2455,7 +2455,7 @@ LoomForkResult LoomService::continue_follow_up(const LoomFollowUpReq& req) {
   }
 
   const bool is_chat = (to_lower_trimmed(sess_snap.prompt_mode) != "raw");
-  const int max_tokens = std::clamp(req.max_tokens, 1, 512);
+  const int max_tokens = std::clamp(req.max_tokens, 1, 2048);
   const std::string model_id = sess_snap.model_id;
 
   try {
@@ -2491,7 +2491,7 @@ LoomForkResult LoomService::continue_follow_up(const LoomFollowUpReq& req) {
           pre_ll.prompt = follow_prompt;
           pre_ll.layers = {final_layer};
           pre_ll.top_k = 1;
-          pre_ll.max_positions = 256;
+          pre_ll.max_positions = 1024;
           const auto pre_res = b.run_logit_lens(pre_ll);
           if (!pre_res.prompt_token_ids.empty()) {
             prefix_tok_count = static_cast<int>(pre_res.prompt_token_ids.size());
@@ -2612,7 +2612,7 @@ LoomRolloutResult LoomService::rollout_branches(const LoomRolloutReq& req) {
   const ParentSplit split = reconstruct_parent_split(parent, req.fork_pos);
   const int prefix_tok_hint = !parent.ribbon.empty() ? (split.resolved_fork_pos + 1) : -1;
   const int count = std::clamp(req.count, 1, 6);
-  const int max_tokens = std::clamp(req.max_tokens, 1, 512);
+  const int max_tokens = std::clamp(req.max_tokens, 1, 2048);
   const float temp = std::max(0.25f, req.temperature);
   const float top_p = std::clamp(req.top_p, 0.05f, 1.0f);
 

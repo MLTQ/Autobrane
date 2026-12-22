@@ -34,7 +34,7 @@ Item {
 
     // Top toolbar controls
     property string promptMode: "chat"    // "chat" (instruct template) | "raw" (base completion)
-    property int genTokens: 48
+    property int genTokens: 0             // 0 = unlimited (until EOS, cap 2048)
     property real seedTemperature: 0.0
     property bool includeRandomControl: true
 
@@ -53,19 +53,21 @@ Item {
 
     // Real Loom Branch Composer controls
     property real branchTemperature: 0.7
-    property int branchMaxTokens: 64
+    property int branchMaxTokens: 0       // 0 = unlimited (until EOS, cap 2048)
     property int rolloutCount: 3
     property real rolloutTemperature: 0.9
-    property int rolloutMaxTokens: 64
+    property int rolloutMaxTokens: 0      // 0 = unlimited (until EOS, cap 2048)
 
     // Counterfactual Mechanistic Fork Launcher controls
     property real forkStrength: 1.0
-    property int forkMaxTokens: 32
+    property int forkMaxTokens: 128       // 0 = unlimited (until EOS, cap 2048)
 
     // Keyboard shortcut guard
     readonly property bool inputHasFocus: promptField.activeFocus || followUpField.activeFocus ||
                                           injectField.activeFocus || customTargetField.activeFocus ||
-                                          seedTempBox.editing || branchTempBox.editing || rolloutTempBox.editing
+                                          seedTempBox.editing || branchTempBox.editing || rolloutTempBox.editing ||
+                                          seedGenBox.editing || branchTokBox.editing || rolloutTokBox.editing ||
+                                          forkTokBox.editing
 
     // Exposed for ModelWorkspace sub-tab badge
     readonly property string sessionId: String((sessionData && sessionData.session_id) || "")
@@ -812,7 +814,7 @@ Item {
             atomId,
             tokId,
             root.forkStrength,
-            root.forkMaxTokens,
+            root.forkMaxTokens <= 0 ? 2048 : root.forkMaxTokens,
             useCtrl,
             true
         )
@@ -826,7 +828,7 @@ Item {
             root.sessionId,
             root.selectedNodeId,
             msg,
-            root.branchMaxTokens,
+            root.branchMaxTokens <= 0 ? 2048 : root.branchMaxTokens,
             root.branchTemperature,
             true
         )
@@ -841,7 +843,7 @@ Item {
             root.selectedNodeId,
             root.effectiveForkPos,
             root.rolloutCount,
-            root.rolloutMaxTokens,
+            root.rolloutMaxTokens <= 0 ? 2048 : root.rolloutMaxTokens,
             root.rolloutTemperature,
             true
         )
@@ -856,7 +858,7 @@ Item {
             root.selectedNodeId,
             root.effectiveForkPos,
             txt,
-            isEdit ? 0 : root.branchMaxTokens,
+            isEdit ? 0 : (root.branchMaxTokens <= 0 ? 2048 : root.branchMaxTokens),
             isEdit ? 0.0 : root.branchTemperature,
             isEdit,
             true
@@ -917,7 +919,9 @@ Item {
         property real maxVal: 2.0
         property real step: 0.01
         property real dragPerPx: 0.005
+        property real wheelStep: 0.05
         property int decimals: 2
+        property string zeroLabel: ""
         property color accentColor: "#22D3EE"
         property string tip: qsTr("Drag horizontally or scroll to adjust, click to type an exact float (Shift for fine step)")
         readonly property bool editing: sbInput.activeFocus
@@ -977,11 +981,13 @@ Item {
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: Number(sb.value).toFixed(sb.decimals)
+                text: (sb.zeroLabel.length > 0 && Math.abs(sb.value) < 1e-6)
+                      ? sb.zeroLabel
+                      : Number(sb.value).toFixed(sb.decimals)
                 font.family: "monospace"
                 font.pixelSize: 10
                 font.bold: true
-                color: theme.textPrimary
+                color: (sb.zeroLabel.length > 0 && Math.abs(sb.value) < 1e-6) ? sb.accentColor : theme.textPrimary
             }
             Text {
                 text: "›"
@@ -1010,7 +1016,7 @@ Item {
             validator: DoubleValidator {
                 bottom: sb.minVal
                 top: sb.maxVal
-                decimals: sb.decimals
+                decimals: Math.max(1, sb.decimals)
                 notation: DoubleValidator.StandardNotation
             }
             property bool cancelled: false
@@ -1071,7 +1077,7 @@ Item {
             onWheel: function(wheel) {
                 var dir = wheel.angleDelta.y > 0 ? 1 : -1
                 var fine = (wheel.modifiers & Qt.ShiftModifier) !== 0
-                var delta = dir * (fine ? sb.step : Math.max(sb.step * 5, 0.05))
+                var delta = dir * (fine ? sb.step : sb.wheelStep)
                 sb.valueEdited(sb.clampSnap(sb.value + delta))
             }
         }
@@ -1129,7 +1135,9 @@ Item {
                         onAccepted: {
                             if (!engine.loomBusy) {
                                 var p = text.trim().length > 0 ? text.trim() : promptPlaceholder.text
-                                engine.analyzeLoomPrompt(root.modelId, p, root.genTokens, root.seedTemperature, root.promptMode)
+                                engine.analyzeLoomPrompt(root.modelId, p,
+                                                         root.genTokens <= 0 ? 2048 : root.genTokens,
+                                                         root.seedTemperature, root.promptMode)
                             }
                         }
                     }
@@ -1171,27 +1179,27 @@ Item {
                     }
                 }
 
-                // GEN token pills (0, 24, 48, 96)
+                // Scrubbable MAX TOK (0 = UNL unlimited until EOS, cap 2048)
                 Row {
-                    spacing: 2
+                    spacing: 4
                     Layout.alignment: Qt.AlignVCenter
                     Text {
-                        text: "GEN"
+                        text: "MAX TOK"
                         font.family: "monospace"; font.pixelSize: 8; font.bold: true
                         color: theme.textMuted
                         anchors.verticalCenter: parent.verticalCenter
-                        rightPadding: 2
                     }
-                    Repeater {
-                        model: [0, 24, 48, 96]
-                        delegate: LoomPill {
-                            required property int modelData
-                            text: String(modelData)
-                            active: root.genTokens === modelData
-                            activeColor: root.secondaryCol
-                            implicitHeight: 26; height: 26
-                            onClicked: root.genTokens = modelData
-                        }
+                    ScrubFloatBox {
+                        id: seedGenBox
+                        objectName: "loomSeedGenBox"
+                        implicitWidth: 66
+                        implicitHeight: 26; height: 26
+                        value: root.genTokens
+                        minVal: 0; maxVal: 2048; step: 1; dragPerPx: 2.0; wheelStep: 16; decimals: 0
+                        zeroLabel: "UNL"
+                        accentColor: root.secondaryCol
+                        tip: qsTr("Max tokens to generate (0 = UNL unlimited until EOS; drag, scroll, or click to type an exact integer)")
+                        onValueEdited: function(v) { root.genTokens = Math.round(v) }
                     }
                 }
 
@@ -1265,7 +1273,9 @@ Item {
                             var p = promptField.text.trim().length > 0
                                     ? promptField.text.trim()
                                     : promptPlaceholder.text
-                            engine.analyzeLoomPrompt(root.modelId, p, root.genTokens, root.seedTemperature, root.promptMode)
+                            engine.analyzeLoomPrompt(root.modelId, p,
+                                                     root.genTokens <= 0 ? 2048 : root.genTokens,
+                                                     root.seedTemperature, root.promptMode)
                         }
                     }
                 }
@@ -3108,17 +3118,18 @@ Item {
                                             onValueEdited: function(v) { root.branchTemperature = v }
                                         }
                                         Item { Layout.fillWidth: true }
-                                        Text { text: "TOK"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted }
-                                        Repeater {
-                                            model: [32, 64, 96]
-                                            delegate: LoomPill {
-                                                required property int modelData
-                                                implicitHeight: 20; height: 20
-                                                text: String(modelData)
-                                                active: root.branchMaxTokens === modelData
-                                                activeColor: "#818CF8"
-                                                onClicked: root.branchMaxTokens = modelData
-                                            }
+                                        Text { text: "MAX TOK"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted }
+                                        ScrubFloatBox {
+                                            id: branchTokBox
+                                            objectName: "loomBranchTokBox"
+                                            implicitWidth: 66
+                                            implicitHeight: 22; height: 22
+                                            value: root.branchMaxTokens
+                                            minVal: 0; maxVal: 2048; step: 1; dragPerPx: 2.0; wheelStep: 16; decimals: 0
+                                            zeroLabel: "UNL"
+                                            accentColor: "#818CF8"
+                                            tip: qsTr("Max tokens for follow-up & inject (0 = UNL unlimited until EOS; drag, scroll, or click to type)")
+                                            onValueEdited: function(v) { root.branchMaxTokens = Math.round(v) }
                                         }
                                     }
 
@@ -3247,21 +3258,21 @@ Item {
                                         }
                                     }
 
-                                    // MAX TOK pills (32 | 64 | 96)
+                                    // Scrubbable MAX TOK input
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 4
                                         Text { text: "MAX TOK"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted; Layout.preferredWidth: 46 }
-                                        Repeater {
-                                            model: [32, 64, 96]
-                                            delegate: LoomPill {
-                                                required property int modelData
-                                                Layout.fillWidth: true
-                                                implicitHeight: 20; height: 20
-                                                text: String(modelData)
-                                                active: root.rolloutMaxTokens === modelData
-                                                activeColor: "#22D3EE"
-                                                onClicked: root.rolloutMaxTokens = modelData
-                                            }
+                                        ScrubFloatBox {
+                                            id: rolloutTokBox
+                                            objectName: "loomRolloutTokBox"
+                                            Layout.fillWidth: true
+                                            implicitHeight: 22; height: 22
+                                            value: root.rolloutMaxTokens
+                                            minVal: 0; maxVal: 2048; step: 1; dragPerPx: 2.0; wheelStep: 16; decimals: 0
+                                            zeroLabel: "UNL"
+                                            accentColor: "#22D3EE"
+                                            tip: qsTr("Max tokens per rollout branch (0 = UNL unlimited until EOS; drag, scroll, or click to type)")
+                                            onValueEdited: function(v) { root.rolloutMaxTokens = Math.round(v) }
                                         }
                                     }
 
@@ -3803,16 +3814,17 @@ Item {
                                             font.family: "monospace"; font.pixelSize: 8; font.bold: true
                                             color: theme.textMuted
                                         }
-                                        Repeater {
-                                            model: [16, 32, 64]
-                                            delegate: LoomPill {
-                                                required property int modelData
-                                                implicitHeight: 20; height: 20
-                                                text: String(modelData)
-                                                active: root.forkMaxTokens === modelData
-                                                activeColor: root.secondaryCol
-                                                onClicked: root.forkMaxTokens = modelData
-                                            }
+                                        ScrubFloatBox {
+                                            id: forkTokBox
+                                            objectName: "loomForkTokBox"
+                                            implicitWidth: 68
+                                            implicitHeight: 22; height: 22
+                                            value: root.forkMaxTokens
+                                            minVal: 0; maxVal: 2048; step: 1; dragPerPx: 2.0; wheelStep: 16; decimals: 0
+                                            zeroLabel: "UNL"
+                                            accentColor: root.secondaryCol
+                                            tip: qsTr("Max tokens for counterfactual forks (0 = UNL unlimited until EOS; drag, scroll, or click to type)")
+                                            onValueEdited: function(v) { root.forkMaxTokens = Math.round(v) }
                                         }
                                         Item { Layout.fillWidth: true }
                                         Text {

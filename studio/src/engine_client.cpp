@@ -2557,7 +2557,7 @@ void EngineClient::analyzeLoomPrompt(const QString &modelId, const QString &prom
                 promptMode.trimmed().toLower() == QStringLiteral("raw")
                     ? QStringLiteral("raw")
                     : QStringLiteral("chat"));
-    body.insert(QStringLiteral("generate_tokens"), std::clamp(generateTokens, 0, 256));
+    body.insert(QStringLiteral("generate_tokens"), std::clamp(generateTokens, 0, 2048));
     body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
 
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/analyze"));
@@ -2609,7 +2609,7 @@ void EngineClient::forkLoomBranch(const QString &sessionId, const QString &paren
     body.insert(QStringLiteral("target_atom_id"), targetAtomId);
     body.insert(QStringLiteral("forced_token_id"), forcedTokenId);
     body.insert(QStringLiteral("strength"), strength);
-    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 256));
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 2048));
     body.insert(QStringLiteral("include_random_control"), includeRandomControl);
     body.insert(QStringLiteral("analyze_child"), analyzeChild);
 
@@ -2655,7 +2655,7 @@ void EngineClient::continueLoomFollowUp(const QString &sessionId, const QString 
     body.insert(QStringLiteral("session_id"), sessionId.trimmed());
     body.insert(QStringLiteral("parent_node_id"), parentNodeId.trimmed());
     body.insert(QStringLiteral("user_message"), userMessage);
-    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 512));
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 2048));
     body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
     body.insert(QStringLiteral("analyze_child"), analyzeChild);
 
@@ -2699,7 +2699,7 @@ void EngineClient::rolloutLoomBranches(const QString &sessionId, const QString &
     body.insert(QStringLiteral("parent_node_id"), parentNodeId.trimmed());
     body.insert(QStringLiteral("fork_pos"), forkPos);
     body.insert(QStringLiteral("count"), nRoll);
-    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 512));
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 2048));
     body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
     body.insert(QStringLiteral("analyze_children"), analyzeChildren);
 
@@ -2748,7 +2748,7 @@ void EngineClient::injectLoomBranch(const QString &sessionId, const QString &par
     body.insert(QStringLiteral("op"), opStr);
     body.insert(QStringLiteral("injected_text"), injectedText);
     body.insert(QStringLiteral("target_label"), injectedText);
-    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 0, 512));
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 0, 2048));
     body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
     body.insert(QStringLiteral("include_random_control"), false);
     body.insert(QStringLiteral("analyze_child"), analyzeChild);
