@@ -64,7 +64,8 @@ Item {
 
     // Keyboard shortcut guard
     readonly property bool inputHasFocus: promptField.activeFocus || followUpField.activeFocus ||
-                                          injectField.activeFocus || customTargetField.activeFocus
+                                          injectField.activeFocus || customTargetField.activeFocus ||
+                                          seedTempBox.editing || branchTempBox.editing || rolloutTempBox.editing
 
     // Exposed for ModelWorkspace sub-tab badge
     readonly property string sessionId: String((sessionData && sessionData.session_id) || "")
@@ -905,6 +906,181 @@ Item {
         ToolTip.text: lp.tip
     }
 
+    // Pro-grade scrubbable float input (Blender/Houdini style):
+    // - Click & drag horizontally to increase/decrease (Shift = fine precision)
+    // - Mouse wheel to step +-0.05 (Shift = +-0.01)
+    // - Plain click to type an exact float value directly
+    component ScrubFloatBox: Rectangle {
+        id: sb
+        property real value: 0.7
+        property real minVal: 0.0
+        property real maxVal: 2.0
+        property real step: 0.01
+        property real dragPerPx: 0.005
+        property int decimals: 2
+        property color accentColor: "#22D3EE"
+        property string tip: qsTr("Drag horizontally or scroll to adjust, click to type an exact float (Shift for fine step)")
+        readonly property bool editing: sbInput.activeFocus
+        signal valueEdited(real newVal)
+
+        function clampSnap(v) {
+            var c = Math.max(sb.minVal, Math.min(sb.maxVal, v))
+            if (sb.step > 0) c = Math.round(c / sb.step) * sb.step
+            return Math.max(sb.minVal, Math.min(sb.maxVal, Number(c.toFixed(sb.decimals))))
+        }
+
+        function commitInput() {
+            var parsed = parseFloat(sbInput.text.trim())
+            if (!isNaN(parsed)) {
+                sb.valueEdited(sb.clampSnap(parsed))
+            }
+        }
+
+        implicitWidth: 64
+        implicitHeight: 24
+        height: 24
+        radius: root.cornerRadius
+        color: root.cellCol
+        border.width: 1
+        border.color: sb.editing || sbMa.dragging
+                      ? sb.accentColor
+                      : (sbMa.containsMouse ? root.secondaryCol : root.borderCol)
+        clip: true
+
+        // Subtle fill gauge proportional to value in [minVal, maxVal]
+        Rectangle {
+            visible: !sb.editing
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.margins: 1
+            radius: Math.max(0, sb.radius - 1)
+            width: Math.max(0, (parent.width - 2) * ((sb.value - sb.minVal) / Math.max(0.0001, sb.maxVal - sb.minVal)))
+            color: Qt.rgba(sb.accentColor.r, sb.accentColor.g, sb.accentColor.b,
+                           sbMa.dragging ? 0.34 : (sbMa.containsMouse ? 0.24 : 0.16))
+        }
+
+        // Display readout (hidden while typing)
+        RowLayout {
+            visible: !sb.editing
+            anchors.fill: parent
+            anchors.leftMargin: 4
+            anchors.rightMargin: 4
+            spacing: 0
+
+            Text {
+                text: "‹"
+                font.family: "monospace"; font.pixelSize: 9
+                color: sbMa.containsMouse || sbMa.dragging ? sb.accentColor : theme.textMuted
+                opacity: sbMa.containsMouse || sbMa.dragging ? 0.95 : 0.35
+            }
+            Text {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                text: Number(sb.value).toFixed(sb.decimals)
+                font.family: "monospace"
+                font.pixelSize: 10
+                font.bold: true
+                color: theme.textPrimary
+            }
+            Text {
+                text: "›"
+                font.family: "monospace"; font.pixelSize: 9
+                color: sbMa.containsMouse || sbMa.dragging ? sb.accentColor : theme.textMuted
+                opacity: sbMa.containsMouse || sbMa.dragging ? 0.95 : 0.35
+            }
+        }
+
+        // Inline float editor
+        TextInput {
+            id: sbInput
+            visible: sb.editing
+            anchors.fill: parent
+            anchors.leftMargin: 5
+            anchors.rightMargin: 5
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
+            font.family: "monospace"
+            font.pixelSize: 10
+            font.bold: true
+            color: theme.textPrimary
+            selectionColor: sb.accentColor
+            selectedTextColor: "#04070D"
+            selectByMouse: true
+            validator: DoubleValidator {
+                bottom: sb.minVal
+                top: sb.maxVal
+                decimals: sb.decimals
+                notation: DoubleValidator.StandardNotation
+            }
+            property bool cancelled: false
+            onAccepted: {
+                cancelled = false
+                sb.commitInput()
+                focus = false
+            }
+            Keys.onEscapePressed: {
+                cancelled = true
+                focus = false
+            }
+            onActiveFocusChanged: {
+                if (!activeFocus && !cancelled) {
+                    sb.commitInput()
+                }
+                if (activeFocus) cancelled = false
+            }
+        }
+
+        // Horizontal scrub + wheel + click-to-type handler
+        MouseArea {
+            id: sbMa
+            anchors.fill: parent
+            visible: !sb.editing
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: Qt.SizeHorCursor
+
+            property real pressGlobalX: 0
+            property real pressValue: 0
+            property bool dragging: false
+
+            onPressed: function(mouse) {
+                pressGlobalX = mapToGlobal(mouse.x, mouse.y).x
+                pressValue = sb.value
+                dragging = false
+            }
+            onPositionChanged: function(mouse) {
+                if (!pressed) return
+                var dx = mapToGlobal(mouse.x, mouse.y).x - pressGlobalX
+                if (!dragging && Math.abs(dx) >= 3) dragging = true
+                if (dragging) {
+                    var fine = (mouse.modifiers & Qt.ShiftModifier) !== 0
+                    var nextV = sb.clampSnap(pressValue + dx * (fine ? sb.dragPerPx * 0.25 : sb.dragPerPx))
+                    if (Math.abs(nextV - sb.value) > 1e-6) sb.valueEdited(nextV)
+                }
+            }
+            onReleased: {
+                if (!dragging) {
+                    sbInput.text = Number(sb.value).toFixed(sb.decimals)
+                    sbInput.forceActiveFocus()
+                    sbInput.selectAll()
+                }
+                dragging = false
+            }
+            onCanceled: dragging = false
+            onWheel: function(wheel) {
+                var dir = wheel.angleDelta.y > 0 ? 1 : -1
+                var fine = (wheel.modifiers & Qt.ShiftModifier) !== 0
+                var delta = dir * (fine ? sb.step : Math.max(sb.step * 5, 0.05))
+                sb.valueEdited(sb.clampSnap(sb.value + delta))
+            }
+        }
+
+        ToolTip.visible: sb.tip.length > 0 && sbMa.containsMouse && !sbMa.dragging && !sb.editing
+        ToolTip.delay: 300
+        ToolTip.text: sb.tip
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -1019,27 +1195,25 @@ Item {
                     }
                 }
 
-                // TEMP pills (0.0, 0.7, 1.0)
+                // Scrubbable TEMP float input (drag horizontally, scroll, or click to type)
                 Row {
-                    spacing: 2
+                    spacing: 4
                     Layout.alignment: Qt.AlignVCenter
                     Text {
                         text: "TEMP"
                         font.family: "monospace"; font.pixelSize: 8; font.bold: true
                         color: theme.textMuted
                         anchors.verticalCenter: parent.verticalCenter
-                        rightPadding: 2
                     }
-                    Repeater {
-                        model: [0.0, 0.7, 1.0]
-                        delegate: LoomPill {
-                            required property real modelData
-                            text: modelData.toFixed(1)
-                            active: Math.abs(root.seedTemperature - modelData) < 0.01
-                            activeColor: "#22D3EE"
-                            implicitHeight: 26; height: 26
-                            onClicked: root.seedTemperature = modelData
-                        }
+                    ScrubFloatBox {
+                        id: seedTempBox
+                        objectName: "loomSeedTempBox"
+                        implicitWidth: 66
+                        implicitHeight: 26; height: 26
+                        value: root.seedTemperature
+                        minVal: 0.0; maxVal: 2.0; step: 0.01; decimals: 2
+                        accentColor: "#22D3EE"
+                        onValueEdited: function(v) { root.seedTemperature = v }
                     }
                 }
 
@@ -2919,20 +3093,19 @@ Item {
                                         }
                                     }
 
-                                    // TEMP & MAX TOK pills
+                                    // Scrubbable TEMP float + MAX TOK pills
                                     RowLayout {
-                                        Layout.fillWidth: true; spacing: 4
-                                        Text { text: "T"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted }
-                                        Repeater {
-                                            model: [0.0, 0.7, 1.0]
-                                            delegate: LoomPill {
-                                                required property real modelData
-                                                implicitHeight: 20; height: 20
-                                                text: modelData.toFixed(1)
-                                                active: Math.abs(root.branchTemperature - modelData) < 0.01
-                                                activeColor: "#818CF8"
-                                                onClicked: root.branchTemperature = modelData
-                                            }
+                                        Layout.fillWidth: true; spacing: 5
+                                        Text { text: "TEMP"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted }
+                                        ScrubFloatBox {
+                                            id: branchTempBox
+                                            objectName: "loomBranchTempBox"
+                                            implicitWidth: 68
+                                            implicitHeight: 22; height: 22
+                                            value: root.branchTemperature
+                                            minVal: 0.0; maxVal: 2.0; step: 0.01; decimals: 2
+                                            accentColor: "#818CF8"
+                                            onValueEdited: function(v) { root.branchTemperature = v }
                                         }
                                         Item { Layout.fillWidth: true }
                                         Text { text: "TOK"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted }
@@ -2997,7 +3170,7 @@ Item {
                                         }
                                         Item { Layout.fillWidth: true }
                                         Text {
-                                            text: "×" + root.rolloutCount + " · T=" + root.rolloutTemperature.toFixed(1)
+                                            text: "×" + root.rolloutCount + " · T=" + root.rolloutTemperature.toFixed(2)
                                             font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
                                         }
                                     }
@@ -3058,21 +3231,19 @@ Item {
                                         }
                                     }
 
-                                    // TEMP pills (0.7 | 0.9 | 1.1)
+                                    // Scrubbable TEMP float input
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 4
                                         Text { text: "TEMP"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted; Layout.preferredWidth: 46 }
-                                        Repeater {
-                                            model: [0.7, 0.9, 1.1]
-                                            delegate: LoomPill {
-                                                required property real modelData
-                                                Layout.fillWidth: true
-                                                implicitHeight: 20; height: 20
-                                                text: modelData.toFixed(1)
-                                                active: Math.abs(root.rolloutTemperature - modelData) < 0.01
-                                                activeColor: "#22D3EE"
-                                                onClicked: root.rolloutTemperature = modelData
-                                            }
+                                        ScrubFloatBox {
+                                            id: rolloutTempBox
+                                            objectName: "loomRolloutTempBox"
+                                            Layout.fillWidth: true
+                                            implicitHeight: 22; height: 22
+                                            value: root.rolloutTemperature
+                                            minVal: 0.0; maxVal: 2.0; step: 0.01; decimals: 2
+                                            accentColor: "#22D3EE"
+                                            onValueEdited: function(v) { root.rolloutTemperature = v }
                                         }
                                     }
 
