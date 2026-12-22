@@ -157,6 +157,7 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       hermes_(cfg_.hermes, coord_),
       xeno_(coord_, cfg_.xenobrane_dir, cfg_.probe_dir),
       concepts_(coord_, xeno_, cfg_.data_dir),
+      loom_(coord_, xeno_, concepts_, cfg_.data_dir),
       setup_(hw_),
       start_unloaded_(cfg_.start_unloaded),
       auto_load_(cfg_.auto_load) {
@@ -297,7 +298,8 @@ nlohmann::json AutobraneServer::server_config_json() const {
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
                     "/v1/steering", "/v1/steering/extract", "/v1/lexotomy", "/v1/loop",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
-                    "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*"})},
+                    "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*",
+                    "/v1/loom/*"})},
   };
 }
 
@@ -2640,6 +2642,132 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       json out = ConceptLibraryService::xenobrane_project_to_json(r);
       const float oob = std::clamp(r.out_of_brane_ratio, 0.0f, 1.0f);
       out["brane_explained_var"] = std::max(0.0f, 1.0f - oob * oob);
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  // ── Activation-Guided Loom & Stratified Activation Ribbon Routes (/v1/loom/*) ────────────────
+  svr.Get("/v1/loom/sessions", [this, pinned_model_key](const httplib::Request& req,
+                                                        httplib::Response& res) {
+    try {
+      std::string filter_model = pinned_model_key;
+      if (req.has_param("model") && !req.get_param_value("model").empty()) {
+        filter_model = req.get_param_value("model");
+      }
+      json arr = json::array();
+      for (const auto& s : loom_.list_sessions(filter_model)) {
+        arr.push_back(LoomService::session_summary_to_json(s));
+      }
+      res.set_content(json({{"ok", true}, {"sessions", std::move(arr)}}).dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Get(R"(/v1/loom/session/([A-Za-z0-9_.-]+))",
+          [this](const httplib::Request& req, httplib::Response& res) {
+            try {
+              const std::string sid = req.matches[1];
+              const auto sess = loom_.get_session(sid);
+              if (!sess) {
+                res.status = 404;
+                res.set_content(
+                    json({{"ok", false}, {"error", "Loom session not found: " + sid}}).dump(),
+                    "application/json");
+                return;
+              }
+              json out = LoomService::session_to_json(*sess, true);
+              out["ok"] = true;
+              out["session"] = LoomService::session_to_json(*sess, true);
+              res.set_content(out.dump(), "application/json");
+            } catch (const std::exception& ex) {
+              res.status = 400;
+              res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(),
+                              "application/json");
+            }
+          });
+
+  svr.Post("/v1/loom/analyze", [this, pinned_model_key](const httplib::Request& req,
+                                                        httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      LoomAnalyzeReq ar;
+      ar.model_id = target;
+      ar.prompt = body.value("prompt", "");
+      ar.generate_tokens = std::clamp(body.value("generate_tokens", 32), 0, 256);
+      ar.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
+      ar.max_positions = std::clamp(body.value("max_positions", 64), 4, 256);
+      ar.max_rs_positions = std::clamp(body.value("max_rs_positions", 10), 0, 32);
+      ar.rival_prob_thresh = body.value("rival_prob_thresh", 0.05f);
+      ar.veto_delta_thresh = body.value("veto_delta_thresh", 0.12f);
+      ar.bundle_id = body.value("bundle_id", "");
+      const auto r = loom_.analyze_session(ar);
+      push_log("Analyzed Loom root on " + target + " (" + r.session.session_id + ", " +
+               std::to_string(r.session.nodes.empty() ? 0 : r.session.nodes[0].ribbon.size()) +
+               " tok, rs_lens=" +
+               std::string((!r.session.nodes.empty() && r.session.nodes[0].has_rs_lens) ? "on"
+                                                                                        : "off") +
+               ")");
+      res.set_content(LoomService::analyze_result_to_json(r).dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/loom/fork", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      LoomForkReq fr;
+      fr.session_id = body.at("session_id").get<std::string>();
+      fr.parent_node_id = body.value("parent_node_id", "root");
+      fr.fork_pos = body.value("fork_pos", -1);
+      fr.op = loom_fork_op_from_string(body.value("op", "knockout"));
+      fr.target_label = body.value("target_label", "");
+      fr.target_atom_id = body.value("target_atom_id", "");
+      fr.forced_token_id = body.value("forced_token_id", -1);
+      fr.strength = std::clamp(body.value("strength", 1.0f), 0.05f, 4.0f);
+      fr.layer_start = body.value("layer_start", -1);
+      fr.layer_end = body.value("layer_end", -1);
+      fr.max_tokens = std::clamp(body.value("max_tokens", 32), 1, 256);
+      fr.temperature = std::clamp(body.value("temperature", 0.0f), 0.0f, 2.0f);
+      fr.include_random_control = body.value("include_random_control", true);
+      fr.ablate_winner_on_rescue = body.value("ablate_winner_on_rescue", false);
+      fr.analyze_child = body.value("analyze_child", true);
+      const auto r = loom_.fork_branch(fr);
+      push_log("Loom fork " + loom_fork_op_to_string(fr.op) + " on " + fr.session_id + " @t" +
+               std::to_string(fr.fork_pos) +
+               (r.has_control_sibling ? (" (causal_ratio=" + std::to_string(r.node.causal_ratio) + ")")
+                                      : ""));
+      res.set_content(LoomService::fork_result_to_json(r).dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/loom/prune", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string sid = body.at("session_id").get<std::string>();
+      const std::string nid = body.at("node_id").get<std::string>();
+      const bool ok = loom_.prune_node(sid, nid);
+      if (!ok) {
+        res.status = 400;
+        res.set_content(json({{"ok", false}, {"error", "Could not prune node " + nid}}).dump(),
+                        "application/json");
+        return;
+      }
+      const auto sess = loom_.get_session(sid);
+      json out = sess ? LoomService::session_to_json(*sess, true) : json::object();
+      out["ok"] = true;
+      if (sess) out["session"] = LoomService::session_to_json(*sess, true);
       res.set_content(out.dump(), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;

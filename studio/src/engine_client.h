@@ -109,6 +109,9 @@ class EngineClient : public QObject {
     // Living Concept Library (xi)
     Q_PROPERTY(bool conceptLibraryBusy READ conceptLibraryBusy NOTIFY conceptLibraryBusyChanged)
 
+    // Activation-Guided Loom (/v1/loom/*)
+    Q_PROPERTY(bool loomBusy READ loomBusy NOTIFY loomBusyChanged)
+
     // Braid multi-self extension
     Q_PROPERTY(QVariantMap braidState READ braidState NOTIFY braidChanged)
     Q_PROPERTY(QVariantList braidCheckpoints READ braidCheckpoints NOTIFY braidChanged)
@@ -210,6 +213,7 @@ public:
     bool xenoFlightBusy() const { return m_xenoFlightBusy; }
     bool xenoPortBusy() const { return m_xenoPortBusy; }
     bool conceptLibraryBusy() const { return m_conceptBusyCount > 0; }
+    bool loomBusy() const { return m_loomBusyCount > 0; }
 
     QVariantMap braidState() const { return m_braidState; }
     QVariantList braidCheckpoints() const { return m_braidCheckpoints; }
@@ -351,6 +355,19 @@ public:
     Q_INVOKABLE void projectConceptToXenobrane(const QString &modelId, const QString &atomId,
                                                const QString &bundleId);
 
+    // Activation-Guided Loom API (/v1/loom/*)
+    Q_INVOKABLE void fetchLoomSessions(const QString &modelId);
+    Q_INVOKABLE void fetchLoomSession(const QString &sessionId);
+    Q_INVOKABLE void analyzeLoomPrompt(const QString &modelId, const QString &prompt,
+                                       int generateTokens = 32, double temperature = 0.0);
+    Q_INVOKABLE void forkLoomBranch(const QString &sessionId, const QString &parentNodeId,
+                                    int forkPos, const QString &op, const QString &targetLabel,
+                                    const QString &targetAtomId, int forcedTokenId,
+                                    double strength, int maxTokens, bool includeRandomControl,
+                                    bool analyzeChild);
+    Q_INVOKABLE void pruneLoomNode(const QString &sessionId, const QString &nodeId);
+    Q_INVOKABLE void injectLoomSessionForTest(const QString &modelId, const QVariantMap &session);
+
     // Braid Multi-Self Extension API
     Q_INVOKABLE void fetchBraidState();
     Q_INVOKABLE void fetchBraidCheckpoints();
@@ -415,6 +432,9 @@ signals:
     void conceptAutointerped(const QString &modelId, const QVariantMap &data);
     void conceptKnockoutVerified(const QString &modelId, const QVariantMap &data);
     void conceptProjectedToXenobrane(const QString &modelId, const QVariantMap &data);
+    void loomBusyChanged();
+    void loomSessionsLoaded(const QString &modelId, const QVariantList &sessions);
+    void loomSessionUpdated(const QString &modelId, const QVariantMap &session);
     void rawProbeFinished(int statusCode, const QString &responseText);
     void toast(const QString &message, bool isError = false);
 
@@ -523,6 +543,7 @@ private:
     bool m_xenoFlightBusy = false;
     bool m_xenoPortBusy = false;
     int m_conceptBusyCount = 0;
+    int m_loomBusyCount = 0;
 
     QVariantMap m_braidState;
     QVariantList m_braidCheckpoints;

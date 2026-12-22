@@ -66,7 +66,8 @@ Item {
             { id: "affect",    label: qsTr("AFFECT LAB") },
             { id: "lens",      label: qsTr("LENS LAB") },
             { id: "space",     label: qsTr("SPACE") },
-            { id: "console",   label: qsTr("CONSOLE") }
+            { id: "console",   label: qsTr("CONSOLE") },
+            { id: "loom",      label: qsTr("LOOM") }
         ]
         if (isBraid) {
             list.push({ id: "selves", label: qsTr("SELVES") })
@@ -132,6 +133,7 @@ Item {
                                 if (modelData.id === "affect" && ws.activeSteeringCount > 0) return ws.activeSteeringCount + " ON"
                                 if (modelData.id === "affect" && ws.steeringCount > 0) return String(ws.steeringCount)
                                 if (modelData.id === "space" && spacePage.loaded) return Math.round(spacePage.tokenCount / 1000) + "K"
+                                if (modelData.id === "loom" && loomPage.nodeCount > 0) return loomPage.nodeCount + "N"
                                 return ""
                             }
                             readonly property color badgeCol: {
@@ -294,6 +296,19 @@ Item {
             }
 
             ConsolePage {
+                modelId: ws.modelId
+                displayName: ws.displayName
+                groundCol: ws.groundCol
+                panelCol: ws.panelCol
+                cellCol: ws.cellCol
+                borderCol: ws.borderCol
+                accentCol: ws.accentCol
+                secondaryCol: ws.secondaryCol
+                accentFgCol: ws.accentFgCol
+            }
+
+            LoomPage {
+                id: loomPage
                 modelId: ws.modelId
                 displayName: ws.displayName
                 groundCol: ws.groundCol

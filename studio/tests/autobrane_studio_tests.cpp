@@ -937,7 +937,7 @@ private slots:
         grab(QStringLiteral("08_mistral_crimson_gold.png"));
 
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
-                                  Q_ARG(QVariant, QStringLiteral("braid")), Q_ARG(QVariant, 7));
+                                  Q_ARG(QVariant, QStringLiteral("braid")), Q_ARG(QVariant, 8));
         QTest::qWait(260);
         grab(QStringLiteral("09_braid_links.png"));
 
@@ -1053,7 +1053,203 @@ private slots:
             grab(QStringLiteral("14_cascade_space_native.png"));
         }
 
-        // 8. Keyboard Shortcuts (?) overlay
+        // 8. Qwen 4 Activation-Guided Loom + Sparse Stratified Activation Ribbon (index 6)
+        QCOMPARE(engineClient.loomBusy(), false);
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 6));
+        auto makeRibbonTok = [](int pos, int tokId, const QString &text, double ent, double prob,
+                                double ppl, double bifScore, bool isBif,
+                                const QVariantList &rivals, const QVariantList &vetoed,
+                                const QVariantList &latent, double verbal, double sink,
+                                double known, double unexp, double oob) {
+            return QVariantMap{
+                {QStringLiteral("pos"), pos},
+                {QStringLiteral("token_id"), tokId},
+                {QStringLiteral("token_text"), text},
+                {QStringLiteral("entropy"), ent},
+                {QStringLiteral("prob"), prob},
+                {QStringLiteral("perplexity"), ppl},
+                {QStringLiteral("bifurcation_score"), bifScore},
+                {QStringLiteral("is_bifurcation"), isBif},
+                {QStringLiteral("surface_rivals"), rivals},
+                {QStringLiteral("vetoed_items"), vetoed},
+                {QStringLiteral("latent_items"), latent},
+                {QStringLiteral("verbal_share"), verbal},
+                {QStringLiteral("sink_share"), sink},
+                {QStringLiteral("known_atom_share"), known},
+                {QStringLiteral("unexplained_share"), unexp},
+                {QStringLiteral("out_of_brane_ratio"), oob},
+            };
+        };
+        const QVariantList richRibbon{
+            makeRibbonTok(0, 791, QStringLiteral("The"), 0.42, 0.89, 1.12, 0.08, false, {}, {}, {}, 0.72, 0.14, 0.06, 0.08, 0.18),
+            makeRibbonTok(1, 3224, QStringLiteral(" country"), 0.68, 0.78, 1.28, 0.14, false, {}, {}, {}, 0.66, 0.06, 0.14, 0.14, 0.24),
+            makeRibbonTok(2, 11842, QStringLiteral(" shaped"), 1.12, 0.64, 1.56, 0.28, false,
+                          QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" curved")}, {QStringLiteral("token_id"), 19201}, {QStringLiteral("score"), 0.21}, {QStringLiteral("merged_variants"), QVariantList{QStringLiteral(" curved"), QStringLiteral("Curved")}}}},
+                          {}, {}, 0.61, 0.05, 0.16, 0.18, 0.29),
+            makeRibbonTok(3, 1093, QStringLiteral(" like"), 0.31, 0.93, 1.07, 0.06, false, {}, {}, {}, 0.76, 0.09, 0.07, 0.08, 0.16),
+            makeRibbonTok(4, 264, QStringLiteral(" a"), 0.24, 0.95, 1.05, 0.05, false, {}, {}, {}, 0.79, 0.10, 0.05, 0.06, 0.14),
+            makeRibbonTok(5, 4210, QStringLiteral(" boot"), 1.94, 0.42, 2.38, 0.68, true,
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" shoe")}, {QStringLiteral("token_id"), 9912}, {QStringLiteral("score"), 0.24}, {QStringLiteral("merged_variants"), QVariantList{QStringLiteral(" shoe"), QStringLiteral("Shoe")}}},
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" horn")}, {QStringLiteral("token_id"), 14320}, {QStringLiteral("score"), 0.11}},
+                          },
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" Italy")}, {QStringLiteral("token_id"), 12041}, {QStringLiteral("score"), 0.48}, {QStringLiteral("detail_val"), 0.56}, {QStringLiteral("source"), QStringLiteral("r_lens_veto")}, {QStringLiteral("peak_layer"), 18}},
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" Rome")}, {QStringLiteral("token_id"), 15112}, {QStringLiteral("score"), 0.29}, {QStringLiteral("detail_val"), 0.34}, {QStringLiteral("source"), QStringLiteral("r_lens_veto")}, {QStringLiteral("peak_layer"), 20}},
+                          },
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" euro")}, {QStringLiteral("token_id"), 5002}, {QStringLiteral("atom_id"), QString()}, {QStringLiteral("score"), 0.42}, {QStringLiteral("detail_val"), 0.49}, {QStringLiteral("source"), QStringLiteral("s_minus_r")}, {QStringLiteral("peak_layer"), 18}},
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" geo_bridge")}, {QStringLiteral("token_id"), -1}, {QStringLiteral("atom_id"), QStringLiteral("xi_014")}, {QStringLiteral("score"), 0.36}, {QStringLiteral("detail_val"), 0.41}, {QStringLiteral("source"), QStringLiteral("living_xeno")}, {QStringLiteral("peak_layer"), 22}},
+                          },
+                          0.52, 0.04, 0.18, 0.26, 0.39),
+            makeRibbonTok(6, 5829, QStringLiteral(" uses"), 0.54, 0.84, 1.19, 0.11, false, {}, {}, {}, 0.69, 0.07, 0.12, 0.12, 0.22),
+            makeRibbonTok(7, 8920, QStringLiteral(" currency"), 1.62, 0.51, 1.96, 0.54, true,
+                          QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" coin")}, {QStringLiteral("token_id"), 18021}, {QStringLiteral("score"), 0.19}}},
+                          QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" lira")}, {QStringLiteral("token_id"), 28411}, {QStringLiteral("score"), 0.37}, {QStringLiteral("detail_val"), 0.44}, {QStringLiteral("source"), QStringLiteral("r_lens_veto")}, {QStringLiteral("peak_layer"), 21}}},
+                          QVariantList{QVariantMap{{QStringLiteral("label"), QStringLiteral(" monetary_unit")}, {QStringLiteral("token_id"), -1}, {QStringLiteral("atom_id"), QStringLiteral("xi_007")}, {QStringLiteral("score"), 0.44}, {QStringLiteral("detail_val"), 0.51}, {QStringLiteral("source"), QStringLiteral("living_verified")}, {QStringLiteral("peak_layer"), 19}}},
+                          0.56, 0.04, 0.21, 0.19, 0.31),
+            makeRibbonTok(8, 279, QStringLiteral(" the"), 0.28, 0.94, 1.06, 0.05, false, {}, {}, {}, 0.78, 0.08, 0.07, 0.07, 0.15),
+            makeRibbonTok(9, 18244, QStringLiteral(" dollar"), 2.31, 0.34, 2.94, 0.79, true,
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" euro")}, {QStringLiteral("token_id"), 5002}, {QStringLiteral("score"), 0.31}},
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" lira")}, {QStringLiteral("token_id"), 28411}, {QStringLiteral("score"), 0.14}},
+                          },
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" euro")}, {QStringLiteral("token_id"), 5002}, {QStringLiteral("score"), 0.54}, {QStringLiteral("detail_val"), 0.63}, {QStringLiteral("source"), QStringLiteral("r_lens_veto")}, {QStringLiteral("peak_layer"), 24}},
+                          },
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" fallback_usa")}, {QStringLiteral("token_id"), -1}, {QStringLiteral("atom_id"), QStringLiteral("xi_029")}, {QStringLiteral("score"), 0.39}, {QStringLiteral("detail_val"), 0.46}, {QStringLiteral("source"), QStringLiteral("living_xeno")}, {QStringLiteral("peak_layer"), 26}},
+                              QVariantMap{{QStringLiteral("label"), QStringLiteral(" lira")}, {QStringLiteral("token_id"), 28411}, {QStringLiteral("atom_id"), QString()}, {QStringLiteral("score"), 0.33}, {QStringLiteral("detail_val"), 0.38}, {QStringLiteral("source"), QStringLiteral("s_minus_r")}, {QStringLiteral("peak_layer"), 22}},
+                          },
+                          0.41, 0.05, 0.16, 0.38, 0.54),
+        };
+        const QVariantMap loomSession{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("session_id"), QStringLiteral("loom_qwen4_boot_01")},
+            {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+            {QStringLiteral("root_prompt"), QStringLiteral("The country shaped like a boot uses the currency called the")},
+            {QStringLiteral("nodes"),
+             QVariantList{
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n0")},
+                     {QStringLiteral("parent_id"), QString()},
+                     {QStringLiteral("control_sibling_id"), QString()},
+                     {QStringLiteral("fork_pos"), -1},
+                     {QStringLiteral("op"), QStringLiteral("root")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Unsteered root")},
+                     {QStringLiteral("target_chip_label"), QString()},
+                     {QStringLiteral("target_atom_id"), QString()},
+                     {QStringLiteral("forced_token_id"), -1},
+                     {QStringLiteral("layer_start"), 0},
+                     {QStringLiteral("layer_end"), -1},
+                     {QStringLiteral("strength"), 1.0},
+                     {QStringLiteral("prompt_prefix"), QStringLiteral("The country shaped like a boot uses the currency called the")},
+                     {QStringLiteral("text"), QStringLiteral("euro, which replaced the Italian lira in 1999 across the republic.")},
+                     {QStringLiteral("mean_perplexity"), 2.84},
+                     {QStringLiteral("kl_delta"), 0.0},
+                     {QStringLiteral("control_kl_delta"), 0.0},
+                     {QStringLiteral("causal_ratio"), 0.0},
+                     {QStringLiteral("causal_clears_control"), false},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n1")},
+                     {QStringLiteral("parent_id"), QStringLiteral("n0")},
+                     {QStringLiteral("control_sibling_id"), QString()},
+                     {QStringLiteral("fork_pos"), 5},
+                     {QStringLiteral("op"), QStringLiteral("surface_token")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Surface rival ' shoe'")},
+                     {QStringLiteral("target_chip_label"), QStringLiteral(" shoe")},
+                     {QStringLiteral("forced_token_id"), 9912},
+                     {QStringLiteral("strength"), 1.0},
+                     {QStringLiteral("text"), QStringLiteral("shoe is often compared to Italy's Mediterranean peninsula, using the euro.")},
+                     {QStringLiteral("mean_perplexity"), 6.40},
+                     {QStringLiteral("kl_delta"), 1.32},
+                     {QStringLiteral("control_kl_delta"), 0.0},
+                     {QStringLiteral("causal_ratio"), 0.0},
+                     {QStringLiteral("causal_clears_control"), false},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n2")},
+                     {QStringLiteral("parent_id"), QStringLiteral("n0")},
+                     {QStringLiteral("control_sibling_id"), QStringLiteral("n3")},
+                     {QStringLiteral("fork_pos"), 5},
+                     {QStringLiteral("op"), QStringLiteral("knockout")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Knockout ' Italy' (1.20×)")},
+                     {QStringLiteral("target_chip_label"), QStringLiteral(" Italy")},
+                     {QStringLiteral("forced_token_id"), 12041},
+                     {QStringLiteral("strength"), 1.20},
+                     {QStringLiteral("text"), QStringLiteral("dollar in informal geography quizzes, though coastal maps vary widely.")},
+                     {QStringLiteral("mean_perplexity"), 4.15},
+                     {QStringLiteral("kl_delta"), 2.18},
+                     {QStringLiteral("control_kl_delta"), 0.49},
+                     {QStringLiteral("causal_ratio"), 4.45},
+                     {QStringLiteral("causal_clears_control"), true},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n3")},
+                     {QStringLiteral("parent_id"), QStringLiteral("n0")},
+                     {QStringLiteral("control_sibling_id"), QString()},
+                     {QStringLiteral("fork_pos"), 5},
+                     {QStringLiteral("op"), QStringLiteral("random_control")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Matched-norm rand orth ctrl")},
+                     {QStringLiteral("strength"), 1.20},
+                     {QStringLiteral("text"), QStringLiteral("euro, adopted across the Italian republic after replacing the lira in 1999.")},
+                     {QStringLiteral("mean_perplexity"), 2.91},
+                     {QStringLiteral("kl_delta"), 0.49},
+                     {QStringLiteral("control_kl_delta"), 0.0},
+                     {QStringLiteral("causal_ratio"), 0.0},
+                     {QStringLiteral("causal_clears_control"), false},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+                 QVariantMap{
+                     {QStringLiteral("node_id"), QStringLiteral("n4")},
+                     {QStringLiteral("parent_id"), QStringLiteral("n2")},
+                     {QStringLiteral("control_sibling_id"), QString()},
+                     {QStringLiteral("fork_pos"), 9},
+                     {QStringLiteral("op"), QStringLiteral("rescue")},
+                     {QStringLiteral("intervention_label"), QStringLiteral("Rescue ' lira' (1.35×)")},
+                     {QStringLiteral("target_chip_label"), QStringLiteral(" lira")},
+                     {QStringLiteral("forced_token_id"), 28411},
+                     {QStringLiteral("strength"), 1.35},
+                     {QStringLiteral("text"), QStringLiteral("lira historically prior to adopting the European single currency.")},
+                     {QStringLiteral("mean_perplexity"), 5.80},
+                     {QStringLiteral("kl_delta"), 1.74},
+                     {QStringLiteral("control_kl_delta"), 0.44},
+                     {QStringLiteral("causal_ratio"), 3.95},
+                     {QStringLiteral("causal_clears_control"), true},
+                     {QStringLiteral("lane2_calibration"), QStringLiteral("r_lens_calibrated")},
+                     {QStringLiteral("lane3_calibration"), QStringLiteral("s_minus_r_plus_living")},
+                     {QStringLiteral("has_rs_lens"), true},
+                     {QStringLiteral("brane_k_dim"), 256},
+                     {QStringLiteral("ribbon"), richRibbon},
+                 },
+             }},
+        };
+        engineClient.injectLoomSessionForTest(QStringLiteral("qwen4"), loomSession);
+        QTest::qWait(320);
+        grab(QStringLiteral("15_qwen4_loom.png"));
+
+        // 9. Keyboard Shortcuts (?) overlay
         win->setProperty("helpVisible", true);
         grab(QStringLiteral("11_shortcuts_overlay.png"));
 

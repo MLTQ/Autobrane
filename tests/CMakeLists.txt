@@ -37,6 +37,16 @@ target_link_libraries(test_concept_library PRIVATE
 add_test(NAME test_concept_library COMMAND test_concept_library)
 set_tests_properties(test_concept_library PROPERTIES LABELS "interp;serve")
 
+add_executable(test_loom_service test_loom_service.cpp)
+autobrane_internal_includes(test_loom_service)
+target_link_libraries(test_loom_service PRIVATE
+  autobrane_core
+  autobrane_interp
+  autobrane_serve
+)
+add_test(NAME test_loom_service COMMAND test_loom_service)
+set_tests_properties(test_loom_service PROPERTIES LABELS "interp;serve")
+
 if(ENABLE_CASCADE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/nemotron_cascade/CMakeLists.txt)
   add_executable(test_cascade_oracle test_cascade_oracle.cu)
   autobrane_internal_includes(test_cascade_oracle)

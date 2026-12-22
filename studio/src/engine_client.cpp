@@ -2336,6 +2336,189 @@ void EngineClient::projectConceptToXenobrane(const QString &modelId, const QStri
     });
 }
 
+void EngineClient::fetchLoomSessions(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    const QString path = QStringLiteral("/v1/loom/sessions?model=") +
+                         QString::fromUtf8(QUrl::toPercentEncoding(modelId));
+    QNetworkRequest req = makeJsonRequest(path);
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        QVariantList sessions;
+        if (doc.isArray()) {
+            sessions = doc.array().toVariantList();
+        } else if (doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (!obj.value(QStringLiteral("ok")).toBool(true)) return;
+            sessions = obj.value(QStringLiteral("sessions")).toArray().toVariantList();
+        }
+        emit loomSessionsLoaded(modelId, sessions);
+    });
+}
+
+void EngineClient::fetchLoomSession(const QString &sessionId) {
+    if (sessionId.trimmed().isEmpty()) return;
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    const QString path = QStringLiteral("/v1/loom/session/") +
+                         QString::fromUtf8(QUrl::toPercentEncoding(sessionId.trimmed()));
+    QNetworkRequest req = makeJsonRequest(path);
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, sessionId] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom session %1 load failed: %2").arg(sessionId, err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+    });
+}
+
+void EngineClient::analyzeLoomPrompt(const QString &modelId, const QString &prompt,
+                                     int generateTokens, double temperature) {
+    if (modelId.isEmpty() || prompt.trimmed().isEmpty()) return;
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("generate_tokens"), std::clamp(generateTokens, 0, 256));
+    body.insert(QStringLiteral("temperature"), std::clamp(temperature, 0.0, 2.0));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/analyze"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom analyze failed: %1").arg(err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        if (mid.isEmpty()) mid = modelId;
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        const int nNodes = sessObj.value(QStringLiteral("nodes")).toArray().size();
+        emit toast(tr("Seeded Loom session on %1 (%2 node%3)")
+                       .arg(mid)
+                       .arg(nNodes)
+                       .arg(nNodes == 1 ? QString() : QStringLiteral("s")),
+                   false);
+        fetchLoomSessions(mid);
+    });
+}
+
+void EngineClient::forkLoomBranch(const QString &sessionId, const QString &parentNodeId,
+                                  int forkPos, const QString &op, const QString &targetLabel,
+                                  const QString &targetAtomId, int forcedTokenId,
+                                  double strength, int maxTokens, bool includeRandomControl,
+                                  bool analyzeChild) {
+    if (sessionId.trimmed().isEmpty() || parentNodeId.trimmed().isEmpty()) return;
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("parent_node_id"), parentNodeId.trimmed());
+    body.insert(QStringLiteral("fork_pos"), forkPos);
+    body.insert(QStringLiteral("op"), op);
+    body.insert(QStringLiteral("target_label"), targetLabel);
+    body.insert(QStringLiteral("target_atom_id"), targetAtomId);
+    body.insert(QStringLiteral("forced_token_id"), forcedTokenId);
+    body.insert(QStringLiteral("strength"), strength);
+    body.insert(QStringLiteral("max_tokens"), std::clamp(maxTokens, 1, 256));
+    body.insert(QStringLiteral("include_random_control"), includeRandomControl);
+    body.insert(QStringLiteral("analyze_child"), analyzeChild);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/fork"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, op, forkPos] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom fork (%1) failed: %2").arg(op, err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        emit toast(tr("Forked %1 @t%2 (%3 nodes)")
+                       .arg(op)
+                       .arg(forkPos)
+                       .arg(sessObj.value(QStringLiteral("nodes")).toArray().size()),
+                   false);
+    });
+}
+
+void EngineClient::pruneLoomNode(const QString &sessionId, const QString &nodeId) {
+    if (sessionId.trimmed().isEmpty() || nodeId.trimmed().isEmpty()) return;
+    if (++m_loomBusyCount == 1) emit loomBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("node_id"), nodeId.trimmed());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/prune"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, nodeId] {
+        reply->deleteLater();
+        if (--m_loomBusyCount <= 0) {
+            m_loomBusyCount = 0;
+            emit loomBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loom prune (%1) failed: %2").arg(nodeId, err), true);
+            return;
+        }
+        const QJsonObject sessObj = obj.value(QStringLiteral("session")).isObject()
+                                        ? obj.value(QStringLiteral("session")).toObject()
+                                        : obj;
+        const QString mid = sessObj.value(QStringLiteral("model_id")).toString();
+        emit loomSessionUpdated(mid, sessObj.toVariantMap());
+        emit toast(tr("Pruned branch %1").arg(nodeId), false);
+    });
+}
+
+void EngineClient::injectLoomSessionForTest(const QString &modelId, const QVariantMap &session) {
+    emit loomSessionUpdated(modelId, session);
+}
+
 void EngineClient::fetchBraidState() {
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/state"));
     QNetworkReply *reply = m_net.get(req);

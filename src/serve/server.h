@@ -7,6 +7,7 @@
 #include "serve/concept_library_service.h"
 #include "serve/hermes_watcher.h"
 #include "serve/live_hub.h"
+#include "serve/loom_service.h"
 #include "serve/steering_store.h"
 #include "serve/vram_coordinator.h"
 #include "serve/xenobrane_service.h"
@@ -35,6 +36,7 @@ class AutobraneServer {
   VRAMCoordinator& coordinator() noexcept { return coord_; }
   XenobraneService& xenobrane() noexcept { return xeno_; }
   ConceptLibraryService& concept_library() noexcept { return concepts_; }
+  LoomService& loom() noexcept { return loom_; }
   SetupManager& setup_manager() noexcept { return setup_; }
 
   // Starts master listener (:8010), optional legacy per-model port listeners, and Hermes watcher.
@@ -61,6 +63,7 @@ class AutobraneServer {
   HermesSwitchWatcher hermes_;
   XenobraneService xeno_;
   ConceptLibraryService concepts_;
+  LoomService loom_;
   SetupManager setup_;
   LiveOutputHub live_hub_;
   SteeringStore steering_store_;
