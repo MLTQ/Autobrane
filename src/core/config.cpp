@@ -66,8 +66,12 @@ AutobraneConfig build_default_config() {
   cfg.state_dir = home / ".local/state/autobrane";
   cfg.xenobrane_dir = cfg.data_dir / "xenobrane";
   cfg.lora_dir = cfg.data_dir / "loras";
+  const char* env_probe_dir = std::getenv("AUTOBRANE_PROBE_DIR");
   cfg.probe_dir = first_existing({
+      env_probe_dir ? expand_home(env_probe_dir) : std::filesystem::path{},
       cfg.data_dir / "probes",
+      std::filesystem::current_path() / "data/probes",
+      std::filesystem::path("/usr/share/autobrane/probes"),
       home / "Code/Autobrane/data/probes",
       home / "Code/Xenobrane/data/probes",
   });
@@ -286,6 +290,7 @@ AutobraneConfig build_default_config() {
     });
     m.autobrane_pack_path = first_existing({
         cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/braid-fhk-10k-autobrane.bin",
         cfg.data_dir / "autobrane/braid-fhk-10000-autobrane.bin",
         cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k-autobrane.bin",
         home / "Code/Braid/results/xenobrane/braid-520m-chat-fhk-10k-xenobrane.bin",

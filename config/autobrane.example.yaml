@@ -11,8 +11,8 @@ display_vram_guard_gb: 1.0
 os_ram_guard_gb: 4.0
 data_dir: "~/.local/share/autobrane"
 state_dir: "~/.local/state/autobrane"
-probe_dir: "~/.local/share/autobrane/probes"
-xenobrane_dir: "~/.local/share/autobrane/xenobrane"
+probe_dir: "~/.local/share/autobrane/probes"  # auto-discovers repo ./data/probes/full_human_knowledge_10000.json if absent
+xenobrane_dir: "~/.local/share/autobrane/xenobrane"  # place frontier_xenobrane_10k_256d.xbrn2 here via scripts/fetch-prebaked-branes.sh
 tap_socket: "/tmp/autobrane-taps.sock"
 
 hermes:

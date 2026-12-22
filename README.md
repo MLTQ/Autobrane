@@ -25,11 +25,12 @@
 
 ## Observatory Capabilities
 
-- **256D Autobrane Cortical Terrain & Live Sculpting** — Projects live hidden states $h \in \mathbb{R}^H$ via depth-indexed ridge maps ($W_{\text{PK}}$) onto a 256D concept manifold rendered as a real-time 2.5D cortical stack (`Flat Brane` / `3D Planet`, upper/lower depth ghost layers, and exact Out-Of-Brane $h_\perp$ energy readout). Drop and lock **Sculpt Pins** lifted via $W_{\text{PK}}^+$ to steer or directionally ablate concepts during live generation, and decode any unlabelled activation spike directly with **SelfIE** peak probing.
+- **256D Autobrane Cortical Terrain & Live Sculpting** — Projects live hidden states $h \in \mathbb{R}^H$ via depth-indexed ridge maps ($W_{\text{PK}}$) onto a 256D 10,000-concept manifold rendered as a real-time 2.5D cortical stack (`Flat Brane` / `3D Planet`, upper/lower depth ghost layers, and exact Out-Of-Brane $h_\perp$ energy readout). Drop and lock **Sculpt Pins** lifted via $W_{\text{PK}}^+$ to steer or directionally ablate concepts during live generation, or **`Alt+Click`** any coordinate in 3D or 2D to interpret that exact interpolated point via **SelfIE**.
 - **Living Representations (`ξ` Atoms)** — Discovers and tracks non-verbal / xeno concepts (`ξ`) that lie outside the 10k lexical concept bank, validated by held-out AUROC and orthogonal causal controls, with persistent cross-session storage.
-- **Xenobrane Cross-Model Observatory** — Builds shared multi-model concept manifolds (`XBRN v2`) natively in C++/cuBLAS/cuSOLVER using 2-pass Leave-One-Family-Out (LOFO) + Generalized Procrustes alignment across all seven architectures. Run the same prompt through multiple models side-by-side, inspect alignment metrics (CKA / MNN25), and port pinned activations back into any target model's Autobrane.
+- **Xenobrane Cross-Model Observatory & Group SelfIE** — Builds shared multi-model concept manifolds (`XBRN v2`, default **10,000 concepts · 256D**) natively in C++/cuBLAS/cuSOLVER using 2-pass Leave-One-Family-Out (LOFO) + Generalized Procrustes alignment across all seven architectures. Run the same prompt through multiple models side-by-side, inspect alignment metrics (CKA / MNN25), click any coordinate for **Group SelfIE** across visible models, and port pinned activations back into any target model's Autobrane.
+- **Decision Lab (Zero-Output-Token PMI Calibrator & Auto-Think Router)** — Turns any loaded model into a calibrated batch classifier/rubric engine (`POST /v1/decisions`, `output_tokens = 0`, KV-prefix reuse) using surface-variant LogSumExp pooling, cached null-context **PMI debiasing** ($\ell(y_k \mid x) - \ell(y_k \mid \text{"N/A"})$) with side-by-side Raw vs. PMI comparison bars, full-vocab `valid_mass` guardrails, 60fps client-side temperature scrubbing, and a live **Continuous Auto-Think Router** (`GET/POST /v1/auto_think`, `/v1/auto_think/probe`).
 - **Activation-Guided Loom** — Interactive branching DAG with multi-turn follow-ups, multi-sample temperature rollouts, non-destructive text injection/rewriting, and a 5-lane **Sparse Stratified Activation Ribbon** (`L0 Emitted`, `L1 Rivals`, `L2 Vetoed`, `L3 Latent / ξ`, `L4 Epistemic OOB Split`). Click any transcript word to jump the ribbon, fork counterfactual knockouts/rescues with matched-norm random controls, export any single lineage chain into **3D Autobrane flight** (`Move to Autobrane`), or launch **Thought Chain** / **Logit Race** directly on any bifurcation.
-- **Causal Lens Suite (Integrated with 256D Branes & `ξ`)**:
+- **Unified Causal Lens Suite (Integrated with 256D Branes & `ξ`)** — Run one shared prompt across all single-prompt lenses automatically:
   - **Swap (Interchange Activation Patching)** — Contrastive `(layer × token)` causal recovery heatmap with a 3-way causal subspace toggle (`FULL Δh` | `256D BRANE` | `OOB h⊥`), cell-level risen/fallen Brane concept deltas, and 1-click **Arm Diff as Sculpt Pin**.
   - **Logit Race** — Exact telescoping linear residual-ledger 2D margin walk (`margin(win − r1)` vs `margin(win − r2)`) decomposed layer-by-layer into 256D Brane vs `h⊥` OOB vs `ξ` atom contributions.
   - **Thought Chain** — Nominates persistent verbal thoughts, verified `ξ` atoms, and 256D Brane probes; runs multi-layer stream knockouts with analytical same-position geometry subtraction and `2×` matched-norm random controls; overlays verified causal arcs directly onto the **3D Autobrane** terrain.
@@ -80,6 +81,16 @@
     <td width="50%">
       <img src="docs/assets/screenshots/space_xi_elevation.png" alt="Space View C xi Elevation"/>
       <br/><sub><strong>Space View C (<code>ξ</code> Elevation)</strong> — Non-verbal <code>ξ</code> atoms elevated above the 2D UMAP vocabulary floor</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screenshots/decision_lab_pmi.png" alt="Decision Lab Raw vs PMI Calibrator"/>
+      <br/><sub><strong>Decision Lab (0 Output Tokens)</strong> — Batch rubric scoring with side-by-side Raw vs. Null-Context PMI debiasing &amp; <code>valid_mass</code></sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screenshots/autothink_router.png" alt="Continuous Auto-Think Router Studio"/>
+      <br/><sub><strong>Continuous Auto-Think Router</strong> — 5-tier effort rubric mapped continuously to a thinking-token budget with live curve simulation</sub>
     </td>
   </tr>
 </table>
@@ -148,13 +159,36 @@ Download `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` and generate the ~15.5 GB GPU-
 
 (Set `HF_TOKEN` if pulling gated repositories. Stock BF16 3-tier streaming also works with zero conversion.)
 
-### 3. Native Qt6 Quick Desktop Studio
+### 3. Prebaked 10K · 256D Xenobrane, Autobrane Packs & Concept Bank
+
+The **Full Human Knowledge 10K concept label set** (`data/probes/full_human_knowledge_10000.json`, 10,000 concepts across 20 domains, plus the 1K fast subset `data/probes/full_human_knowledge_1000.json`) is bundled directly in this repository and auto-discovered by `autobrane-serve`.
+
+To explore the **prebaked 10,000-concept · 256D Xenobrane & Autobrane packs** immediately without re-extracting activations from every model, run the zero-dependency fetcher (downloads verified SHA-256 assets from [GitHub Releases](https://github.com/MLTQ/Autobrane/releases/tag/v0.1.0) into `~/.local/share/autobrane`):
+
+```bash
+./scripts/fetch-prebaked-branes.sh --all
+# Or fetch only the shared 5-model Xenobrane or specific models:
+./scripts/fetch-prebaked-branes.sh --xenobrane-only
+./scripts/fetch-prebaked-branes.sh --models qwen4,cascade
+```
+
+| Release Asset (`v0.1.0`) | Size | Coverage |
+| --- | --- | --- |
+| `frontier_xenobrane_10k_256d.xbrn2` | 353 MB | 5-model aligned 10K · 256D Xenobrane (`qwen4`, `nemochonk`, `deepseek`, `muse`, `cascade`) |
+| `qwen4-frontier_xenobrane_10k_256d-autobrane.bin` | 19 MB | Qwen 4 — 10K · 256D Autobrane (`XBRN v1`) |
+| `cascade-frontier_xenobrane_10k_256d-autobrane.bin` | 32 MB | NVIDIA Nemotron Cascade 3 — 10K · 256D Autobrane (`XBRN v1`) |
+| `nemochonk-frontier_xenobrane_10k_256d-autobrane.bin` | 35 MB | Mistral NemoChonk — 10K · 256D Autobrane (`XBRN v1`) |
+| `deepseek-frontier_xenobrane_10k_256d-autobrane.bin` | 51 MB | DeepSeek-V4.1 — 10K · 256D Autobrane (`XBRN v1`) |
+| `muse-frontier_xenobrane_10k_256d-autobrane.bin` | 63 MB | Meta Muse Glimmer 1.5 — 10K · 256D Autobrane (`XBRN v1`) |
+| `braid-fhk-10k-autobrane.bin` | 6.4 MB | Braid Toroid 520M — 10K Autobrane (`XBRN v1`) |
+
+### 4. Native Qt6 Quick Desktop Studio
 
 ```bash
 cd studio
 ./bin/build
 ./bin/test
-./bin/install   # Builds & installs Arch package (app launcher + CLI + systemd unit)
+./bin/install   # Builds & installs Arch package (app launcher + CLI + probes + systemd unit)
 ```
 
 ---
@@ -162,7 +196,7 @@ cd studio
 ## Running as a Drop-In `vram-swap-proxy` Replacement
 
 1. Copy [config/autobrane.example.yaml](config/autobrane.example.yaml) to `~/.config/autobrane/config.yaml` and point each `models[].model_dir` entry to your local checkpoints.
-2. *(Optional, for building new Autobrane/Xenobrane packs)* Place a concept probe bank JSON (`full_human_knowledge_1000.json` or `full_human_knowledge_10000.json`) in `probe_dir` (default `~/.local/share/autobrane/probes/`).
+2. *(Optional)* Run `./scripts/fetch-prebaked-branes.sh --all` to install the prebaked 10K · 256D Xenobrane & Autobrane packs (and copy `data/probes/full_human_knowledge_10000.json` into `~/.local/share/autobrane/probes/`). You can also refit any model's 10K · 256D pack natively from the Studio **Build/Refit pack** button.
 3. Start directly:
    ```bash
    ./build/apps/serve/autobrane-serve --config ~/.config/autobrane/config.yaml

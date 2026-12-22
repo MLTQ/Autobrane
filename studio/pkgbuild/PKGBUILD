@@ -42,6 +42,14 @@ package() {
   if [ -f "../config/autobrane.example.yaml" ]; then
     install -Dm644 "../config/autobrane.example.yaml" "$pkgdir/usr/share/autobrane/config.example.yaml"
   fi
+  for pf in ../data/probes/full_human_knowledge_*.json; do
+    if [ -f "$pf" ]; then
+      install -Dm644 "$pf" "$pkgdir/usr/share/autobrane/probes/$(basename "$pf")"
+    fi
+  done
+  if [ -f "../scripts/fetch-prebaked-branes.sh" ]; then
+    install -Dm755 "../scripts/fetch-prebaked-branes.sh" "$pkgdir/usr/bin/autobrane-fetch-branes"
+  fi
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/autobrane.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/autobrane.svg"
   install -Dm644 "$startdir/autobrane.desktop" "$pkgdir/usr/share/applications/autobrane.desktop"
