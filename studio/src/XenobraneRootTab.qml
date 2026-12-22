@@ -634,7 +634,12 @@ Item {
                             }
 
                             // Floating Top HUD Control & Camera Strip (matching LeChatonFat!)
-                            ReadoutPointer { visible: !root.inAutobraneGrid; surface: xenoCanvas; multiModel: true }
+                            ReadoutPointer {
+                                objectName: "xenoReadoutPointer"
+                                active: !root.inAutobraneGrid
+                                surface: xenoCanvas
+                                multiModel: true
+                            }
 
                             // ── All-Autobranes Live Multi-Pane Grid (one distinct Autobrane per highlighted model) ──
                             Rectangle {

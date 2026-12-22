@@ -1356,8 +1356,13 @@ private slots:
         // 2. Xenobrane Tab — Multi-Model Flight (Flat Cortical Stack default) & Sculpt + Port Pins
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 1));
         grab(QStringLiteral("02_xenobrane_multimodel_flight.png"));
+        // Regression guard: ReadoutPointer must stay hidden in 3D stack mode so XenobraneStudioItem receives mouse orbit/hover/pin events
+        auto *xenoPtrObj = win->findChild<QQuickItem *>(QStringLiteral("xenoReadoutPointer"));
+        QVERIFY(xenoPtrObj != nullptr);
+        QVERIFY2(!xenoPtrObj->isVisible(), "xenoReadoutPointer must not swallow mouse events in 3D stack mode");
         click(QStringLiteral("view_map"));
         grab(QStringLiteral("23_xeno_map.png"));
+        QVERIFY2(xenoPtrObj->isVisible(), "xenoReadoutPointer should activate in 2D map mode");
         auto *canvas = win->findChild<XenobraneStudioItem *>();
         QVERIFY(canvas);
         QCOMPARE(canvas->displayMode(), "map");

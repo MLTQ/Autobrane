@@ -5,8 +5,9 @@ MouseArea {
     id: pointer
     required property var surface
     property bool multiModel: false
+    property bool active: true
     anchors.fill: surface
-    visible: surface.displayMode !== "stack"
+    visible: active && surface.displayMode !== "stack"
     hoverEnabled: true
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     property string hint: ""
