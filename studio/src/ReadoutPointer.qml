@@ -10,7 +10,7 @@ MouseArea {
     hoverEnabled: true
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     property string hint: ""
-    cursorShape: hint.length ? Qt.PointingHandCursor : Qt.ArrowCursor
+    cursorShape: surface.probing ? Qt.CrossCursor : hint.length ? Qt.PointingHandCursor : Qt.ArrowCursor
     function inspect(x, y) {
         const hit = surface.readoutHit(x, y)
         surface.hoveredConceptId = hit.conceptId ?? -1
@@ -40,6 +40,11 @@ MouseArea {
     onClicked: mouse => {
         const hit = surface.readoutHit(mouse.x, mouse.y)
         const id = hit.conceptId ?? -1
+        if (surface.probing && mouse.button === Qt.LeftButton && !(mouse.modifiers & Qt.ShiftModifier)) {
+            surface.probeAt(mouse.x, mouse.y)
+            hint = ""
+            return
+        }
         if (id >= 0 && (mouse.button === Qt.RightButton || (mouse.modifiers & Qt.ShiftModifier))) {
             const beta = mouse.button === Qt.RightButton ? -1 : 1
             if (multiModel) surface.addPinForConcept(id, beta)

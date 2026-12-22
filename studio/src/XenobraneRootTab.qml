@@ -23,7 +23,10 @@ Item {
     signal navigateToModelAutobrane(string modelId)
 
     property int subView: 0  // 0 = BUILD & ATLAS, 1 = MULTI-MODEL FLIGHT, 2 = SCULPT & PORT PINS
-    onSubViewChanged: if (subView === 2) tools.showInspector = true
+    onSubViewChanged: if (subView === 2) {
+        xenoCanvas.probing = false
+        tools.showInspector = true
+    }
     property var selectedBuildModels: ["qwen4", "nemochonk", "deepseek", "muse"]
     property var selectedFlightModels: ["qwen4", "nemochonk", "deepseek", "muse"]
     property var selectedPortTargets: ["qwen4", "deepseek"]
@@ -783,9 +786,11 @@ Item {
                     }
                 }
 
+                SelfiePanel { surface: xenoCanvas; workspace: root }
+
                 // Scrollable flight inspector
                 Rectangle {
-                    visible: tools.showInspector
+                    visible: tools.showInspector && !xenoCanvas.probing
                     Layout.preferredWidth: root.width < 1120 ? 310 : 354
                     Layout.fillHeight: true
                     color: root.panelCol

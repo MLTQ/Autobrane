@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file alias="StudioButton.qml">StudioButton.qml</file>
         <file alias="StudioTab.qml">StudioTab.qml</file>
+        <file alias="SelfiePanel.qml">SelfiePanel.qml</file>
         <file alias="ReadoutPointer.qml">ReadoutPointer.qml</file>
         <file alias="FlightTools.qml">FlightTools.qml</file>
         <file alias="ConceptRow.qml">ConceptRow.qml</file>

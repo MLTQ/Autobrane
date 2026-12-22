@@ -84,15 +84,30 @@ Row {
         onClicked: tools.showLegend = !tools.showLegend
     }
     Tool {
+        objectName: "toggleProbes"
+        visible: tools.surface.displayMode === "map"
+        text: qsTr("SelfIE probes")
+        active: tools.surface.probing
+        tip: qsTr("Mark concepts for SelfIE without applying steering")
+        onClicked: {
+            tools.showInspector = true
+            tools.surface.probing = !tools.surface.probing
+        }
+    }
+    Tool {
         objectName: "toggleInspector"
         text: qsTr("Inspector")
         tip: qsTr("Show or hide the inspector (Ctrl+I)")
         active: tools.showInspector
-        onClicked: tools.showInspector = !tools.showInspector
+        onClicked: tools.toggleInspector()
+    }
+    function toggleInspector() {
+        if (surface.probing) surface.probing = false
+        else showInspector = !showInspector
     }
     Shortcut {
         sequence: "Ctrl+I"
         enabled: tools.visible
-        onActivated: tools.showInspector = !tools.showInspector
+        onActivated: tools.toggleInspector()
     }
 }

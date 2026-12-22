@@ -1,5 +1,6 @@
 #pragma once
 
+#include "selfie_comparison.h"
 #include <QQuickPaintedItem>
 #include <QVariantMap>
 #include <span>
@@ -9,10 +10,16 @@
 // creates a second clock, changes the camera, or replaces a trace.
 class FlightCanvas : public QQuickPaintedItem {
     Q_OBJECT
+    Q_PROPERTY(QObject *probes READ probes CONSTANT)
+    Q_PROPERTY(bool probing READ probing WRITE setProbing NOTIFY presentationChanged)
     Q_PROPERTY(QString displayMode READ displayMode WRITE setDisplayMode NOTIFY presentationChanged)
     Q_PROPERTY(bool detailedMesh READ detailedMesh WRITE setDetailedMesh NOTIFY presentationChanged)
 public:
-    explicit FlightCanvas(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {}
+    explicit FlightCanvas(QQuickItem *parent = nullptr);
+    SelfieComparison *probes() { return &m_probes; }
+    bool probing() const { return m_probing; }
+    void setProbing(bool value);
+    Q_INVOKABLE void probeAt(qreal x, qreal y);
     QString displayMode() const { return m_mode; }
     bool detailedMesh() const { return m_detailed; }
     void setDisplayMode(const QString &mode);
@@ -23,6 +30,8 @@ signals:
     void presentationChanged();
 
 protected:
+    virtual void captureProbe(int id, QPointF mapLocation) = 0;
+    static int nearestConcept(QPointF location, int count, const std::function<QPointF(int)> &at);
     struct Row {
         int id;
         QString name;
@@ -62,6 +71,9 @@ private:
     };
     void paintMap(QPainter *p, const Frame &frame, const QRectF &area);
     void paintMatrix(QPainter *p, const Frame &frame, const QRectF &area);
+    SelfieComparison m_probes;
+    bool m_probing = false;
+    QRectF m_plot;
     QString m_mode = QStringLiteral("stack");
     bool m_detailed = false;
     std::vector<Hit> m_hits;

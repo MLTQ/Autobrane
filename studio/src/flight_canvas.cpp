@@ -33,9 +33,44 @@ QString score(double value, int digits = 2) {
 }
 }
 
+FlightCanvas::FlightCanvas(QQuickItem *parent) : QQuickPaintedItem(parent), m_probes(this) {
+    connect(&m_probes, &SelfieComparison::changed, this, [this] { update(); });
+}
+
+void FlightCanvas::setProbing(bool value) {
+    if (value == m_probing) return;
+    m_probing = value;
+    emit presentationChanged();
+    update();
+}
+
+void FlightCanvas::probeAt(qreal x, qreal y) {
+    if (!m_probing || m_mode != "map" || m_probes.busy() || m_plot.isEmpty()) return;
+    const int id = readoutHit(x, y).value("conceptId", -1).toInt();
+    if (id < 0 && !m_plot.contains({x, y})) return;
+    captureProbe(id, {2 * (x - m_plot.left()) / m_plot.width() - 1,
+                      1 - 2 * (y - m_plot.top()) / m_plot.height()});
+}
+
+int FlightCanvas::nearestConcept(QPointF location, int count, const std::function<QPointF(int)> &at) {
+    int best = -1;
+    double distance = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < count; ++i) {
+        const auto offset = location - at(i);
+        const auto d = QPointF::dotProduct(offset, offset);
+        if (d < distance) {
+            best = i;
+            distance = d;
+        }
+    }
+    return best;
+}
+
 void FlightCanvas::setDisplayMode(const QString &mode) {
     if (mode == m_mode || (mode != "stack" && mode != "map" && mode != "layers" && mode != "models")) return;
     m_mode = mode;
+    m_plot = {};
+    m_probing = false;
     setAcceptHoverEvents(mode == "stack");
     m_hits.clear();
     emit presentationChanged();
@@ -98,6 +133,7 @@ void FlightCanvas::drawPeakCallout(QPainter *p, QPointF point, const QString &na
 
 void FlightCanvas::paintReadout(QPainter *p, const Frame &f) {
     m_hits.clear();
+    m_plot = {};
     p->save();
     p->setRenderHint(QPainter::Antialiasing);
     p->setClipRect(boundingRect());
@@ -115,7 +151,8 @@ void FlightCanvas::paintReadout(QPainter *p, const Frame &f) {
     } else {
         if (map) paintMap(p, f, area);
         else paintMatrix(p, f, area);
-        const auto hint = map ? tr("Labels show cosine  ·  Click to track a concept  ·  Shift-click to add a pin")
+        const auto hint = m_probing ? tr("Click a label or the nearest atlas concept  ·  Probes do not steer the model")
+            : map ? tr("Labels show cosine  ·  Click to track a concept  ·  Shift-click to add a pin")
             : models ? tr("Matched by relative token position and depth  ·  Click a column to focus a model")
                      : tr("Rows follow the active depth  ·  Click a cell to select a layer and track its concept");
         label(p, {pad, area.bottom(), w, height() - area.bottom()}, hint, muted, compact ? 10 : 12);
@@ -128,6 +165,7 @@ void FlightCanvas::paintMap(QPainter *p, const Frame &f, const QRectF &area) {
     const bool compact = w < 640;
     const double gutter = std::min(171., w * .185);
     const QRectF plot = area.adjusted(gutter, 0, -gutter, 0);
+    m_plot = plot;
     const QColor base = tint(f.ground, f.accent, .045);
     auto ramp = [&](double z) {
         if (f.diverging) return tint(base, z < 0 ? f.negative : f.positive, std::sqrt(std::abs(z)));
@@ -245,6 +283,29 @@ void FlightCanvas::paintMap(QPainter *p, const Frame &f, const QRectF &area) {
         const auto tip = r.name + tr("  ·  Cosine %1").arg(score(r.cosine, 4));
         m_hits.push_back({box, r.id, -1, {}, tip, r.cosine});
         m_hits.push_back({QRectF(pt.x()-8, pt.y()-8, 16, 16), r.id, -1, {}, tip, r.cosine});
+    }
+    if (m_probing) {
+        std::vector<QRectF> placed;
+        int number = 0;
+        for (const auto &mark : m_probes.markers()) {
+            const auto center = QPointF(plot.center().x() + plot.width() * .5 * mark.location.x(),
+                                        plot.center().y() - plot.height() * .5 * mark.location.y());
+            QRectF badge(center.x() - 12, center.y() - 36, 24, 21);
+            if (badge.top() < plot.top()) badge.moveTop(center.y() + 13);
+            const double move = center.x() < plot.center().x() ? 26 : -26;
+            while (std::any_of(placed.begin(), placed.end(), [&](auto box){return box.intersects(badge);}))
+                badge.translate(move, 0);
+            placed.push_back(badge);
+            p->setPen(QPen(f.accent, 1.6));
+            p->drawLine(center, badge.center());
+            p->setBrush(f.ground);
+            p->drawEllipse(center, 5., 5.);
+            p->setBrush(f.accent);
+            p->drawRoundedRect(badge, 6, 6);
+            label(p, badge, QString::number(++number), QColor("#09131d"), 12, true, Qt::AlignHCenter);
+            m_hits.push_back({badge, mark.id, -1, {}, mark.name + "  ·  " + mark.context, 0});
+            p->setBrush(Qt::NoBrush);
+        }
     }
 }
 

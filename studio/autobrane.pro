@@ -7,6 +7,7 @@ TEMPLATE = app
 INCLUDEPATH += src
 
 HEADERS += \
+    src/selfie_comparison.h \
     src/flight_canvas.h \
     src/autobrane_flight.h \
     src/engine_client.h \
@@ -24,6 +25,7 @@ HEADERS += \
     src/xenobrane_studio.h
 
 SOURCES += \
+    src/selfie_comparison.cpp \
     src/flight_canvas.cpp \
     src/autobrane_flight.cpp \
     src/engine_client.cpp \

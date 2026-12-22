@@ -551,6 +551,7 @@ void AutobraneFlightItem::setGenerationBusy(bool v) {
 void AutobraneFlightItem::setModelKey(const QString &key) {
     const QString k = key.trimmed();
     if (m_modelKey == k) return;
+    probes()->reset();
     m_modelKey = k;
     emit modelKeyChanged();
 }
@@ -768,6 +769,7 @@ void AutobraneFlightItem::buildPreviewAtlas() {
     rebuildFidelityGrid();
 
     // Seed a rich 16-token preview cortical trajectory so solid terrain, L±1 ghosts, full stack, pillar & mind reader are live!
+    probes()->reset();
     m_steps.clear();
     static const char *kPreviewToks[16] = {
         "[THINK]", "Consider", "orthogonal", "Procrustes", "manifolds", "across",
@@ -1053,6 +1055,7 @@ void AutobraneFlightItem::loadPackFile() {
     m_tapPinv.assign(T, {});
     m_liveFrameDirty = false;
     m_tokenListDirty = false;
+    probes()->reset();
     m_steps.clear();
     m_flightTokens.clear();
     m_lastIngestedPos = -1;
@@ -1523,6 +1526,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
     // Drop synthetic preview trajectory the instant the first genuine live tap arrives!
     if (m_hasPreviewSteps) {
         clearPeakDecodeState();
+        probes()->reset();
         m_steps.clear();
         m_hasPreviewSteps = false;
         m_lastIngestedPos = -1;
@@ -1544,6 +1548,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         (pos <= m_lastIngestedPos || (isPrefill && !m_steps.back().isPrefill));
     if (newGenReset) {
         clearPeakDecodeState();
+        probes()->reset();
         m_steps.clear();
         m_playT = 0.0;
         if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
@@ -2375,6 +2380,7 @@ void AutobraneFlightItem::clearFlight() {
     m_liveFrameDirty = false;
     m_tokenListDirty = false;
     m_hasPreviewSteps = false;
+    probes()->reset();
     m_steps.clear();
     m_lastIngestedPos = -1;
     m_playingFlight = false;
@@ -5556,4 +5562,44 @@ FlightCanvas::Frame AutobraneFlightItem::readoutFrame() const {
         f.addColumn({labels.value(d, QString("D%1").arg(d)), {}, {}, {}}, z, pk.uXeno, pk.kDim);
     }
     return f;
+}
+
+void AutobraneFlightItem::captureProbe(int id, QPointF location) {
+    if (!m_pack || m_steps.empty()) return;
+    const auto &pk = *m_pack;
+    auto at = [&](int i) { return QPointF(pk.lon[i], pk.lat[i]); };
+    if (id < 0) id = nearestConcept(location, pk.numConcepts, at);
+    if (id < 0 || id >= pk.numConcepts) return;
+    const int step = std::clamp(qRound(m_playT), 0, int(m_steps.size())-1);
+    const int depth = std::clamp(qRound(m_depthT), 0, pk.numTaps-1);
+    SelfieComparison::Point p;
+    p.id = id;
+    p.location = at(id);
+    p.name = pk.concepts[id].name;
+    p.context = m_stepLabel;
+    p.key = QString("%1/%2/%3").arg(id).arg(m_steps[step].seq).arg(depth);
+    SelfieComparison::Reading r;
+    r.name = r.model = m_modelKey;
+    r.token = m_steps[step].tokText;
+    r.depth = tapLabels().value(depth);
+    r.block = depth < int(pk.tapBlocks.size()) ? pk.tapBlocks[depth] : depth;
+    if (m_hasPreviewSteps || m_isPreviewAtlas || m_modelKey.isEmpty()) {
+        r.error = tr("Open a fitted pack and capture live tokens");
+    } else {
+        std::vector<float> z;
+        sampleZ(step, depth, z);
+        r.cosine = std::inner_product(z.begin(), z.end(), pk.uXeno.data() + size_t(id)*pk.kDim, 0.);
+        bool bridged = false;
+        // Select a one-concept cluster even for the leading peak. Two different
+        // probes at one token must not both decode the same whole-token state.
+        const auto residual = buildPeakResidualVector(step, depth, true,
+                                                     {{id, float(r.cosine), 1.f, 1.f}}, &bridged);
+        if (bridged) r.depth += tr(" · via %1").arg(tapLabels().value(semanticAnchorTap()));
+        if (residual.size() != size_t(pk.hiddenDim) ||
+            !std::all_of(residual.begin(), residual.end(), [](float v) {return std::isfinite(v);}))
+            r.error = tr("No residual at this depth");
+        else r.residual = QByteArray(reinterpret_cast<const char *>(residual.data()), 4 * pk.hiddenDim);
+    }
+    p.readings.push_back(std::move(r));
+    probes()->add(std::move(p));
 }

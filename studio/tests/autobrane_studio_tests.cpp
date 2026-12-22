@@ -669,6 +669,181 @@ private slots:
         ::close(fd);
     }
 
+    void selfieLiftsUseEachMemberAndGuardLayerMismatch() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("probes.xbrn2"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        // Both map points are basis axes. The first member's fit maps them
+        // directly; the second swaps the two axes and has a different width.
+        QJsonArray members;
+        for (int i = 0; i < 2; ++i) {
+            members.append(QJsonObject{{"model_id",i ? "second" : "first"}, {"hidden_dim",3+i},
+                                       {"num_taps",1}, {"tap_labels",QJsonArray{"L9"}}});
+        }
+        QJsonObject meta{{"bundle_id","probes"}, {"members",members},
+                         {"concepts",QJsonArray{QJsonObject{{"n","One"}}, QJsonObject{{"n","Two"}}}}};
+        auto bytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+        const quint32 hdr[]{2,2,2,2,quint32(bytes.size())};
+        file.write("XBRN",4);
+        file.write(reinterpret_cast<const char *>(hdr),sizeof(hdr));
+        file.write(bytes);
+        auto write = [&](const std::vector<float> &v) {
+            file.write(reinterpret_cast<const char *>(v.data()),qint64(v.size()*4));
+        };
+        write({-.5f,.5f, 0,0, .5f,.5f, 1,0,0,1}); // coordinates, canopy, shared directions
+        write(std::vector<float>(8)); // alignment matrices
+        for (int i = 0; i < 2; ++i) {
+            const int h = 3+i, block = i ? 0 : 9;
+            file.write(reinterpret_cast<const char *>(&block),4);
+            write(std::vector<float>(1+h+2*h));
+            std::vector<float> inverse(2*h);
+            inverse[i] = inverse[h+1-i] = 1;
+            write(inverse);
+            write(std::vector<float>(2+4));
+        }
+        file.close();
+        XenobraneStudioItem map;
+        QVERIFY(map.loadBundleFile(file.fileName()));
+        const float z[] = {0,1};
+        const QByteArray data(reinterpret_cast<const char *>(z),sizeof(z));
+        QVariantList traces;
+        for (auto id : {"first","second"})
+            traces.append(QVariantMap{{"model_id",id}, {"num_tokens",1}, {"num_taps",1},
+                                      {"z_proj_b64",data.toBase64()}});
+        map.ingestFlightResult({{"bundle_id","probes"}, {"k_dim",2}, {"traces",traces}});
+        renderReadout(map,"map");
+        map.setProbing(true);
+        const auto pos = readoutPoint(map,0);
+        QVERIFY(!pos.isNull());
+        map.probeAt(pos.x(),pos.y());
+        QCOMPARE(map.probes()->targets(), QStringList({"first","second"}));
+        const auto &rows = map.probes()->markers().front().readings;
+        QCOMPARE(rows.front().residual.size(),12);
+        QCOMPARE(rows.back().residual.size(),16);
+        float a[3], b[4];
+        std::memcpy(a,rows.front().residual.data(),sizeof(a));
+        std::memcpy(b,rows.back().residual.data(),sizeof(b));
+        QVERIFY(!rows.front().conceptOnly && rows.front().block == 9);
+        QVERIFY(std::abs(a[0] - .85/std::hypot(.85,.15)) < 1.e-5);
+        QVERIFY(std::abs(a[1] - .15/std::hypot(.85,.15)) < 1.e-5);
+        QVERIFY(rows.back().conceptOnly);
+        QCOMPARE(b[0],0.f);
+        QCOMPARE(b[1],1.f);
+        QVERIFY(map.pins().empty());
+        map.setVisibleModels({"second"});
+        map.probes()->clear();
+        renderReadout(map,"map");
+        map.probeAt(pos.x(),pos.y());
+        QCOMPARE(map.probes()->targets(), QStringList({"second"}));
+        map.loadPreviewFlight("test",{"first"});
+        QVERIFY(map.probes()->points().isEmpty());
+    }
+
+    void selfieGroupsKeepOriginalsAndRejectMeaningChanges() {
+        QVERIFY(SelfieComparison::similar("Social context.", " SOCIAL   context!"));
+        QVERIFY(SelfieComparison::similar("geometric symmetries", "geometric symetries"));
+        QVERIFY(!SelfieComparison::similar("The model is active", "The model is not active"));
+        QVERIFY(!SelfieComparison::similar("Species 17234", "Species 17235"));
+        QVERIFY(!SelfieComparison::similar("positive +2", "positive -2"));
+        QVERIFY(!SelfieComparison::similar("cat", "car"));
+    }
+
+    void selfieComparisonSwitchesOncePerModel() {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        SelfieComparison probes(nullptr);
+        const auto base = QString("http://127.0.0.1:%1").arg(server.serverPort());
+        QString current = "primary";
+        QStringList loads, decoded, routes;
+        bool busy = false, stopAfterLoad = false;
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            while (auto *sock = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf] {
+                    buf->append(sock->readAll());
+                    const int end = buf->indexOf("\r\n\r\n");
+                    if (end < 0) return;
+                    int length = 0;
+                    for (auto line : buf->left(end).split('\n'))
+                        if (line.toLower().startsWith("content-length:")) length = line.mid(15).trimmed().toInt();
+                    if (buf->size() < end+4+length) return;
+                    const auto route = buf->split(' ').at(1);
+                    routes << QString::fromUtf8(route);
+                    const auto body = QJsonDocument::fromJson(buf->mid(end+4,length)).object();
+                    QJsonObject result{{"ok",true}};
+                    if (route == "/v1/health") {
+                        result["engine"] = "autobrane";
+                        result["active_model"] = current;
+                        result["swapping"] = busy;
+                    } else if (route == "/v1/load" || route == "/v1/unload") {
+                        current = body["model"].toString();
+                        loads << current;
+                        result["active_model"] = current;
+                        if (stopAfterLoad) probes.cancel();
+                    } else {
+                        QCOMPARE(route, "/v1/autobrane/decode_peak");
+                        QCOMPARE(body["model"].toString(), current);
+                        const auto bytes = QByteArray::fromBase64(body["residual_b64"].toString().toLatin1());
+                        QCOMPARE(bytes.size(), current == "one" ? 8 : 12);
+                        decoded << current;
+                        result["model"] = current;
+                        result["text"] = current == "one" ? "Wave function." : "wave function";
+                        if (current == "bad") {
+                            result["ok"] = false;
+                            result["error"] = "Unsupported model";
+                        }
+                    }
+                    const auto json = QJsonDocument(result).toJson(QJsonDocument::Compact);
+                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                                QByteArray::number(json.size()) + "\r\n\r\n" + json);
+                    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+        for (int i = 0; i < 2; ++i) {
+            SelfieComparison::Point point;
+            point.key = QString::number(i);
+            for (const auto *model : {"one","bad","two"}) {
+                SelfieComparison::Reading r;
+                r.name = r.model = model;
+                r.residual = QByteArray(r.model == "one" ? 8 : 12, 'x');
+                point.readings.push_back(r);
+            }
+            probes.add(point);
+        }
+        QVERIFY(probes.ready());
+        QCOMPARE(probes.targets(), QStringList({"one","bad","two"}));
+        probes.run(base);
+        QVERIFY(probes.busy());
+        QTRY_VERIFY(!probes.busy());
+        QVERIFY2(!loads.isEmpty(), qPrintable(probes.status() + " " + routes.join(",")));
+        QCOMPARE(loads, QStringList({"one","bad","two","primary"}));
+        QCOMPARE(decoded, QStringList({"one","one","bad","bad","two","two"}));
+        for (const auto &point : probes.points()) {
+            auto groups = point.toMap()["groups"].toList();
+            QCOMPARE(groups.size(), 2);
+            const auto members = groups.first().toMap()["members"].toList();
+            QCOMPARE(members.size(), 2);
+            QCOMPARE(members[0].toMap()["answer"].toString(), "Wave function.");
+            QCOMPARE(members[1].toMap()["answer"].toString(), "wave function");
+            QCOMPARE(groups.last().toMap()["error"].toString(), "Unsupported model");
+        }
+        busy = true;
+        probes.run(base);
+        QTRY_VERIFY(!probes.busy());
+        QCOMPARE(loads.size(), 4);
+        busy = false;
+        stopAfterLoad = true;
+        current.clear();
+        probes.run(base);
+        QTRY_VERIFY(!probes.busy());
+        QCOMPARE(decoded.size(), 6);
+        QVERIFY(current.isEmpty());
+        QCOMPARE(loads.size(), 6);
+    }
+
     void selfIeHoverResolvesWithoutBlinking() {
         QTcpServer srv;
         QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
@@ -1001,6 +1176,42 @@ private slots:
             QTest::mouseClick(win, Qt::LeftButton, mods, canvas->mapToScene(pt).toPoint());
             QCoreApplication::processEvents();
         };
+        click(QStringLiteral("toggleProbes"));
+        QTest::qWait(100);
+        QVERIFY(canvas->probing());
+        clickPoint(readoutPoint(*canvas, peakId));
+        QCOMPARE(canvas->probes()->points().size(), 1);
+        QVERIFY(!canvas->probes()->ready()); // Synthetic preview must never go to the model.
+        QVERIFY(canvas->pins().isEmpty());
+        clickPoint(canvas->boundingRect().center().toPoint());
+        QCOMPARE(canvas->probes()->points().size(), 2);
+        auto marked = canvas->probes()->markers();
+        canvas->probes()->clear();
+        // Illustrate agreement and dissent in the real inspector using explicit test data.
+        for (int n = 0; n < int(marked.size()); ++n) {
+            auto &p = marked[n];
+            p.context = QStringLiteral("Test data  ·  ") + p.context;
+            int j = 0;
+            for (auto &r : p.readings) {
+                r.error.clear();
+                r.answer = n ? QStringList{"Speech rhythm", "speech rhythm.", "Cadence", "Speech rhythm"}.at(j)
+                             : QStringList{"Meaning in context", "Meaning in context.", "Conversational intent",
+                                           "meaning in context"}.at(j);
+                r.cosine = .61 - .042 * j++;
+            }
+            canvas->probes()->add(p);
+        }
+        grab(QStringLiteral("32_selfie_probes.png"));
+        click(QStringLiteral("probeGroup_0_0"));
+        grab(QStringLiteral("33_selfie_expanded.png"));
+        click(QStringLiteral("removeProbe_0"));
+        QCOMPARE(canvas->probes()->points().size(), 1);
+        win->resize(win->minimumSize());
+        grab(QStringLiteral("34_selfie_compact.png"));
+        win->resize(1440, 920);
+        canvas->probes()->clear();
+        click(QStringLiteral("toggleProbes"));
+        QTest::qWait(100);
         clickPoint(point);
         QCOMPARE(canvas->pinnedConceptId(), peakId);
         QVERIFY(canvas->pins().isEmpty());
@@ -1205,6 +1416,14 @@ private slots:
         grab(QStringLiteral("07_qwen4_autobrane_ported_pins.png"));
         click(QStringLiteral("view_map"));
         grab(QStringLiteral("26_auto_map.png"));
+        click(QStringLiteral("toggleProbes"));
+        QTest::qWait(100);
+        auto *autoMap = qobject_cast<AutobraneFlightItem *>(find("flightTools")->property("surface").value<QObject *>());
+        QVERIFY(autoMap && autoMap->probing());
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, autoMap->mapToScene(autoMap->boundingRect().center()).toPoint());
+        QCOMPARE(autoMap->probes()->points().size(), 1);
+        QVERIFY(!autoMap->probes()->ready());
+        click(QStringLiteral("toggleProbes"));
         click(QStringLiteral("view_layers"));
         grab(QStringLiteral("27_auto_layers.png"));
         click(QStringLiteral("view_stack"));

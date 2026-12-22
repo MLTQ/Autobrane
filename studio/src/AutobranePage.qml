@@ -856,9 +856,11 @@ Item {
         }
 
 
+        SelfiePanel { surface: flight; workspace: root }
+
         // Scrollable flight inspector
         Rectangle {
-            visible: tools.showInspector
+            visible: tools.showInspector && !flight.probing
             Layout.preferredWidth: root.width < 1120 ? 310 : 354
             Layout.fillHeight: true
             color: root.panelCol

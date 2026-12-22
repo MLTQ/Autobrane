@@ -261,7 +261,14 @@ protected:
 
 private:
     Frame readoutFrame() const;
+    void captureProbe(int id, QPointF mapLocation) override;
     bool m_previewTrace = true;
+    QString m_flightBundleId;
+    QString m_projectionFile;
+    qint64 m_projectionStart = 0;
+    qint64 m_projectionTime = 0;
+    void prepareProbe(SelfieComparison::Reading &reading, int tap, int id,
+                      const std::vector<float> &context) const;
     static constexpr int kNLon = 120;
     static constexpr int kNLat = 60;
     static constexpr int kNGrid = kNLon * kNLat;

@@ -329,6 +329,7 @@ protected:
 
 private:
     Frame readoutFrame() const;
+    void captureProbe(int id, QPointF mapLocation) override;
     static constexpr int kNLon = 120;
     static constexpr int kNLat = 60;
     static constexpr int kNGrid = kNLon * kNLat;

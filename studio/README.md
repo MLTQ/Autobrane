@@ -26,6 +26,17 @@ The matrices use a fixed cosine scale from −1 (coral) through zero to +1 (teal
 
 In the map and matrices, Shift-click a concept to add an excitation pin and right-click to add an ablation pin. Scroll to change depth. The **Inspector** retains the controls relevant to the selected view.
 
+### Comparing SelfIE readings
+
+1. Open **Xenobrane → Multi-model flight** and run a query against a fitted bundle. For a single model, open its **Autobrane** tab with a fitted pack and captured tokens.
+2. Choose **Map → SelfIE probes**. Click a label or click the map to mark the nearest atlas concept. Each numbered point captures the current token, depth and participating traces. Scrub to another token or layer to add another observation. Ordinary probe clicks do not create steering pins.
+3. Select **Compare models** or **Run SelfIE**. The inspector sends every point for one model before loading the next. Studio checks for an idle server, then attempts to restore the original model or unloaded state. **Stop** finishes the current request. Closing the panel leaves the batch running.
+4. Select **Show** on a folded answer to read the original wording, model, source tap, token and cosine for each response. Grouping is local to each point. It ignores case, spacing and most punctuation and allows one typo in a long word in a longer phrase. It does not judge semantic equivalence. Errors stay separate.
+
+Each probe describes a selected concept in context. Single-model probes use the existing sub-peak decoder with one atlas direction and the captured residual. For Xenobrane, Studio maps the chosen direction and each visible model’s smoothed trace through that member’s fitted inverse at the nearest relative tap. It normalizes the two vectors, mixes 85% concept with 15% context, normalizes again and sends the resulting hidden-width vector to the model’s SelfIE endpoint. Injection uses the backend default. This is a reconstructed vector. The wording is a model-generated interpretation. Testing causal influence requires a separate intervention.
+
+Older cached bundles can have ordinal tap indices where physical layer numbers are expected. When a member’s explicit layer labels disagree with its stored block IDs, the inspector marks the result **Concept only** and excludes that member’s token context. Synthetic preview traces, missing projections and mismatched bundles cannot be decoded. Opening a different bundle or starting a new flight clears the previous points.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
