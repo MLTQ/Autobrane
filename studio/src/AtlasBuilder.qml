@@ -163,9 +163,9 @@ ScrollView {
                             focusPolicy: Qt.TabFocus
                             background: Rectangle {
                                 radius: Math.min(5, theme.radius)
-                                color: modelChoice.hovered ? "#2b3443" : modelChoice.chosen ? "#242d3a" : "#121822"
+                                color: modelChoice.hovered ? Qt.tint(studio.cellCol, "#13ffffff") : modelChoice.chosen ? studio.cellCol : studio.groundCol
                                 border.width: 1
-                                border.color: modelChoice.visualFocus ? page.accent : modelChoice.chosen ? "#414e61" : "#232b37"
+                                border.color: modelChoice.visualFocus ? page.accent : modelChoice.chosen ? Qt.lighter(studio.borderCol, 1.28) : studio.borderCol
                             }
                             contentItem: RowLayout {
                                 spacing: 8
@@ -359,7 +359,7 @@ ScrollView {
                             Layout.maximumWidth: header ? Layout.preferredWidth : Infinity
                             objectName: "alignmentCell_" + index
                             radius: Math.min(5, theme.radius)
-                            color: header ? "transparent" : diagonal || !page.ready ? "#222b38"
+                            color: header ? "transparent" : diagonal || !page.ready ? studio.cellCol
                                 : Qt.tint("#182433", Qt.rgba(.23, .77, .76, .07 + Math.max(0, Math.min(1, score)) ** 2 * .8))
                             border.width: cellHover.hovered && !header ? 1 : 0
                             border.color: "#9aeddf"

@@ -8,7 +8,10 @@ Row {
     required property color accent
     property bool showLegend: false
     property bool showInspector: true
-    spacing: 4
+    property bool multiModel: false
+    readonly property bool in3D: surface.displayMode === "stack"
+    readonly property bool terrain: in3D || surface.displayMode === "map"
+    spacing: 3
 
     component Tool: StudioButton {
         accent: tools.accent
@@ -16,19 +19,49 @@ Row {
         quiet: true
     }
 
-    Tool {
-        text: tools.surface.wrapGlobe ? qsTr("Planet") : qsTr("Flat map")
-        active: tools.surface.wrapGlobe
-        tip: qsTr("Switch between a flat brane and a 3D planet")
-        onClicked: tools.surface.toggleWrapGlobe()
+    Repeater {
+        model: [
+            { id: "stack", title: qsTr("3D"), tip: qsTr("Explore the cortical stack") },
+            { id: "map", title: qsTr("Map"), tip: qsTr("Locate concepts on the active surface") },
+            { id: "layers", title: qsTr("Layers"), tip: qsTr("Follow a concept across depths") },
+            { id: "models", title: qsTr("Models"), tip: qsTr("Compare visible models at the current depth") }
+        ]
+        Tool {
+            required property var modelData
+            visible: modelData.id !== "models" || tools.multiModel
+            objectName: "view_" + modelData.id
+            text: modelData.title
+            tip: modelData.tip
+            active: tools.surface.displayMode === modelData.id
+            onClicked: tools.surface.displayMode = modelData.id
+        }
+    }
+    Rectangle {
+        visible: tools.in3D
+        width: 1; height: 16; y: 4
+        color: theme.studio.border
     }
     Tool {
+        visible: tools.in3D
         id: camera
         text: qsTr("Camera ▾")
         onClicked: presets.open()
         Menu {
             id: presets
             y: camera.height + 4
+            MenuItem {
+                text: qsTr("Planet")
+                checkable: true
+                checked: tools.surface.wrapGlobe
+                onTriggered: tools.surface.toggleWrapGlobe()
+            }
+            MenuItem {
+                text: qsTr("Dense mesh")
+                checkable: true
+                checked: tools.surface.detailedMesh
+                onTriggered: tools.surface.detailedMesh = !tools.surface.detailedMesh
+            }
+            MenuSeparator {}
             MenuItem { text: qsTr("Panoramic"); onTriggered: tools.surface.setCameraPreset("panoramic") }
             MenuItem { text: qsTr("Side stack"); onTriggered: tools.surface.setCameraPreset("side_stack") }
             MenuItem { text: qsTr("Top down"); onTriggered: tools.surface.setCameraPreset("top") }
@@ -36,6 +69,7 @@ Row {
         }
     }
     Tool {
+        visible: tools.in3D
         objectName: "toggleStack"
         text: qsTr("Full stack")
         active: tools.surface.fullStack
@@ -43,6 +77,7 @@ Row {
         onClicked: tools.surface.fullStack = !tools.surface.fullStack
     }
     Tool {
+        visible: tools.in3D
         objectName: "toggleLegend"
         text: qsTr("Legend")
         active: tools.showLegend

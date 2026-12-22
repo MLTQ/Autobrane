@@ -18,17 +18,13 @@ ApplicationWindow {
     Material.accent: win.accentCol
     Material.roundedScale: theme.radius
 
-    // Neutral surfaces keep model colors meaningful in plots and selected controls.
-    readonly property color groundCol: "#0e121a"
-    readonly property color panelCol: "#171d27"
-    readonly property color cellCol: "#202835"
-    readonly property color borderCol: "#2b3442"
-    property color accentCol: Qt.tint(theme.tabAccent, "#3affffff")
-    property color secondaryCol: Qt.tint(theme.tabSecondary, "#36ffffff")
+    readonly property color groundCol: theme.studio.ground
+    readonly property color panelCol: theme.studio.panel
+    readonly property color cellCol: theme.studio.cell
+    readonly property color borderCol: theme.studio.border
+    readonly property color accentCol: theme.studio.accent
+    readonly property color secondaryCol: theme.studio.secondary
     readonly property color accentFgCol: "#0d1119"
-
-    Behavior on accentCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on secondaryCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
     property bool helpVisible: false
     property bool liveDrawerExpanded: false
@@ -219,12 +215,12 @@ ApplicationWindow {
                         tabIndex: modelData.index
                         isActive: theme.activeTab === modelData.index
                         tapSource: globalTapScope
-                        groundCol: win.groundCol
-                        panelCol: win.panelCol
-                        cellCol: win.cellCol
-                        borderCol: win.borderCol
-                        accentCol: Qt.tint(modelData.accent, "#3affffff")
-                        secondaryCol: Qt.tint(modelData.secondary, "#36ffffff")
+                        groundCol: modelData.studio.ground
+                        panelCol: modelData.studio.panel
+                        cellCol: modelData.studio.cell
+                        borderCol: modelData.studio.border
+                        accentCol: modelData.studio.accent
+                        secondaryCol: modelData.studio.secondary
                         accentFgCol: win.accentFgCol
                     }
                 }

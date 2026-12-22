@@ -8,7 +8,7 @@ Rectangle {
     required property string modelId
     required property bool helpOpen
     signal toggleHelp()
-    color: "#121720"
+    color: Qt.tint(theme.studio.ground, "#07ffffff")
     implicitHeight: 58
     readonly property bool compact: width < 1180
     readonly property var info: modelId && engine.backends ? engine.backends[modelId] : null
@@ -36,7 +36,7 @@ Rectangle {
             color: theme.textPrimary
             Layout.rightMargin: 14
         }
-        Rectangle { visible: !bar.compact; width: 1; height: 24; color: "#313947"; Layout.rightMargin: 8 }
+        Rectangle { visible: !bar.compact; width: 1; height: 24; color: theme.studio.border; Layout.rightMargin: 8 }
         Row {
             spacing: bar.compact ? 2 : 6
             Repeater {
@@ -100,7 +100,7 @@ Rectangle {
                         Rectangle {
                             visible: tab.modelData.isXenobrane
                             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                            width: 1; height: 24; color: "#313947"
+                            width: 1; height: 24; color: theme.studio.border
                         }
                     }
                     ToolTip.delay: 240
@@ -188,5 +188,5 @@ Rectangle {
             onClicked: bar.toggleHelp()
         }
     }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#27313e" }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.studio.border }
 }

@@ -4,7 +4,7 @@ import QtQuick.Controls
 // Keep a single visual hierarchy for actions, selected options and ordinary tools.
 AbstractButton {
     id: control
-    property color accent: theme.tabAccent
+    property color accent: theme.studio.accent
     property bool primary: false
     property bool active: false
     property bool compact: false
@@ -21,7 +21,8 @@ AbstractButton {
         color: control.down ? Qt.rgba(control.accent.r, control.accent.g, control.accent.b, .36)
              : control.primary && control.enabled ? (control.hovered ? Qt.lighter(control.accent, 1.1) : control.accent)
              : control.active ? Qt.rgba(control.accent.r, control.accent.g, control.accent.b, control.hovered ? .26 : .16)
-             : control.hovered ? "#313a49" : control.quiet ? "transparent" : "#252d3a"
+             : control.hovered ? Qt.tint(theme.studio.cell, "#1dffffff")
+             : control.quiet ? "transparent" : Qt.tint(theme.studio.cell, "#0affffff")
         border.width: control.visualFocus || (control.active && !control.primary) ? 1 : 0
         border.color: control.visualFocus ? theme.textPrimary : Qt.rgba(control.accent.r, control.accent.g, control.accent.b, .36)
     }

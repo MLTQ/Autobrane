@@ -68,6 +68,27 @@ QQuickItem *visibleItem(QQuickItem *item, const QString &name) {
     return nullptr;
 }
 
+// Exercise the same hit geometry used by the QML pointer, without tying
+// tests to a particular font, window margin or column width.
+QPoint readoutPoint(const FlightCanvas &item, int id, int depth = -1, const QString &model = {}) {
+    for (int y = int(item.height()) - 10; y > 0; y -= 9) {
+        for (int x = 20; x < item.width(); x += 11) {
+            const auto hit = item.readoutHit(x, y);
+            if (!hit.isEmpty() && hit["conceptId"].toInt() == id && hit["depthIndex"].toInt() == depth &&
+                hit["modelId"].toString() == model) return QPoint(x, y);
+        }
+    }
+    return {};
+}
+
+void renderReadout(FlightCanvas &item, const QString &mode) {
+    item.setSize(QSizeF(920, 530));
+    item.setDisplayMode(mode);
+    QImage image(920, 530, QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&image);
+    item.paint(&painter);
+}
+
 }  // namespace
 
 class AutobraneStudioTests : public QObject {
@@ -80,6 +101,18 @@ private slots:
         QCOMPARE(theme.accent(), QStringLiteral("#FFD60A"));
         QCOMPARE(theme.accentForeground(), QStringLiteral("black"));
         QCOMPARE(theme.tabs().size(), 8);
+
+        QSet<QString> grounds, panels;
+        for (int i = 0; i < theme.tabs().size(); ++i) {
+            theme.setActiveTab(i);
+            const auto studio = theme.studio();
+            for (const auto *key : {"ground", "panel", "cell", "border", "accent", "secondary"})
+                QVERIFY(QColor(studio.value(key).toString()).isValid());
+            grounds.insert(studio["ground"].toString());
+            panels.insert(studio["panel"].toString());
+        }
+        QCOMPARE(grounds.size(), 8);
+        QCOMPARE(panels.size(), 8);
 
         // Verify exact runner themes and zero runner nicknames on tab display names
         theme.selectTabById(QStringLiteral("qwen4"));
@@ -278,6 +311,29 @@ private slots:
         QCOMPARE(jac.selectedMode().value(QStringLiteral("sigma")).toDouble(), 1.38);
     }
 
+    void autobraneReadoutsMatchActiveCosine() {
+        AutobraneFlightItem item;
+        QCOMPARE(item.displayMode(), "stack");
+        QVERIFY(!item.detailedMesh());
+        item.setDepthT(1);
+        const auto token = item.playT();
+        const auto peak = item.topConcepts().first().toMap();
+        const int id = peak["id"].toInt();
+        for (const auto &mode : {QStringLiteral("map"), QStringLiteral("layers")}) {
+            renderReadout(item, mode);
+            const auto point = readoutPoint(item, id, mode == "map" ? -1 : 1);
+            QVERIFY(!point.isNull());
+            const auto hit = item.readoutHit(point.x(), point.y());
+            QVERIFY(std::abs(hit["score"].toDouble() - peak["cos"].toDouble()) < 1.e-5);
+            QCOMPARE(item.depthT(), 1.);
+            QCOMPARE(item.playT(), token);
+        }
+        item.setDisplayMode("stack");
+        item.setDetailedMesh(true);
+        QVERIFY(item.detailedMesh());
+        QVERIFY(item.readoutHit(60, 90).isEmpty());
+    }
+
     void autobraneFlightIngestsXenobranePortedPins() {
         AutobraneFlightItem item;
         // Flat brane default, autorotate OFF default, full cortical stack ON default
@@ -385,6 +441,49 @@ private slots:
         QVERIFY(!xeno.loadBundleFile(bundlePath));
         QCOMPARE(xeno.bundleSummary(), summary);
 
+        // Two unit vectors with known projections, sampled at different
+        // tap counts. The bundle's Symmetry direction is the first basis axis.
+        auto trace = [](const QString &id, std::vector<float> z) {
+            const QByteArray bytes(reinterpret_cast<const char *>(z.data()), z.size() * sizeof(float));
+            return QVariantMap{{"model_id", id}, {"num_tokens", 1}, {"num_taps", int(z.size()/4)},
+                               {"token_texts", QStringList{"a"}}, {"z_proj_b64", bytes.toBase64()}};
+        };
+        xeno.ingestFlightResult({{"k_dim", 4}, {"traces", QVariantList{
+            trace("first", {1,0,0,0, 0,1,0,0, -1,0,0,0}),
+            trace("second", {0,1,0,0, 1,0,0,0})}}});
+        xeno.setDepthT(1.);
+        renderReadout(xeno, "models");
+        auto value = [&](int d, const QString &model) {
+            const auto point = readoutPoint(xeno, 0, d, model);
+            return xeno.readoutHit(point.x(), point.y()).value("score", -99.).toDouble();
+        };
+        QVERIFY(std::abs(value(-1, "second") - std::sqrt(.5)) < 1.e-5);
+        QCOMPARE(value(-1, "first"), 0.);
+        xeno.setFocusModel("first");
+        renderReadout(xeno, "layers");
+        QCOMPARE(value(0, {}), 1.);
+        QCOMPARE(value(1, {}), 0.);
+        QCOMPARE(value(2, {}), -1.);
+        xeno.setCompareMode("diff");
+        renderReadout(xeno, "map");
+        QVERIFY(!readoutPoint(xeno, 0).isNull());
+        // Even when the labels must be thinned, every depth must remain
+        // addressable. Sample each column at its center using the header hit.
+        std::vector<float> deep(80 * 4);
+        for (int i = 0; i < 80; ++i) deep[4*i] = i % 2 ? -1.f : 1.f;
+        xeno.ingestFlightResult({{"k_dim", 4}, {"traces", QVariantList{trace("deep", deep)}}});
+        xeno.setCompareMode("overlay");
+        renderReadout(xeno, "layers");
+        QSet<int> depths;
+        for (int x = 0; x < int(xeno.width()); ++x) {
+            const auto hit = xeno.readoutHit(x, 450);
+            if (hit.isEmpty() || hit["depthIndex"].toInt() < 0) continue;
+            const int d = hit["depthIndex"].toInt();
+            depths.insert(d);
+            if (hit["conceptId"].toInt() == 0)
+                QVERIFY(std::abs(hit["score"].toDouble() - (d % 2 ? -1. : 1.)) < 1.e-5);
+        }
+        QCOMPARE(depths.size(), 80);
         xeno.addPinForConcept(0, 1.4);
         xeno.addPinForConcept(1, -0.8);
         xeno.locatePin(xeno.pins().at(0).toMap().value(QStringLiteral("id")).toString());
@@ -879,6 +978,58 @@ private slots:
         // 2. Xenobrane Tab — Multi-Model Flight (Flat Cortical Stack default) & Sculpt + Port Pins
         QMetaObject::invokeMethod(win, "setXenobraneSubView", Q_ARG(QVariant, 1));
         grab(QStringLiteral("02_xenobrane_multimodel_flight.png"));
+        click(QStringLiteral("view_map"));
+        grab(QStringLiteral("23_xeno_map.png"));
+        auto *canvas = win->findChild<XenobraneStudioItem *>();
+        QVERIFY(canvas);
+        QCOMPARE(canvas->displayMode(), "map");
+        const int peakId = canvas->topConcepts().first().toMap()["id"].toInt();
+        auto point = readoutPoint(*canvas, peakId);
+        QVERIFY(!point.isNull());
+        auto clickPoint = [&](QPoint pt, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            QTest::mouseClick(win, Qt::LeftButton, mods, canvas->mapToScene(pt).toPoint());
+            QCoreApplication::processEvents();
+        };
+        clickPoint(point);
+        QCOMPARE(canvas->pinnedConceptId(), peakId);
+        QVERIFY(canvas->pins().isEmpty());
+        clickPoint(point, Qt::ShiftModifier);
+        QCOMPARE(canvas->pins().size(), 1);
+        canvas->clearPins();
+        canvas->setPinnedConceptId(-1);
+        canvas->setCompareMode("diff");
+        grab(QStringLiteral("28_xeno_difference.png"));
+        canvas->setCompareMode("overlay");
+        win->resize(win->minimumSize());
+        grab(QStringLiteral("29_compact_map.png"));
+        win->resize(1440, 920);
+        click(QStringLiteral("view_layers"));
+        grab(QStringLiteral("24_xeno_layers.png"));
+        QCOMPARE(canvas->displayMode(), "layers");
+        const double savedDepth = canvas->depthT();
+        point = readoutPoint(*canvas, peakId, 0);
+        QVERIFY(!point.isNull());
+        clickPoint(point);
+        QCOMPARE(canvas->depthT(), 0.);
+        QCOMPARE(canvas->pinnedConceptId(), peakId);
+        canvas->setDepthT(savedDepth);
+        canvas->setPinnedConceptId(-1);
+        click(QStringLiteral("view_models"));
+        grab(QStringLiteral("25_xeno_models.png"));
+        QCOMPARE(canvas->displayMode(), "models");
+        const auto firstModel = canvas->visibleModels().first();
+        point = readoutPoint(*canvas, peakId, -1, firstModel);
+        QVERIFY(!point.isNull());
+        clickPoint(point);
+        QCOMPARE(canvas->focusModel(), firstModel);
+        canvas->setFocusModel({});
+        canvas->setPinnedConceptId(-1);
+        win->resize(win->minimumSize());
+        grab(QStringLiteral("30_compact_models.png"));
+        win->resize(1440, 920);
+        QTest::qWait(80);
+        click(QStringLiteral("view_stack"));
+        QTest::qWait(80); // Allow the 3D camera controls to reflow.
         auto *tools = find(QStringLiteral("flightTools"));
         QVERIFY(tools && tools->property("showInspector").toBool());
         click(QStringLiteral("toggleLegend"));
@@ -1041,6 +1192,12 @@ private slots:
                             {QStringLiteral("origin"), QStringLiteral("xenobrane:frontier_v1")}},
             });
         grab(QStringLiteral("07_qwen4_autobrane_ported_pins.png"));
+        click(QStringLiteral("view_map"));
+        grab(QStringLiteral("26_auto_map.png"));
+        click(QStringLiteral("view_layers"));
+        grab(QStringLiteral("27_auto_layers.png"));
+        click(QStringLiteral("view_stack"));
+        QTest::qWait(80); // Allow the 3D camera controls to reflow.
         win->resize(win->minimumSize());
         grab(QStringLiteral("18_compact_autobrane.png"));
         click(QStringLiteral("toggleInspector"));
@@ -1070,6 +1227,10 @@ private slots:
                                   Q_ARG(QVariant, QStringLiteral("cascade")), Q_ARG(QVariant, 0));
         QTest::qWait(260);
         grab(QStringLiteral("10_nvidia_cascade_volt.png"));
+        for (const QString &key : {QStringLiteral("deepseek"), QStringLiteral("muse"), QStringLiteral("inkling")}) {
+            QMetaObject::invokeMethod(win, "jumpToModelSubPage", Q_ARG(QVariant, key), Q_ARG(QVariant, 0));
+            grab(key + QStringLiteral("_telemetry.png"));
+        }
 
         // 5. Mistral NemoChonk Space (REAL 262K SSPC v1 pack + live token trajectory + expanded Live Output Drawer!)
         if (QFileInfo::exists(QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))) {

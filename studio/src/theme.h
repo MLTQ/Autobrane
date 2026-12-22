@@ -28,6 +28,7 @@ class Theme : public QObject {
 
     Q_PROPERTY(int activeTab READ activeTab WRITE setActiveTab NOTIFY tabChanged)
     Q_PROPERTY(QString activeTabId READ activeTabId NOTIFY tabChanged)
+    Q_PROPERTY(QVariantMap studio READ studio NOTIFY tabChanged)
     Q_PROPERTY(QString ground READ ground NOTIFY tabChanged)
     Q_PROPERTY(QString panel READ panel NOTIFY tabChanged)
     Q_PROPERTY(QString cell READ cell NOTIFY tabChanged)
@@ -55,6 +56,7 @@ public:
     Q_INVOKABLE int indexForId(const QString &id) const;
 
     QString activeTabId() const;
+    QVariantMap studio() const { return m_tabsList.at(m_activeTab).toMap().value(QStringLiteral("studio")).toMap(); }
     QString ground() const;
     QString panel() const;
     QString cell() const;

@@ -3,7 +3,7 @@
 #include <QColor>
 #include <QImage>
 #include <QPointF>
-#include <QQuickPaintedItem>
+#include "flight_canvas.h"
 #include <QRectF>
 #include <QString>
 #include <QStringList>
@@ -25,7 +25,7 @@
 //   - Pixel-exact Hover-to-Focus Spike Inspector, Top-10 Live Neuralese Mind Reader, Clickable Token Filmstrip
 //   - Live Optics (stackGap, emaBeta, flightSpeed, fmriSharpness, wireBoldness), Depth Sweep & Orbit playback
 //   - Interactive 3D Draggable Sculpt Pin Orbs (+beta excite / -beta ablate), Lock, Locate & Cross-Model Porting
-class XenobraneStudioItem : public QQuickPaintedItem {
+class XenobraneStudioItem : public FlightCanvas {
     Q_OBJECT
     Q_PROPERTY(QString bundlePath READ bundlePath WRITE setBundlePath NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleId READ bundleId NOTIFY bundleChanged)
@@ -249,6 +249,8 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
+    Frame readoutFrame() const;
+    bool m_previewTrace = true;
     static constexpr int kNLon = 120;
     static constexpr int kNLat = 60;
     static constexpr int kNGrid = kNLon * kNLat;

@@ -104,6 +104,22 @@ void Theme::initTabPalettes() {
          QStringLiteral("#1D3B25"), QStringLiteral("#76B900"), QStringLiteral("#A3E635")},
     };
 
+    // Keep the exact runner colors for model identities and traces. Large surfaces
+    // need a narrower saturation range and a consistent lightness hierarchy.
+    struct StudioColors {
+        const char *ground, *panel, *cell, *border, *accent, *secondary;
+    };
+    static const QHash<QString, StudioColors> studioColors = {
+        {QStringLiteral("xenobrane"), {"#0b1120", "#131d31", "#1c2941", "#2c405b", "#f4b75b", "#71ccea"}},
+        {QStringLiteral("qwen4"),     {"#140f20", "#211a32", "#302542", "#47375e", "#c198fb", "#b8a1ed"}},
+        {QStringLiteral("nemochonk"), {"#1a1015", "#291b22", "#39252e", "#54343f", "#ed7c86", "#e6ba79"}},
+        {QStringLiteral("deepseek"),  {"#091722", "#102637", "#183548", "#294d64", "#67c9ef", "#96bbda"}},
+        {QStringLiteral("muse"),      {"#0c1327", "#142344", "#1e3154", "#344c77", "#7ca8ff", "#9bd5ff"}},
+        {QStringLiteral("inkling"),   {"#1a1020", "#2b1931", "#3a2543", "#57375e", "#ef95bd", "#c7a2fa"}},
+        {QStringLiteral("braid"),     {"#101326", "#1c213b", "#282e4c", "#3d466b", "#b5a5ff", "#7bc9ec"}},
+        {QStringLiteral("cascade"),   {"#0d1915", "#162920", "#20392d", "#375542", "#a2ce68", "#c3df8c"}},
+    };
+
     m_tabsList.clear();
     for (int i = 0; i < m_palettes.size(); ++i) {
         const auto &p = m_palettes[i];
@@ -120,6 +136,15 @@ void Theme::initTabPalettes() {
         m.insert(QStringLiteral("secondary"), p.secondary);
         m.insert(QStringLiteral("accentForeground"), foregroundForColor(p.accent));
         m.insert(QStringLiteral("isXenobrane"), i == 0);
+        const auto t = studioColors.value(p.id, studioColors.value(QStringLiteral("xenobrane")));
+        m.insert(QStringLiteral("studio"), QVariantMap{
+            {QStringLiteral("ground"), QString::fromLatin1(t.ground)},
+            {QStringLiteral("panel"), QString::fromLatin1(t.panel)},
+            {QStringLiteral("cell"), QString::fromLatin1(t.cell)},
+            {QStringLiteral("border"), QString::fromLatin1(t.border)},
+            {QStringLiteral("accent"), QString::fromLatin1(t.accent)},
+            {QStringLiteral("secondary"), QString::fromLatin1(t.secondary)}
+        });
         m_tabsList.append(m);
     }
 }

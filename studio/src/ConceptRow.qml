@@ -14,7 +14,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: pointer.containsMouse || entry.selected ? "#12ffffff" : "transparent"
+        color: pointer.containsMouse || entry.selected || entry.surface.hoveredConceptId === entry.modelData.id ? "#16ffffff" : "transparent"
     }
     RowLayout {
         anchors.fill: parent
@@ -52,7 +52,7 @@ Item {
         anchors.bottom: parent.bottom
         width: parent.width - 32
         height: 2
-        color: "#121924"
+        color: theme.studio.ground
         Rectangle {
             height: parent.height
             width: parent.width * Math.min(1, Math.max(0, Number(entry.modelData.pct)))

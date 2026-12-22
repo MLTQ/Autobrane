@@ -268,6 +268,7 @@ Item {
                     AutobraneFlightItem {
                         id: flight
                         anchors.fill: parent
+                        anchors.topMargin: tools.in3D ? 0 : topHud.y + topHud.height + 2
                         modelKey: root.modelId
                         source: root.tapSource
                         acceptLiveTaps: engine.activeModel === root.modelId
@@ -289,6 +290,8 @@ Item {
                     }
 
                     // Floating Top Control & Camera Strip
+                    ReadoutPointer { surface: flight }
+
                     Rectangle {
                         id: topHud
                         anchors.top: parent.top
@@ -377,6 +380,7 @@ Item {
 
                     // Live Flight HUD Title Pill (directly under top HUD strip)
                     Rectangle {
+                        visible: tools.in3D
                         anchors.top: topHud.bottom
                         anchors.left: parent.left
                         anchors.topMargin: 6
@@ -401,7 +405,7 @@ Item {
 
                     // Bottom-Left Floating Cortical Stack Legend Card
                     Rectangle {
-                        visible: tools.showLegend
+                        visible: tools.in3D && tools.showLegend
                         anchors.left: parent.left
                         anchors.bottom: parent.bottom
                         anchors.margins: 8
@@ -461,7 +465,7 @@ Item {
 
                     // Bottom-Right Floating Hover Concept Callout Pill
                     Rectangle {
-                        visible: flight.hoverText.length > 0
+                        visible: tools.in3D && flight.hoverText.length > 0
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         anchors.margins: 8
@@ -560,6 +564,7 @@ Item {
                             onClicked: flight.togglePlayFlight()
                         }
                         AbPill {
+                            visible: tools.in3D
                             text: flight.playingOrbit ? qsTr("Pause orbit") : qsTr("Orbit")
                             active: flight.playingOrbit
                             activeColor: "#E879A8"
@@ -706,7 +711,7 @@ Item {
 
                             // STACK GAP
                             RowLayout {
-                                visible: root.opticsExpanded
+                                visible: root.opticsExpanded && tools.in3D
                                 Layout.fillWidth: true; spacing: 6
                                 Text { text: qsTr("Layer gap"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#C084FC"; Layout.preferredWidth: 67 }
                                 Slider { Layout.fillWidth: true; implicitHeight: 20; from: 0.08; to: 0.72; stepSize: 0.02; value: flight.stackGap; onMoved: flight.stackGap = value }
@@ -730,7 +735,7 @@ Item {
                             }
                             // SHARP
                             RowLayout {
-                                visible: root.opticsExpanded
+                                visible: root.opticsExpanded && tools.terrain
                                 Layout.fillWidth: true; spacing: 6
                                 Text { text: qsTr("Sharpness"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
                                 Slider { Layout.fillWidth: true; implicitHeight: 20; from: 3.0; to: 24.0; stepSize: 0.5; value: flight.fmriSharpness; onMoved: flight.fmriSharpness = value }
@@ -738,7 +743,7 @@ Item {
                             }
                             // WIRE
                             RowLayout {
-                                visible: root.opticsExpanded
+                                visible: root.opticsExpanded && tools.in3D
                                 Layout.fillWidth: true; spacing: 6
                                 Text { text: qsTr("Wire"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
                                 Slider { Layout.fillWidth: true; implicitHeight: 20; from: 0.3; to: 3.5; stepSize: 0.1; value: flight.wireBoldness; onMoved: flight.wireBoldness = value }
@@ -748,14 +753,14 @@ Item {
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 4
-                                AbPill { text: qsTr("Ghosts ±1"); active: flight.showAdjGhosts; activeColor: "#38BDF8"; onClicked: flight.showAdjGhosts = !flight.showAdjGhosts }
-                                AbPill { text: qsTr("Canopy");       active: flight.showWire;      activeColor: "#FDE047"; onClicked: flight.showWire = !flight.showWire }
-                                AbPill { text: qsTr("Ribbon");       active: flight.showRibbon;    activeColor: "#E4B267"; onClicked: flight.showRibbon = !flight.showRibbon }
-                                AbPill { text: qsTr("Pillar");       active: flight.showOrbit;     activeColor: "#F472B6"; onClicked: flight.showOrbit = !flight.showOrbit }
+                                AbPill { visible: tools.in3D; text: qsTr("Ghosts ±1"); active: flight.showAdjGhosts; activeColor: "#38BDF8"; onClicked: flight.showAdjGhosts = !flight.showAdjGhosts }
+                                AbPill { visible: tools.in3D; text: qsTr("Canopy");       active: flight.showWire;      activeColor: "#FDE047"; onClicked: flight.showWire = !flight.showWire }
+                                AbPill { visible: tools.in3D; text: qsTr("Ribbon");       active: flight.showRibbon;    activeColor: "#E4B267"; onClicked: flight.showRibbon = !flight.showRibbon }
+                                AbPill { visible: tools.in3D; text: qsTr("Pillar");       active: flight.showOrbit;     activeColor: "#F472B6"; onClicked: flight.showOrbit = !flight.showOrbit }
                                 AbPill { text: flight.peakDecodeBusy ? "SelfIE…" : "SelfIE"; active: flight.selfIeEnabled; activeColor: "#F472B6"; tip: qsTr("Decode active peaks directly from the model via Patchscopes / SelfIE"); onClicked: flight.selfIeEnabled = !flight.selfIeEnabled }
-                                AbPill { text: qsTr("Peaks");        active: flight.showPeakLabels; activeColor: "#F59E0B"; onClicked: flight.showPeakLabels = !flight.showPeakLabels }
-                                AbPill { text: qsTr("Domains");      active: flight.showDomainLabels; activeColor: "#34D399"; onClicked: flight.showDomainLabels = !flight.showDomainLabels }
-                                AbPill { text: qsTr("Spin");         active: flight.autoSpin;      activeColor: "#4ADE80"; onClicked: flight.autoSpin = !flight.autoSpin }
+                                AbPill { visible: tools.in3D; text: qsTr("Peaks");        active: flight.showPeakLabels; activeColor: "#F59E0B"; onClicked: flight.showPeakLabels = !flight.showPeakLabels }
+                                AbPill { visible: tools.in3D; text: qsTr("Domains");      active: flight.showDomainLabels; activeColor: "#34D399"; onClicked: flight.showDomainLabels = !flight.showDomainLabels }
+                                AbPill { visible: tools.in3D; text: qsTr("Spin");         active: flight.autoSpin;      activeColor: "#4ADE80"; onClicked: flight.autoSpin = !flight.autoSpin }
                                 AbPill { text: qsTr("Loop");         active: flight.loopPlayback;  activeColor: root.secondaryCol; onClicked: flight.loopPlayback = !flight.loopPlayback }
                             }
                         }
@@ -1043,7 +1048,7 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: flight.statusText
+                                text: tools.in3D ? flight.statusText : qsTr("Shift-click to excite  ·  Right-click to ablate")
                                 HoverHandler { id: statusHover }
                                 ToolTip.visible: truncated && statusHover.hovered
                                 ToolTip.text: text

@@ -428,9 +428,12 @@ Item {
                             XenobraneStudioItem {
                                 id: xenoCanvas
                                 anchors.fill: parent
+                                anchors.topMargin: tools.in3D ? 0 : xenoTopHud.y + xenoTopHud.height + 2
                             }
 
                             // Floating Top HUD Control & Camera Strip (matching LeChatonFat!)
+                            ReadoutPointer { surface: xenoCanvas; multiModel: true }
+
                             Rectangle {
                                 id: xenoTopHud
                                 anchors.top: parent.top
@@ -451,6 +454,7 @@ Item {
                                         id: tools
                                         objectName: "flightTools"
                                         surface: xenoCanvas
+                                        multiModel: true
                                         accent: root.accentCol
                                     }
                                     // Consensus Alignment Status Badge (CKA & Mutual-25NN)
@@ -490,6 +494,7 @@ Item {
 
                             // Live Flight HUD Title Pill
                             Rectangle {
+                                visible: tools.in3D
                                 anchors.top: xenoTopHud.bottom
                                 anchors.left: parent.left
                                 anchors.topMargin: 6; anchors.leftMargin: 8
@@ -508,7 +513,7 @@ Item {
 
                             // Bottom-Left Floating Cortical Stack Legend Card
                             Rectangle {
-                                visible: tools.showLegend
+                                visible: tools.in3D && tools.showLegend
                                 anchors.left: parent.left; anchors.bottom: parent.bottom; anchors.margins: 8
                                 width: xLegendCol.implicitWidth + 16; height: xLegendCol.implicitHeight + 12
                                 radius: root.cornerRadius
@@ -561,7 +566,7 @@ Item {
 
                             // Bottom-Right Floating Hover Concept Callout Pill
                             Rectangle {
-                                visible: xenoCanvas.hoverText.length > 0
+                                visible: tools.in3D && xenoCanvas.hoverText.length > 0
                                 anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 8
                                 height: 24
                                 width: Math.min(parent.width - 280, xHovTxt.implicitWidth + 16)
@@ -640,6 +645,7 @@ Item {
                                     onClicked: xenoCanvas.togglePlayFlight()
                                 }
                                 XenoPill {
+                                    visible: tools.in3D
                                     text: xenoCanvas.playingOrbit ? qsTr("Pause orbit") : qsTr("Orbit")
                                     active: xenoCanvas.playingOrbit
                                     activeColor: "#F472B6"
@@ -745,7 +751,7 @@ Item {
                                     }
 
                                     RowLayout {
-                                        visible: root.opticsExpanded
+                                        visible: root.opticsExpanded && tools.in3D
                                         Layout.fillWidth: true; spacing: 6
                                         Text { text: qsTr("Layer gap"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#C084FC"; Layout.preferredWidth: 67 }
                                         Slider { Layout.fillWidth: true; implicitHeight: 19; from: 0.08; to: 0.72; stepSize: 0.02; value: xenoCanvas.stackGap; onMoved: xenoCanvas.stackGap = value }
@@ -766,14 +772,14 @@ Item {
                                         Text { text: xenoCanvas.flightSpeed.toFixed(1) + "×"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
                                     }
                                     RowLayout {
-                                        visible: root.opticsExpanded
+                                        visible: root.opticsExpanded && tools.terrain
                                         Layout.fillWidth: true; spacing: 6
                                         Text { text: qsTr("Sharpness"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
                                         Slider { Layout.fillWidth: true; implicitHeight: 19; from: 3.0; to: 24.0; stepSize: 0.5; value: xenoCanvas.fmriSharpness; onMoved: xenoCanvas.fmriSharpness = value }
                                         Text { text: xenoCanvas.fmriSharpness.toFixed(1) + "°"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
                                     }
                                     RowLayout {
-                                        visible: root.opticsExpanded
+                                        visible: root.opticsExpanded && tools.in3D
                                         Layout.fillWidth: true; spacing: 6
                                         Text { text: qsTr("Wire"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
                                         Slider { Layout.fillWidth: true; implicitHeight: 19; from: 0.3; to: 3.5; stepSize: 0.1; value: xenoCanvas.wireBoldness; onMoved: xenoCanvas.wireBoldness = value }
@@ -783,13 +789,13 @@ Item {
                                     // LeChatonFat Toggle Pills Grid (SPIN defaults to OFF!)
                                     Flow {
                                         Layout.fillWidth: true; spacing: 4
-                                        XenoPill { text: qsTr("Ghosts ±1"); active: xenoCanvas.showAdjGhosts; activeColor: "#38BDF8"; onClicked: xenoCanvas.showAdjGhosts = !xenoCanvas.showAdjGhosts }
-                                        XenoPill { text: qsTr("Canopy");       active: xenoCanvas.showWire;      activeColor: "#FDE047"; onClicked: xenoCanvas.showWire = !xenoCanvas.showWire }
-                                        XenoPill { text: qsTr("Ribbon");       active: xenoCanvas.showRibbons;   activeColor: "#E4B267"; onClicked: xenoCanvas.showRibbons = !xenoCanvas.showRibbons }
-                                        XenoPill { text: qsTr("Pillar");       active: xenoCanvas.showPillar;    activeColor: "#F472B6"; onClicked: xenoCanvas.showPillar = !xenoCanvas.showPillar }
-                                        XenoPill { text: qsTr("Peaks");        active: xenoCanvas.showPeakLabels; activeColor: "#F59E0B"; onClicked: xenoCanvas.showPeakLabels = !xenoCanvas.showPeakLabels }
-                                        XenoPill { text: qsTr("Domains");      active: xenoCanvas.showDomainLabels; activeColor: "#34D399"; onClicked: xenoCanvas.showDomainLabels = !xenoCanvas.showDomainLabels }
-                                        XenoPill { text: qsTr("Spin");         active: xenoCanvas.autoSpin;      activeColor: "#4ADE80"; onClicked: xenoCanvas.autoSpin = !xenoCanvas.autoSpin }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Ghosts ±1"); active: xenoCanvas.showAdjGhosts; activeColor: "#38BDF8"; onClicked: xenoCanvas.showAdjGhosts = !xenoCanvas.showAdjGhosts }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Canopy");       active: xenoCanvas.showWire;      activeColor: "#FDE047"; onClicked: xenoCanvas.showWire = !xenoCanvas.showWire }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Ribbon");       active: xenoCanvas.showRibbons;   activeColor: "#E4B267"; onClicked: xenoCanvas.showRibbons = !xenoCanvas.showRibbons }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Pillar");       active: xenoCanvas.showPillar;    activeColor: "#F472B6"; onClicked: xenoCanvas.showPillar = !xenoCanvas.showPillar }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Peaks");        active: xenoCanvas.showPeakLabels; activeColor: "#F59E0B"; onClicked: xenoCanvas.showPeakLabels = !xenoCanvas.showPeakLabels }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Domains");      active: xenoCanvas.showDomainLabels; activeColor: "#34D399"; onClicked: xenoCanvas.showDomainLabels = !xenoCanvas.showDomainLabels }
+                                        XenoPill { visible: tools.in3D; text: qsTr("Spin");         active: xenoCanvas.autoSpin;      activeColor: "#4ADE80"; onClicked: xenoCanvas.autoSpin = !xenoCanvas.autoSpin }
                                         XenoPill { text: qsTr("Loop");         active: xenoCanvas.loopPlayback;  activeColor: root.secondaryCol; onClicked: xenoCanvas.loopPlayback = !xenoCanvas.loopPlayback }
                                     }
 
@@ -797,6 +803,7 @@ Item {
 
                                     // Cross-Model Compare Mode Pills
                                     RowLayout {
+                                        visible: tools.terrain
                                         Layout.fillWidth: true; spacing: 4
                                         XenoPill { Layout.fillWidth: true; text: qsTr("Overlay");     active: xenoCanvas.compareMode === "overlay";         activeColor: root.accentCol;    onClicked: xenoCanvas.compareMode = "overlay" }
                                         XenoPill { Layout.fillWidth: true; text: qsTr("Diff A−B");    active: xenoCanvas.compareMode === "diff";            activeColor: "#A855F7";         onClicked: xenoCanvas.compareMode = "diff" }
@@ -804,7 +811,7 @@ Item {
                                     }
 
                                     RowLayout {
-                                        visible: xenoCanvas.compareMode !== "overlay"
+                                        visible: tools.terrain && xenoCanvas.compareMode !== "overlay"
                                         Layout.fillWidth: true; spacing: 5
                                         ComboBox {
                                             Layout.fillWidth: true; implicitHeight: 24
@@ -1139,7 +1146,7 @@ Item {
 
                                     Text {
                                         Layout.fillWidth: true
-                                        text: xenoCanvas.statusText
+                                        text: tools.in3D ? xenoCanvas.statusText : qsTr("Shift-click to excite  ·  Right-click to ablate")
                                         HoverHandler { id: statusHover }
                                         ToolTip.visible: truncated && statusHover.hovered
                                         ToolTip.text: text

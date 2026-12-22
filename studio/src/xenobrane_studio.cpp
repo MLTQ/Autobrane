@@ -156,7 +156,8 @@ QString shortDomainLabel(const QString &name) {
 
 }  // namespace
 
-XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
+XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : FlightCanvas(parent) {
+    connect(this, &FlightCanvas::presentationChanged, this, [this] { m_fbDirty = true; });
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setAcceptHoverEvents(true);
     setAntialiasing(true);
@@ -709,6 +710,7 @@ void XenobraneStudioItem::evalZToCoarse(const float *z, int kDim, std::vector<fl
 }
 
 void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
+    m_previewTrace = false;
     m_traces.clear();
     m_visibleModels.clear();
     const int kDim = result.value(QStringLiteral("k_dim"), 64).toInt();
@@ -751,6 +753,7 @@ void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
 }
 
 void XenobraneStudioItem::loadPreviewFlight(const QString &prompt, const QStringList &modelIds) {
+    m_previewTrace = true;
     m_traces.clear();
     m_visibleModels.clear();
     QStringList words = prompt.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -1987,7 +1990,10 @@ void XenobraneStudioItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
     if (static_cast<int>(coarseGrid.size()) < kCoarseGrid || baseAlpha <= 2) return;
     auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
     const float boldFactor = float(std::clamp(0.45 + 0.45 * m_wireBoldness * double(widthScale), 0.25, 2.2));
-    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor), 14, 225);
+    const bool dense = detailedMesh();
+    const float crowding = std::min(1.f, 8.f / float(std::max<std::size_t>(1, m_activeGhosts.size())));
+    const float opacity = dense ? 1.f : .56f * crowding;
+    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor * opacity), dense ? 14 : 6, 225);
     const bool thick = (m_wireBoldness * double(widthScale)) >= 1.85;
     const int xRayAlpha = xRayWhenOccluded
                               ? std::clamp(int(float(alpha) * (0.14f + 0.26f * wEase)), 0, 110)
@@ -2041,8 +2047,8 @@ void XenobraneStudioItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
     for (int jw = 0; jw < kWLat; ++jw) {
         for (int iw = 0; iw < kWLon; ++iw) {
             const int idx = jw * kWLon + iw;
-            if (iw + 1 < kWLon) drawEdge(wv[idx], wv[idx + 1]);
-            if (jw + 1 < kWLat) drawEdge(wv[idx], wv[idx + kWLon]);
+            if (iw + 1 < kWLon && (dense || jw % 2 == 0 || jw == kWLat - 1)) drawEdge(wv[idx], wv[idx + 1]);
+            if (jw + 1 < kWLat && (dense || iw % 2 == 0 || iw == kWLon - 1)) drawEdge(wv[idx], wv[idx + kWLon]);
         }
     }
 }
@@ -2537,6 +2543,10 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 }
 
 void XenobraneStudioItem::paint(QPainter *painter) {
+    if (displayMode() != "stack") {
+        paintReadout(painter, readoutFrame());
+        return;
+    }
     const int W = std::max(1, int(std::round(width())));
     const int H = std::max(1, int(std::round(height())));
     if (W < 32 || H < 32) return;
@@ -2581,7 +2591,7 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             for (const auto &tr : m_traces) {
                 if (!m_visibleModels.contains(tr.modelId) || tr.activeCoarse.size() != kCoarseGrid) continue;
                 rasterizeWireMesh(tr.activeCoarse, 0.025f + mi * 0.022f, kActiveHScale * 0.94f,
-                                  tr.color.red(), tr.color.green(), tr.color.blue(), 128,
+                                  tr.color.red(), tr.color.green(), tr.color.blue(), detailedMesh() ? 128 : 92,
                                   1.0f, false, 0.035f, W, H, wEase);
                 ++mi;
             }
@@ -2829,12 +2839,14 @@ void XenobraneStudioItem::paint(QPainter *painter) {
     }
 
     // PASS 10: Optional Top-5 Static Peak Labels + ★ Pinned Concept Beacon
-    if (m_showPeakLabels && !m_top10.empty()) {
+    const bool spotlight = !detailedMesh() && !m_showPeakLabels && m_pinnedConceptId < 0 &&
+                           !m_hoverSurfaceValid && m_sidebarHoverId < 0 && m_pins.empty() && !m_curTerrainDiverging;
+    if ((m_showPeakLabels || spotlight) && !m_top10.empty()) {
         QFont lblFont(QStringLiteral("monospace"), 8, QFont::DemiBold);
         painter->setFont(lblFont);
         QFontMetrics fm(lblFont);
         std::vector<QRectF> placed;
-        for (int rank = 0; rank < std::min(5, static_cast<int>(m_top10.size())); ++rank) {
+        for (int rank = 0; rank < std::min(spotlight ? 1 : 5, static_cast<int>(m_top10.size())); ++rank) {
             const int id = m_top10[static_cast<std::size_t>(rank)];
             const auto &c = m_concepts[static_cast<std::size_t>(id)];
             const float hS = std::max(0.f, sampleGrid(m_curZAct, c.lon, c.lat));
@@ -2843,6 +2855,10 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             rotWorld(wx, wy, wz, rx, ry, rz);
             if (wEase > 0.55f && rz < 0.05f) continue;
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (spotlight) {
+                drawPeakCallout(painter, {sx, sy}, c.name, m_rawSims[id], QColor("#f4b75b"));
+                break;
+            }
             if (sx < 14 || sx > W - 150 || sy < 56 || sy > H - 46) continue;
 
             const QColor col = (c.domainId >= 0 && std::size_t(c.domainId) < m_domains.size())
@@ -2928,4 +2944,70 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                                    std::max(m_hoverH, top.height), true);
         }
     }
+}
+
+FlightCanvas::Frame XenobraneStudioItem::readoutFrame() const {
+    Frame f;
+    f.accent = QColor("#ffc36c");
+    f.ground = QColor("#0b101d");
+    f.context = (m_previewTrace ? tr("Preview  ·  ") : QString()) + m_stepLabel;
+    if (m_traces.empty() || m_topConcepts.isEmpty() || (m_visibleModels.empty() && m_focusModel.isEmpty()))
+        return f;
+    f.selected = m_sidebarHoverId >= 0 ? m_sidebarHoverId : m_pinnedConceptId;
+    f.nx = kNLon;
+    f.ny = kNLat;
+    f.terrain = m_curZAct;
+    auto add = [&](int id, QColor color) {
+        auto &c = m_concepts[id];
+        f.rows.push_back({id, c.name, {c.lon, c.lat}, color, m_rawSims[id], {}});
+    };
+    for (const auto &v : m_topConcepts) {
+        const auto m = v.toMap();
+        add(m["id"].toInt(), QColor(m["color"].toString()));
+    }
+    if (m_pinnedConceptId >= 0 && m_pinnedConceptId < conceptCount() &&
+        std::find(m_top10.begin(), m_top10.end(), m_pinnedConceptId) == m_top10.end())
+        add(m_pinnedConceptId, f.accent);
+
+    if (displayMode() == "map") {
+        f.diverging = m_curTerrainDiverging;
+        f.positive = m_divPosCol;
+        f.negative = m_divNegCol;
+        f.difference = m_modelA + " − " + (m_compareMode == "diff" ? m_modelB :
+                       (m_focusModel.isEmpty() ? tr("Consensus") : m_focusModel));
+        if (!m_pins.empty()) f.context += tr("  ·  Sculpt preview");
+        return f;
+    }
+
+    if (!m_pins.empty()) f.context += tr("  ·  Scores before sculpting");
+    std::vector<float> z;
+    if (displayMode() == "models") {
+        for (const auto &trace : m_traces) {
+            if (!m_visibleModels.contains(trace.modelId)) continue;
+            if (trace.modelId == m_focusModel) f.activeColumn = double(f.columns.size());
+            sampleTraceZ(trace, m_tokenFrac, m_depthFrac, z);
+            const QString detail = trace.displayName + "  ·  " + trace.activeDepthLabel +
+                                   "  ·  " + trace.activeTokenText;
+            f.addColumn({trace.displayName, trace.modelId, detail, trace.color}, z, m_uXeno, m_kDim);
+        }
+    } else {
+        f.activeColumn = m_depthT;
+        // Each model has its own tap count. Reuse the stack's relative-depth
+        // interpolation and normalize the sum before computing cosine.
+        for (int d = 0; d < numTaps(); ++d) {
+            const double frac = double(d) / std::max(1, numTaps() - 1);
+            std::vector<float> sum(m_kDim);
+            for (const auto &trace : m_traces) {
+                if (m_focusModel.isEmpty() ? !m_visibleModels.contains(trace.modelId)
+                                           : m_focusModel != trace.modelId) continue;
+                sampleTraceZ(trace, m_tokenFrac, frac, z);
+                for (int k = 0; k < std::min(int(z.size()), m_kDim); ++k) sum[k] += z[k];
+            }
+            const float norm = std::sqrt(std::inner_product(sum.begin(), sum.end(), sum.begin(), 0.f));
+            for (auto &v : sum) v /= std::max(1.e-8f, norm);
+            const QString lbl = QString::number(qRound(100 * frac)) + "%";
+            f.addColumn({lbl, {}, tr("Relative depth %1").arg(lbl), {}}, sum, m_uXeno, m_kDim);
+        }
+    }
+    return f;
 }
