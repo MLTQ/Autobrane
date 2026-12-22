@@ -47,6 +47,12 @@ struct XbrnV1Pack {
   std::vector<float> mu_t;          // [nTaps * K]
   std::vector<DomainMeta> domains;
   std::vector<ConceptMeta> concepts;
+  std::vector<float> layout_fidelity;       // [C] exact 15-NN overlap in [0, 1]
+  std::vector<float> layout_fidelity_wide;  // [C] 150-NN overlap in [0, 1]
+  float mean_layout_fidelity = 0.0f;
+  float mean_layout_fidelity_wide = 0.0f;
+  float variance_captured = 0.0f;
+  float effective_rank = 0.0f;
 };
 
 // Per-model alignment record stored inside a multi-model XBRN v2 Xenobrane bundle
@@ -59,6 +65,8 @@ struct XenobraneMemberModel {
   int optimal_tap_index = 0;
   float lofo_mnn25 = 0.0f;
   float consensus_cka = 0.0f;
+  float variance_captured = 0.0f;   // Exact fraction of centered-unit variance in top-K PCs
+  float effective_rank = 0.0f;      // Spectral entropy eRank = exp(-sum(p log p)) of covariance
   std::vector<int32_t> tap_blocks;
   std::vector<std::string> tap_labels;
   std::vector<float> probe_cos;     // [nTaps]
@@ -83,6 +91,10 @@ struct XbrnV2Bundle {
   std::vector<float> lat;           // [C]
   std::vector<float> canopy_h;      // [C]
   std::vector<float> u_xeno;        // [C * K] canonical Procrustes consensus
+  std::vector<float> layout_fidelity;       // [C] exact 15-NN overlap in [0, 1]
+  std::vector<float> layout_fidelity_wide;  // [C] 150-NN overlap in [0, 1]
+  float mean_layout_fidelity = 0.0f;
+  float mean_layout_fidelity_wide = 0.0f;
   std::vector<XenobraneMemberModel> members;
   std::vector<float> mnn25_matrix;  // [M * M] pairwise Mutual-25NN
   std::vector<float> cka_matrix;    // [M * M] pairwise Linear CKA
@@ -92,7 +104,7 @@ struct XenobraneBuildReq {
   std::string bundle_name;
   std::filesystem::path probe_json;
   std::vector<std::string> model_ids;
-  int k_dim = 64;
+  int k_dim = 0;                    // 0 = auto (256 if >= 5000 concepts else 64), else [8, 1024]
   int max_concepts = 0;             // 0 = all in probe bank
   int procrustes_iters = 10;
   bool reuse_cached_npz = true;
@@ -116,6 +128,8 @@ struct ModelFlightTrace {
   std::vector<std::string> token_texts;
   std::vector<float> z_proj;        // [num_tokens * num_taps * K] projected into shared Xenobrane space
   std::vector<float> top_concept_scores; // Summary resonance per token/depth
+  std::vector<float> out_of_brane_ratios; // [num_tokens * num_taps]
+  float mean_out_of_brane = 0.0f;
 };
 
 struct MultiModelFlightResult {
@@ -129,7 +143,8 @@ struct XenobranePin {
   int concept_id = -1;
   std::string label;
   float delta_beta = 0.0f;          // > 0 raise/excite, < 0 lower/directional ablate
-  std::vector<float> custom_z64;    // Optional arbitrary 64D shared-space direction
+  std::vector<float> custom_z64;    // Legacy alias for arbitrary k_dim shared-space direction
+  std::vector<float> custom_z;      // Arbitrary k_dim shared-space direction (takes precedence if sized == k_dim)
 };
 
 struct PortPinsReq {

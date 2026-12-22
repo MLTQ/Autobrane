@@ -1592,14 +1592,16 @@ QVariantMap EngineClient::activeSpaceJob(const QString &modelId) const {
     return {};
 }
 
-void EngineClient::startAutobraneBuild(const QString &modelId, int maxConcepts) {
+void EngineClient::startAutobraneBuild(const QString &modelId, int maxConcepts, int kDim) {
     if (modelId.isEmpty()) return;
+    const int clampedK = std::clamp(kDim, 8, 1024);
     QJsonObject body{{QStringLiteral("model"), modelId},
-                     {QStringLiteral("max_concepts"), std::clamp(maxConcepts, 128, 10000)}};
+                     {QStringLiteral("max_concepts"), std::clamp(maxConcepts, 128, 10000)},
+                     {QStringLiteral("k_dim"), clampedK}};
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/build"));
     req.setTransferTimeout(15000);
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, maxConcepts] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, maxConcepts, clampedK] {
         reply->deleteLater();
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() != QNetworkReply::NoError ||
@@ -1607,8 +1609,9 @@ void EngineClient::startAutobraneBuild(const QString &modelId, int maxConcepts) 
             const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
             emit toast(tr("Autobrane pack build failed: %1").arg(err), true);
         } else {
-            emit toast(tr("Started native XBRN v1 Autobrane fit (%1 concepts) for %2")
+            emit toast(tr("Started native XBRN v1 Autobrane fit (%1 concepts · %2D) for %3")
                            .arg(maxConcepts)
+                           .arg(clampedK)
                            .arg(modelId),
                        false);
             pollAutobraneJobs();
@@ -2011,12 +2014,13 @@ void EngineClient::startXenobraneBuild(const QString &bundleName, const QString 
                                        const QStringList &modelIds, int kDim, int maxConcepts,
                                        int procrustesIters, bool reuseCachedNpz,
                                        bool alsoExportV1Packs) {
+    const int clampedK = std::clamp(kDim, 8, 1024);
     QJsonObject body;
     body.insert(QStringLiteral("bundle_name"), bundleName);
     if (!probeJsonPath.trimmed().isEmpty())
         body.insert(QStringLiteral("probe_json"), probeJsonPath.trimmed());
     body.insert(QStringLiteral("model_ids"), QJsonArray::fromStringList(modelIds));
-    body.insert(QStringLiteral("k_dim"), kDim);
+    body.insert(QStringLiteral("k_dim"), clampedK);
     body.insert(QStringLiteral("max_concepts"), maxConcepts);
     body.insert(QStringLiteral("procrustes_iters"), procrustesIters);
     body.insert(QStringLiteral("reuse_cached_npz"), reuseCachedNpz);
@@ -2024,7 +2028,7 @@ void EngineClient::startXenobraneBuild(const QString &bundleName, const QString 
 
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/xenobrane/build"));
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, bundleName] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, bundleName, clampedK] {
         reply->deleteLater();
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() != QNetworkReply::NoError ||
@@ -2032,7 +2036,8 @@ void EngineClient::startXenobraneBuild(const QString &bundleName, const QString 
             const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
             emit toast(tr("Xenobrane build failed: %1").arg(err), true);
         } else {
-            emit toast(tr("Started Xenobrane build '%1' (%2)")
+            emit toast(tr("Started %1D Xenobrane build '%2' (%3)")
+                           .arg(clampedK)
                            .arg(bundleName, doc.object().value(QStringLiteral("job_id")).toString()),
                        false);
             pollXenobraneBuilds();
@@ -2122,6 +2127,212 @@ void EngineClient::portXenobranePins(const QString &bundleId, const QVariantList
                        .arg(resMap.value(QStringLiteral("targets")).toList().size()),
                    false);
         pollStatus();
+    });
+}
+
+void EngineClient::fetchConceptLibrary(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    const QString path = QStringLiteral("/v1/concepts/library?model=") +
+                         QString::fromUtf8(QUrl::toPercentEncoding(modelId));
+    QNetworkRequest req = makeJsonRequest(path);
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (obj.value(QStringLiteral("ok")).toBool(true)) {
+            emit conceptLibraryLoaded(modelId, obj.toVariantMap());
+        }
+    });
+}
+
+void EngineClient::decomposeConceptPrompt(const QString &modelId, const QString &prompt,
+                                          bool harvestToPool) {
+    if (modelId.isEmpty() || prompt.trimmed().isEmpty()) return;
+    if (++m_conceptBusyCount == 1) emit conceptLibraryBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("harvest_to_pool"), harvestToPool);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/concepts/decompose"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (--m_conceptBusyCount <= 0) {
+            m_conceptBusyCount = 0;
+            emit conceptLibraryBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Concept decompose failed: %1").arg(err), true);
+            return;
+        }
+        const QVariantMap vm = obj.toVariantMap();
+        emit conceptDecomposed(modelId, vm);
+        const double unexp = obj.value(QStringLiteral("mean_unexplained_share")).toDouble(0.0) * 100.0;
+        const int added = obj.value(QStringLiteral("pool_appended")).toInt(0);
+        emit toast(tr("Decomposed prompt on %1 · %2% unexplained · +%3 to uncharted pool")
+                       .arg(modelId)
+                       .arg(unexp, 0, 'f', 1)
+                       .arg(added),
+                   false);
+        fetchConceptLibrary(modelId);
+    });
+}
+
+void EngineClient::harvestConceptAtoms(const QString &modelId, int maxNewAtoms) {
+    if (modelId.isEmpty()) return;
+    if (++m_conceptBusyCount == 1) emit conceptLibraryBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("max_new_atoms"), std::clamp(maxNewAtoms, 1, 128));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/concepts/harvest"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (--m_conceptBusyCount <= 0) {
+            m_conceptBusyCount = 0;
+            emit conceptLibraryBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Concept harvest failed: %1").arg(err), true);
+            return;
+        }
+        const QVariantMap vm = obj.toVariantMap();
+        emit conceptHarvested(modelId, vm);
+        const int nNew = obj.value(QStringLiteral("new_atoms_added")).toInt(0);
+        const int nTot = obj.value(QStringLiteral("total_atoms")).toInt(0);
+        emit toast(tr("Harvested +%1 new concept atom(s) on %2 (%3 total)").arg(nNew).arg(modelId).arg(nTot), false);
+        fetchConceptLibrary(modelId);
+    });
+}
+
+void EngineClient::autointerpConceptAtoms(const QString &modelId, const QStringList &atomIds,
+                                          const QString &describerModel) {
+    if (modelId.isEmpty()) return;
+    if (++m_conceptBusyCount == 1) emit conceptLibraryBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    if (!atomIds.isEmpty())
+        body.insert(QStringLiteral("atom_ids"), QJsonArray::fromStringList(atomIds));
+    if (!describerModel.trimmed().isEmpty())
+        body.insert(QStringLiteral("describer_model"), describerModel.trimmed());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/concepts/autointerp"));
+    req.setTransferTimeout(300000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (--m_conceptBusyCount <= 0) {
+            m_conceptBusyCount = 0;
+            emit conceptLibraryBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Autointerp falsification failed: %1").arg(err), true);
+            return;
+        }
+        const QVariantMap vm = obj.toVariantMap();
+        emit conceptAutointerped(modelId, vm);
+        const int ver = obj.value(QStringLiteral("verified_count")).toInt(0);
+        const int xeno = obj.value(QStringLiteral("xeno_count")).toInt(0);
+        emit toast(tr("Falsified labels on %1 · %2 verified · %3 ξ-xeno").arg(modelId).arg(ver).arg(xeno), false);
+        fetchConceptLibrary(modelId);
+    });
+}
+
+void EngineClient::verifyConceptKnockout(const QString &modelId, const QString &atomId,
+                                         const QString &prompt, int pos) {
+    if (modelId.isEmpty() || atomId.isEmpty()) return;
+    if (++m_conceptBusyCount == 1) emit conceptLibraryBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("atom_id"), atomId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("pos"), pos);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/concepts/knockout_verify"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, atomId] {
+        reply->deleteLater();
+        if (--m_conceptBusyCount <= 0) {
+            m_conceptBusyCount = 0;
+            emit conceptLibraryBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Knockout verify (%1) failed: %2").arg(atomId, err), true);
+            return;
+        }
+        const QVariantMap vm = obj.toVariantMap();
+        emit conceptKnockoutVerified(modelId, vm);
+        const bool verified = obj.value(QStringLiteral("causal_verified")).toBool(false);
+        const double ratio = obj.value(QStringLiteral("causal_ratio")).toDouble(0.0);
+        emit toast(tr("Knockout %1: %2 (causal ratio %3×)")
+                       .arg(atomId, verified ? tr("CAUSAL VERIFIED") : tr("sub-threshold"))
+                       .arg(ratio, 0, 'f', 2),
+                   false);
+        fetchConceptLibrary(modelId);
+    });
+}
+
+void EngineClient::projectConceptToXenobrane(const QString &modelId, const QString &atomId,
+                                             const QString &bundleId) {
+    if (modelId.isEmpty() || atomId.isEmpty()) return;
+    if (++m_conceptBusyCount == 1) emit conceptLibraryBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("atom_id"), atomId);
+    if (!bundleId.trimmed().isEmpty())
+        body.insert(QStringLiteral("bundle_id"), bundleId.trimmed());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/concepts/project_xenobrane"));
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, atomId] {
+        reply->deleteLater();
+        if (--m_conceptBusyCount <= 0) {
+            m_conceptBusyCount = 0;
+            emit conceptLibraryBusyChanged();
+        }
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Xenobrane projection (%1) failed: %2").arg(atomId, err), true);
+            return;
+        }
+        const QVariantMap vm = obj.toVariantMap();
+        emit conceptProjectedToXenobrane(modelId, vm);
+        const double oob = obj.value(QStringLiteral("out_of_brane_ratio")).toDouble(0.0) * 100.0;
+        const int kDim = obj.value(QStringLiteral("k_dim")).toInt(0);
+        emit toast(tr("Projected %1 → %2D Xenobrane · OOB %3%")
+                       .arg(atomId)
+                       .arg(kDim)
+                       .arg(oob, 0, 'f', 1),
+                   false);
+        fetchConceptLibrary(modelId);
     });
 }
 

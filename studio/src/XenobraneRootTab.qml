@@ -61,6 +61,80 @@ Item {
         }
     }
 
+    property string selectedProbeBank: "10k"   // "1k" (default 64D) | "10k" (default 256D)
+    property int selectedKDim: 256             // 64 | 128 | 256 | 512
+    readonly property int activeKDim: xenoCanvas.bundleLoaded
+                                      ? xenoCanvas.kDim
+                                      : Number(root.activeBundle.k_dim || xenoCanvas.kDim || 64)
+    readonly property real activeMeanFidelity: {
+        if (xenoCanvas.bundleLoaded && xenoCanvas.meanLayoutFidelity >= 0)
+            return xenoCanvas.meanLayoutFidelity
+        if (root.activeBundle && root.activeBundle.mean_layout_fidelity !== undefined &&
+            Number(root.activeBundle.mean_layout_fidelity) > 0)
+            return Number(root.activeBundle.mean_layout_fidelity)
+        return xenoCanvas.meanLayoutFidelity
+    }
+
+    function memberEffectiveRank(idx) {
+        if (root.activeBundle && root.activeBundle.member_effective_rank &&
+            idx < root.activeBundle.member_effective_rank.length) {
+            return Number(root.activeBundle.member_effective_rank[idx])
+        }
+        if (root.activeBundle && root.activeBundle.members && idx < root.activeBundle.members.length &&
+            root.activeBundle.members[idx].effective_rank !== undefined) {
+            return Number(root.activeBundle.members[idx].effective_rank)
+        }
+        if (xenoCanvas.memberStats && idx < xenoCanvas.memberStats.length &&
+            xenoCanvas.memberStats[idx].effective_rank !== undefined) {
+            return Number(xenoCanvas.memberStats[idx].effective_rank)
+        }
+        return -1.0
+    }
+
+    function memberVarianceCaptured(idx) {
+        if (root.activeBundle && root.activeBundle.member_variance_captured &&
+            idx < root.activeBundle.member_variance_captured.length) {
+            return Number(root.activeBundle.member_variance_captured[idx])
+        }
+        if (root.activeBundle && root.activeBundle.members && idx < root.activeBundle.members.length &&
+            root.activeBundle.members[idx].variance_captured !== undefined) {
+            return Number(root.activeBundle.members[idx].variance_captured)
+        }
+        if (xenoCanvas.memberStats && idx < xenoCanvas.memberStats.length &&
+            xenoCanvas.memberStats[idx].variance_captured !== undefined) {
+            return Number(xenoCanvas.memberStats[idx].variance_captured)
+        }
+        return -1.0
+    }
+
+    function fidelityBadgeColor(fid) {
+        if (fid < 0) return "#94A3B8"
+        if (fid >= 0.30) return "#10B981"
+        if (fid >= 0.10) return "#F59E0B"
+        return "#EF4444"
+    }
+
+    function oobBadgeColor(oob) {
+        if (oob < 0) return "#94A3B8"
+        if (oob < 0.35) return "#34D399"
+        if (oob < 0.60) return "#F59E0B"
+        return "#F87171"
+    }
+
+    function applyProbeBankDefaultDim(bankKey) {
+        root.selectedProbeBank = bankKey
+        root.selectedKDim = (bankKey === "1k") ? 64 : 256
+    }
+
+    function maybeInferBankFromPath(path) {
+        var low = String(path || "").toLowerCase()
+        if (low.indexOf("10k") >= 0 || low.indexOf("10000") >= 0) {
+            root.applyProbeBankDefaultDim("10k")
+        } else if (low.indexOf("1k") >= 0 || low.indexOf("1000") >= 0) {
+            root.applyProbeBankDefaultDim("1k")
+        }
+    }
+
     function meanOffDiag(mat, n) {
         if (!mat || n < 2) return 0.0
         var sum = 0.0, cnt = 0
@@ -111,6 +185,15 @@ Item {
     Connections {
         target: engine
         function onXenoFlightReady(result) {
+            const bundle = engine.xenoBundles.find(b => b.bundle_id === result.bundle_id)
+            if (bundle && bundle.path && (!xenoCanvas.bundleLoaded || xenoCanvas.bundleId !== result.bundle_id)) {
+                if (!xenoCanvas.loadBundleFile(bundle.path)) {
+                    root.bundleError = xenoCanvas.statusText
+                    return
+                }
+                root.openedBundle = null
+                root.selectedBundleId = result.bundle_id
+            }
             xenoCanvas.ingestFlightResult(result)
         }
         function onXenoPinsPorted(result) {
@@ -121,9 +204,10 @@ Item {
     Connections {
         target: filePicker
         function onOpenSelected(path, tag) {
-            if (tag === "xeno_probe")
+            if (tag === "xeno_probe") {
                 builder.probePath = path
-            else if (tag === "xeno_bundle")
+                root.maybeInferBankFromPath(path)
+            } else if (tag === "xeno_bundle")
                 root.openBundle(path)
         }
     }
@@ -456,6 +540,13 @@ Item {
                                         surface: xenoCanvas
                                         multiModel: true
                                         accent: root.accentCol
+                                    }
+                                    Text {
+                                        height: 24; verticalAlignment: Text.AlignVCenter
+                                        color: theme.textMuted; font.pixelSize: 11
+                                        text: xenoCanvas.kDim + "D" +
+                                              (xenoCanvas.meanLayoutFidelity >= 0 ? qsTr(" · Fidelity %1%").arg(Math.round(xenoCanvas.meanLayoutFidelity * 100)) : "") +
+                                              (xenoCanvas.liveOutOfBrane >= 0 ? qsTr(" · Outside %1%").arg(Math.round(xenoCanvas.liveOutOfBrane * 100)) : "")
                                     }
                                     // Consensus Alignment Status Badge (CKA & Mutual-25NN)
                                     Rectangle {
@@ -793,6 +884,14 @@ Item {
                                         XenoPill { visible: tools.in3D; text: qsTr("Canopy");       active: xenoCanvas.showWire;      activeColor: "#FDE047"; onClicked: xenoCanvas.showWire = !xenoCanvas.showWire }
                                         XenoPill { visible: tools.in3D; text: qsTr("Ribbon");       active: xenoCanvas.showRibbons;   activeColor: "#E4B267"; onClicked: xenoCanvas.showRibbons = !xenoCanvas.showRibbons }
                                         XenoPill { visible: tools.in3D; text: qsTr("Pillar");       active: xenoCanvas.showPillar;    activeColor: "#F472B6"; onClicked: xenoCanvas.showPillar = !xenoCanvas.showPillar }
+                                        XenoPill {
+                                            visible: tools.in3D
+                                            text: qsTr("Fidelity")
+                                            active: xenoCanvas.showFidelityOverlay
+                                            activeColor: root.fidelityBadgeColor(root.activeMeanFidelity)
+                                            tip: qsTr("Show local layout fidelity. Red indicates more distortion.")
+                                            onClicked: xenoCanvas.showFidelityOverlay = !xenoCanvas.showFidelityOverlay
+                                        }
                                         XenoPill { visible: tools.in3D; text: qsTr("Peaks");        active: xenoCanvas.showPeakLabels; activeColor: "#F59E0B"; onClicked: xenoCanvas.showPeakLabels = !xenoCanvas.showPeakLabels }
                                         XenoPill { visible: tools.in3D; text: qsTr("Domains");      active: xenoCanvas.showDomainLabels; activeColor: "#34D399"; onClicked: xenoCanvas.showDomainLabels = !xenoCanvas.showDomainLabels }
                                         XenoPill { visible: tools.in3D; text: qsTr("Spin");         active: xenoCanvas.autoSpin;      activeColor: "#4ADE80"; onClicked: xenoCanvas.autoSpin = !xenoCanvas.autoSpin }
@@ -842,6 +941,8 @@ Item {
                                             delegate: XenoPill {
                                                 required property var modelData
                                                 text: (modelData.display_name || modelData.model_id).split(" ")[0]
+                                                tip: modelData.display_name + " · " + (modelData.top_concept || "—") +
+                                                     (modelData.out_of_brane >= 0 ? qsTr(" · Outside brane %1%").arg(Math.round(modelData.out_of_brane * 100)) : "")
                                                 active: xenoCanvas.focusModel === modelData.model_id
                                                 activeColor: modelData.color || root.secondaryCol
                                                 onClicked: xenoCanvas.focusModel = (xenoCanvas.focusModel === modelData.model_id ? "" : modelData.model_id)

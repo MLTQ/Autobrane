@@ -69,12 +69,16 @@ std::vector<XenobraneBundleSummary> XenobraneService::list_bundles() const {
       s.path = ent.path();
       s.concept_count = b.concept_count;
       s.k_dim = b.k_dim;
+      s.mean_layout_fidelity = b.mean_layout_fidelity;
+      s.mean_layout_fidelity_wide = b.mean_layout_fidelity_wide;
       s.mnn25_matrix = b.mnn25_matrix;
       s.cka_matrix = b.cka_matrix;
       for (const auto& mm : b.members) {
         s.member_ids.push_back(mm.model_id);
         s.member_names.push_back(mm.display_name);
         s.member_themes.push_back(mm.theme_hex);
+        s.member_variance_captured.push_back(mm.variance_captured);
+        s.member_effective_rank.push_back(mm.effective_rank);
       }
       out.push_back(std::move(s));
     } catch (...) {
@@ -283,17 +287,20 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
         }
       }
 
+      const int resolved_k =
+          XenobraneMath::resolve_k_dim(req.k_dim, static_cast<int>(concepts.size()));
       update([&](XenobraneBuildJobStatus& st) {
         st.state = "aligning";
         st.progress = 0.70;
-        st.stage = "Running native cuSOLVER LOFO + Generalized Orthogonal Procrustes";
+        st.stage = "Running native cuSOLVER " + std::to_string(resolved_k) +
+                   "D LOFO + Generalized Orthogonal Procrustes";
       });
 
       const int dev_id = std::max(0, coord_.hardware().primary_device);
       XenobraneMath math(dev_id);
       auto bundle = math.build_consensus(
           bid, req.bundle_name.empty() ? bid : req.bundle_name, probe_path.filename().string(),
-          domains, concepts, model_acts, req.k_dim, req.procrustes_iters,
+          domains, concepts, model_acts, resolved_k, req.procrustes_iters,
           [&](double frac, const std::string& stg) {
             update([&](XenobraneBuildJobStatus& st) {
               st.progress = 0.70 + 0.28 * frac;
@@ -501,10 +508,12 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         coord_.unload_all("autobrane_fit");
       }
 
+      const int resolved_k = XenobraneMath::resolve_k_dim(req.k_dim, C);
       update([&](AutobraneBuildJobStatus& st) {
         st.state = "fitting";
         st.progress = 0.78;
-        st.stage = "Fitting native cuSOLVER 64D Plato's Key across all tap layers";
+        st.stage = "Fitting native cuSOLVER " + std::to_string(resolved_k) +
+                   "D Plato's Key across all tap layers";
       });
 
       const int dev_id = std::max(0, coord_.hardware().primary_device);
@@ -512,7 +521,7 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
       std::vector<ModelConceptActivations> one{std::move(ma)};
       auto bundle = math.build_consensus(
           req.model_id + "_autobrane", "FHK-" + std::to_string(C) + " Live Plato's Key",
-          probe_path.filename().string(), domains, concepts, one, 64, 1,
+          probe_path.filename().string(), domains, concepts, one, resolved_k, 1,
           [&](double frac, const std::string& stg) {
             update([&](AutobraneBuildJobStatus& st) {
               st.progress = 0.78 + 0.20 * frac;
@@ -542,11 +551,16 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         st.state = "done";
         st.progress = 1.0;
         st.stage = "Ready (" + std::to_string(C) + " concepts · " +
+                   std::to_string(v1.k_dim) + "D · " +
                    std::to_string(v1.num_taps) + "L)";
         st.output_path = out_path;
       });
-      spdlog::info("[XenobraneService] Built XBRN v1 Autobrane pack for {} ({} concepts, {}L) -> {}",
-                   req.model_id, C, v1.num_taps, out_path.string());
+      spdlog::info(
+          "[XenobraneService] Built XBRN v1 Autobrane pack for {} ({} concepts, {}D, {}L, "
+          "fid15={:.3f}, fid150={:.3f}, var={:.3f}, eRank={:.1f}) -> {}",
+          req.model_id, C, v1.k_dim, v1.num_taps, v1.mean_layout_fidelity,
+          v1.mean_layout_fidelity_wide, v1.variance_captured, v1.effective_rank,
+          out_path.string());
     } catch (const std::exception& ex) {
       spdlog::error("[XenobraneService] Autobrane build {} failed: {}", raw->status.job_id,
                     ex.what());
@@ -618,15 +632,23 @@ MultiModelFlightResult XenobraneService::run_query_flight(const MultiModelFlight
 
     const int K = static_cast<int>(bundle->k_dim);
     const int H = member->hidden_dim;
-    tr.z_proj.resize(static_cast<std::size_t>(tr.num_tokens) * tr.num_taps * K);
+    const std::size_t n_pts = static_cast<std::size_t>(tr.num_tokens) * tr.num_taps;
+    tr.z_proj.resize(n_pts * K);
+    tr.out_of_brane_ratios.resize(n_pts, 0.0f);
+    double oob_sum = 0.0;
     for (int t = 0; t < tr.num_tokens; ++t) {
       for (int d = 0; d < tr.num_taps; ++d) {
-        const float* h_ptr = batch.data.data() + (static_cast<std::size_t>(t) * batch.num_layers + d) * H;
-        const auto z = XenobraneMath::project_residual(*member, d, h_ptr, K);
-        std::copy(z.begin(), z.end(),
-                  tr.z_proj.begin() + (static_cast<std::size_t>(t) * tr.num_taps + d) * K);
+        const float* h_ptr =
+            batch.data.data() + (static_cast<std::size_t>(t) * batch.num_layers + d) * H;
+        const auto proj = XenobraneMath::project_residual_full(*member, d, h_ptr, K);
+        const std::size_t pt_idx = static_cast<std::size_t>(t) * tr.num_taps + d;
+        std::copy(proj.z_unit.begin(), proj.z_unit.end(), tr.z_proj.begin() + pt_idx * K);
+        tr.out_of_brane_ratios[pt_idx] = proj.out_of_brane_ratio;
+        oob_sum += static_cast<double>(proj.out_of_brane_ratio);
       }
     }
+    tr.mean_out_of_brane =
+        n_pts > 0 ? static_cast<float>(oob_sum / static_cast<double>(n_pts)) : 0.0f;
 
     {
       std::lock_guard<std::mutex> lk(mu_);

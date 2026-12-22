@@ -61,6 +61,10 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(bool isLiveFit READ isLiveFit NOTIFY packChanged)
     Q_PROPERTY(int numTaps READ numTaps NOTIFY packChanged)
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY packChanged)
+    Q_PROPERTY(int packKDim READ packKDim NOTIFY packChanged)
+    Q_PROPERTY(double meanLayoutFidelity READ meanLayoutFidelity NOTIFY packChanged)
+    Q_PROPERTY(double liveOutOfBrane READ liveOutOfBrane NOTIFY frameChanged)
+    Q_PROPERTY(bool showFidelityOverlay READ showFidelityOverlay WRITE setShowFidelityOverlay NOTIFY displayChanged)
     Q_PROPERTY(QStringList tapLabels READ tapLabels NOTIFY packChanged)
     Q_PROPERTY(QString famTag READ famTag NOTIFY packChanged)
     Q_PROPERTY(QString modeText READ modeText NOTIFY packChanged)
@@ -169,6 +173,11 @@ public:
     bool isLiveFit() const;
     int numTaps() const;
     int conceptCount() const;
+    int packKDim() const;
+    double meanLayoutFidelity() const;
+    double liveOutOfBrane() const { return m_liveOutOfBrane; }
+    bool showFidelityOverlay() const { return m_showFidelityOverlay; }
+    void setShowFidelityOverlay(bool v);
     QStringList tapLabels() const;
     QString famTag() const;
     QString modeText() const;
@@ -300,6 +309,8 @@ signals:
     void accentColorChanged();
     void packChanged();
     void viewChanged();
+    void displayChanged();
+    void frameChanged();
     void flightChanged();
     void flightTokensChanged();
     void hoverChanged();
@@ -357,14 +368,17 @@ private:
         std::vector<DomainMeta> domains;  // [D]
 
         std::vector<ConceptMeta> concepts;
-        std::vector<float> lon;       // [C]
-        std::vector<float> lat;       // [C]
-        std::vector<float> canopyH;   // [C]
-        std::vector<float> cU3;       // [C * 3]
-        std::vector<float> uXeno;     // [C * K]
-        std::vector<float> muX;       // [numTaps * H]
-        std::vector<float> wPk;       // [numTaps * H * K]
-        std::vector<float> muT;       // [numTaps * K]
+        std::vector<float> lon;             // [C]
+        std::vector<float> lat;             // [C]
+        std::vector<float> canopyH;         // [C]
+        std::vector<float> layoutFidelity;  // [C] optional per-concept 15-NN layout fidelity [0..1]
+        float meanLayoutFidelity = -1.f;
+        bool hasLayoutFidelity = false;
+        std::vector<float> cU3;             // [C * 3]
+        std::vector<float> uXeno;           // [C * K]
+        std::vector<float> muX;             // [numTaps * H]
+        std::vector<float> wPk;             // [numTaps * H * K]
+        std::vector<float> muT;             // [numTaps * K]
     };
 
     struct FlightStep {
@@ -374,8 +388,9 @@ private:
         int pos = 0;
         bool inThinking = false;
         bool isPrefill = false;
-        std::vector<std::array<float, 64>> rawZ;        // [numTaps]
-        std::vector<std::array<float, 64>> emaZ;        // [numTaps]
+        std::vector<std::vector<float>> rawZ;           // [numTaps][kDim]
+        std::vector<std::vector<float>> emaZ;           // [numTaps][kDim]
+        std::vector<float> outOfBrane;                  // [numTaps] ||h_perp|| / ||h_c|| in [0..1], <0 if n/a
         std::vector<std::array<float, 3>> pos3;         // [numTaps]
         std::vector<std::vector<std::uint16_t>> rawH16; // [numTaps][H] unit-normed native residual (FP16)
     };
@@ -432,7 +447,7 @@ private:
         bool locked = false;
         bool directionalAblate = false;
         bool hasNativeVec = false;
-        std::array<float, 64> z64{};
+        std::vector<float> zVec;       // [kDim]
         std::vector<float> steerVec;   // [H] zero-centered contrastive direction
         // Screen-space 3D handle hit geometry (updated during paint)
         QPointF baseScr;
@@ -446,12 +461,13 @@ private:
     void loadPackFile();
     void ensureKernel(float deg);
     void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
-    void sampleZ64(double tVal, double lVal, float outZ[64]) const;
-    void evalZ64ToCoarse(const float z64[64], std::vector<float> &outCoarse, bool captureTop10);
+    void sampleZ(double tVal, double lVal, std::vector<float> &outZ) const;
+    void evalZToCoarse(const float *z, int kDim, std::vector<float> &outCoarse, bool captureTop10);
     void rebuildCanopyGrid();
+    void rebuildFidelityGrid();
     void adaptPreviewPackForLive(int numTapsIn, int hiddenDim);
     void rebuildAllEma();
-    void computeAttractorFromZ(const float *z64, float out3[3]) const;
+    void computeAttractorFromZ(const float *z, int kDim, float out3[3]) const;
     void syncFrame(bool forceUi);
     float sampleGrid(const std::vector<float> &grid, float lonN, float latN) const;
     float sampleCoarseGrid(const std::vector<float> &grid, float lonN, float latN) const;
@@ -477,7 +493,7 @@ private:
 
     // Concept Sculpting, Locked Excitations/Ablations & Counterfactual Branch helpers
     QString resolvedApiBaseUrl() const;
-    std::vector<float> buildContrastiveVecFromZ64(const float z64[64]);
+    std::vector<float> buildContrastiveVecFromZ(const float *z, int kDim);
     QJsonObject serializeSculptPinJson(const SculptPin &pin) const;
     void syncSculptLocksToServer(bool forceClear = false);
     int hitTestSculptHandle(const QPointF &pos) const;
@@ -524,8 +540,10 @@ private:
 
     std::vector<float> m_coarseCan;  // [kCoarseGrid]
     std::vector<float> m_coarseAct;  // [kCoarseGrid]
+    std::vector<float> m_coarseFid;  // [kCoarseGrid]
     std::vector<float> m_curZCan;    // [kNGrid]
     std::vector<float> m_curZAct;    // [kNGrid]
+    std::vector<float> m_curZFid;    // [kNGrid]
     std::vector<float> m_curRes;     // [C]
     std::vector<float> m_rawSims;    // [C] (active layer cosines)
     std::vector<float> m_tmpSims;    // [C] (scratch buffer for ghost layers)
@@ -536,7 +554,7 @@ private:
     std::uint64_t m_flightGen = 1;
     int m_lastIngestedPos = -1;
     std::vector<int> m_attrLandmarks;           // <=512 stratified concept indices for fast ribbon attractor
-    std::vector<std::vector<float>> m_tapPinv;  // [numTaps][64 * H] lazy ridge pseudoinverse W_PK^+
+    std::vector<std::vector<float>> m_tapPinv;  // [numTaps][kDim * H] lazy ridge pseudoinverse W_PK^+
     bool m_generationBusy = false;
     bool m_liveFrameDirty = false;
     bool m_tokenListDirty = false;
@@ -562,6 +580,7 @@ private:
     bool m_showWire = true;
     bool m_showDomainLabels = false;
     bool m_showPeakLabels = false;
+    bool m_showFidelityOverlay = false;
     bool m_autoSpin = false;
     bool m_liveFollow = true;
     bool m_loopPlayback = true;
@@ -596,6 +615,8 @@ private:
     double m_animSec = 0.0;
     bool m_fbDirty = true;
     bool m_canopyDirty = true;
+    bool m_fidelityDirty = true;
+    double m_liveOutOfBrane = -1.0;
 
     // Active-brane hover-to-focus state
     bool m_hoverActive = false;
@@ -647,7 +668,7 @@ private:
     QString m_lastExtractedLabel;
     float m_lastExtractedLon = 0.f;
     float m_lastExtractedLat = 0.f;
-    std::array<float, 64> m_lastExtractedZ64{};
+    std::vector<float> m_lastExtractedZ;
     std::vector<float> m_lastExtractedVec;
     QVariantList m_extractedMatches;
     // Counterfactual ghost fork trajectory

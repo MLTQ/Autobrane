@@ -203,11 +203,37 @@ ScrollView {
                     Layout.fillWidth: true
                     Caption { text: qsTr("Bundle name") }
                     Entry { id: nameField; text: "frontier_xenobrane"; Accessible.name: qsTr("Bundle name") }
+                    RowLayout {
+                    Layout.fillWidth: true
                     Caption { text: qsTr("Probe bank") }
+                    Item { Layout.fillWidth: true }
+                    Repeater {
+                        model: ["1k", "10k"]
+                        StudioButton {
+                            required property string modelData
+                            compact: true
+                            active: studio.selectedProbeBank === modelData
+                            text: modelData.toUpperCase()
+                            onClicked: studio.applyProbeBankDefaultDim(modelData)
+                        }
+                    }
+                    Rule { Layout.fillWidth: false; implicitWidth: 1; implicitHeight: 16 }
+                    Repeater {
+                        model: [64, 128, 256, 512]
+                        StudioButton {
+                            required property int modelData
+                            compact: true
+                            active: studio.selectedKDim === modelData
+                            text: modelData + "D"
+                            onClicked: studio.selectedKDim = modelData
+                        }
+                    }
+                }
                     RowLayout {
                         Layout.fillWidth: true
                         Entry {
                             id: probes
+                            onTextEdited: studio.maybeInferBankFromPath(text)
                             Accessible.name: qsTr("Probe bank JSON")
                             placeholderText: qsTr("Auto-detect FHK-1K or 10K")
                             ToolTip.visible: probeHover.hovered
@@ -232,7 +258,7 @@ ScrollView {
                     Caption {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
-                        text: page.picked < 2 ? qsTr("Select another model to build.") : qsTr("GPU Procrustes · 64 dimensions")
+                        text: page.picked < 2 ? qsTr("Select another model to build.") : qsTr("GPU Procrustes · %1 dimensions").arg(studio.selectedKDim)
                         font.pixelSize: 12
                     }
                     StudioButton {
@@ -242,7 +268,8 @@ ScrollView {
                         enabled: page.picked >= 2
                         text: qsTr("Build Xenobrane")
                         onClicked: engine.startXenobraneBuild(nameField.text, probes.text,
-                            studio.selectedBuildModels, 64, 0, 10, reuse.checked, exportPacks.checked)
+                            studio.selectedBuildModels, studio.selectedKDim, studio.selectedProbeBank === "1k" ? 1000 : 0,
+                            10, reuse.checked, exportPacks.checked)
                     }
                 }
                 Repeater {
@@ -326,7 +353,7 @@ ScrollView {
                             compact: true
                             width: Math.min(implicitWidth, parent.width)
                             active: !studio.openedBundle && modelData.bundle_id === page.bundle.bundle_id
-                            text: (modelData.name || modelData.bundle_id) + "  ·  " + studio.formatCount(modelData.concept_count || 0)
+                            text: (modelData.name || modelData.bundle_id) + "  ·  " + studio.formatCount(modelData.concept_count || 0) + " · " + (modelData.k_dim || 64) + "D"
                             onClicked: page.selectBundle(modelData)
                         }
                     }
@@ -406,6 +433,19 @@ ScrollView {
                     }
                 }
                 Rule { Layout.topMargin: 8 }
+                Repeater {
+                    model: page.preview ? 0 : page.count
+                    RowLayout {
+                        required property int index
+                        readonly property real rank: studio.memberEffectiveRank(index)
+                        readonly property real variance: studio.memberVarianceCaptured(index)
+                        visible: rank >= 0 || variance >= 0
+                        Layout.fillWidth: true
+                        Caption { text: page.shortName(parent.index); Layout.fillWidth: true; elide: Text.ElideRight }
+                        Caption { text: parent.rank >= 0 ? qsTr("Rank %1").arg(parent.rank.toFixed(1)) : "—" }
+                        Caption { text: parent.variance >= 0 ? qsTr("Variance %1").arg(page.percent(parent.variance)) : "—" }
+                    }
+                }
                 Caption { visible: page.ready; text: page.hoveredIndex < 0 ? qsTr("Closest pair") : qsTr("Selected pair") }
                 RowLayout {
                     Layout.fillWidth: true

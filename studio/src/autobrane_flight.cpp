@@ -157,6 +157,109 @@ inline void shadeVertex(float hAct, float nx, float ny, float nz,
     outB = clampf(bb * lit + accCol.blueF() * 0.18f * d2 + spec * 1.04f, 0.f, 1.f);
 }
 
+// Per-point 15-NN Layout Fidelity colormap: crimson (<0.10 distorted) -> amber (0.10..0.30) -> emerald (>=0.30 faithful)
+inline void fidelityColor(float fid, float &r, float &g, float &b) {
+    const float f = clampf(fid, 0.f, 1.f);
+    if (f < 0.10f) {
+        const float u = f / 0.10f;
+        r = 0.76f + (0.94f - 0.76f) * u;
+        g = 0.12f + (0.24f - 0.12f) * u;
+        b = 0.20f + (0.24f - 0.20f) * u;
+    } else if (f < 0.30f) {
+        const float u = (f - 0.10f) / 0.20f;
+        if (u < 0.55f) {
+            const float v = u / 0.55f;
+            r = 0.94f + (0.96f - 0.94f) * v;
+            g = 0.24f + (0.62f - 0.24f) * v;
+            b = 0.24f + (0.06f - 0.24f) * v;
+        } else {
+            const float v = (u - 0.55f) / 0.45f;
+            r = 0.96f + (0.20f - 0.96f) * v;
+            g = 0.62f + (0.78f - 0.62f) * v;
+            b = 0.06f + (0.46f - 0.06f) * v;
+        }
+    } else {
+        const float u = clampf((f - 0.30f) / 0.35f, 0.f, 1.f);
+        r = 0.20f + (0.10f - 0.20f) * u;
+        g = 0.78f + (0.89f - 0.78f) * u;
+        b = 0.46f + (0.58f - 0.46f) * u;
+    }
+}
+
+inline QColor fidelityQColor(float fid) {
+    float r = 0.f, g = 0.f, b = 0.f;
+    fidelityColor(fid, r, g, b);
+    return QColor::fromRgbF(r, g, b);
+}
+
+inline void shadeFidelityVertex(float hAct, float fid, float nx, float ny, float nz,
+                                float &outR, float &outG, float &outB) {
+    if (nz < 0.f) {
+        nx = -nx; ny = -ny; nz = -nz;
+    }
+    const float invN = 1.f / std::max(1e-6f, std::sqrt(nx * nx + ny * ny + nz * nz));
+    nx *= invN; ny *= invN; nz *= invN;
+
+    const float d1 = std::max(0.f, nx * -0.4259f + ny * 0.7382f + nz * 0.5205f);
+    const float nh = std::max(0.f, nx * -0.2512f + ny * 0.4354f + nz * 0.8652f);
+    const float spec = std::pow(nh, 20.f) * 0.20f;
+
+    float br = 0.f, bg = 0.f, bb = 0.f;
+    fidelityColor(fid, br, bg, bb);
+    const float lit = 0.36f + 0.68f * d1 + smoothstepf(0.45f, 1.0f, hAct) * 0.20f;
+    outR = clampf(br * lit + spec * 0.90f, 0.f, 1.f);
+    outG = clampf(bg * lit + spec * 0.92f, 0.f, 1.f);
+    outB = clampf(bb * lit + spec * 0.92f, 0.f, 1.f);
+}
+
+void computeExactKnnFidelity(const float *uXeno, const float *cU3, int C, int K,
+                             std::vector<float> &outFid, float &outMean) {
+    outFid.assign(static_cast<std::size_t>(std::max(0, C)), 0.f);
+    outMean = -1.f;
+    if (C < 2 || K <= 0 || !uXeno || !cU3) return;
+    const int kNN = std::min(15, C - 1);
+    std::vector<std::pair<float, int>> hd(static_cast<std::size_t>(C - 1));
+    std::vector<std::pair<float, int>> ld(static_cast<std::size_t>(C - 1));
+    std::vector<int> hdTop(static_cast<std::size_t>(kNN));
+    double sumFid = 0.0;
+    for (int i = 0; i < C; ++i) {
+        const float *ui = uXeno + static_cast<std::size_t>(i) * K;
+        const float *pi = cU3 + static_cast<std::size_t>(i) * 3;
+        int w = 0;
+        for (int j = 0; j < C; ++j) {
+            if (j == i) continue;
+            const float *uj = uXeno + static_cast<std::size_t>(j) * K;
+            float dotH = 0.f;
+            for (int k = 0; k < K; ++k) dotH += ui[k] * uj[k];
+            const float *pj = cU3 + static_cast<std::size_t>(j) * 3;
+            const float dotL = pi[0] * pj[0] + pi[1] * pj[1] + pi[2] * pj[2];
+            hd[static_cast<std::size_t>(w)] = {dotH, j};
+            ld[static_cast<std::size_t>(w)] = {dotL, j};
+            ++w;
+        }
+        auto cmp = [](const std::pair<float, int> &a, const std::pair<float, int> &b) {
+            return a.first > b.first;
+        };
+        std::nth_element(hd.begin(), hd.begin() + kNN, hd.end(), cmp);
+        std::nth_element(ld.begin(), ld.begin() + kNN, ld.end(), cmp);
+        for (int r = 0; r < kNN; ++r) hdTop[static_cast<std::size_t>(r)] = hd[static_cast<std::size_t>(r)].second;
+        int overlap = 0;
+        for (int r = 0; r < kNN; ++r) {
+            const int idL = ld[static_cast<std::size_t>(r)].second;
+            for (int m = 0; m < kNN; ++m) {
+                if (hdTop[static_cast<std::size_t>(m)] == idL) {
+                    ++overlap;
+                    break;
+                }
+            }
+        }
+        const float f = float(overlap) / float(kNN);
+        outFid[static_cast<std::size_t>(i)] = f;
+        sumFid += double(f);
+    }
+    outMean = float(sumFid / double(C));
+}
+
 inline void blendPixel(std::uint32_t *dst, int r, int g, int b, int a) {
     if (a <= 0) return;
     if (a >= 254) {
@@ -252,8 +355,10 @@ AutobraneFlightItem::AutobraneFlightItem(QQuickItem *parent)
     m_kernDen.assign(kCoarseGrid, 0.f);
     m_coarseCan.assign(kCoarseGrid, 0.f);
     m_coarseAct.assign(kCoarseGrid, 0.f);
+    m_coarseFid.assign(kCoarseGrid, 0.f);
     m_curZCan.assign(kNGrid, 0.f);
     m_curZAct.assign(kNGrid, 0.f);
+    m_curZFid.assign(kNGrid, 0.f);
 
     m_peakDwellTimer.setSingleShot(true);
     connect(&m_peakDwellTimer, &QTimer::timeout, this, &AutobraneFlightItem::firePeakDecodeNow);
@@ -488,6 +593,23 @@ int AutobraneFlightItem::conceptCount() const {
     return m_pack ? m_pack->numConcepts : 0;
 }
 
+int AutobraneFlightItem::packKDim() const {
+    return m_pack ? m_pack->kDim : 64;
+}
+
+double AutobraneFlightItem::meanLayoutFidelity() const {
+    return (m_pack && m_pack->hasLayoutFidelity) ? double(m_pack->meanLayoutFidelity) : -1.0;
+}
+
+void AutobraneFlightItem::setShowFidelityOverlay(bool v) {
+    if (m_showFidelityOverlay == v) return;
+    m_showFidelityOverlay = v;
+    if (m_showFidelityOverlay && m_fidelityDirty) rebuildFidelityGrid();
+    m_fbDirty = true;
+    emit displayChanged();
+    update();
+}
+
 QStringList AutobraneFlightItem::tapLabels() const {
     if (m_pack) return m_pack->tapLabels;
     return {"L5/52", "L12/52", "L18/52", "L25/52", "L31/52", "L38/52", "L44/52", "L51/52"};
@@ -614,18 +736,22 @@ void AutobraneFlightItem::buildPreviewAtlas() {
     }
 
     pk->muX.assign(static_cast<std::size_t>(T) * H, 0.f);
-    pk->muT.assign(static_cast<std::size_t>(T) * 64, 0.f);
-    pk->wPk.assign(static_cast<std::size_t>(T) * H * 64, 0.f);
+    pk->muT.assign(static_cast<std::size_t>(T) * pk->kDim, 0.f);
+    pk->wPk.assign(static_cast<std::size_t>(T) * H * pk->kDim, 0.f);
     for (int t = 0; t < T; ++t) {
-        for (int k = 0; k < 64; ++k) {
-            pk->wPk[(static_cast<std::size_t>(t) * H + k) * 64 + k] = 1.f;
+        for (int k = 0; k < pk->kDim; ++k) {
+            pk->wPk[(static_cast<std::size_t>(t) * H + k) * pk->kDim + k] = 1.f;
         }
     }
+    computeExactKnnFidelity(pk->uXeno.data(), pk->cU3.data(), C, pk->kDim,
+                            pk->layoutFidelity, pk->meanLayoutFidelity);
+    pk->hasLayoutFidelity = (pk->meanLayoutFidelity >= 0.f);
 
     m_pack = pk;
     m_isPreviewAtlas = true;
     m_hasPreviewSteps = true;
     m_lastIngestedPos = -1;
+    m_liveOutOfBrane = -1.0;
     m_tapPinv.assign(T, {});
     m_attrLandmarks.resize(C);
     std::iota(m_attrLandmarks.begin(), m_attrLandmarks.end(), 0);
@@ -635,9 +761,11 @@ void AutobraneFlightItem::buildPreviewAtlas() {
     m_depthT = 2.0;
     m_kernSig = -1.f;
     m_canopyDirty = true;
+    m_fidelityDirty = true;
     m_fbDirty = true;
     m_statusText = QStringLiteral("Preview Cortical Atlas · Open or fit an Autobrane pack to project live taps");
     rebuildCanopyGrid();
+    rebuildFidelityGrid();
 
     // Seed a rich 16-token preview cortical trajectory so solid terrain, L±1 ghosts, full stack, pillar & mind reader are live!
     m_steps.clear();
@@ -647,6 +775,7 @@ void AutobraneFlightItem::buildPreviewAtlas() {
         "cortical", "layers", "and", "attractors."
     };
     static const int kPathConcepts[16] = {0, 4, 1, 12, 13, 24, 25, 12, 0, 4, 13, 24, 27, 15, 32, 0};
+    const int K = pk->kDim;
     for (int t = 0; t < 16; ++t) {
         FlightStep st;
         st.seq = m_nextStepSeq++;
@@ -655,24 +784,25 @@ void AutobraneFlightItem::buildPreviewAtlas() {
         st.pos = t;
         st.inThinking = (t < 6);
         st.isPrefill = (t == 0);
-        st.rawZ.resize(T);
-        st.emaZ.resize(T);
+        st.rawZ.assign(static_cast<std::size_t>(T), std::vector<float>(static_cast<std::size_t>(K), 0.f));
+        st.emaZ.assign(static_cast<std::size_t>(T), std::vector<float>(static_cast<std::size_t>(K), 0.f));
+        st.outOfBrane.assign(static_cast<std::size_t>(T), -1.f);
         st.pos3.resize(T);
         st.rawH16.resize(T);
         const int cMain = kPathConcepts[t];
         const int cAux = (cMain + 7) % C;
         for (int d = 0; d < T; ++d) {
             const float mix = float(d) / float(T - 1);
-            const float *uA = pk->uXeno.data() + static_cast<std::size_t>(cMain) * 64;
-            const float *uB = pk->uXeno.data() + static_cast<std::size_t>(cAux) * 64;
+            const float *uA = pk->uXeno.data() + static_cast<std::size_t>(cMain) * K;
+            const float *uB = pk->uXeno.data() + static_cast<std::size_t>(cAux) * K;
             float sq = 0.f;
-            for (int k = 0; k < 64; ++k) {
+            for (int k = 0; k < K; ++k) {
                 const float v = (0.85f - 0.30f * mix) * uA[k] + (0.25f + 0.35f * mix) * uB[k];
                 st.rawZ[static_cast<std::size_t>(d)][static_cast<std::size_t>(k)] = v;
                 sq += v * v;
             }
             const float inv = 1.f / std::max(1e-6f, std::sqrt(sq));
-            for (int k = 0; k < 64; ++k) {
+            for (int k = 0; k < K; ++k) {
                 st.rawZ[static_cast<std::size_t>(d)][static_cast<std::size_t>(k)] *= inv;
             }
         }
@@ -729,7 +859,7 @@ void AutobraneFlightItem::loadPackFile() {
     std::uint32_t ver = 0, nConcepts = 0, kDim = 0, nTaps = 0, hDim = 0, flags = 0, metaBytes = 0;
     if (!readU32(ver) || !readU32(nConcepts) || !readU32(kDim) || !readU32(nTaps) ||
         !readU32(hDim) || !readU32(flags) || !readU32(metaBytes) || ver != 1 ||
-        nConcepts == 0 || kDim != 64 || nTaps == 0 || nTaps > kMaxTaps || hDim == 0) {
+        nConcepts == 0 || kDim < 8 || kDim > 1024 || nTaps == 0 || nTaps > kMaxTaps || hDim == 0) {
         m_statusText = "Unsupported XBRN header version or dimensions";
         emit packChanged();
         return;
@@ -782,6 +912,43 @@ void AutobraneFlightItem::loadPackFile() {
         QJsonDocument::fromJson(QByteArray(reinterpret_cast<const char *>(p), int(metaBytes))).object();
     pk->famTag = meta.value("fam_tag").toString("Xenobrane Consensus");
     pk->modeText = meta.value("mode").toString(pk->isLiveFit ? "Live Plato's Key" : "Bootstrap");
+
+    // Optional per-point 15-NN layout fidelity metadata (uint8 base64 / 255.0f)
+    if (meta.contains("layout_fidelity_u8_b64") && meta.value("layout_fidelity_u8_b64").isString()) {
+        const QByteArray fidRaw =
+            QByteArray::fromBase64(meta.value("layout_fidelity_u8_b64").toString().toLatin1());
+        if (static_cast<std::size_t>(fidRaw.size()) >= C) {
+            pk->layoutFidelity.resize(C);
+            double sumF = 0.0;
+            for (std::size_t i = 0; i < C; ++i) {
+                const float fv = float(static_cast<std::uint8_t>(fidRaw[int(i)])) / 255.0f;
+                pk->layoutFidelity[i] = fv;
+                sumF += double(fv);
+            }
+            pk->hasLayoutFidelity = true;
+            pk->meanLayoutFidelity = float(sumF / double(C));
+        }
+    } else if (meta.contains("layout_fidelity") && meta.value("layout_fidelity").isArray()) {
+        const QJsonArray farr = meta.value("layout_fidelity").toArray();
+        if (static_cast<std::size_t>(farr.size()) >= C) {
+            pk->layoutFidelity.resize(C);
+            double sumF = 0.0;
+            for (std::size_t i = 0; i < C; ++i) {
+                const float fv = clampf(float(farr[int(i)].toDouble(0.0)), 0.f, 1.f);
+                pk->layoutFidelity[i] = fv;
+                sumF += double(fv);
+            }
+            pk->hasLayoutFidelity = true;
+            pk->meanLayoutFidelity = float(sumF / double(C));
+        }
+    }
+    if (meta.contains("mean_layout_fidelity") && meta.value("mean_layout_fidelity").isDouble()) {
+        const double mf = meta.value("mean_layout_fidelity").toDouble(-1.0);
+        if (mf >= 0.0) {
+            pk->meanLayoutFidelity = clampf(float(mf), 0.f, 1.f);
+            if (!pk->hasLayoutFidelity && !pk->layoutFidelity.empty()) pk->hasLayoutFidelity = true;
+        }
+    }
 
     // Optional tap_labels array (backward-compatible fallback to "D{d}·L{tapBlocks[d]}")
     const QJsonArray lblArr = meta.value("tap_labels").toArray();
@@ -901,6 +1068,8 @@ void AutobraneFlightItem::loadPackFile() {
     m_sculptPins.clear();
     m_extractedMatches.clear();
     m_hasLastExtracted = false;
+    m_lastExtractedZ.clear();
+    m_liveOutOfBrane = -1.0;
     m_sculptPreviewActive = false;
     m_draggingPinIdx = -1;
     m_hoveredPinIdx = -1;
@@ -932,14 +1101,17 @@ void AutobraneFlightItem::loadPackFile() {
     m_depthT = std::clamp(double(semanticAnchorTap()), 0.0, double(std::max(0, pk->numTaps - 1)));
     m_kernSig = -1.f;
     m_canopyDirty = true;
+    m_fidelityDirty = true;
     m_fbDirty = true;
 
-    m_statusText = QString("%1 · %2 concepts · %3L · %4")
+    m_statusText = QString("%1 · %2 concepts · %3D · %4L · %5")
                        .arg(QFileInfo(m_packPath).fileName())
                        .arg(C)
+                       .arg(K)
                        .arg(T)
                        .arg(pk->isLiveFit ? "LIVE CORTICAL FIT" : "BOOTSTRAP");
     rebuildCanopyGrid();
+    rebuildFidelityGrid();
     refreshSearchResults();
     syncFrame(true);
     emit flightTokensChanged();
@@ -1056,11 +1228,14 @@ void AutobraneFlightItem::evalCoarseField(const std::vector<float> &weights,
     }
 }
 
-void AutobraneFlightItem::sampleZ64(double tVal, double lVal, float outZ[64]) const {
+void AutobraneFlightItem::sampleZ(double tVal, double lVal, std::vector<float> &outZ) const {
     if (!m_pack || m_steps.empty()) {
-        std::fill(outZ, outZ + 64, 0.f);
+        const int K = m_pack ? m_pack->kDim : 64;
+        outZ.assign(static_cast<std::size_t>(K), 0.f);
         return;
     }
+    const int K = m_pack->kDim;
+    outZ.assign(static_cast<std::size_t>(K), 0.f);
     const int nT = static_cast<int>(m_steps.size());
     const int nL = m_pack->numTaps;
     const double ct = std::clamp(tVal, 0.0, double(nT - 1));
@@ -1078,32 +1253,39 @@ void AutobraneFlightItem::sampleZ64(double tVal, double lVal, float outZ[64]) co
     const auto &z10 = m_steps[static_cast<std::size_t>(t1)].emaZ[static_cast<std::size_t>(l0)];
     const auto &z01 = m_steps[static_cast<std::size_t>(t0)].emaZ[static_cast<std::size_t>(l1)];
     const auto &z11 = m_steps[static_cast<std::size_t>(t1)].emaZ[static_cast<std::size_t>(l1)];
+    if (static_cast<int>(z00.size()) < K || static_cast<int>(z10.size()) < K ||
+        static_cast<int>(z01.size()) < K || static_cast<int>(z11.size()) < K) {
+        return;
+    }
 
     float sq = 0.f;
-    for (int k = 0; k < 64; ++k) {
-        const float v0 = z00[k] * (1.f - ut) + z10[k] * ut;
-        const float v1 = z01[k] * (1.f - ut) + z11[k] * ut;
+    for (int k = 0; k < K; ++k) {
+        const std::size_t ki = static_cast<std::size_t>(k);
+        const float v0 = z00[ki] * (1.f - ut) + z10[ki] * ut;
+        const float v1 = z01[ki] * (1.f - ut) + z11[ki] * ut;
         const float v = v0 * (1.f - ul) + v1 * ul;
-        outZ[k] = v;
+        outZ[ki] = v;
         sq += v * v;
     }
     const float inv = 1.f / std::max(1e-8f, std::sqrt(sq));
-    for (int k = 0; k < 64; ++k) outZ[k] *= inv;
+    for (int k = 0; k < K; ++k) outZ[static_cast<std::size_t>(k)] *= inv;
 }
 
-void AutobraneFlightItem::evalZ64ToCoarse(const float z64[64], std::vector<float> &outCoarse,
-                                          bool captureTop10) {
-    if (!m_pack) return;
+void AutobraneFlightItem::evalZToCoarse(const float *z, int kDim, std::vector<float> &outCoarse,
+                                        bool captureTop10) {
+    if (!m_pack || !z || kDim <= 0) return;
     const auto &pk = *m_pack;
     const int C = pk.numConcepts;
+    const int KPack = pk.kDim;
+    const int K = std::min(kDim, KPack);
     const float *uBase = pk.uXeno.data();
     float *sims = captureTop10 ? m_rawSims.data() : m_tmpSims.data();
 
     float meanR = 0.f;
     for (int i = 0; i < C; ++i) {
-        const float *u = uBase + static_cast<std::size_t>(i) * 64;
+        const float *u = uBase + static_cast<std::size_t>(i) * static_cast<std::size_t>(KPack);
         float dot = 0.f;
-        for (int k = 0; k < 64; ++k) dot += u[k] * z64[k];
+        for (int k = 0; k < K; ++k) dot += u[k] * z[k];
         sims[i] = dot;
         meanR += dot;
     }
@@ -1168,6 +1350,42 @@ void AutobraneFlightItem::rebuildCanopyGrid() {
     m_canopyDirty = false;
 }
 
+void AutobraneFlightItem::rebuildFidelityGrid() {
+    if (!m_pack || !m_pack->hasLayoutFidelity ||
+        static_cast<int>(m_pack->layoutFidelity.size()) != m_pack->numConcepts) {
+        m_coarseFid.assign(kCoarseGrid, 0.f);
+        m_curZFid.assign(kNGrid, 0.f);
+        m_fidelityDirty = false;
+        return;
+    }
+    ensureKernel(float(m_fmriSharpness));
+    const int C = m_pack->numConcepts;
+    m_coarseFid.assign(kCoarseGrid, 0.f);
+    if (static_cast<int>(m_kernOff.size()) == C + 1) {
+        const int *off = m_kernOff.data();
+        const int *cells = m_kernCell.data();
+        const float *kw = m_kernW.data();
+        const float *fid = m_pack->layoutFidelity.data();
+        for (int p = 0; p < C; ++p) {
+            const float fv = clampf(fid[p], 0.f, 1.f);
+            const int a = off[p];
+            const int b = off[p + 1];
+            for (int m = a; m < b; ++m) {
+                m_coarseFid[static_cast<std::size_t>(cells[m])] += kw[m] * fv;
+            }
+        }
+        const float fallback = std::max(0.f, m_pack->meanLayoutFidelity);
+        for (int g = 0; g < kCoarseGrid; ++g) {
+            const float den = m_kernDen[static_cast<std::size_t>(g)];
+            m_coarseFid[static_cast<std::size_t>(g)] =
+                (den > 1e-4f) ? clampf(m_coarseFid[static_cast<std::size_t>(g)] / den, 0.f, 1.f) : fallback;
+        }
+    }
+    upsampleBicubic(m_coarseFid, kCoarseLon, kCoarseLat, m_curZFid, kNLon, kNLat);
+    for (float &v : m_curZFid) v = clampf(v, 0.f, 1.f);
+    m_fidelityDirty = false;
+}
+
 float AutobraneFlightItem::sampleGrid(const std::vector<float> &grid, float lonN, float latN) const {
     const float fx = clampf(((lonN + 1.f) * 0.5f) * float(kNLon - 1), 0.f, float(kNLon) - 1.0001f);
     const float fy = clampf(((latN + 1.f) * 0.5f) * float(kNLat - 1), 0.f, float(kNLat) - 1.0001f);
@@ -1189,13 +1407,15 @@ float AutobraneFlightItem::sampleCoarseGrid(const std::vector<float> &grid, floa
            ty * ((1.f - tx) * grid[i00 + kCoarseLon] + tx * grid[i00 + kCoarseLon + 1]);
 }
 
-void AutobraneFlightItem::computeAttractorFromZ(const float *z64, float out3[3]) const {
-    if (!m_pack) {
+void AutobraneFlightItem::computeAttractorFromZ(const float *z, int kDim, float out3[3]) const {
+    if (!m_pack || !z || kDim <= 0) {
         out3[0] = 1.f; out3[1] = 0.f; out3[2] = 0.f;
         return;
     }
     const auto &pk = *m_pack;
     const int C = pk.numConcepts;
+    const int KPack = pk.kDim;
+    const int K = std::min(kDim, KPack);
     const int nScan = m_attrLandmarks.empty() ? C : static_cast<int>(m_attrLandmarks.size());
     const int nTop = std::min(12, nScan);
     int topIdx[12]{};
@@ -1204,9 +1424,9 @@ void AutobraneFlightItem::computeAttractorFromZ(const float *z64, float out3[3])
 
     for (int j = 0; j < nScan; ++j) {
         const int i = m_attrLandmarks.empty() ? j : m_attrLandmarks[static_cast<std::size_t>(j)];
-        const float *u = pk.uXeno.data() + static_cast<std::size_t>(i) * 64;
+        const float *u = pk.uXeno.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(KPack);
         float dot = 0.f;
-        for (int k = 0; k < 64; ++k) dot += u[k] * z64[k];
+        for (int k = 0; k < K; ++k) dot += u[k] * z[k];
         if (dot > topVal[nTop - 1]) {
             int pos = nTop - 1;
             while (pos > 0 && dot > topVal[pos - 1]) {
@@ -1253,19 +1473,19 @@ void AutobraneFlightItem::adaptPreviewPackForLive(int numTapsIn, int hiddenDim) 
         }
     }
 
+    const int K = pk->kDim;
     pk->muX.assign(static_cast<std::size_t>(T) * H, 0.f);
-    pk->muT.assign(static_cast<std::size_t>(T) * 64, 0.f);
-    pk->wPk.resize(static_cast<std::size_t>(T) * H * 64);
+    pk->muT.assign(static_cast<std::size_t>(T) * K, 0.f);
+    pk->wPk.resize(static_cast<std::size_t>(T) * H * K);
 
-    // Deterministic quasi-orthogonal Johnson-Lindenstrauss projection W_pk[T, H, 64]
-    // so models without a fitted XBRN v1 pack (e.g. Cascade before BUILD PACK) still stream
-    // smooth live cortical trajectories across all T depth taps!
-    const float scale = 1.f / std::sqrt(std::max(1.f, float(H)));
+    // Deterministic quasi-orthogonal Johnson-Lindenstrauss projection W_pk[T, H, K]
+    // so models without a fitted XBRN v1 pack still stream smooth live cortical trajectories!
+    const float scale = std::sqrt(2.f / std::max(1.f, float(H)));
     for (int t = 0; t < T; ++t) {
         for (int i = 0; i < H; ++i) {
-            float *row = pk->wPk.data() + (static_cast<std::size_t>(t) * H + i) * 64;
+            float *row = pk->wPk.data() + (static_cast<std::size_t>(t) * H + i) * K;
             const float phase0 = float(i) * 0.6180339887f + float(t) * 0.137f;
-            for (int k = 0; k < 64; ++k) {
+            for (int k = 0; k < K; ++k) {
                 row[k] = scale * std::cos(phase0 * float(k + 1) + float(k * k) * 0.173f);
             }
         }
@@ -1338,6 +1558,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
     const auto &pk = *m_pack;
     const int T = pk.numTaps;
     const int H = pk.hiddenDim;
+    const int K = pk.kDim;
     const float beta = float(m_emaBeta);
 
     FlightStep step;
@@ -1347,14 +1568,18 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
     step.pos = pos;
     step.inThinking = inThinking;
     step.isPrefill = isPrefill;
-    step.rawZ.resize(static_cast<std::size_t>(T));
-    step.emaZ.resize(static_cast<std::size_t>(T));
+    step.rawZ.assign(static_cast<std::size_t>(T), std::vector<float>(static_cast<std::size_t>(K), 0.f));
+    step.emaZ.assign(static_cast<std::size_t>(T), std::vector<float>(static_cast<std::size_t>(K), 0.f));
+    step.outOfBrane.assign(static_cast<std::size_t>(T), -1.f);
     step.pos3.resize(static_cast<std::size_t>(T));
     step.rawH16.resize(static_cast<std::size_t>(T));
 
     // Project all T depth taps through closed-form Plato's Key W_PK[d]:
-    //   z_raw = unit( (unit(h) - mu_x[d]) @ W_pk[d] + mu_t[d] )
+    //   x = unit(h) - mu_x[d]
+    //   z_proj = x @ W_pk[d]   (exact out-of-brane energy ratio = sqrt(1 - ||z_proj||^2 / ||x||^2))
+    //   z_raw  = unit( z_proj + mu_t[d] )
     std::vector<float> hUnit(static_cast<std::size_t>(H));
+    std::vector<float> zBuf(static_cast<std::size_t>(K));
     for (int d = 0; d < T; ++d) {
         int srcD = d;
         if (numTapsIn != T) {
@@ -1378,40 +1603,59 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         auto &h16 = step.rawH16[static_cast<std::size_t>(d)];
         h16.resize(static_cast<std::size_t>(H));
         const float *muX = pk.muX.data() + static_cast<std::size_t>(d) * H;
+        double totalSq = 0.0;
         for (int i = 0; i < H; ++i) {
             const float hu = hUnit[static_cast<std::size_t>(i)] * invN;
             h16[static_cast<std::size_t>(i)] = f32ToF16Bits(hu);
-            hUnit[static_cast<std::size_t>(i)] = hu - muX[i];
+            const float x = hu - muX[i];
+            hUnit[static_cast<std::size_t>(i)] = x;
+            totalSq += double(x) * double(x);
         }
 
-        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(d) * H * 64;
-        const float *muT = pk.muT.data() + static_cast<std::size_t>(d) * 64;
-        float z[64];
-        for (int k = 0; k < 64; ++k) z[k] = muT[k];
+        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(d) * H * K;
+        const float *muT = pk.muT.data() + static_cast<std::size_t>(d) * K;
+        std::fill(zBuf.begin(), zBuf.end(), 0.f);
         for (int i = 0; i < H; ++i) {
             const float x = hUnit[static_cast<std::size_t>(i)];
-            const float *wRow = wPk + static_cast<std::size_t>(i) * 64;
-            for (int k = 0; k < 64; ++k) z[k] += x * wRow[k];
+            const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+            for (int k = 0; k < K; ++k) zBuf[static_cast<std::size_t>(k)] += x * wRow[k];
         }
-        float zSq = 0.f;
-        for (int k = 0; k < 64; ++k) zSq += z[k] * z[k];
-        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
-        for (int k = 0; k < 64; ++k) step.rawZ[d][k] = z[k] * invZ;
+        // Compute Out-of-Brane Energy Ratio BEFORE adding muT!
+        double projSq = 0.0;
+        for (int k = 0; k < K; ++k) {
+            const double pv = double(zBuf[static_cast<std::size_t>(k)]);
+            projSq += pv * pv;
+        }
+        const float explained = clampf(float(projSq / std::max(totalSq, 1e-12)), 0.f, 1.f);
+        step.outOfBrane[static_cast<std::size_t>(d)] = std::sqrt(std::max(0.f, 1.f - explained));
 
-        if (m_steps.empty() || beta < 0.01f || static_cast<int>(m_steps.back().emaZ.size()) != T) {
-            step.emaZ[d] = step.rawZ[d];
+        float zSq = 0.f;
+        for (int k = 0; k < K; ++k) {
+            const float v = zBuf[static_cast<std::size_t>(k)] + muT[k];
+            zBuf[static_cast<std::size_t>(k)] = v;
+            zSq += v * v;
+        }
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        auto &rawD = step.rawZ[static_cast<std::size_t>(d)];
+        for (int k = 0; k < K; ++k) rawD[static_cast<std::size_t>(k)] = zBuf[static_cast<std::size_t>(k)] * invZ;
+
+        auto &emaD = step.emaZ[static_cast<std::size_t>(d)];
+        if (m_steps.empty() || beta < 0.01f || static_cast<int>(m_steps.back().emaZ.size()) != T ||
+            static_cast<int>(m_steps.back().emaZ[static_cast<std::size_t>(d)].size()) != K) {
+            emaD = rawD;
         } else {
-            const auto &prev = m_steps.back().emaZ[d];
+            const auto &prev = m_steps.back().emaZ[static_cast<std::size_t>(d)];
             float eSq = 0.f;
-            for (int k = 0; k < 64; ++k) {
-                const float v = beta * prev[k] + (1.f - beta) * step.rawZ[d][k];
-                step.emaZ[d][k] = v;
+            for (int k = 0; k < K; ++k) {
+                const std::size_t ki = static_cast<std::size_t>(k);
+                const float v = beta * prev[ki] + (1.f - beta) * rawD[ki];
+                emaD[ki] = v;
                 eSq += v * v;
             }
             const float invE = 1.f / std::max(1e-8f, std::sqrt(eSq));
-            for (int k = 0; k < 64; ++k) step.emaZ[d][k] *= invE;
+            for (int k = 0; k < K; ++k) emaD[static_cast<std::size_t>(k)] *= invE;
         }
-        computeAttractorFromZ(step.emaZ[d].data(), step.pos3[d].data());
+        computeAttractorFromZ(emaD.data(), K, step.pos3[static_cast<std::size_t>(d)].data());
     }
 
     m_steps.push_back(std::move(step));
@@ -1453,24 +1697,30 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
 void AutobraneFlightItem::rebuildAllEma() {
     if (!m_pack || m_steps.empty()) return;
     const int T = m_pack->numTaps;
+    const int K = m_pack->kDim;
     const float beta = float(m_emaBeta);
     for (std::size_t t = 0; t < m_steps.size(); ++t) {
         if (static_cast<int>(m_steps[t].rawZ.size()) != T) continue;
         for (int d = 0; d < T; ++d) {
-            if (t == 0 || beta < 0.01f) {
-                m_steps[t].emaZ[d] = m_steps[t].rawZ[d];
+            const std::size_t di = static_cast<std::size_t>(d);
+            if (static_cast<int>(m_steps[t].rawZ[di].size()) != K) continue;
+            if (t == 0 || beta < 0.01f || static_cast<int>(m_steps[t - 1].emaZ[di].size()) != K) {
+                m_steps[t].emaZ[di] = m_steps[t].rawZ[di];
             } else {
-                const auto &prev = m_steps[t - 1].emaZ[d];
+                const auto &prev = m_steps[t - 1].emaZ[di];
+                auto &dst = m_steps[t].emaZ[di];
+                dst.resize(static_cast<std::size_t>(K));
                 float eSq = 0.f;
-                for (int k = 0; k < 64; ++k) {
-                    const float v = beta * prev[k] + (1.f - beta) * m_steps[t].rawZ[d][k];
-                    m_steps[t].emaZ[d][k] = v;
+                for (int k = 0; k < K; ++k) {
+                    const std::size_t ki = static_cast<std::size_t>(k);
+                    const float v = beta * prev[ki] + (1.f - beta) * m_steps[t].rawZ[di][ki];
+                    dst[ki] = v;
                     eSq += v * v;
                 }
                 const float invE = 1.f / std::max(1e-8f, std::sqrt(eSq));
-                for (int k = 0; k < 64; ++k) m_steps[t].emaZ[d][k] *= invE;
+                for (int k = 0; k < K; ++k) dst[static_cast<std::size_t>(k)] *= invE;
             }
-            computeAttractorFromZ(m_steps[t].emaZ[d].data(), m_steps[t].pos3[d].data());
+            computeAttractorFromZ(m_steps[t].emaZ[di].data(), K, m_steps[t].pos3[di].data());
         }
     }
 }
@@ -1579,6 +1829,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
 
     ensureKernel(float(m_fmriSharpness));
     if (m_canopyDirty) rebuildCanopyGrid();
+    if (m_fidelityDirty) rebuildFidelityGrid();
 
     m_activeGhosts.clear();
 
@@ -1683,7 +1934,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                          .arg(nL)
                          .arg(pk.numConcepts);
         m_stepLabel = QString("Idle · %1 (%2/%3)").arg(curLayerLbl).arg(dRnd + 1).arg(nL);
+        const bool oobChanged = (m_liveOutOfBrane >= 0.0);
+        m_liveOutOfBrane = -1.0;
         m_fbDirty = true;
+        if (forceUi || oobChanged) emit frameChanged();
         if (forceUi) emit flightChanged();
         return;
     }
@@ -1699,34 +1953,44 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     const float ud = float(clampedD - double(d0));
 
     // 1. Active scrubbed layer L(d) -> coarse 64x32 + bicubic 120x60 solid 3D brane + Top-10
-    float curZ[64];
-    sampleZ64(clampedT, clampedD, curZ);
+    const int K = pk.kDim;
+    std::vector<float> curZ(static_cast<std::size_t>(K), 0.f);
+    sampleZ(clampedT, clampedD, curZ);
     if (m_sculptPreviewActive && !m_sculptPins.empty()) {
         for (const auto &pin : m_sculptPins) {
-            if (std::abs(pin.strength) < 0.03f) continue;
+            if (std::abs(pin.strength) < 0.03f || static_cast<int>(pin.zVec.size()) < K) continue;
             const float s = clampf(pin.strength, float(kSculptMinStrength), float(kSculptMaxStrength));
             if (s > 0.f) {
                 const float w = 0.25f * s;
-                for (int k = 0; k < 64; ++k) curZ[k] += w * pin.z64[static_cast<std::size_t>(k)];
+                for (int k = 0; k < K; ++k) {
+                    const std::size_t ki = static_cast<std::size_t>(k);
+                    curZ[ki] += w * pin.zVec[ki];
+                }
             } else {
                 float dot = 0.f;
-                for (int k = 0; k < 64; ++k) dot += curZ[k] * pin.z64[static_cast<std::size_t>(k)];
+                for (int k = 0; k < K; ++k) {
+                    const std::size_t ki = static_cast<std::size_t>(k);
+                    dot += curZ[ki] * pin.zVec[ki];
+                }
                 const float beta = clampf(-s, 0.f, 1.85f);
                 const float proj = std::max(0.f, dot) * beta + 0.14f * (-s);
-                for (int k = 0; k < 64; ++k) curZ[k] -= proj * pin.z64[static_cast<std::size_t>(k)];
+                for (int k = 0; k < K; ++k) {
+                    const std::size_t ki = static_cast<std::size_t>(k);
+                    curZ[ki] -= proj * pin.zVec[ki];
+                }
             }
         }
         float zSq = 0.f;
-        for (int k = 0; k < 64; ++k) zSq += curZ[k] * curZ[k];
+        for (int k = 0; k < K; ++k) zSq += curZ[static_cast<std::size_t>(k)] * curZ[static_cast<std::size_t>(k)];
         const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
-        for (int k = 0; k < 64; ++k) curZ[k] *= invZ;
+        for (int k = 0; k < K; ++k) curZ[static_cast<std::size_t>(k)] *= invZ;
     }
-    evalZ64ToCoarse(curZ, m_coarseAct, true);
+    evalZToCoarse(curZ.data(), K, m_coarseAct, true);
     upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat);
 
     // 2. Adjacent moving Higher (L+1) & Lower (L-1) Ghost Branes — OR Full Exploded Cortical Stack!
     if (nL > 1) {
-        float ghostZ[64];
+        std::vector<float> ghostZ(static_cast<std::size_t>(K), 0.f);
         if (m_fullStack) {
             for (int li = 0; li < nL; ++li) {
                 if (!shouldDrawFullLayer(li)) continue;
@@ -1742,8 +2006,8 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.b = isUp ? 248 : 107;
                 gl.alpha = int(fade * 255.f);
                 gl.label = pk.tapLabels[li];
-                sampleZ64(clampedT, double(li), ghostZ);
-                evalZ64ToCoarse(ghostZ, gl.coarse, false);
+                sampleZ(clampedT, double(li), ghostZ);
+                evalZToCoarse(ghostZ.data(), K, gl.coarse, false);
                 m_activeGhosts.push_back(std::move(gl));
             }
         } else if (m_showAdjGhosts) {
@@ -1757,8 +2021,8 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.r = 250; gl.g = 122; gl.b = 107;
                 gl.alpha = int(fadeDn * 255.f);
                 gl.label = pk.tapLabels[gl.layerIdx];
-                sampleZ64(clampedT, lDn, ghostZ);
-                evalZ64ToCoarse(ghostZ, gl.coarse, false);
+                sampleZ(clampedT, lDn, ghostZ);
+                evalZToCoarse(ghostZ.data(), K, gl.coarse, false);
                 m_activeGhosts.push_back(std::move(gl));
             }
             if (clampedD < maxD - 0.05) {
@@ -1771,12 +2035,30 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.r = 56; gl.g = 189; gl.b = 248;
                 gl.alpha = int(fadeUp * 255.f);
                 gl.label = pk.tapLabels[gl.layerIdx];
-                sampleZ64(clampedT, lUp, ghostZ);
-                evalZ64ToCoarse(ghostZ, gl.coarse, false);
+                sampleZ(clampedT, lUp, ghostZ);
+                evalZToCoarse(ghostZ.data(), K, gl.coarse, false);
                 m_activeGhosts.push_back(std::move(gl));
             }
         }
     }
+
+    // Interpolate live Out-of-Brane Energy Ratio across (t0..t1, d0..d1)
+    double nextOob = -1.0;
+    const auto &s0 = m_steps[static_cast<std::size_t>(t0)];
+    const auto &s1 = m_steps[static_cast<std::size_t>(t1)];
+    if (d1 < static_cast<int>(s0.outOfBrane.size()) && d1 < static_cast<int>(s1.outOfBrane.size())) {
+        const float o00 = s0.outOfBrane[static_cast<std::size_t>(d0)];
+        const float o10 = s1.outOfBrane[static_cast<std::size_t>(d0)];
+        const float o01 = s0.outOfBrane[static_cast<std::size_t>(d1)];
+        const float o11 = s1.outOfBrane[static_cast<std::size_t>(d1)];
+        if (o00 >= 0.f && o10 >= 0.f && o01 >= 0.f && o11 >= 0.f) {
+            const float v0 = o00 * (1.f - ut) + o10 * ut;
+            const float v1 = o01 * (1.f - ut) + o11 * ut;
+            nextOob = double(clampf(v0 * (1.f - ud) + v1 * ud, 0.f, 1.f));
+        }
+    }
+    const bool oobChanged = (std::abs(nextOob - m_liveOutOfBrane) > 1e-4);
+    m_liveOutOfBrane = nextOob;
 
     // Bilinear beacon position
     float bx = 0.f, by = 0.f, bz = 0.f;
@@ -1827,6 +2109,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     m_fbDirty = true;
     m_liveFrameDirty = false;
     m_lastFrameSyncTimer.restart();
+    if (forceUi || oobChanged) emit frameChanged();
     if (forceUi) emit flightChanged();
 }
 
@@ -1899,6 +2182,7 @@ void AutobraneFlightItem::setFmriSharpness(double v) {
     if (std::abs(m_fmriSharpness - v) < 1e-4) return;
     m_fmriSharpness = v;
     m_canopyDirty = true;
+    m_fidelityDirty = true;
     syncFrame(false);
     emit viewChanged();
     update();
@@ -2281,6 +2565,8 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
     const float cyaw = std::cos(float(m_yaw)), syaw = std::sin(float(m_yaw));
     const float cpitch = std::cos(float(m_pitch)), spitch = std::sin(float(m_pitch));
     constexpr float kSphH = kActiveHScale * 0.62f;
+    const bool useFidShade = m_showFidelityOverlay && m_pack->hasLayoutFidelity &&
+                             static_cast<int>(m_curZFid.size()) == kNGrid;
 
     for (int j = 0; j < kNLat; ++j) {
         const float latN = -1.f + 2.f * float(j) / float(kNLat - 1);
@@ -2337,7 +2623,11 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
             v.h = zb;
             v.lonN = lonN;
             v.latN = latN;
-            shadeVertex(zb, nx1, nry, nrz, m_bgColor, m_accent, m_secondary, v.r, v.g, v.b);
+            if (useFidShade) {
+                shadeFidelityVertex(zb, m_curZFid[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
+            } else {
+                shadeVertex(zb, nx1, nry, nrz, m_bgColor, m_accent, m_secondary, v.r, v.g, v.b);
+            }
         }
     }
 
@@ -2519,70 +2809,85 @@ void AutobraneFlightItem::ensureTapPinv(int tapIdx) {
         m_tapPinv.assign(static_cast<std::size_t>(m_pack->numTaps), {});
     }
     const int H = m_pack->hiddenDim;
+    const int K = m_pack->kDim;
+    if (H <= 0 || K <= 0) return;
     auto &pinv = m_tapPinv[static_cast<std::size_t>(tapIdx)];
-    if (static_cast<int>(pinv.size()) == 64 * H) return;
+    if (pinv.size() == static_cast<std::size_t>(K) * static_cast<std::size_t>(H)) return;
 
-    const float *wPk = m_pack->wPk.data() + static_cast<std::size_t>(tapIdx) * H * 64;
-    // Build regularized Gram G = W^T W + lambda I (64 x 64 SPD) in double precision
-    double G[64][64]{};
+    const float *wPk = m_pack->wPk.data() + static_cast<std::size_t>(tapIdx) * H * K;
+    // Build regularized Gram G = W^T W + lambda I (K x K SPD) in double precision
+    std::vector<double> G(static_cast<std::size_t>(K) * K, 0.0);
     for (int i = 0; i < H; ++i) {
-        const float *row = wPk + static_cast<std::size_t>(i) * 64;
-        for (int a = 0; a < 64; ++a) {
+        const float *row = wPk + static_cast<std::size_t>(i) * K;
+        for (int a = 0; a < K; ++a) {
             const double ra = double(row[a]);
-            for (int b = a; b < 64; ++b) {
-                G[a][b] += ra * double(row[b]);
+            double *gRow = G.data() + static_cast<std::size_t>(a) * K;
+            for (int b = a; b < K; ++b) {
+                gRow[b] += ra * double(row[b]);
             }
         }
     }
-    for (int a = 0; a < 64; ++a) {
-        G[a][a] += 1e-3;
-        for (int b = 0; b < a; ++b) G[a][b] = G[b][a];
+    for (int a = 0; a < K; ++a) {
+        G[static_cast<std::size_t>(a) * K + a] += 1e-3;
+        for (int b = 0; b < a; ++b) {
+            G[static_cast<std::size_t>(a) * K + b] = G[static_cast<std::size_t>(b) * K + a];
+        }
     }
 
     // Gauss-Jordan inversion with partial pivoting -> invG = G^{-1}
-    double invG[64][64]{};
-    for (int a = 0; a < 64; ++a) invG[a][a] = 1.0;
+    std::vector<double> invG(static_cast<std::size_t>(K) * K, 0.0);
+    for (int a = 0; a < K; ++a) invG[static_cast<std::size_t>(a) * K + a] = 1.0;
 
-    for (int col = 0; col < 64; ++col) {
+    for (int col = 0; col < K; ++col) {
         int piv = col;
-        double bestAbs = std::abs(G[col][col]);
-        for (int r = col + 1; r < 64; ++r) {
-            const double a = std::abs(G[r][col]);
+        double bestAbs = std::abs(G[static_cast<std::size_t>(col) * K + col]);
+        for (int r = col + 1; r < K; ++r) {
+            const double a = std::abs(G[static_cast<std::size_t>(r) * K + col]);
             if (a > bestAbs) {
                 bestAbs = a;
                 piv = r;
             }
         }
         if (piv != col) {
-            for (int c = 0; c < 64; ++c) {
-                std::swap(G[col][c], G[piv][c]);
-                std::swap(invG[col][c], invG[piv][c]);
+            double *gCol = G.data() + static_cast<std::size_t>(col) * K;
+            double *gPiv = G.data() + static_cast<std::size_t>(piv) * K;
+            double *iCol = invG.data() + static_cast<std::size_t>(col) * K;
+            double *iPiv = invG.data() + static_cast<std::size_t>(piv) * K;
+            for (int c = 0; c < K; ++c) {
+                std::swap(gCol[c], gPiv[c]);
+                std::swap(iCol[c], iPiv[c]);
             }
         }
-        const double invDiag = 1.0 / std::max(1e-12, std::abs(G[col][col])) * (G[col][col] >= 0.0 ? 1.0 : -1.0);
-        for (int c = 0; c < 64; ++c) {
-            G[col][c] *= invDiag;
-            invG[col][c] *= invDiag;
+        const double diag = G[static_cast<std::size_t>(col) * K + col];
+        const double invDiag = 1.0 / std::max(1e-12, std::abs(diag)) * (diag >= 0.0 ? 1.0 : -1.0);
+        double *gCol = G.data() + static_cast<std::size_t>(col) * K;
+        double *iCol = invG.data() + static_cast<std::size_t>(col) * K;
+        for (int c = 0; c < K; ++c) {
+            gCol[c] *= invDiag;
+            iCol[c] *= invDiag;
         }
-        for (int r = 0; r < 64; ++r) {
+        for (int r = 0; r < K; ++r) {
             if (r == col) continue;
-            const double f = G[r][col];
+            double *gRow = G.data() + static_cast<std::size_t>(r) * K;
+            const double f = gRow[col];
             if (std::abs(f) < 1e-15) continue;
-            for (int c = 0; c < 64; ++c) {
-                G[r][c] -= f * G[col][c];
-                invG[r][c] -= f * invG[col][c];
+            double *iRow = invG.data() + static_cast<std::size_t>(r) * K;
+            for (int c = 0; c < K; ++c) {
+                gRow[c] -= f * gCol[c];
+                iRow[c] -= f * iCol[c];
             }
         }
     }
 
-    // P = invG @ W^T  [64 x H], row-major [k][i]
-    pinv.resize(static_cast<std::size_t>(64 * H));
-    for (int k = 0; k < 64; ++k) {
+    // P = invG @ W^T  [K x H], row-major [k][i]
+    pinv.resize(static_cast<std::size_t>(K) * static_cast<std::size_t>(H));
+    for (int k = 0; k < K; ++k) {
         float *dst = pinv.data() + static_cast<std::size_t>(k) * H;
+        const double *invRow = invG.data() + static_cast<std::size_t>(k) * K;
         for (int i = 0; i < H; ++i) {
-            const float *wRow = wPk + static_cast<std::size_t>(i) * 64;
+            const float *wRow = wPk + static_cast<std::size_t>(i) * K;
             double s = 0.0;
-            for (int j = 0; j < 64; ++j) s += invG[k][j] * double(wRow[j]);
+            for (int j = 0; j < K; ++j) s += invRow[j] * double(wRow[j]);
             dst[i] = float(s);
         }
     }
@@ -2683,21 +2988,23 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
         return hasEma ? hEma : std::vector<float>{};
     };
 
-    auto liftZ64ToTap = [&](const float z64[64], int targetTap) -> std::vector<float> {
+    const int K = pk.kDim;
+    auto liftZToTap = [&](const float *zVec, int targetTap) -> std::vector<float> {
         ensureTapPinv(targetTap);
         if (targetTap >= static_cast<int>(m_tapPinv.size()) ||
-            static_cast<int>(m_tapPinv[static_cast<std::size_t>(targetTap)].size()) != 64 * H) {
+            m_tapPinv[static_cast<std::size_t>(targetTap)].size() !=
+                static_cast<std::size_t>(K) * static_cast<std::size_t>(H)) {
             return {};
         }
         const float *muX = pk.muX.data() + static_cast<std::size_t>(targetTap) * H;
-        const float *muT = pk.muT.data() + static_cast<std::size_t>(targetTap) * 64;
+        const float *muT = pk.muT.data() + static_cast<std::size_t>(targetTap) * K;
         const float *pinv = m_tapPinv[static_cast<std::size_t>(targetTap)].data();
-        float zc[64];
-        for (int k = 0; k < 64; ++k) zc[k] = z64[k] - muT[k];
+        std::vector<float> zc(static_cast<std::size_t>(K));
+        for (int k = 0; k < K; ++k) zc[static_cast<std::size_t>(k)] = zVec[k] - muT[k];
         std::vector<float> hLift(static_cast<std::size_t>(H));
         for (int i = 0; i < H; ++i) hLift[static_cast<std::size_t>(i)] = muX[i];
-        for (int k = 0; k < 64; ++k) {
-            const float zk = zc[k];
+        for (int k = 0; k < K; ++k) {
+            const float zk = zc[static_cast<std::size_t>(k)];
             const float *pRow = pinv + static_cast<std::size_t>(k) * H;
             for (int i = 0; i < H; ++i) hLift[static_cast<std::size_t>(i)] += zk * pRow[i];
         }
@@ -2718,29 +3025,28 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
                              ? pk.tapBlocks[static_cast<std::size_t>(dIdx)]
                              : dIdx;
 
-    // Primary peak on early/mid semantic layers (L <= 28): exact full H=6656 native residual!
+    // Primary peak on early/mid semantic layers (L <= 28): exact full H-D native residual!
     if (!isSubPeak || cluster.empty()) {
         if (srcBlock <= 28 || dIdx == dAnchor) {
             return hEma;
         }
-        // Late unembedding layers (L31..L51): bridge through Plato's Key into semantic anchor (L25)
-        // so inject_block=10 decodes the late layer's exact semantic content instead of logit-basis noise!
+        // Late unembedding layers: bridge through Plato's Key into semantic anchor
         const float *muXSrc = pk.muX.data() + static_cast<std::size_t>(dIdx) * H;
-        const float *wPkSrc = pk.wPk.data() + static_cast<std::size_t>(dIdx) * H * 64;
-        const float *muTSrc = pk.muT.data() + static_cast<std::size_t>(dIdx) * 64;
-        float z64[64];
-        for (int k = 0; k < 64; ++k) z64[k] = muTSrc[k];
+        const float *wPkSrc = pk.wPk.data() + static_cast<std::size_t>(dIdx) * H * K;
+        const float *muTSrc = pk.muT.data() + static_cast<std::size_t>(dIdx) * K;
+        std::vector<float> zVec(static_cast<std::size_t>(K));
+        for (int k = 0; k < K; ++k) zVec[static_cast<std::size_t>(k)] = muTSrc[k];
         for (int i = 0; i < H; ++i) {
             const float x = hEma[static_cast<std::size_t>(i)] - muXSrc[i];
-            const float *wRow = wPkSrc + static_cast<std::size_t>(i) * 64;
-            for (int k = 0; k < 64; ++k) z64[k] += x * wRow[k];
+            const float *wRow = wPkSrc + static_cast<std::size_t>(i) * K;
+            for (int k = 0; k < K; ++k) zVec[static_cast<std::size_t>(k)] += x * wRow[k];
         }
         float zSq = 0.f;
-        for (int k = 0; k < 64; ++k) zSq += z64[k] * z64[k];
+        for (int k = 0; k < K; ++k) zSq += zVec[static_cast<std::size_t>(k)] * zVec[static_cast<std::size_t>(k)];
         const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
-        for (int k = 0; k < 64; ++k) z64[k] *= invZ;
+        for (int k = 0; k < K; ++k) zVec[static_cast<std::size_t>(k)] *= invZ;
 
-        std::vector<float> hBridge = liftZ64ToTap(z64, dAnchor);
+        std::vector<float> hBridge = liftZToTap(zVec.data(), dAnchor);
         if (static_cast<int>(hBridge.size()) == H) {
             if (outBridged) *outBridged = true;
             return hBridge;
@@ -2748,27 +3054,27 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
         return hEma;
     }
 
-    // Secondary sub-peak: lift hovered local cluster's 64-D Xenobrane direction into semantic anchor (L19) via W_PK^+
-    float zLoc[64]{};
+    // Secondary sub-peak: lift hovered local cluster's K-D Xenobrane direction into semantic anchor via W_PK^+
+    std::vector<float> zLoc(static_cast<std::size_t>(K), 0.f);
     float wSum = 0.f;
     const int nUse = std::min(4, static_cast<int>(cluster.size()));
     for (int m = 0; m < nUse; ++m) {
         const int cid = cluster[static_cast<std::size_t>(m)].conceptId;
         if (cid < 0 || cid >= pk.numConcepts) continue;
         const float w = std::max(1e-4f, cluster[static_cast<std::size_t>(m)].score);
-        const float *u = pk.uXeno.data() + static_cast<std::size_t>(cid) * 64;
-        for (int k = 0; k < 64; ++k) zLoc[k] += w * u[k];
+        const float *u = pk.uXeno.data() + static_cast<std::size_t>(cid) * K;
+        for (int k = 0; k < K; ++k) zLoc[static_cast<std::size_t>(k)] += w * u[k];
         wSum += w;
     }
     if (wSum <= 1e-6f) return hEma;
 
     float zSq = 0.f;
-    for (int k = 0; k < 64; ++k) zSq += zLoc[k] * zLoc[k];
+    for (int k = 0; k < K; ++k) zSq += zLoc[static_cast<std::size_t>(k)] * zLoc[static_cast<std::size_t>(k)];
     const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
-    for (int k = 0; k < 64; ++k) zLoc[k] *= invZ;
+    for (int k = 0; k < K; ++k) zLoc[static_cast<std::size_t>(k)] *= invZ;
 
     const int liftTap = (srcBlock <= 28) ? dIdx : dAnchor;
-    std::vector<float> hLift = liftZ64ToTap(zLoc, liftTap);
+    std::vector<float> hLift = liftZToTap(zLoc.data(), liftTap);
     if (static_cast<int>(hLift.size()) != H) return hEma;
 
     std::vector<float> hCtx = (liftTap == dIdx) ? hEma : computeTapEma(liftTap);
@@ -3077,25 +3383,27 @@ void AutobraneFlightItem::setSculptMode(const QString &mode) {
     emit sculptChanged();
 }
 
-std::vector<float> AutobraneFlightItem::buildContrastiveVecFromZ64(const float z64[64]) {
-    if (!m_pack) return {};
+std::vector<float> AutobraneFlightItem::buildContrastiveVecFromZ(const float *z, int kDim) {
+    if (!m_pack || !z || kDim <= 0) return {};
     const auto &pk = *m_pack;
     const int dAnchor = semanticAnchorTap();
     ensureTapPinv(dAnchor);
     const int H = pk.hiddenDim;
-    if (dAnchor < 0 || dAnchor >= static_cast<int>(m_tapPinv.size()) ||
-        static_cast<int>(m_tapPinv[static_cast<std::size_t>(dAnchor)].size()) != 64 * H) {
+    const int K = pk.kDim;
+    if (kDim < K || dAnchor < 0 || dAnchor >= static_cast<int>(m_tapPinv.size()) ||
+        m_tapPinv[static_cast<std::size_t>(dAnchor)].size() !=
+            static_cast<std::size_t>(K) * static_cast<std::size_t>(H)) {
         return {};
     }
-    const float *muT = pk.muT.data() + static_cast<std::size_t>(dAnchor) * 64;
+    const float *muT = pk.muT.data() + static_cast<std::size_t>(dAnchor) * K;
     const float *pinv = m_tapPinv[static_cast<std::size_t>(dAnchor)].data();
-    float zc[64];
-    for (int k = 0; k < 64; ++k) zc[k] = z64[k] - muT[k];
+    std::vector<float> zc(static_cast<std::size_t>(K));
+    for (int k = 0; k < K; ++k) zc[static_cast<std::size_t>(k)] = z[k] - muT[k];
 
     // Pure zero-centered contrastive direction: delta_h = (z - mu_T) @ W_PK^+
     std::vector<float> out(static_cast<std::size_t>(H), 0.f);
-    for (int k = 0; k < 64; ++k) {
-        const float zk = zc[k];
+    for (int k = 0; k < K; ++k) {
+        const float zk = zc[static_cast<std::size_t>(k)];
         const float *pRow = pinv + static_cast<std::size_t>(k) * H;
         for (int i = 0; i < H; ++i) {
             out[static_cast<std::size_t>(i)] += zk * pRow[i];
@@ -3227,36 +3535,37 @@ void AutobraneFlightItem::extractConceptQuery(const QString &queryText) {
             cSq += double(d) * double(d);
         }
 
-        // 2. Project into 64-D Xenobrane via Plato's Key W_PK[dAnchor]
-        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(dAnchor) * H * 64;
-        const float *muT = pk.muT.data() + static_cast<std::size_t>(dAnchor) * 64;
-        std::array<float, 64> z64{};
-        for (int k = 0; k < 64; ++k) z64[static_cast<std::size_t>(k)] = muT[k];
+        // 2. Project into K-D Xenobrane via Plato's Key W_PK[dAnchor]
+        const int K = pk.kDim;
+        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(dAnchor) * H * K;
+        const float *muT = pk.muT.data() + static_cast<std::size_t>(dAnchor) * K;
+        std::vector<float> zVec(static_cast<std::size_t>(K));
+        for (int k = 0; k < K; ++k) zVec[static_cast<std::size_t>(k)] = muT[k];
         for (int i = 0; i < H; ++i) {
             const float x = hCentered[static_cast<std::size_t>(i)];
-            const float *wRow = wPk + static_cast<std::size_t>(i) * 64;
-            for (int k = 0; k < 64; ++k) z64[static_cast<std::size_t>(k)] += x * wRow[k];
+            const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+            for (int k = 0; k < K; ++k) zVec[static_cast<std::size_t>(k)] += x * wRow[k];
         }
         float zSq = 0.f;
-        for (int k = 0; k < 64; ++k) zSq += z64[static_cast<std::size_t>(k)] * z64[static_cast<std::size_t>(k)];
+        for (int k = 0; k < K; ++k) zSq += zVec[static_cast<std::size_t>(k)] * zVec[static_cast<std::size_t>(k)];
         const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
-        for (int k = 0; k < 64; ++k) z64[static_cast<std::size_t>(k)] *= invZ;
+        for (int k = 0; k < K; ++k) zVec[static_cast<std::size_t>(k)] *= invZ;
 
         // Normalize contrastive steering direction to exact unit-RMS
         const double rms = std::sqrt(cSq / double(H) + 1e-12);
         const float invRms = float(1.0 / std::max(1e-7, rms));
         for (float &v : hCentered) v *= invRms;
 
-        // 3. Find Top-7 nearest concepts in the 10K map + exact 3D brane coordinates
+        // 3. Find Top-7 nearest concepts in the atlas + exact 3D brane coordinates
         const int C = pk.numConcepts;
         const int nTop = std::min(7, C);
         int topIdx[7]{};
         float topVal[7];
         for (int r = 0; r < nTop; ++r) topVal[r] = -9.f;
         for (int i = 0; i < C; ++i) {
-            const float *u = pk.uXeno.data() + static_cast<std::size_t>(i) * 64;
+            const float *u = pk.uXeno.data() + static_cast<std::size_t>(i) * K;
             float dot = 0.f;
-            for (int k = 0; k < 64; ++k) dot += u[k] * z64[static_cast<std::size_t>(k)];
+            for (int k = 0; k < K; ++k) dot += u[k] * zVec[static_cast<std::size_t>(k)];
             if (dot > topVal[nTop - 1]) {
                 int pos = nTop - 1;
                 while (pos > 0 && dot > topVal[pos - 1]) {
@@ -3270,7 +3579,7 @@ void AutobraneFlightItem::extractConceptQuery(const QString &queryText) {
         }
 
         float u3[3];
-        computeAttractorFromZ(z64.data(), u3);
+        computeAttractorFromZ(zVec.data(), K, u3);
         float lon = 0.f, lat = 0.f;
         unitToLonLat(u3[0], u3[1], u3[2], lon, lat);
 
@@ -3278,7 +3587,7 @@ void AutobraneFlightItem::extractConceptQuery(const QString &queryText) {
         m_lastExtractedLabel = q.left(34);
         m_lastExtractedLon = lon;
         m_lastExtractedLat = lat;
-        m_lastExtractedZ64 = z64;
+        m_lastExtractedZ = std::move(zVec);
         m_lastExtractedVec = std::move(hCentered);
 
         m_extractedMatches.clear();
@@ -3287,7 +3596,7 @@ void AutobraneFlightItem::extractConceptQuery(const QString &queryText) {
             exact["id"] = -1;
             exact["isExtracted"] = true;
             exact["name"] = m_lastExtractedLabel;
-            exact["domain"] = QStringLiteral("Exact 6656-D");
+            exact["domain"] = QStringLiteral("Exact %1-D").arg(H);
             exact["color"] = QStringLiteral("#38a3ff");
             exact["cos"] = 1.0;
             m_extractedMatches.push_back(exact);
@@ -3332,7 +3641,7 @@ void AutobraneFlightItem::addSculptPinFromExtracted(double initialStrength) {
         if (p.conceptId == -1 && p.label.compare(m_lastExtractedLabel, Qt::CaseInsensitive) == 0) {
             p.lon = m_lastExtractedLon;
             p.lat = m_lastExtractedLat;
-            p.z64 = m_lastExtractedZ64;
+            p.zVec = m_lastExtractedZ;
             p.steerVec = m_lastExtractedVec;
             p.strength = str;
             p.hasNativeVec = true;
@@ -3356,7 +3665,7 @@ void AutobraneFlightItem::addSculptPinFromExtracted(double initialStrength) {
     pin.strength = str;
     pin.locked = false;
     pin.hasNativeVec = true;
-    pin.z64 = m_lastExtractedZ64;
+    pin.zVec = m_lastExtractedZ;
     pin.steerVec = m_lastExtractedVec;
     m_sculptPins.push_back(std::move(pin));
     m_sculptPreviewActive = true;
@@ -3384,11 +3693,12 @@ void AutobraneFlightItem::addSculptPinFromConcept(int conceptId, double initialS
         }
     }
 
-    std::array<float, 64> z64{};
-    const float *u = pk.uXeno.data() + static_cast<std::size_t>(conceptId) * 64;
-    std::memcpy(z64.data(), u, 64 * sizeof(float));
+    const int K = pk.kDim;
+    std::vector<float> zVec(static_cast<std::size_t>(K), 0.f);
+    const float *u = pk.uXeno.data() + static_cast<std::size_t>(conceptId) * K;
+    std::memcpy(zVec.data(), u, static_cast<std::size_t>(K) * sizeof(float));
 
-    std::vector<float> steerVec = buildContrastiveVecFromZ64(z64.data());
+    std::vector<float> steerVec = buildContrastiveVecFromZ(zVec.data(), K);
     if (static_cast<int>(steerVec.size()) != pk.hiddenDim) return;
 
     const auto &c = pk.concepts[static_cast<std::size_t>(conceptId)];
@@ -3407,7 +3717,7 @@ void AutobraneFlightItem::addSculptPinFromConcept(int conceptId, double initialS
     pin.strength = str;
     pin.locked = false;
     pin.hasNativeVec = false;
-    pin.z64 = z64;
+    pin.zVec = std::move(zVec);
     pin.steerVec = std::move(steerVec);
     m_sculptPins.push_back(std::move(pin));
     m_sculptPreviewActive = true;
@@ -3618,19 +3928,20 @@ void AutobraneFlightItem::ingestServerSculptLocks(const QVariantList &locks) {
                     }
                 }
             }
+            const int K = m_pack->kDim;
             if (matchedId >= 0) {
                 sp.conceptId = matchedId;
                 sp.lon = m_pack->lon[static_cast<std::size_t>(matchedId)];
                 sp.lat = m_pack->lat[static_cast<std::size_t>(matchedId)];
-                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(matchedId) * 64;
-                std::memcpy(sp.z64.data(), u, 64 * sizeof(float));
+                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(matchedId) * K;
+                sp.zVec.assign(u, u + K);
             } else {
                 const std::uint32_t h = qHash(sp.label);
                 const int fallbackIdx = int(h % std::uint32_t(std::max(1, m_pack->numConcepts)));
                 sp.lon = m_pack->lon[static_cast<std::size_t>(fallbackIdx)];
                 sp.lat = m_pack->lat[static_cast<std::size_t>(fallbackIdx)];
-                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(fallbackIdx) * 64;
-                std::memcpy(sp.z64.data(), u, 64 * sizeof(float));
+                const float *u = m_pack->uXeno.data() + static_cast<std::size_t>(fallbackIdx) * K;
+                sp.zVec.assign(u, u + K);
             }
         }
         kept.push_back(std::move(sp));
@@ -4081,6 +4392,10 @@ void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
         item["domain"] = shortDomainName(c.domain);
         item["color"] = colHex;
         item["cos"] = double(sh.cosVal);
+        if (pk.hasLayoutFidelity && sh.conceptId >= 0 &&
+            sh.conceptId < static_cast<int>(pk.layoutFidelity.size())) {
+            item["fidelity"] = double(pk.layoutFidelity[static_cast<std::size_t>(sh.conceptId)]);
+        }
         m_hoverConcepts.push_back(item);
     }
 
@@ -4088,11 +4403,18 @@ void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
         const auto &top = m_hoverSpikes[0];
         const auto &c = pk.concepts[static_cast<std::size_t>(top.conceptId)];
         const float localPeakH = std::max(m_hoverH, top.height);
+        QString fidSuffix;
+        if (pk.hasLayoutFidelity && top.conceptId >= 0 &&
+            top.conceptId < static_cast<int>(pk.layoutFidelity.size())) {
+            const float fv = pk.layoutFidelity[static_cast<std::size_t>(top.conceptId)];
+            fidSuffix = QString("  ·  15-NN fid %1%").arg(int(std::round(clampf(fv, 0.f, 1.f) * 100.f)));
+        }
         if (hasLive) {
-            m_hoverText = QString("%1  ·  %2  ·  cos %3%4  ·  spike %5%")
+            m_hoverText = QString("%1  ·  %2  ·  cos %3%4  ·  spike %5%%6")
                               .arg(c.fullName, c.domain, top.cosVal >= 0.f ? "+" : "")
                               .arg(top.cosVal, 0, 'f', 3)
-                              .arg(int(std::round(clampf(localPeakH, 0.f, 1.f) * 100.f)));
+                              .arg(int(std::round(clampf(localPeakH, 0.f, 1.f) * 100.f)))
+                              .arg(fidSuffix);
             const int stepIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
             const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
             schedulePeakDecode(stepIdx, dIdx, top.conceptId, localPeakH, m_hoverSpikes, /*immediate=*/false);
@@ -4101,9 +4423,10 @@ void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
             m_peakDwellTimer.stop();
             m_dwellTargetKey.clear();
             m_activePeakKey.clear();
-            m_hoverText = QString("%1  ·  %2  ·  density %3%")
+            m_hoverText = QString("%1  ·  %2  ·  density %3%%4")
                               .arg(c.fullName, c.domain)
-                              .arg(int(std::round(clampf(top.cosVal, 0.f, 1.f) * 100.f)));
+                              .arg(int(std::round(clampf(top.cosVal, 0.f, 1.f) * 100.f)))
+                              .arg(fidSuffix);
         }
     } else {
         m_peakDwellTimer.stop();
@@ -4177,6 +4500,14 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     QFontMetrics sfm(subFont);
     QFontMetrics tinyFm(tinyFont);
 
+    const bool hasConceptFid = pk.hasLayoutFidelity &&
+                               primaryId >= 0 &&
+                               primaryId < static_cast<int>(pk.layoutFidelity.size());
+    const float conceptFid = hasConceptFid ? pk.layoutFidelity[static_cast<std::size_t>(primaryId)] : -1.f;
+    const QString fidTag = hasConceptFid
+                               ? QString("  ·  15-NN fid %1%").arg(int(std::round(clampf(conceptFid, 0.f, 1.f) * 100.f)))
+                               : QString();
+
     const bool hasDecodedConcept = (selfIe && !selfIe->conceptText.isEmpty());
     if (hasDecodedConcept) {
         const QColor accentCol = selfIe->isSubPeak ? QColor("#60B8FF") : QColor("#FFFFFF");
@@ -4189,10 +4520,10 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
                                     ? QString("lifted sub-peak")
                                     : (selfIe->isBridged ? QString("bridged via semantic anchor")
                                                          : QString("full %1-D").arg(pk.hiddenDim));
-        const QString metaTxt = QString("%1  ·  spike %2%  ·  %3")
+        const QString metaTxt = QString("%1  ·  spike %2%  ·  %3%4")
                                     .arg(layerLbl)
                                     .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
-                                    .arg(modeTag);
+                                    .arg(modeTag, fidTag);
 
         const double maxCardW = 340.0;
         double cardW = std::max({tinyFm.horizontalAdvance(eyebrow) + tinyFm.horizontalAdvance(latTxt) + 34.0,
@@ -4303,9 +4634,13 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     const QString scoreTxt = hasLive
                                  ? QString("%1%2").arg(primaryVal >= 0.f ? "+" : "").arg(primaryVal, 0, 'f', 3)
                                  : QString("%1%").arg(int(std::round(clampf(primaryVal, 0.f, 1.f) * 100.f)));
-    const QString metaTxt = QString("%1  ·  %2  ·  spike %3%")
+    const QString metaTxt = QString("%1  ·  %2  ·  spike %3%%4")
                                 .arg(shortDomainName(c0.domain), layerLbl)
-                                .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)));
+                                .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
+                                .arg(fidTag);
+    if (m_showFidelityOverlay && hasConceptFid) {
+        domCol = fidelityQColor(conceptFid);
+    }
 
     double cardW = std::max(tfm.horizontalAdvance(titleTxt) + tfm.horizontalAdvance(scoreTxt) + 28.0,
                             sfm.horizontalAdvance(metaTxt) + 24.0);
@@ -4577,6 +4912,26 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             painter->drawRoundedRect(box, 2.5, 2.5);
             painter->setPen(dm.color);
             painter->drawText(box, Qt::AlignCenter, lbl);
+        }
+    }
+
+    // PASS 5A-bis: Per-Concept 15-NN Layout Fidelity Markers (crimson=distorted, amber=mixed, emerald=faithful)
+    if (m_showFidelityOverlay && pk.hasLayoutFidelity &&
+        static_cast<int>(pk.layoutFidelity.size()) == pk.numConcepts) {
+        const int C = pk.numConcepts;
+        const int stride = std::max(1, C / 240);
+        for (int i = 0; i < C; i += stride) {
+            const float hS = sampleGrid(m_curZAct, pk.lon[i], pk.lat[i]);
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(pk.lon[i], pk.lat[i], hS + 0.018f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < -0.05f) continue;
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (sx < 8 || sx > W - 8 || sy < 44 || sy > H - 16) continue;
+            const QColor fc = fidelityQColor(pk.layoutFidelity[static_cast<std::size_t>(i)]);
+            painter->setPen(QPen(QColor(8, 12, 22, 200), 1.0));
+            painter->setBrush(fc);
+            painter->drawEllipse(QPointF(sx, sy), 2.8, 2.8);
         }
     }
 
@@ -5196,9 +5551,9 @@ FlightCanvas::Frame AutobraneFlightItem::readoutFrame() const {
     f.activeColumn = m_depthT;
     const auto labels = tapLabels();
     for (int d = 0; d < numTaps(); ++d) {
-        float z[64];
-        sampleZ64(m_playT, d, z);
-        f.addColumn({labels.value(d, QString("D%1").arg(d)), {}, {}, {}}, z, pk.uXeno, 64);
+        std::vector<float> z;
+        sampleZ(m_playT, d, z);
+        f.addColumn({labels.value(d, QString("D%1").arg(d)), {}, {}, {}}, z, pk.uXeno, pk.kDim);
     }
     return f;
 }

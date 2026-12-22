@@ -32,9 +32,13 @@ struct XenobraneBundleSummary {
   std::filesystem::path path;
   uint32_t concept_count = 0;
   uint32_t k_dim = 0;
+  float mean_layout_fidelity = 0.0f;
+  float mean_layout_fidelity_wide = 0.0f;
   std::vector<std::string> member_ids;
   std::vector<std::string> member_names;
   std::vector<std::string> member_themes;
+  std::vector<float> member_variance_captured;
+  std::vector<float> member_effective_rank;
   std::vector<float> mnn25_matrix;
   std::vector<float> cka_matrix;
 };
@@ -43,6 +47,7 @@ struct AutobranePackBuildReq {
   std::string model_id;
   std::filesystem::path probe_json;
   int max_concepts = 1000;
+  int k_dim = 0;  // 0 = auto (256 if >= 5000 concepts else 64), else explicit in [8, 1024]
   std::filesystem::path output_path;
   bool reuse_cached_npz = true;
 };

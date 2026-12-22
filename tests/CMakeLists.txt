@@ -27,6 +27,16 @@ target_link_libraries(test_interp_xenobrane PRIVATE
 add_test(NAME test_interp_xenobrane COMMAND test_interp_xenobrane)
 set_tests_properties(test_interp_xenobrane PROPERTIES LABELS "interp")
 
+add_executable(test_concept_library test_concept_library.cpp)
+autobrane_internal_includes(test_concept_library)
+target_link_libraries(test_concept_library PRIVATE
+  autobrane_core
+  autobrane_interp
+  autobrane_serve
+)
+add_test(NAME test_concept_library COMMAND test_concept_library)
+set_tests_properties(test_concept_library PROPERTIES LABELS "interp;serve")
+
 if(ENABLE_CASCADE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/nemotron_cascade/CMakeLists.txt)
   add_executable(test_cascade_oracle test_cascade_oracle.cu)
   autobrane_internal_includes(test_cascade_oracle)

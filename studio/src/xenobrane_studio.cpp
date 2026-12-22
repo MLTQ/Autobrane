@@ -137,6 +137,54 @@ inline void shadeDivergingVertex(float z, float nx, float ny, float nz,
     b = clampf(bb * shade + spec, 0.f, 1.f);
 }
 
+inline void fidelityColor(float fid, float &r, float &g, float &b) {
+    const float f = clampf(fid, 0.f, 1.f);
+    if (f < 0.10f) {
+        const float u = f / 0.10f;
+        r = 0.76f + (0.94f - 0.76f) * u;
+        g = 0.12f + (0.24f - 0.12f) * u;
+        b = 0.20f + (0.24f - 0.20f) * u;
+    } else if (f < 0.30f) {
+        const float u = (f - 0.10f) / 0.20f;
+        if (u < 0.55f) {
+            const float v = u / 0.55f;
+            r = 0.94f + (0.96f - 0.94f) * v;
+            g = 0.24f + (0.62f - 0.24f) * v;
+            b = 0.24f + (0.06f - 0.24f) * v;
+        } else {
+            const float v = (u - 0.55f) / 0.45f;
+            r = 0.96f + (0.20f - 0.96f) * v;
+            g = 0.62f + (0.78f - 0.62f) * v;
+            b = 0.06f + (0.46f - 0.06f) * v;
+        }
+    } else {
+        const float u = clampf((f - 0.30f) / 0.35f, 0.f, 1.f);
+        r = 0.20f + (0.10f - 0.20f) * u;
+        g = 0.78f + (0.89f - 0.78f) * u;
+        b = 0.46f + (0.58f - 0.46f) * u;
+    }
+}
+
+inline QColor fidelityQColor(float fid) {
+    float r = 0.f, g = 0.f, b = 0.f;
+    fidelityColor(fid, r, g, b);
+    return QColor::fromRgbF(r, g, b);
+}
+
+inline void shadeFidelityVertex(float z, float fid, float nx, float ny, float nz,
+                                float &r, float &g, float &b) {
+    const float mag = clampf(std::abs(z), 0.f, 1.f);
+    float br = 0.f, bg = 0.f, bb = 0.f;
+    fidelityColor(fid, br, bg, bb);
+    const float l1 = std::max(0.f, nx * 0.42f + ny * 0.74f + nz * 0.52f);
+    const float l2 = std::max(0.f, nx * -0.55f + ny * 0.35f + nz * 0.75f);
+    const float spec = std::pow(std::max(0.f, ny * 0.60f + nz * 0.80f), 14.f) * (0.16f + 0.30f * mag);
+    const float shade = 0.38f + 0.62f * l1 + 0.18f * l2 + 0.20f * mag;
+    r = clampf(br * shade + spec * 0.90f, 0.f, 1.f);
+    g = clampf(bg * shade + spec * 0.92f, 0.f, 1.f);
+    b = clampf(bb * shade + spec * 0.92f, 0.f, 1.f);
+}
+
 inline std::uint32_t blendPixel(std::uint32_t dst, int sr, int sg, int sb, int alpha) {
     const int dr = int((dst >> 16) & 0xFFu);
     const int dg = int((dst >> 8) & 0xFFu);
@@ -165,8 +213,10 @@ XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : FlightCanvas(pare
     initUnitGrids();
     m_kernDen.assign(kCoarseGrid, 0.f);
     m_coarseCan.assign(kCoarseGrid, 0.f);
+    m_coarseFid.assign(kCoarseGrid, 0.f);
     m_coarseAct.assign(kCoarseGrid, 0.f);
     m_curZCan.assign(kNGrid, 0.f);
+    m_curZFid.assign(kNGrid, 0.f);
     m_curZAct.assign(kNGrid, 0.f);
 
     buildDefaultAtlas();
@@ -388,11 +438,55 @@ void XenobraneStudioItem::buildDefaultAtlas() {
             for (int k = 0; k < m_kDim; ++k) u[k] *= inv;
         }
     }
+    // Compute exact 15-NN layout fidelity on the 64-concept preview atlas
+    {
+        const int kNN = std::min(15, C - 1);
+        std::vector<std::pair<float, int>> hd(static_cast<std::size_t>(C - 1));
+        std::vector<std::pair<float, int>> ld(static_cast<std::size_t>(C - 1));
+        std::vector<int> hdTop(static_cast<std::size_t>(kNN));
+        double sumFid = 0.0;
+        for (int i = 0; i < C; ++i) {
+            const float *ui = m_uXeno.data() + static_cast<std::size_t>(i) * m_kDim;
+            const auto &pi = m_concepts[static_cast<std::size_t>(i)].u3;
+            int w = 0;
+            for (int j = 0; j < C; ++j) {
+                if (j == i) continue;
+                const float *uj = m_uXeno.data() + static_cast<std::size_t>(j) * m_kDim;
+                float dH = 0.f;
+                for (int k = 0; k < m_kDim; ++k) dH += ui[k] * uj[k];
+                const auto &pj = m_concepts[static_cast<std::size_t>(j)].u3;
+                const float dL = pi[0] * pj[0] + pi[1] * pj[1] + pi[2] * pj[2];
+                hd[static_cast<std::size_t>(w)] = {dH, j};
+                ld[static_cast<std::size_t>(w)] = {dL, j};
+                ++w;
+            }
+            auto cmp = [](const std::pair<float, int> &a, const std::pair<float, int> &b) {
+                return a.first > b.first;
+            };
+            std::nth_element(hd.begin(), hd.begin() + kNN, hd.end(), cmp);
+            std::nth_element(ld.begin(), ld.begin() + kNN, ld.end(), cmp);
+            for (int r = 0; r < kNN; ++r) hdTop[static_cast<std::size_t>(r)] = hd[static_cast<std::size_t>(r)].second;
+            int ov = 0;
+            for (int r = 0; r < kNN; ++r) {
+                const int idL = ld[static_cast<std::size_t>(r)].second;
+                for (int m = 0; m < kNN; ++m) {
+                    if (hdTop[static_cast<std::size_t>(m)] == idL) { ++ov; break; }
+                }
+            }
+            const float f = float(ov) / float(kNN);
+            m_concepts[static_cast<std::size_t>(i)].layoutFidelity = f;
+            sumFid += double(f);
+        }
+        m_meanLayoutFidelity = float(sumFid / double(C));
+        m_hasLayoutFidelity = true;
+    }
     m_rawSims.assign(C, 0.f);
     m_curRes.assign(C, 0.f);
     m_kernSig = -1.f;
     m_canopyDirty = true;
+    m_fidelityDirty = true;
     rebuildCanopyField();
+    rebuildFidelityField();
     refreshSearchResults();
 }
 
@@ -408,6 +502,39 @@ void XenobraneStudioItem::rebuildCanopyField() {
     for (float &v : m_coarseCan) v *= inv;
     upsampleBicubic(m_coarseCan, kCoarseLon, kCoarseLat, m_curZCan, kNLon, kNLat, false);
     m_canopyDirty = false;
+}
+
+void XenobraneStudioItem::rebuildFidelityField() {
+    if (m_concepts.empty() || !m_hasLayoutFidelity) {
+        m_coarseFid.assign(kCoarseGrid, 0.f);
+        m_curZFid.assign(kNGrid, 0.f);
+        m_fidelityDirty = false;
+        return;
+    }
+    ensureKernel(float(m_fmriSharpness));
+    const int C = static_cast<int>(m_concepts.size());
+    m_coarseFid.assign(kCoarseGrid, 0.f);
+    if (static_cast<int>(m_kernOff.size()) == C + 1) {
+        const int *off = m_kernOff.data();
+        const int *cells = m_kernCell.data();
+        const float *kw = m_kernW.data();
+        for (int p = 0; p < C; ++p) {
+            const float fv = clampf(m_concepts[static_cast<std::size_t>(p)].layoutFidelity, 0.f, 1.f);
+            const int a = off[p], b = off[p + 1];
+            for (int idx = a; idx < b; ++idx) {
+                m_coarseFid[static_cast<std::size_t>(cells[idx])] += kw[idx] * fv;
+            }
+        }
+        const float fallback = std::max(0.f, m_meanLayoutFidelity);
+        for (int g = 0; g < kCoarseGrid; ++g) {
+            const float den = m_kernDen[static_cast<std::size_t>(g)];
+            m_coarseFid[static_cast<std::size_t>(g)] =
+                (den > 1e-4f) ? clampf(m_coarseFid[static_cast<std::size_t>(g)] / den, 0.f, 1.f) : fallback;
+        }
+    }
+    upsampleBicubic(m_coarseFid, kCoarseLon, kCoarseLat, m_curZFid, kNLon, kNLat, false);
+    for (float &v : m_curZFid) v = clampf(v, 0.f, 1.f);
+    m_fidelityDirty = false;
 }
 
 void XenobraneStudioItem::setBundlePath(const QString &path) {
@@ -442,8 +569,8 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
     const std::uint32_t K = hdr[2];
     const std::uint32_t M = hdr[3];
     const std::uint32_t metaBytes = hdr[4];
-    if (ver != 2 || C == 0 || K == 0) {
-        m_statusText = tr("Expected XBRN v2 bundle (found v%1)").arg(ver);
+    if (ver != 2 || C == 0 || K == 0 || K > 1024) {
+        m_statusText = tr("Expected XBRN v2 bundle with 1..1024D (found v%1, %2D)").arg(ver).arg(K);
         emit bundleChanged();
         return false;
     }
@@ -500,13 +627,79 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         {QStringLiteral("bundle_id"), m_bundleId},
         {QStringLiteral("name"), m_bundleName},
         {QStringLiteral("concept_count"), C},
+        {QStringLiteral("k_dim"), K},
         {QStringLiteral("member_names"), displayNames},
         {QStringLiteral("mnn25_matrix"), asList(mnn)},
         {QStringLiteral("cka_matrix"), asList(cka)}
     };
-    m_famTag = QStringLiteral("XBRN-v2 · %1C · %2M").arg(C).arg(M);
+    m_famTag = QStringLiteral("XBRN-v2 · %1C · %2D · %3M").arg(C).arg(K).arg(M);
     m_kDim = static_cast<int>(K);
     m_uXeno = std::move(uXeno);
+
+    // Optional per-concept 15-NN layout fidelity metadata
+    std::vector<float> fidVals;
+    m_hasLayoutFidelity = false;
+    m_meanLayoutFidelity = -1.f;
+    if (meta.contains(QStringLiteral("layout_fidelity_u8_b64")) &&
+        meta.value(QStringLiteral("layout_fidelity_u8_b64")).isString()) {
+        const QByteArray fidRaw =
+            QByteArray::fromBase64(meta.value(QStringLiteral("layout_fidelity_u8_b64")).toString().toLatin1());
+        if (static_cast<std::size_t>(fidRaw.size()) >= C) {
+            fidVals.resize(C);
+            double sumF = 0.0;
+            for (std::uint32_t i = 0; i < C; ++i) {
+                const float fv = float(static_cast<std::uint8_t>(fidRaw[int(i)])) / 255.0f;
+                fidVals[i] = fv;
+                sumF += double(fv);
+            }
+            m_hasLayoutFidelity = true;
+            m_meanLayoutFidelity = float(sumF / double(C));
+        }
+    } else if (meta.contains(QStringLiteral("layout_fidelity")) &&
+               meta.value(QStringLiteral("layout_fidelity")).isArray()) {
+        const QJsonArray farr = meta.value(QStringLiteral("layout_fidelity")).toArray();
+        if (static_cast<std::size_t>(farr.size()) >= C) {
+            fidVals.resize(C);
+            double sumF = 0.0;
+            for (std::uint32_t i = 0; i < C; ++i) {
+                const float fv = clampf(float(farr[int(i)].toDouble(0.0)), 0.f, 1.f);
+                fidVals[i] = fv;
+                sumF += double(fv);
+            }
+            m_hasLayoutFidelity = true;
+            m_meanLayoutFidelity = float(sumF / double(C));
+        }
+    }
+    if (meta.contains(QStringLiteral("mean_layout_fidelity")) &&
+        meta.value(QStringLiteral("mean_layout_fidelity")).isDouble()) {
+        const double mf = meta.value(QStringLiteral("mean_layout_fidelity")).toDouble(-1.0);
+        if (mf >= 0.0) {
+            m_meanLayoutFidelity = clampf(float(mf), 0.f, 1.f);
+            if (!m_hasLayoutFidelity && !fidVals.empty()) m_hasLayoutFidelity = true;
+        }
+    }
+
+    // Parse per-member spectral diagnostics (effective_rank, variance_captured, etc.)
+    m_memberStats.clear();
+    for (const auto &mv : meta.value(QStringLiteral("members")).toArray()) {
+        if (!mv.isObject()) continue;
+        const QJsonObject jm = mv.toObject();
+        QVariantMap sm;
+        const QString mid = jm.value(QStringLiteral("model_id")).toString();
+        sm.insert(QStringLiteral("model_id"), mid);
+        sm.insert(QStringLiteral("display_name"),
+                  jm.value(QStringLiteral("display_name")).toString(displayNameForModelId(mid)));
+        sm.insert(QStringLiteral("theme_hex"),
+                  jm.value(QStringLiteral("theme_hex")).toString(colorForModelId(mid).name()));
+        sm.insert(QStringLiteral("hidden_dim"), jm.value(QStringLiteral("hidden_dim")).toInt(0));
+        sm.insert(QStringLiteral("num_taps"), jm.value(QStringLiteral("num_taps")).toInt(0));
+        sm.insert(QStringLiteral("lofo_mnn25"), jm.value(QStringLiteral("lofo_mnn25")).toDouble(0.0));
+        sm.insert(QStringLiteral("consensus_cka"), jm.value(QStringLiteral("consensus_cka")).toDouble(0.0));
+        sm.insert(QStringLiteral("variance_captured"), jm.value(QStringLiteral("variance_captured")).toDouble(-1.0));
+        sm.insert(QStringLiteral("effective_rank"), jm.value(QStringLiteral("effective_rank")).toDouble(-1.0));
+        sm.insert(QStringLiteral("participation_ratio"), jm.value(QStringLiteral("participation_ratio")).toDouble(-1.0));
+        m_memberStats.append(sm);
+    }
 
     m_domains.clear();
     for (const auto &dv : meta.value(QStringLiteral("domains")).toArray()) {
@@ -530,6 +723,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         c.lon = lon[i];
         c.lat = lat[i];
         c.canopyH = can[i];
+        c.layoutFidelity = (i < fidVals.size()) ? fidVals[i] : -1.f;
         const float lonR = c.lon * kPi;
         const float latR = c.lat * kLatScale;
         const float cl = std::cos(latR);
@@ -541,6 +735,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
     m_curRes.assign(C, 0.f);
     m_kernSig = -1.f;
     m_canopyDirty = true;
+    m_fidelityDirty = true;
     m_bundleLoaded = true;
     m_statusText = tr("%1 · %2 concepts · %3 models · %4D consensus")
                        .arg(m_bundleName)
@@ -548,6 +743,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
                        .arg(M)
                        .arg(K);
     rebuildCanopyField();
+    rebuildFidelityField();
     refreshSearchResults();
     recomputeActiveFields(true);
     emit bundleChanged();
@@ -713,7 +909,8 @@ void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
     m_previewTrace = false;
     m_traces.clear();
     m_visibleModels.clear();
-    const int kDim = result.value(QStringLiteral("k_dim"), 64).toInt();
+    const int kDim = result.value(QStringLiteral("k_dim"), m_kDim > 0 ? m_kDim : 64).toInt();
+    const double topMeanOob = result.value(QStringLiteral("mean_out_of_brane"), -1.0).toDouble();
 
     for (const QVariant &tv : result.value(QStringLiteral("traces")).toList()) {
         const QVariantMap tm = tv.toMap();
@@ -724,7 +921,7 @@ void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
         tr.color = hex.isEmpty() ? colorForModelId(tr.modelId) : QColor(hex);
         tr.numTokens = tm.value(QStringLiteral("num_tokens")).toInt();
         tr.numTaps = tm.value(QStringLiteral("num_taps")).toInt();
-        tr.kDim = kDim;
+        tr.kDim = tm.value(QStringLiteral("k_dim"), kDim).toInt();
         for (const QVariant &tl : tm.value(QStringLiteral("tap_labels")).toList())
             tr.tapLabels.append(tl.toString());
         for (const QVariant &tt : tm.value(QStringLiteral("token_texts")).toList())
@@ -734,6 +931,45 @@ void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
         const std::size_t nFloats = static_cast<std::size_t>(raw.size()) / sizeof(float);
         tr.zProj.resize(nFloats);
         if (nFloats > 0) std::memcpy(tr.zProj.data(), raw.constData(), nFloats * sizeof(float));
+
+        // Optional per-token/tap Out-of-Brane Energy Ratio (||h_perp|| / ||h_c||)
+        const QString oobB64 = tm.value(QStringLiteral("out_of_brane_b64")).toString();
+        if (!oobB64.isEmpty()) {
+            const QByteArray oRaw = QByteArray::fromBase64(oobB64.toLatin1());
+            const std::size_t nOob = static_cast<std::size_t>(oRaw.size()) / sizeof(float);
+            tr.outOfBrane.resize(nOob);
+            if (nOob > 0) {
+                std::memcpy(tr.outOfBrane.data(), oRaw.constData(), nOob * sizeof(float));
+                double sumO = 0.0;
+                int cntO = 0;
+                for (float v : tr.outOfBrane) {
+                    if (std::isfinite(v) && v >= 0.f) {
+                        sumO += double(clampf(v, 0.f, 1.f));
+                        ++cntO;
+                    }
+                }
+                if (cntO > 0) tr.meanOutOfBrane = float(sumO / double(cntO));
+            }
+        } else if (tm.contains(QStringLiteral("out_of_brane"))) {
+            const QVariantList oList = tm.value(QStringLiteral("out_of_brane")).toList();
+            tr.outOfBrane.reserve(static_cast<std::size_t>(oList.size()));
+            double sumO = 0.0;
+            int cntO = 0;
+            for (const QVariant &ov : oList) {
+                bool ok = false;
+                const double dv = ov.toDouble(&ok);
+                const float fv = ok ? clampf(float(dv), 0.f, 1.f) : -1.f;
+                tr.outOfBrane.push_back(fv);
+                if (fv >= 0.f) { sumO += double(fv); ++cntO; }
+            }
+            if (cntO > 0) tr.meanOutOfBrane = float(sumO / double(cntO));
+        }
+        if (tm.contains(QStringLiteral("mean_out_of_brane"))) {
+            const double mo = tm.value(QStringLiteral("mean_out_of_brane"), -1.0).toDouble();
+            if (mo >= 0.0) tr.meanOutOfBrane = clampf(float(mo), 0.f, 1.f);
+        } else if (tr.meanOutOfBrane < 0.f && topMeanOob >= 0.0) {
+            tr.meanOutOfBrane = clampf(float(topMeanOob), 0.f, 1.f);
+        }
 
         m_visibleModels.append(tr.modelId);
         m_traces.push_back(std::move(tr));
@@ -823,6 +1059,7 @@ void XenobraneStudioItem::loadPreviewFlight(const QString &prompt, const QString
 
 void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
     if (m_canopyDirty) rebuildCanopyField();
+    if (m_fidelityDirty) rebuildFidelityField();
 
     m_traceSummaries.clear();
     m_activeGhosts.clear();
@@ -896,6 +1133,14 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
         if (tr.modelId == m_modelB) traceB = &tr;
         if (!m_focusModel.isEmpty() && tr.modelId == m_focusModel) focusTr = &tr;
 
+        // Sample active Out-of-Brane energy ratio at (tIdx, dIdx)
+        tr.activeOutOfBrane = tr.meanOutOfBrane;
+        const std::size_t oobIdx = static_cast<std::size_t>(tIdx) * static_cast<std::size_t>(tr.numTaps) +
+                                   static_cast<std::size_t>(dIdx);
+        if (oobIdx < tr.outOfBrane.size() && tr.outOfBrane[oobIdx] >= 0.f) {
+            tr.activeOutOfBrane = clampf(tr.outOfBrane[oobIdx], 0.f, 1.f);
+        }
+
         QVariantMap sum;
         sum.insert(QStringLiteral("model_id"), tr.modelId);
         sum.insert(QStringLiteral("display_name"), tr.displayName);
@@ -905,10 +1150,28 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
         sum.insert(QStringLiteral("token_text"), tr.activeTokenText);
         sum.insert(QStringLiteral("top_concept"), tr.topConceptName);
         sum.insert(QStringLiteral("peak"), double(tr.peakResonance));
+        sum.insert(QStringLiteral("out_of_brane"), double(tr.activeOutOfBrane));
+        sum.insert(QStringLiteral("mean_out_of_brane"), double(tr.meanOutOfBrane));
         m_traceSummaries.append(sum);
     }
     if (!traceA && !m_traces.empty()) traceA = &m_traces[0];
     if (!traceB && m_traces.size() >= 2) traceB = &m_traces[1];
+
+    // Aggregate live Out-of-Brane ratio for focus model or visible consensus
+    if (focusTr) {
+        m_liveOutOfBrane = double(focusTr->activeOutOfBrane);
+    } else {
+        double sumO = 0.0;
+        int cntO = 0;
+        for (const auto &tr : m_traces) {
+            if (!m_visibleModels.contains(tr.modelId)) continue;
+            if (tr.activeOutOfBrane >= 0.f) {
+                sumO += double(tr.activeOutOfBrane);
+                ++cntO;
+            }
+        }
+        m_liveOutOfBrane = (cntO > 0) ? (sumO / double(cntO)) : -1.0;
+    }
 
     // 2. Build active consensus / focus z vector (with 0ms sculpt preview perturbation!)
     std::vector<float> activeZ(static_cast<std::size_t>(m_kDim), 0.f);
@@ -1075,13 +1338,17 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
                       .arg(std::max(1, nTok))
                       .arg(tokTxt, dLbl, scopeTag);
 
+    const QString oobTag = (m_liveOutOfBrane >= 0.0)
+                               ? QStringLiteral(" · OOB %1%").arg(m_liveOutOfBrane * 100.0, 0, 'f', 1)
+                               : QString();
     if (!m_top10.empty()) {
         const int bestId = m_top10[0];
-        m_hudTitle = QStringLiteral("[%1 · %2 #%3] \"%4\" → Peak: %5 (cos=%6)")
+        m_hudTitle = QStringLiteral("[%1 · %2 #%3] \"%4\" → Peak: %5 (cos=%6)%7")
                          .arg(dLbl, scopeTag)
                          .arg(tCur + 1)
                          .arg(tokTxt, m_concepts[static_cast<std::size_t>(bestId)].name)
-                         .arg(m_rawSims[static_cast<std::size_t>(bestId)], 0, 'f', 2);
+                         .arg(m_rawSims[static_cast<std::size_t>(bestId)], 0, 'f', 2)
+                         .arg(oobTag);
     } else {
         m_hudTitle = QStringLiteral("%1 · %2 · Hover brane to inspect %3 concepts")
                          .arg(m_bundleName, dLbl)
@@ -1379,7 +1646,17 @@ void XenobraneStudioItem::setFmriSharpness(double v) {
     if (std::abs(m_fmriSharpness - v) < 1e-4) return;
     m_fmriSharpness = v;
     m_canopyDirty = true;
+    m_fidelityDirty = true;
     recomputeActiveFields(false);
+    emit viewChanged();
+    update();
+}
+
+void XenobraneStudioItem::setShowFidelityOverlay(bool v) {
+    if (m_showFidelityOverlay == v) return;
+    m_showFidelityOverlay = v;
+    if (m_showFidelityOverlay && m_fidelityDirty) rebuildFidelityField();
+    m_fbDirty = true;
     emit viewChanged();
     update();
 }
@@ -1738,6 +2015,12 @@ QVariantList XenobraneStudioItem::exportPinsPayload() const {
         m.insert(QStringLiteral("concept_id"), p.conceptId);
         m.insert(QStringLiteral("label"), p.label);
         m.insert(QStringLiteral("delta_beta"), p.deltaBeta);
+        if (p.conceptId < 0 && !p.zVec.empty()) {
+            QVariantList zv;
+            zv.reserve(static_cast<int>(p.zVec.size()));
+            for (float v : p.zVec) zv.append(double(v));
+            m.insert(QStringLiteral("custom_z"), zv);
+        }
         out.append(m);
     }
     return out;
@@ -1850,6 +2133,8 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
     const float cyaw = std::cos(float(m_yaw)), syaw = std::sin(float(m_yaw));
     const float cpitch = std::cos(float(m_pitch)), spitch = std::sin(float(m_pitch));
     constexpr float kSphH = kActiveHScale * 0.62f;
+    const bool useFidShade = m_showFidelityOverlay && m_hasLayoutFidelity &&
+                             static_cast<int>(m_curZFid.size()) == kNGrid;
 
     for (int j = 0; j < kNLat; ++j) {
         const float latN = -1.f + 2.f * float(j) / float(kNLat - 1);
@@ -1906,7 +2191,9 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
             v.h = zb;
             v.lonN = lonN;
             v.latN = latN;
-            if (m_curTerrainDiverging) {
+            if (useFidShade) {
+                shadeFidelityVertex(zb, m_curZFid[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
+            } else if (m_curTerrainDiverging) {
                 shadeDivergingVertex(zb, nx1, nry, nrz, m_divPosCol, m_divNegCol, v.r, v.g, v.b);
             } else {
                 shadeConsensusVertex(zb, nx1, nry, nrz, v.r, v.g, v.b);
@@ -2228,10 +2515,14 @@ void XenobraneStudioItem::updateSurfaceHover(bool triggerRepaint) {
         const auto &top = m_hoverSpikes[0];
         const auto &c = m_concepts[static_cast<std::size_t>(top.conceptId)];
         const float peakPct = clampf(std::max(m_hoverH, top.height), 0.f, 1.f) * 100.f;
-        m_hoverText = QStringLiteral("%1  ·  cos %2%3  ·  spike %4%  ·  Shift+Click to drop 3D pin")
+        const QString fidTxt = (m_hasLayoutFidelity && c.layoutFidelity >= 0.f)
+                                   ? QStringLiteral("  ·  15-NN fid %1%").arg(int(std::round(clampf(c.layoutFidelity, 0.f, 1.f) * 100.f)))
+                                   : QString();
+        m_hoverText = QStringLiteral("%1  ·  cos %2%3  ·  spike %4%%5  ·  Shift+Click to drop 3D pin")
                           .arg(c.fullName, top.cosVal >= 0.f ? QStringLiteral("+") : QString())
                           .arg(top.cosVal, 0, 'f', 3)
-                          .arg(int(std::round(peakPct)));
+                          .arg(int(std::round(peakPct)))
+                          .arg(fidTxt);
     } else {
         m_hoverText.clear();
     }
@@ -2496,11 +2787,19 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 
     const float cos0 = !cluster.empty() ? cluster[0].cosVal
                                         : ((primaryId < static_cast<int>(m_rawSims.size())) ? m_rawSims[primaryId] : 0.f);
+    const bool hasFid = m_hasLayoutFidelity && c0.layoutFidelity >= 0.f;
+    const QString fidPart = hasFid
+                                ? QStringLiteral(" · 15-NN fid %1%").arg(int(std::round(clampf(c0.layoutFidelity, 0.f, 1.f) * 100.f)))
+                                : QString();
+    if (m_showFidelityOverlay && hasFid) {
+        domCol = fidelityQColor(c0.layoutFidelity);
+    }
     const QString title = c0.name.left(30);
-    const QString meta = QStringLiteral("%1 · cos %2%3 · spike %4%")
+    const QString meta = QStringLiteral("%1 · cos %2%3 · spike %4%%5")
                              .arg(shortDomainLabel(domName), cos0 >= 0.f ? QStringLiteral("+") : QString())
                              .arg(cos0, 0, 'f', 3)
-                             .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)));
+                             .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
+                             .arg(fidPart);
     const int nSub = std::min(3, std::max(0, static_cast<int>(cluster.size()) - 1));
     const double cardW = std::clamp(std::max(double(tfm.horizontalAdvance(title)),
                                              double(sfm.horizontalAdvance(meta))) + 24.0,
@@ -2692,6 +2991,26 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             painter->drawRoundedRect(box, 2.5, 2.5);
             painter->setPen(dm.color);
             painter->drawText(box, Qt::AlignCenter, lbl);
+        }
+    }
+
+    // PASS 7-bis: Per-Concept 15-NN Layout Fidelity Markers when FIDELITY overlay is active
+    if (m_showFidelityOverlay && m_hasLayoutFidelity && !m_concepts.empty()) {
+        const int C = static_cast<int>(m_concepts.size());
+        const int stride = std::max(1, C / 240);
+        for (int i = 0; i < C; i += stride) {
+            const auto &c = m_concepts[static_cast<std::size_t>(i)];
+            if (c.layoutFidelity < 0.f) continue;
+            const float hS = std::max(0.f, sampleGrid(m_curZAct, c.lon, c.lat));
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(c.lon, c.lat, hS + 0.018f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < -0.05f) continue;
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (sx < 8 || sx > W - 8 || sy < 44 || sy > H - 16) continue;
+            painter->setPen(QPen(QColor(8, 12, 22, 200), 1.0));
+            painter->setBrush(fidelityQColor(c.layoutFidelity));
+            painter->drawEllipse(QPointF(sx, sy), 2.8, 2.8);
         }
     }
 

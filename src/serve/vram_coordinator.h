@@ -150,6 +150,8 @@ class VRAMCoordinator {
   mutable std::mutex swap_mu_;
   mutable std::mutex exec_mu_;
   mutable std::mutex state_mu_;
+  mutable std::mutex telemetry_cache_mu_;
+  mutable std::map<std::string, TelemetrySnapshot> cached_telemetry_;
   std::atomic<bool> active_cancel_{false};
 
   std::map<std::string, std::unique_ptr<ModelBackend>> backends_;

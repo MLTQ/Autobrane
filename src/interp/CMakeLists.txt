@@ -1,6 +1,7 @@
 add_library(autobrane_interp STATIC
   xbrn_io.cpp
   xenobrane_engine.cu
+  nonverbal_engine.cu
   rs_lens_pack.cpp
   jacobian_math.cu
   space_builder.cu
