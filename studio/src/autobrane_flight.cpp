@@ -1505,74 +1505,15 @@ void AutobraneFlightItem::adaptPreviewPackForLive(int numTapsIn, int hiddenDim) 
     emit packChanged();
 }
 
-void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int numTapsIn,
-                                        int hiddenDim, int tokenId, const QString &tokText,
-                                        int pos, bool inThinking, bool isPrefill) {
-    if (!m_acceptLiveTaps) return;
-    if (numTapsIn < 1 || hiddenDim < 1 ||
-        static_cast<int>(tapsNxH.size()) < numTapsIn * hiddenDim) {
-        return;
-    }
-    if (!m_pack) {
-        buildPreviewAtlas();
-    }
-    if (m_isPreviewAtlas && (m_pack->hiddenDim != hiddenDim || m_pack->numTaps != numTapsIn)) {
-        adaptPreviewPackForLive(numTapsIn, hiddenDim);
-    }
-    if (!m_pack || hiddenDim != m_pack->hiddenDim) {
-        return;
-    }
-
-    // Drop synthetic preview trajectory the instant the first genuine live tap arrives!
-    if (m_hasPreviewSteps) {
-        clearPeakDecodeState();
-        probes()->reset();
-        m_steps.clear();
-        m_hasPreviewSteps = false;
-        m_lastIngestedPos = -1;
-        m_playT = 0.0;
-        m_playingFlight = false;
-        m_liveFollow = true;
-        if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
-            m_ghostRibbon.clear();
-            m_branchStepIdx = -1;
-            m_branchSummary.clear();
-            emit sculptChanged();
-        }
-    }
-
-    // Start a fresh thought-flight automatically when a new generation resets sequence pos
-    // or begins a fresh prefill after a previous decode phase (even if the new prompt is longer!).
-    const bool newGenReset =
-        !m_steps.empty() &&
-        (pos <= m_lastIngestedPos || (isPrefill && !m_steps.back().isPrefill));
-    if (newGenReset) {
-        clearPeakDecodeState();
-        probes()->reset();
-        m_steps.clear();
-        m_playT = 0.0;
-        if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
-            m_ghostRibbon.clear();
-            m_branchStepIdx = -1;
-            m_branchSummary.clear();
-            emit sculptChanged();
-        }
-    }
-    m_lastIngestedPos = pos;
-
+void AutobraneFlightItem::projectTapsIntoStep(const float *tapsNxH, int numTapsIn, int hiddenDim,
+                                              FlightStep &step) {
+    if (!m_pack || !tapsNxH || numTapsIn < 1 || hiddenDim != m_pack->hiddenDim) return;
     const auto &pk = *m_pack;
     const int T = pk.numTaps;
     const int H = pk.hiddenDim;
     const int K = pk.kDim;
     const float beta = float(m_emaBeta);
 
-    FlightStep step;
-    step.seq = m_nextStepSeq++;
-    step.tokenId = tokenId;
-    step.tokText = tokText.isEmpty() ? QString("#%1").arg(tokenId) : tokText;
-    step.pos = pos;
-    step.inThinking = inThinking;
-    step.isPrefill = isPrefill;
     step.rawZ.assign(static_cast<std::size_t>(T), std::vector<float>(static_cast<std::size_t>(K), 0.f));
     step.emaZ.assign(static_cast<std::size_t>(T), std::vector<float>(static_cast<std::size_t>(K), 0.f));
     step.outOfBrane.assign(static_cast<std::size_t>(T), -1.f);
@@ -1597,7 +1538,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
                                   0, numTapsIn - 1);
             }
         }
-        const float *h = tapsNxH.data() + static_cast<std::size_t>(srcD) * H;
+        const float *h = tapsNxH + static_cast<std::size_t>(srcD) * H;
         double n2 = 0.0;
         for (int i = 0; i < H; ++i) {
             const float hv = std::isfinite(h[i]) ? h[i] : 0.f;
@@ -1662,6 +1603,78 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         }
         computeAttractorFromZ(emaD.data(), K, step.pos3[static_cast<std::size_t>(d)].data());
     }
+}
+
+void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int numTapsIn,
+                                        int hiddenDim, int tokenId, const QString &tokText,
+                                        int pos, bool inThinking, bool isPrefill) {
+    if (!m_acceptLiveTaps) return;
+    if (numTapsIn < 1 || hiddenDim < 1 ||
+        static_cast<int>(tapsNxH.size()) < numTapsIn * hiddenDim) {
+        return;
+    }
+    if (!m_pack) {
+        buildPreviewAtlas();
+    }
+    if (m_isPreviewAtlas && (m_pack->hiddenDim != hiddenDim || m_pack->numTaps != numTapsIn)) {
+        adaptPreviewPackForLive(numTapsIn, hiddenDim);
+    }
+    if (!m_pack || hiddenDim != m_pack->hiddenDim) {
+        return;
+    }
+
+    // Drop synthetic preview trajectory the instant the first genuine live tap arrives!
+    if (m_hasPreviewSteps) {
+        clearPeakDecodeState();
+        probes()->reset();
+        m_steps.clear();
+        m_hasPreviewSteps = false;
+        m_lastIngestedPos = -1;
+        m_playT = 0.0;
+        m_playingFlight = false;
+        m_liveFollow = true;
+        if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
+            m_ghostRibbon.clear();
+            m_branchStepIdx = -1;
+            m_branchSummary.clear();
+            emit sculptChanged();
+        }
+    }
+
+    // Start a fresh thought-flight automatically when a new generation resets sequence pos
+    // or begins a fresh prefill after a previous decode phase (even if the new prompt is longer!).
+    const bool newGenReset =
+        !m_steps.empty() &&
+        (pos <= m_lastIngestedPos || (isPrefill && !m_steps.back().isPrefill));
+    if (newGenReset) {
+        clearPeakDecodeState();
+        probes()->reset();
+        m_steps.clear();
+        m_playT = 0.0;
+        if (!m_loomChainSegments.isEmpty()) {
+            m_loomSessionId.clear();
+            m_loomNodeId.clear();
+            m_loomChainSummary.clear();
+            m_loomChainSegments.clear();
+            emit loomChainChanged();
+        }
+        if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
+            m_ghostRibbon.clear();
+            m_branchStepIdx = -1;
+            m_branchSummary.clear();
+            emit sculptChanged();
+        }
+    }
+    m_lastIngestedPos = pos;
+
+    FlightStep step;
+    step.seq = m_nextStepSeq++;
+    step.tokenId = tokenId;
+    step.tokText = tokText.isEmpty() ? QString("#%1").arg(tokenId) : tokText;
+    step.pos = pos;
+    step.inThinking = inThinking;
+    step.isPrefill = isPrefill;
+    projectTapsIntoStep(tapsNxH.data(), numTapsIn, hiddenDim, step);
 
     m_steps.push_back(std::move(step));
     if (static_cast<int>(m_steps.size()) > kMaxSteps) {
@@ -1699,6 +1712,173 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
     }
 }
 
+int AutobraneFlightItem::activeLoomSegmentIdx() const {
+    if (m_loomChainSegments.isEmpty() || m_steps.empty()) return -1;
+    const int idx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
+    return m_steps[static_cast<std::size_t>(idx)].segmentIdx;
+}
+
+void AutobraneFlightItem::clearLoomChain() {
+    if (m_loomChainSegments.isEmpty() && m_loomSessionId.isEmpty() && m_loomNodeId.isEmpty()) return;
+    m_loomSessionId.clear();
+    m_loomNodeId.clear();
+    m_loomChainSummary.clear();
+    m_loomChainSegments.clear();
+    for (auto &st : m_steps) {
+        st.segmentIdx = -1;
+        st.segmentNodeId.clear();
+        st.segmentOp.clear();
+        st.segmentLabel.clear();
+        st.isSegmentStart = false;
+    }
+    rebuildTokenList();
+    emit loomChainChanged();
+    syncFrame(true);
+    update();
+}
+
+bool AutobraneFlightItem::ingestLoomChainFlight(const QVariantMap &meta, const QByteArray &bf16Taps) {
+    const int numTokens = meta.value(QStringLiteral("num_tokens")).toInt();
+    const int numTapsIn = meta.value(QStringLiteral("num_taps")).toInt();
+    const int hiddenDim = meta.value(QStringLiteral("hidden_dim")).toInt();
+    if (numTokens < 1 || numTapsIn < 1 || hiddenDim < 1) return false;
+
+    const std::size_t strideVals = static_cast<std::size_t>(numTapsIn) * static_cast<std::size_t>(hiddenDim);
+    const std::size_t needBytes = static_cast<std::size_t>(numTokens) * strideVals * sizeof(std::uint16_t);
+    if (static_cast<std::size_t>(bf16Taps.size()) < needBytes) return false;
+
+    if (!m_pack) {
+        buildPreviewAtlas();
+    }
+    if (m_isPreviewAtlas && (m_pack->hiddenDim != hiddenDim || m_pack->numTaps != numTapsIn)) {
+        adaptPreviewPackForLive(numTapsIn, hiddenDim);
+    }
+    if (!m_pack || hiddenDim != m_pack->hiddenDim) {
+        return false;
+    }
+
+    clearPeakDecodeState();
+    m_liveFrameDirty = false;
+    m_tokenListDirty = false;
+    m_hasPreviewSteps = false;
+    probes()->reset();
+    m_steps.clear();
+    m_lastIngestedPos = -1;
+    m_liveFollow = false;
+    m_playingOrbit = false;
+    m_ghostRibbon.clear();
+    m_branchStepIdx = -1;
+    m_branchSummary.clear();
+
+    const QVariantList tokIds = meta.value(QStringLiteral("token_ids")).toList();
+    const QVariantList tokTexts = meta.value(QStringLiteral("token_texts")).toList();
+    const QVariantList inThinkList = meta.value(QStringLiteral("in_thinking")).toList();
+    const QVariantList rawSegs = meta.value(QStringLiteral("segments")).toList();
+
+    // Map each token index [0..numTokens-1] to its owning lineage segment.
+    struct SegInfo {
+        int idx = -1;
+        QString nodeId;
+        QString op;
+        QString label;
+        int startPos = 0;
+        int endPos = -1;
+    };
+    std::vector<SegInfo> segInfos;
+    segInfos.reserve(static_cast<std::size_t>(rawSegs.size()));
+    for (int i = 0; i < rawSegs.size(); ++i) {
+        const QVariantMap sm = rawSegs[i].toMap();
+        SegInfo si;
+        si.idx = i;
+        si.nodeId = sm.value(QStringLiteral("node_id")).toString();
+        si.op = sm.value(QStringLiteral("op")).toString();
+        si.label = sm.value(QStringLiteral("label")).toString();
+        si.startPos = std::clamp(sm.value(QStringLiteral("start_pos")).toInt(), 0, numTokens - 1);
+        si.endPos = sm.value(QStringLiteral("end_pos")).toInt();
+        segInfos.push_back(std::move(si));
+    }
+
+    const int nKeep = std::min(numTokens, kMaxSteps);
+    const int offset = numTokens - nKeep;
+    const auto *bf16Ptr = reinterpret_cast<const std::uint16_t *>(bf16Taps.constData());
+    std::vector<float> stepF32(strideVals);
+
+    auto bf16ToF32 = [](std::uint16_t bits) noexcept -> float {
+        const std::uint32_t u = static_cast<std::uint32_t>(bits) << 16;
+        float f = 0.f;
+        std::memcpy(&f, &u, sizeof(float));
+        return std::isfinite(f) ? f : 0.f;
+    };
+
+    for (int t = offset; t < numTokens; ++t) {
+        const std::uint16_t *srcRow = bf16Ptr + static_cast<std::size_t>(t) * strideVals;
+        for (std::size_t j = 0; j < strideVals; ++j) {
+            stepF32[j] = bf16ToF32(srcRow[j]);
+        }
+
+        FlightStep step;
+        step.seq = m_nextStepSeq++;
+        step.tokenId = (t < tokIds.size()) ? tokIds[t].toInt() : -1;
+        const QString tx = (t < tokTexts.size()) ? tokTexts[t].toString() : QString();
+        step.tokText = tx.isEmpty() ? QString("#%1").arg(step.tokenId) : tx;
+        step.pos = t - offset;
+        step.inThinking = (t < inThinkList.size()) ? inThinkList[t].toBool() : false;
+        step.isPrefill = false;
+
+        // Assign owning lineage segment (last segment whose [startPos..endPos] covers `t`).
+        for (const auto &si : segInfos) {
+            if (si.endPos >= si.startPos && t >= si.startPos && t <= si.endPos) {
+                step.segmentIdx = si.idx;
+                step.segmentNodeId = si.nodeId;
+                step.segmentOp = si.op;
+                step.segmentLabel = si.label;
+                step.isSegmentStart = (t == si.startPos);
+            }
+        }
+        if (step.segmentIdx < 0 && !segInfos.empty()) {
+            const auto &lastS = segInfos.back();
+            step.segmentIdx = lastS.idx;
+            step.segmentNodeId = lastS.nodeId;
+            step.segmentOp = lastS.op;
+            step.segmentLabel = lastS.label;
+        }
+
+        projectTapsIntoStep(stepF32.data(), numTapsIn, hiddenDim, step);
+        m_steps.push_back(std::move(step));
+    }
+    m_lastIngestedPos = static_cast<int>(m_steps.size()) - 1;
+
+    // Persist adjusted segment list for QML breadcrumb pills & jump-to-branch controls.
+    QVariantList adjSegs;
+    for (int i = 0; i < rawSegs.size(); ++i) {
+        QVariantMap sm = rawSegs[i].toMap();
+        const int sPos = std::clamp(sm.value(QStringLiteral("start_pos")).toInt() - offset,
+                                    0, std::max(0, static_cast<int>(m_steps.size()) - 1));
+        const int eRaw = sm.value(QStringLiteral("end_pos")).toInt() - offset;
+        const int ePos = (eRaw < sPos) ? (sPos - 1)
+                                       : std::clamp(eRaw, sPos, std::max(0, static_cast<int>(m_steps.size()) - 1));
+        sm.insert(QStringLiteral("start_pos"), sPos);
+        sm.insert(QStringLiteral("end_pos"), ePos);
+        sm.insert(QStringLiteral("token_count"), std::max(0, ePos - sPos + 1));
+        adjSegs.push_back(sm);
+    }
+
+    m_loomSessionId = meta.value(QStringLiteral("session_id")).toString();
+    m_loomNodeId = meta.value(QStringLiteral("node_id")).toString();
+    m_loomChainSummary = meta.value(QStringLiteral("chain_summary")).toString();
+    m_loomChainSegments = adjSegs;
+
+    // Begin at token 0 and play through the chain so the user immediately sees it evolve!
+    m_playT = 0.0;
+    m_playingFlight = (m_steps.size() > 1);
+    rebuildTokenList();
+    emit sculptChanged();
+    emit loomChainChanged();
+    syncFrame(true);
+    update();
+    return true;
+}
+
 void AutobraneFlightItem::rebuildAllEma() {
     if (!m_pack || m_steps.empty()) return;
     const int T = m_pack->numTaps;
@@ -1733,14 +1913,20 @@ void AutobraneFlightItem::rebuildAllEma() {
 void AutobraneFlightItem::rebuildTokenList() {
     QVariantList list;
     const int n = static_cast<int>(m_steps.size());
-    const int start = std::max(0, n - 120);
+    const int start = hasLoomChain() ? 0 : std::max(0, n - 120);
     list.reserve(n - start);
     for (int i = start; i < n; ++i) {
+        const auto &st = m_steps[static_cast<std::size_t>(i)];
         QVariantMap m;
         m["idx"] = i;
-        m["tok"] = cleanTokChip(m_steps[static_cast<std::size_t>(i)].tokText);
-        m["thinking"] = m_steps[static_cast<std::size_t>(i)].inThinking;
-        m["prefill"] = m_steps[static_cast<std::size_t>(i)].isPrefill;
+        m["tok"] = cleanTokChip(st.tokText);
+        m["thinking"] = st.inThinking;
+        m["prefill"] = st.isPrefill;
+        m["segIdx"] = st.segmentIdx;
+        m["segNodeId"] = st.segmentNodeId;
+        m["segOp"] = st.segmentOp;
+        m["segLabel"] = st.segmentLabel;
+        m["segStart"] = st.isSegmentStart;
         list.push_back(m);
     }
     m_flightTokens = list;
@@ -2102,7 +2288,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     m_topConcepts = topList;
 
     const QString tokClean = cleanTokChip(m_steps[t0].tokText);
-    const QString phaseTag = m_steps[t0].isPrefill ? "PREFILL" : (m_steps[t0].inThinking ? "THINK" : "ANS");
+    const QString phaseTag =
+        (hasLoomChain() && !m_steps[t0].segmentNodeId.isEmpty())
+            ? QString("LOOM %1").arg(m_steps[t0].segmentNodeId)
+            : (m_steps[t0].isPrefill ? "PREFILL" : (m_steps[t0].inThinking ? "THINK" : "ANS"));
     m_stepLabel = QString("Tok %1/%2 \"%3\" · %4 · %5")
                       .arg(t0 + 1).arg(nT).arg(tokClean).arg(curLayerLbl).arg(phaseTag);
     if (!m_top10.empty()) {
@@ -2390,8 +2579,14 @@ void AutobraneFlightItem::clearFlight() {
     m_ghostRibbon.clear();
     m_branchStepIdx = -1;
     m_branchSummary.clear();
+    const bool hadLoom = !m_loomChainSegments.isEmpty() || !m_loomSessionId.isEmpty();
+    m_loomSessionId.clear();
+    m_loomNodeId.clear();
+    m_loomChainSummary.clear();
+    m_loomChainSegments.clear();
     emit flightTokensChanged();
     emit sculptChanged();
+    if (hadLoom) emit loomChainChanged();
     syncFrame(true);
     update();
 }

@@ -22,6 +22,41 @@ Item {
     property color secondaryCol: "#C084FC"
     property color accentFgCol: "white"
 
+    signal returnToLoomRequested()
+
+    function loadLoomChainFlight(meta, bf16Taps) {
+        var ok = flight.ingestLoomChainFlight(meta, bf16Taps)
+        if (ok && tokenRibbon.count > 0) {
+            tokenRibbon.positionViewAtBeginning()
+        }
+        return ok
+    }
+
+    function loomOpColor(op) {
+        var k = String(op || "").toLowerCase()
+        if (k === "follow_up")      return "#818CF8"
+        if (k === "rollout")        return "#22D3EE"
+        if (k === "inject" || k === "edit") return "#C084FC"
+        if (k === "surface_token")  return "#38BDF8"
+        if (k === "knockout")       return "#F59E0B"
+        if (k === "rescue")         return "#34D399"
+        if (k === "random_control") return "#64748B"
+        return root.accentCol
+    }
+
+    function loomOpTag(op) {
+        var k = String(op || "").toLowerCase()
+        if (k === "follow_up")      return "FOLLOW-UP"
+        if (k === "rollout")        return "ROLLOUT"
+        if (k === "inject")         return "INJECT"
+        if (k === "edit")           return "EDIT"
+        if (k === "surface_token")  return "SURFACE"
+        if (k === "knockout")       return "KNOCKOUT"
+        if (k === "rescue")         return "RESCUE"
+        if (k === "random_control") return "NULL CTRL"
+        return "ROOT"
+    }
+
     readonly property int cornerRadius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
     readonly property var autobraneJob: {
         var _dep = engine.autobraneJobs
@@ -569,6 +604,7 @@ Item {
 
                     // Live Flight HUD Title Pill (directly under top HUD strip)
                     Rectangle {
+                        id: hudTitlePill
                         visible: tools.in3D
                         anchors.top: topHud.bottom
                         anchors.left: parent.left
@@ -589,6 +625,156 @@ Item {
                             font.family: "monospace"; font.pixelSize: 11
                             color: theme.textPrimary
                             text: flight.hudTitle
+                        }
+                    }
+
+                    // Loom Single-Chain Lineage Strip (clickable root -> branch breadcrumb synced with flight playback)
+                    Rectangle {
+                        id: loomChainBanner
+                        objectName: "autobraneLoomChainBanner"
+                        visible: flight.hasLoomChain
+                        anchors.top: tools.in3D ? hudTitlePill.bottom : topHud.bottom
+                        anchors.left: parent.left
+                        anchors.topMargin: 5
+                        anchors.leftMargin: 8
+                        height: 24
+                        width: Math.min(parent.width - 16, loomChainRow.implicitWidth + 12)
+                        radius: root.cornerRadius
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.92)
+                        border.width: 1
+                        border.color: root.accentCol
+                        clip: true
+
+                        Row {
+                            id: loomChainRow
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 6
+                            spacing: 4
+
+                            Text {
+                                text: qsTr("LOOM CHAIN")
+                                font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                color: root.secondaryCol
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Repeater {
+                                model: flight.loomChainSegments
+                                delegate: Row {
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool isActiveSeg: flight.activeLoomSegmentIdx === index
+                                    readonly property color segCol: root.loomOpColor(modelData.op)
+                                    spacing: 4
+                                    anchors.verticalCenter: parent.verticalCenter
+
+                                    Text {
+                                        visible: index > 0
+                                        text: "→"
+                                        font.family: "monospace"; font.pixelSize: 9
+                                        color: theme.textMuted
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+
+                                    Rectangle {
+                                        height: 17
+                                        width: segPillTxt.implicitWidth + 10
+                                        radius: 3
+                                        color: isActiveSeg
+                                               ? Qt.rgba(segCol.r, segCol.g, segCol.b, 0.34)
+                                               : (segMa.containsMouse
+                                                  ? Qt.rgba(segCol.r, segCol.g, segCol.b, 0.20)
+                                                  : root.cellCol)
+                                        border.width: 1
+                                        border.color: isActiveSeg ? segCol : (segMa.containsMouse ? segCol : root.borderCol)
+                                        anchors.verticalCenter: parent.verticalCenter
+
+                                        Text {
+                                            id: segPillTxt
+                                            anchors.centerIn: parent
+                                            text: {
+                                                var nid = String(modelData.node_id || "")
+                                                var tag = root.loomOpTag(modelData.op)
+                                                var sp = Number(modelData.start_pos || 0)
+                                                var ep = Number(modelData.end_pos || 0)
+                                                var span = ep >= sp ? (" t" + sp + "–" + ep) : (" @t" + sp)
+                                                return (nid === "root" ? "ROOT" : (nid + " · " + tag)) + span
+                                            }
+                                            font.family: "monospace"; font.pixelSize: 8; font.bold: isActiveSeg
+                                            color: isActiveSeg ? "#FFFFFF" : segCol
+                                        }
+
+                                        MouseArea {
+                                            id: segMa
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                var sp = Number(modelData.start_pos || 0)
+                                                flight.jumpToToken(sp)
+                                                if (tokenRibbon.count > 0) {
+                                                    var baseIdx = Math.max(0, flight.tokenCount - tokenRibbon.count)
+                                                    var lIdx = Math.max(0, Math.min(tokenRibbon.count - 1, sp - baseIdx))
+                                                    tokenRibbon.positionViewAtIndex(lIdx, ListView.Center)
+                                                }
+                                            }
+                                        }
+
+                                        ToolTip.visible: segMa.containsMouse
+                                        ToolTip.delay: 260
+                                        ToolTip.text: {
+                                            var lbl = String(modelData.label || "")
+                                            var ppl = Number(modelData.mean_perplexity || 0)
+                                            return qsTr("%1 (%2) · Click to jump to token %3%4")
+                                                .arg(String(modelData.node_id || ""))
+                                                .arg(lbl.length > 0 ? lbl : root.loomOpTag(modelData.op))
+                                                .arg(Number(modelData.start_pos || 0))
+                                                .arg(ppl > 0 ? (" · PPL " + ppl.toFixed(1)) : "")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 17; width: backLoomTxt.implicitWidth + 10; radius: 3
+                                color: backLoomMa.containsMouse ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.28) : root.cellCol
+                                border.width: 1; border.color: backLoomMa.containsMouse ? root.accentCol : root.borderCol
+                                anchors.verticalCenter: parent.verticalCenter
+                                Text {
+                                    id: backLoomTxt
+                                    anchors.centerIn: parent
+                                    text: qsTr("← Loom")
+                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                    color: root.secondaryCol
+                                }
+                                MouseArea {
+                                    id: backLoomMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.returnToLoomRequested()
+                                }
+                            }
+
+                            Rectangle {
+                                height: 17; width: 17; radius: 3
+                                color: dismissChainMa.containsMouse ? Qt.rgba(0.97, 0.44, 0.44, 0.24) : "transparent"
+                                anchors.verticalCenter: parent.verticalCenter
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "×"
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    color: dismissChainMa.containsMouse ? "#FCA5A5" : theme.textMuted
+                                }
+                                MouseArea {
+                                    id: dismissChainMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: flight.clearLoomChain()
+                                }
+                            }
                         }
                     }
 
@@ -720,31 +906,63 @@ Item {
                                 positionViewAtEnd()
                         }
 
+                        Connections {
+                            target: flight
+                            function onFlightChanged() {
+                                if (flight.playingFlight && tokenRibbon.count > 0) {
+                                    var baseIdx = Math.max(0, flight.tokenCount - tokenRibbon.count)
+                                    var listIdx = Math.max(0, Math.min(tokenRibbon.count - 1, Math.round(flight.playT) - baseIdx))
+                                    tokenRibbon.positionViewAtIndex(listIdx, ListView.Contain)
+                                }
+                            }
+                        }
+
                         delegate: Rectangle {
                             required property var modelData
                             readonly property bool isCur: Math.round(flight.playT) === modelData.idx
+                            readonly property bool isSegStart: Boolean(modelData.segStart)
+                            readonly property color segCol: root.loomOpColor(modelData.segOp)
                             height: 20
-                            width: Math.max(20, tChipLbl.implicitWidth + 10)
+                            width: Math.max(20, tChipLbl.implicitWidth + (isSegStart ? 14 : 10))
                             radius: 3
                             color: isCur
                                    ? "#E4B267"
                                    : (modelData.thinking
                                       ? Qt.rgba(0.91, 0.47, 0.66, 0.16)
-                                      : Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16))
+                                      : (isSegStart
+                                         ? Qt.rgba(segCol.r, segCol.g, segCol.b, 0.24)
+                                         : Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)))
                             border.width: 1
-                            border.color: isCur ? "#FFF5F5" : (modelData.thinking ? "#C9628B" : root.borderCol)
+                            border.color: isCur ? "#FFF5F5" : (isSegStart ? segCol : (modelData.thinking ? "#C9628B" : root.borderCol))
+
+                            // Colored left branch-boundary indicator when reviewing an imported Loom chain
+                            Rectangle {
+                                visible: isSegStart
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                anchors.margins: 1
+                                width: 3
+                                radius: 1
+                                color: isCur ? "#140609" : segCol
+                            }
 
                             Text {
                                 id: tChipLbl
                                 anchors.centerIn: parent
+                                anchors.horizontalCenterOffset: isSegStart ? 2 : 0
                                 text: modelData.tok
-                                font.family: "monospace"; font.pixelSize: 11; font.bold: isCur
+                                font.family: "monospace"; font.pixelSize: 11; font.bold: isCur || isSegStart
                                 color: isCur ? "#140609" : (modelData.thinking ? "#F7CFE0" : theme.textPrimary)
                             }
                             MouseArea {
-                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                id: tokChipMa
+                                anchors.fill: parent; hoverEnabled: isSegStart; cursorShape: Qt.PointingHandCursor
                                 onClicked: flight.jumpToToken(modelData.idx)
                             }
+                            ToolTip.visible: isSegStart && tokChipMa.containsMouse
+                            ToolTip.delay: 250
+                            ToolTip.text: qsTr("Branch start: %1 · %2").arg(String(modelData.segNodeId || "")).arg(String(modelData.segLabel || root.loomOpTag(modelData.segOp)))
                         }
 
                         Text {

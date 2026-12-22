@@ -2847,8 +2847,83 @@ void EngineClient::pruneLoomNode(const QString &sessionId, const QString &nodeId
     });
 }
 
+void EngineClient::exportLoomChainToAutobrane(const QString &sessionId, const QString &nodeId) {
+    if (sessionId.trimmed().isEmpty() || nodeId.trimmed().isEmpty()) return;
+    if (m_loomAutobraneBusy) return;
+    m_loomAutobraneBusy = true;
+    emit loomAutobraneBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("session_id"), sessionId.trimmed());
+    body.insert(QStringLiteral("node_id"), nodeId.trimmed());
+    body.insert(QStringLiteral("max_tokens"), 2048);
+    body.insert(QStringLiteral("format"), QStringLiteral("binary"));
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loom/to_autobrane"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, nodeId] {
+        reply->deleteLater();
+        m_loomAutobraneBusy = false;
+        emit loomAutobraneBusyChanged();
+
+        const QByteArray raw = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError) {
+            const auto doc = QJsonDocument::fromJson(raw);
+            const QString err = doc.isObject()
+                                    ? doc.object().value(QStringLiteral("error")).toString(reply->errorString())
+                                    : reply->errorString();
+            emit toast(tr("Move to Autobrane (%1) failed: %2").arg(nodeId, err), true);
+            return;
+        }
+
+        // Expect binary ABFL frame: "ABFL" + uint32 LE meta_len + JSON meta + raw BF16 [T, num_taps, H].
+        if (raw.size() >= 8 && raw.startsWith("ABFL")) {
+            const quint32 metaLen =
+                (static_cast<quint32>(static_cast<unsigned char>(raw[4]))) |
+                (static_cast<quint32>(static_cast<unsigned char>(raw[5])) << 8) |
+                (static_cast<quint32>(static_cast<unsigned char>(raw[6])) << 16) |
+                (static_cast<quint32>(static_cast<unsigned char>(raw[7])) << 24);
+            if (static_cast<qsizetype>(8 + metaLen) > raw.size()) {
+                emit toast(tr("Move to Autobrane failed: truncated flight header"), true);
+                return;
+            }
+            const auto doc = QJsonDocument::fromJson(raw.mid(8, static_cast<qsizetype>(metaLen)));
+            const QJsonObject metaObj = doc.object();
+            if (!metaObj.value(QStringLiteral("ok")).toBool(false)) {
+                const QString err = metaObj.value(QStringLiteral("error")).toString(tr("invalid flight payload"));
+                emit toast(tr("Move to Autobrane (%1) failed: %2").arg(nodeId, err), true);
+                return;
+            }
+            const QByteArray bf16 = raw.mid(static_cast<qsizetype>(8 + metaLen));
+            const QString mid = metaObj.value(QStringLiteral("model_id")).toString();
+            const int nTok = metaObj.value(QStringLiteral("num_tokens")).toInt();
+            const int nSeg = metaObj.value(QStringLiteral("segments")).toArray().size();
+            emit loomAutobraneFlightReady(mid, metaObj.toVariantMap(), bf16);
+            emit toast(tr("Moved Loom chain (%1 tok · %2 %3) to Autobrane")
+                           .arg(nTok)
+                           .arg(nSeg)
+                           .arg(nSeg == 1 ? tr("step") : tr("steps")),
+                       false);
+            return;
+        }
+
+        // Fallback error JSON parsing
+        const auto doc = QJsonDocument::fromJson(raw);
+        const QString err = doc.isObject()
+                                ? doc.object().value(QStringLiteral("error")).toString(tr("unexpected response"))
+                                : tr("unexpected response format");
+        emit toast(tr("Move to Autobrane (%1) failed: %2").arg(nodeId, err), true);
+    });
+}
+
 void EngineClient::injectLoomSessionForTest(const QString &modelId, const QVariantMap &session) {
     emit loomSessionUpdated(modelId, session);
+}
+
+void EngineClient::injectLoomAutobraneFlightForTest(const QString &modelId, const QVariantMap &meta,
+                                                   const QByteArray &bf16Taps) {
+    emit loomAutobraneFlightReady(modelId, meta, bf16Taps);
 }
 
 void EngineClient::fetchBraidState() {

@@ -150,6 +150,15 @@ Item {
         return c.slice(0, c.length - 1)
     }
 
+    readonly property string lineageSummaryText: {
+        var c = root.lineageChain
+        if (c.length === 0) return ""
+        var parts = []
+        for (var i = 0; i < c.length; ++i)
+            parts.push(String(c[i].node_id || ""))
+        return parts.join(" → ")
+    }
+
     // Filtered clickable tokens for the Output Transcript Box
     readonly property var visibleTranscriptTokens: {
         var r = root.activeRibbon
@@ -1712,8 +1721,33 @@ Item {
                                             id: cardMa
                                             anchors.fill: parent
                                             hoverEnabled: true
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             cursorShape: Qt.PointingHandCursor
-                                            onClicked: root.selectNode(nodeCard.nid)
+                                            onClicked: function(mouse) {
+                                                root.selectNode(nodeCard.nid)
+                                                if (mouse.button === Qt.RightButton) {
+                                                    nodeCtxMenu.popup()
+                                                }
+                                            }
+                                        }
+
+                                        Menu {
+                                            id: nodeCtxMenu
+                                            MenuItem {
+                                                text: qsTr("Move chain to Autobrane →")
+                                                enabled: !engine.loomAutobraneBusy
+                                                onTriggered: engine.exportLoomChainToAutobrane(root.sessionId, nodeCard.nid)
+                                            }
+                                            MenuItem {
+                                                text: nodeCard.isBookmarked ? qsTr("Unpin branch") : qsTr("Pin branch")
+                                                onTriggered: engine.toggleLoomBookmark(root.sessionId, nodeCard.nid)
+                                            }
+                                            MenuItem {
+                                                visible: !nodeCard.isRoot
+                                                height: visible ? implicitHeight : 0
+                                                text: qsTr("Prune branch")
+                                                onTriggered: engine.pruneLoomNode(root.sessionId, nodeCard.nid)
+                                            }
                                         }
 
                                         ColumnLayout {
@@ -1985,6 +2019,22 @@ Item {
                                 activeColor: "#34D399"
                                 tip: qsTr("Copy complete root-to-node lineage transcript to clipboard")
                                 onClicked: root.copyFullLineage()
+                            }
+
+                            // MOVE TO AUTOBRANE button (exports single root -> selectedNode chain to Autobrane 3D flight)
+                            LoomPill {
+                                objectName: "loomMoveToAutobrane"
+                                visible: root.hasActiveSession
+                                implicitHeight: 19; height: 19
+                                text: engine.loomAutobraneBusy
+                                      ? qsTr("MOVING…")
+                                      : qsTr("MOVE TO AUTOBRANE →")
+                                active: true
+                                activeColor: root.accentCol
+                                pillEnabled: root.hasActiveSession && root.selectedNodeId.length > 0 && !engine.loomAutobraneBusy
+                                tip: qsTr("Move the entire single DAG chain (%1) into the Autobrane 3D flight viewer to watch how it evolved across cortical depth")
+                                     .arg(root.lineageSummaryText.length > 0 ? root.lineageSummaryText : root.selectedNodeId)
+                                onClicked: engine.exportLoomChainToAutobrane(root.sessionId, root.selectedNodeId)
                             }
 
                             Item { Layout.fillWidth: true }

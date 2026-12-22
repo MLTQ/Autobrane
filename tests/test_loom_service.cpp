@@ -1169,6 +1169,67 @@ int main() {
 
     std::cout << "[PASS] Test 5: FollowUp multi-turn lineage, Rollout x3, Inject, Edit, "
                  "toggle_bookmark, LiveOutputHub mirroring, reasoning & generated_start_pos\n";
+
+    // ── Test 6: Single-Chain Export to Autobrane 3D Cortical Flight ──────────────────────────────
+    // Export the deep chain root -> r_fu1 -> r_fu2 (ignoring sibling r_inj, r_edit0, r_roll).
+    LoomToAutobraneReq ab_req;
+    ab_req.session_id = sid;
+    ab_req.node_id = r_fu2.node.node_id;
+    const LoomToAutobraneResult ab = iloom_reloaded.export_chain_to_autobrane(ab_req);
+    assert(ab.ok);
+    assert(ab.model_id == "mock_loom");
+    assert(ab.session_id == sid);
+    assert(ab.node_id == r_fu2.node.node_id);
+    assert(ab.num_tokens > 0);
+    assert(ab.num_taps > 0);
+    assert(ab.hidden_dim == H);
+    assert(static_cast<int>(ab.token_ids.size()) == ab.num_tokens);
+    assert(static_cast<int>(ab.token_texts.size()) == ab.num_tokens);
+    assert(static_cast<int>(ab.in_thinking.size()) == ab.num_tokens);
+    assert(ab.taps_bf16.size() ==
+           static_cast<std::size_t>(ab.num_tokens) * ab.num_taps * ab.hidden_dim);
+
+    // Must contain ONLY the 4-node single lineage chain [root, r_surf, r_fu1, r_fu2], NOT siblings!
+    assert(ab.segments.size() == 4);
+    assert(ab.segments[0].node_id == "root");
+    assert(ab.segments[0].op == LoomForkOp::Root);
+    assert(ab.segments[0].start_pos == 0);
+    assert(ab.segments[1].node_id == r_surf.node.node_id);
+    assert(ab.segments[1].op == LoomForkOp::SurfaceToken);
+    assert(ab.segments[2].node_id == r_fu1.node.node_id);
+    assert(ab.segments[2].op == LoomForkOp::FollowUp);
+    assert(ab.segments[3].node_id == r_fu2.node.node_id);
+    assert(ab.segments[3].op == LoomForkOp::FollowUp);
+    assert(ab.segments[3].end_pos == ab.num_tokens - 1);
+    assert(ab.segments[0].start_pos <= ab.segments[1].start_pos);
+    assert(ab.segments[1].start_pos <= ab.segments[2].start_pos);
+    assert(ab.segments[2].start_pos <= ab.segments[3].start_pos);
+    assert(ab.chain_summary.find("root") != std::string::npos);
+    assert(ab.chain_summary.find(r_fu2.node.node_id) != std::string::npos);
+
+    // Verify BF16 payload has non-zero residual activations and JSON meta round-trips cleanly.
+    bool any_nonzero_bf16 = false;
+    for (uint16_t bits : ab.taps_bf16) {
+      if ((bits & 0x7FFFu) != 0) {
+        any_nonzero_bf16 = true;
+        break;
+      }
+    }
+    assert(any_nonzero_bf16);
+    const nlohmann::json ab_meta = LoomService::to_autobrane_meta_json(ab);
+    assert(ab_meta.value("ok", false) == true);
+    assert(ab_meta.value("num_tokens", 0) == ab.num_tokens);
+    assert(ab_meta["segments"].size() == 4);
+
+    // Verify missing node/session errors cleanly.
+    LoomToAutobraneReq ab_bad;
+    ab_bad.session_id = sid;
+    ab_bad.node_id = "missing_node";
+    const LoomToAutobraneResult ab_err = iloom_reloaded.export_chain_to_autobrane(ab_bad);
+    assert(!ab_err.ok);
+
+    std::cout << "[PASS] Test 6: export_chain_to_autobrane single-chain extraction, BF16 taps & "
+                 "segment boundaries\n";
   }
 
   std::filesystem::remove_all(tmp, ec);

@@ -2073,9 +2073,86 @@ private slots:
         QTest::qWait(60);
         click(QStringLiteral("loomSidebarCausalTab"));
         QTest::qWait(80);
+        QVERIFY(find(QStringLiteral("loomMoveToAutobrane")));
         click(QStringLiteral("loomSidebarBranchTab"));
         QTest::qWait(120);
         grab(QStringLiteral("15_qwen4_loom.png"));
+
+        // 8b. Move Loom single chain -> Autobrane: verify auto-switch to Autobrane & clickable lineage strip
+        {
+            const int nTok = 12;
+            const int nTaps = 4;
+            const int H = 64;
+            QVariantList tIds, tTexts, inThink;
+            const QStringList words = {
+                "The", "country", "shaped", "like", "a", "boot",
+                "uses", "dollar", "in", "informal", "geography", "quizzes"
+            };
+            for (int t = 0; t < nTok; ++t) {
+                tIds << (100 + t);
+                tTexts << words[t];
+                inThink << false;
+            }
+            QVariantList segs = {
+                QVariantMap{
+                    {QStringLiteral("node_id"), QStringLiteral("n0")},
+                    {QStringLiteral("op"), QStringLiteral("root")},
+                    {QStringLiteral("label"), QStringLiteral("Root")},
+                    {QStringLiteral("start_pos"), 0},
+                    {QStringLiteral("end_pos"), 5},
+                    {QStringLiteral("mean_perplexity"), 2.8},
+                },
+                QVariantMap{
+                    {QStringLiteral("node_id"), QStringLiteral("n2")},
+                    {QStringLiteral("op"), QStringLiteral("knockout")},
+                    {QStringLiteral("label"), QStringLiteral("Knockout 'Italy'")},
+                    {QStringLiteral("start_pos"), 6},
+                    {QStringLiteral("end_pos"), 8},
+                    {QStringLiteral("mean_perplexity"), 4.2},
+                },
+                QVariantMap{
+                    {QStringLiteral("node_id"), QStringLiteral("n4")},
+                    {QStringLiteral("op"), QStringLiteral("rollout")},
+                    {QStringLiteral("label"), QStringLiteral("Rollout #1 (T=0.9)")},
+                    {QStringLiteral("start_pos"), 9},
+                    {QStringLiteral("end_pos"), 11},
+                    {QStringLiteral("mean_perplexity"), 3.6},
+                },
+            };
+            QByteArray bf16(nTok * nTaps * H * 2, '\0');
+            auto *u16 = reinterpret_cast<std::uint16_t *>(bf16.data());
+            for (int t = 0; t < nTok; ++t) {
+                for (int d = 0; d < nTaps; ++d) {
+                    for (int h = 0; h < H; ++h) {
+                        const float v = std::sin(float(t + 1) * 0.37f + float(d) * 0.71f + float(h) * 0.19f);
+                        std::uint32_t bits = 0;
+                        std::memcpy(&bits, &v, sizeof(bits));
+                        u16[(t * nTaps + d) * H + h] = static_cast<std::uint16_t>(bits >> 16);
+                    }
+                }
+            }
+            const QVariantMap abMeta{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("session_id"), QStringLiteral("loom_1797910001")},
+                {QStringLiteral("node_id"), QStringLiteral("n4")},
+                {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+                {QStringLiteral("chain_summary"), QStringLiteral("n0 → n2 (knockout) → n4 (rollout)")},
+                {QStringLiteral("num_tokens"), nTok},
+                {QStringLiteral("num_taps"), nTaps},
+                {QStringLiteral("hidden_dim"), H},
+                {QStringLiteral("token_ids"), tIds},
+                {QStringLiteral("token_texts"), tTexts},
+                {QStringLiteral("in_thinking"), inThink},
+                {QStringLiteral("segments"), segs},
+            };
+            engineClient.injectLoomAutobraneFlightForTest(QStringLiteral("qwen4"), abMeta, bf16);
+            QTest::qWait(260);
+            auto *abTab = find(QStringLiteral("workspace_qwen4_autobrane"));
+            QVERIFY(abTab && abTab->property("selected").toBool());
+            auto *banner = find(QStringLiteral("autobraneLoomChainBanner"));
+            QVERIFY(banner && banner->property("visible").toBool());
+            grab(QStringLiteral("16_qwen4_autobrane_loom_chain.png"));
+        }
 
         // 9. Keyboard Shortcuts (?) overlay
         win->setProperty("helpVisible", true);
@@ -2083,6 +2160,84 @@ private slots:
 
         QVERIFY2(g_qmlWarnings.isEmpty(),
                  qPrintable(QStringLiteral("QML warnings detected:\n") + g_qmlWarnings.join('\n')));
+    }
+
+    void loomChainIngestionAndSegmentNavigation() {
+        AutobraneFlightItem flight;
+        const int nTok = 10;
+        const int nTaps = 4;
+        const int H = 32;
+        QVariantList tIds, tTexts, inThink;
+        for (int t = 0; t < nTok; ++t) {
+            tIds << (t + 1);
+            tTexts << QString("tok%1").arg(t);
+            inThink << (t == 2);
+        }
+        QVariantList segs = {
+            QVariantMap{
+                {QStringLiteral("node_id"), QStringLiteral("root")},
+                {QStringLiteral("op"), QStringLiteral("root")},
+                {QStringLiteral("label"), QStringLiteral("Root")},
+                {QStringLiteral("start_pos"), 0},
+                {QStringLiteral("end_pos"), 3},
+            },
+            QVariantMap{
+                {QStringLiteral("node_id"), QStringLiteral("n1")},
+                {QStringLiteral("op"), QStringLiteral("follow_up")},
+                {QStringLiteral("label"), QStringLiteral("Follow-up")},
+                {QStringLiteral("start_pos"), 4},
+                {QStringLiteral("end_pos"), 6},
+            },
+            QVariantMap{
+                {QStringLiteral("node_id"), QStringLiteral("n2")},
+                {QStringLiteral("op"), QStringLiteral("knockout")},
+                {QStringLiteral("label"), QStringLiteral("Knockout")},
+                {QStringLiteral("start_pos"), 7},
+                {QStringLiteral("end_pos"), 9},
+            },
+        };
+        QByteArray bf16(nTok * nTaps * H * 2, '\0');
+        auto *u16 = reinterpret_cast<std::uint16_t *>(bf16.data());
+        for (int i = 0; i < nTok * nTaps * H; ++i) {
+            const float v = std::cos(float(i + 1) * 0.13f);
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &v, sizeof(bits));
+            u16[i] = static_cast<std::uint16_t>(bits >> 16);
+        }
+        const QVariantMap meta{
+            {QStringLiteral("session_id"), QStringLiteral("sess_chain")},
+            {QStringLiteral("node_id"), QStringLiteral("n2")},
+            {QStringLiteral("chain_summary"), QStringLiteral("root → n1 (follow_up) → n2 (knockout)")},
+            {QStringLiteral("num_tokens"), nTok},
+            {QStringLiteral("num_taps"), nTaps},
+            {QStringLiteral("hidden_dim"), H},
+            {QStringLiteral("token_ids"), tIds},
+            {QStringLiteral("token_texts"), tTexts},
+            {QStringLiteral("in_thinking"), inThink},
+            {QStringLiteral("segments"), segs},
+        };
+
+        QVERIFY(flight.ingestLoomChainFlight(meta, bf16));
+        QVERIFY(flight.hasLoomChain());
+        QVERIFY(!flight.liveFollow());
+        QVERIFY(flight.playingFlight());
+        QCOMPARE(flight.tokenCount(), nTok);
+        QCOMPARE(flight.loomChainSegments().size(), 3);
+        QCOMPARE(flight.activeLoomSegmentIdx(), 0);
+        QCOMPARE(flight.flightTokens().size(), nTok);
+        QCOMPARE(flight.flightTokens()[0].toMap().value("segStart").toBool(), true);
+        QCOMPARE(flight.flightTokens()[4].toMap().value("segStart").toBool(), true);
+        QCOMPARE(flight.flightTokens()[7].toMap().value("segStart").toBool(), true);
+        QCOMPARE(flight.flightTokens()[5].toMap().value("segStart").toBool(), false);
+
+        flight.jumpToToken(5);
+        QCOMPARE(flight.activeLoomSegmentIdx(), 1);
+        flight.jumpToToken(8);
+        QCOMPARE(flight.activeLoomSegmentIdx(), 2);
+
+        flight.clearLoomChain();
+        QVERIFY(!flight.hasLoomChain());
+        QCOMPARE(flight.activeLoomSegmentIdx(), -1);
     }
 
 private:

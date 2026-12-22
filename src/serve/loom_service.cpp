@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -2711,6 +2712,309 @@ LoomRolloutResult LoomService::rollout_branches(const LoomRolloutReq& req) {
   return res;
 }
 
+// ── 2d. Export Single DAG Lineage Chain -> Full Cortical Autobrane Flight ─────────────────────────
+
+LoomToAutobraneResult LoomService::export_chain_to_autobrane(const LoomToAutobraneReq& req) {
+  const auto t0 = std::chrono::steady_clock::now();
+  LoomToAutobraneResult res;
+  res.session_id = req.session_id;
+  res.node_id = req.node_id;
+
+  if (req.session_id.empty()) {
+    res.ok = false;
+    res.error = "session_id is required";
+    return res;
+  }
+
+  LoomSession sess_snap;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto sit = sessions_.find(req.session_id);
+    if (sit == sessions_.end()) {
+      res.ok = false;
+      res.error = "Session not found: " + req.session_id;
+      return res;
+    }
+    sess_snap = sit->second;
+  }
+
+  if (sess_snap.nodes.empty()) {
+    res.ok = false;
+    res.error = "Session has no nodes: " + req.session_id;
+    return res;
+  }
+
+  std::unordered_map<std::string, const LoomNode*> by_id;
+  by_id.reserve(sess_snap.nodes.size());
+  for (const auto& n : sess_snap.nodes) by_id[n.node_id] = &n;
+
+  const std::string resolved_node_id =
+      req.node_id.empty() ? sess_snap.nodes.front().node_id : req.node_id;
+  res.node_id = resolved_node_id;
+
+  auto tit = by_id.find(resolved_node_id);
+  if (tit == by_id.end()) {
+    res.ok = false;
+    res.error = "Node not found: " + resolved_node_id;
+    return res;
+  }
+
+  // Walk parent_id back to root (with cycle guard) and reverse -> exact single chain [root .. target].
+  std::vector<const LoomNode*> lineage;
+  std::unordered_set<std::string> visited;
+  std::string cur = resolved_node_id;
+  while (!cur.empty()) {
+    if (!visited.insert(cur).second) break;
+    auto it = by_id.find(cur);
+    if (it == by_id.end()) break;
+    lineage.push_back(it->second);
+    cur = it->second->parent_id;
+  }
+  std::reverse(lineage.begin(), lineage.end());
+
+  const LoomNode& target = *lineage.back();
+  std::string full_text = target.prompt_prefix + target.text;
+  if (full_text.empty()) {
+    for (auto it = lineage.rbegin(); it != lineage.rend(); ++it) {
+      const std::string cand = (*it)->prompt_prefix + (*it)->text;
+      if (!cand.empty()) {
+        full_text = cand;
+        break;
+      }
+    }
+  }
+  if (full_text.empty()) full_text = sess_snap.root_prompt;
+  if (full_text.empty()) {
+    res.ok = false;
+    res.error = "Target chain has empty text";
+    return res;
+  }
+
+  res.model_id = sess_snap.model_id;
+
+  auto f32_to_bf16 = [](float f) noexcept -> uint16_t {
+    if (!std::isfinite(f)) return 0;
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    u += 0x7FFFu + ((u >> 16) & 1u);
+    return static_cast<uint16_t>(u >> 16);
+  };
+
+  auto seg_label_for = [](const LoomNode& n) -> std::string {
+    if (n.op == LoomForkOp::Root) return "Root";
+    if (!n.intervention_label.empty()) return truncate_label(n.intervention_label, 38);
+    if (!n.user_turn.empty()) return "Follow-up: " + truncate_label(n.user_turn, 32);
+    if (!n.target_chip_label.empty()) {
+      return loom_fork_op_to_string(n.op) + ": " + truncate_label(n.target_chip_label, 30);
+    }
+    return loom_fork_op_to_string(n.op);
+  };
+
+  try {
+    const auto saved_locks = coord_.armed_sculpt_locks(sess_snap.model_id);
+    const int max_keep = std::clamp(req.max_tokens > 0 ? req.max_tokens : 2048, 8, 2048);
+
+    coord_.with_model(
+        sess_snap.model_id, "loom_to_autobrane", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+          struct LockRestoreGuard {
+            ModelBackend& backend;
+            std::vector<SculptLockSpec> prev;
+            ~LockRestoreGuard() {
+              try {
+                backend.set_sculpt_locks(prev);
+              } catch (...) {
+              }
+            }
+          } restore_guard{b, saved_locks};
+
+          // Evaluate the exact single-chain trajectory on the clean cortical manifold.
+          b.set_sculpt_locks({});
+
+          const ModelInfo mi = b.info();
+          const int L = (mi.num_layers > 0)
+                            ? mi.num_layers
+                            : (!mi.default_tap_layers.empty() ? (mi.default_tap_layers.back() + 1) : 12);
+
+          ResidualExtractReq er;
+          er.prompts = {full_text};
+          if (!mi.default_tap_layers.empty()) {
+            er.layers = mi.default_tap_layers;
+            for (int& l : er.layers) l = std::clamp(l, 0, std::max(0, L - 1));
+            std::sort(er.layers.begin(), er.layers.end());
+            er.layers.erase(std::unique(er.layers.begin(), er.layers.end()), er.layers.end());
+          }
+          er.pool = "all_tokens";
+          er.readout = "final";
+          er.cancel = &cancel;
+
+          const ResidualBatch rb = b.extract_residuals(er);
+          const int T_orig = rb.num_items;
+          const int num_taps = rb.num_layers;
+          const int H = rb.hidden_dim;
+          const std::size_t expected_f32 =
+              static_cast<std::size_t>(std::max(0, T_orig)) *
+              static_cast<std::size_t>(std::max(0, num_taps)) *
+              static_cast<std::size_t>(std::max(0, H));
+          if (T_orig <= 0 || num_taps <= 0 || H <= 0 || rb.data.size() < expected_f32) {
+            throw std::runtime_error("Backend returned empty residual trajectory for Loom chain");
+          }
+
+          // Reconstruct cumulative byte offsets along token_texts[0..T_orig-1] for exact segment spans.
+          std::vector<std::string> tok_texts(static_cast<std::size_t>(T_orig));
+          std::vector<int32_t> tok_ids(static_cast<std::size_t>(T_orig), -1);
+          std::vector<std::size_t> cum_bytes(static_cast<std::size_t>(T_orig) + 1, 0);
+          for (int t = 0; t < T_orig; ++t) {
+            const std::size_t ti = static_cast<std::size_t>(t);
+            if (ti < rb.token_ids.size()) tok_ids[ti] = rb.token_ids[ti];
+            if (ti < rb.token_texts.size()) {
+              tok_texts[ti] = rb.token_texts[ti];
+            } else {
+              tok_texts[ti] = "#" + std::to_string(tok_ids[ti]);
+            }
+            cum_bytes[ti + 1] = cum_bytes[ti] + tok_texts[ti].size();
+          }
+
+          auto byte_to_tok_idx = [&](std::size_t byte_off, int fallback_pos) -> int {
+            if (cum_bytes.back() == 0) {
+              return std::clamp(fallback_pos, 0, T_orig - 1);
+            }
+            auto it = std::lower_bound(cum_bytes.begin(), cum_bytes.end(), byte_off);
+            const int idx = static_cast<int>(it - cum_bytes.begin());
+            return std::clamp(idx, 0, T_orig - 1);
+          };
+
+          // Compute exact raw start position for each node in the single lineage chain.
+          const int M = static_cast<int>(lineage.size());
+          std::vector<int> starts(static_cast<std::size_t>(M), 0);
+          for (int i = 1; i < M; ++i) {
+            const LoomNode& nd = *lineage[static_cast<std::size_t>(i)];
+            const LoomNode& prev = *lineage[static_cast<std::size_t>(i - 1)];
+            const int fallback = (nd.fork_pos >= 0) ? (nd.fork_pos + 1) : std::max(0, nd.generated_start_pos);
+            std::size_t byte_boundary = 0;
+            bool have_boundary = false;
+            if (nd.op == LoomForkOp::FollowUp) {
+              const std::string prev_full = prev.prompt_prefix + prev.text;
+              if (!prev_full.empty() && full_text.size() >= prev_full.size() &&
+                  full_text.compare(0, prev_full.size(), prev_full) == 0) {
+                byte_boundary = prev_full.size();
+                have_boundary = true;
+              } else if (!nd.user_turn.empty()) {
+                const auto pos = nd.prompt_prefix.rfind(nd.user_turn);
+                if (pos != std::string::npos) {
+                  byte_boundary = pos;
+                  have_boundary = true;
+                }
+              }
+            } else if (!nd.prompt_prefix.empty()) {
+              byte_boundary = nd.prompt_prefix.size();
+              have_boundary = true;
+            }
+            starts[static_cast<std::size_t>(i)] =
+                have_boundary ? byte_to_tok_idx(byte_boundary, fallback)
+                              : std::clamp(fallback, 0, T_orig - 1);
+          }
+
+          // Enforce non-decreasing starts backwards so earlier child forks cleanly truncate parent spans.
+          for (int i = M - 2; i >= 0; --i) {
+            starts[static_cast<std::size_t>(i)] =
+                std::min(starts[static_cast<std::size_t>(i)],
+                         starts[static_cast<std::size_t>(i + 1)]);
+          }
+
+          // Keep up to `max_keep` trailing tokens (2048 default; full chain unless > 2048 tokens).
+          const int slice_start = std::max(0, T_orig - max_keep);
+          const int T = T_orig - slice_start;
+
+          res.num_tokens = T;
+          res.num_taps = num_taps;
+          res.hidden_dim = H;
+          res.layer_indices = rb.layer_indices;
+          res.layer_labels = rb.layer_labels;
+          if (static_cast<int>(res.layer_labels.size()) < num_taps) {
+            res.layer_labels.resize(static_cast<std::size_t>(num_taps));
+            for (int d = 0; d < num_taps; ++d) {
+              if (res.layer_labels[static_cast<std::size_t>(d)].empty()) {
+                const int blk = (d < static_cast<int>(res.layer_indices.size()))
+                                    ? res.layer_indices[static_cast<std::size_t>(d)]
+                                    : d;
+                res.layer_labels[static_cast<std::size_t>(d)] =
+                    "D" + std::to_string(d) + "·L" + std::to_string(blk);
+              }
+            }
+          }
+
+          res.token_ids.assign(tok_ids.begin() + slice_start, tok_ids.end());
+          res.token_texts.assign(tok_texts.begin() + slice_start, tok_texts.end());
+
+          // Scan <think> / </think> markers across the full sequence to preserve thinking highlights.
+          res.in_thinking.assign(static_cast<std::size_t>(T), 0);
+          bool in_think = false;
+          for (int t = 0; t < T_orig; ++t) {
+            const std::string& tx = tok_texts[static_cast<std::size_t>(t)];
+            bool cur_think = in_think;
+            if (tx.find("<think>") != std::string::npos || tx.find("[THINK]") != std::string::npos) {
+              in_think = true;
+              cur_think = true;
+            } else if (tx.find("</think>") != std::string::npos ||
+                       tx.find("[/THINK]") != std::string::npos) {
+              cur_think = true;
+              in_think = false;
+            }
+            if (t >= slice_start) {
+              res.in_thinking[static_cast<std::size_t>(t - slice_start)] = cur_think ? 1 : 0;
+            }
+          }
+
+          // Finalize lineage segments mapped onto [0 .. T - 1].
+          res.segments.clear();
+          res.segments.reserve(static_cast<std::size_t>(M));
+          std::ostringstream sum_oss;
+          for (int i = 0; i < M; ++i) {
+            const LoomNode& nd = *lineage[static_cast<std::size_t>(i)];
+            const int s_orig = starts[static_cast<std::size_t>(i)];
+            const int e_orig = (i + 1 < M) ? (starts[static_cast<std::size_t>(i + 1)] - 1) : (T_orig - 1);
+            LoomAutobraneSegment seg;
+            seg.node_id = nd.node_id;
+            seg.op = nd.op;
+            seg.label = seg_label_for(nd);
+            seg.user_turn = nd.user_turn;
+            seg.start_pos = std::clamp(s_orig - slice_start, 0, T - 1);
+            seg.end_pos = (e_orig < s_orig)
+                              ? (seg.start_pos - 1)
+                              : std::clamp(e_orig - slice_start, seg.start_pos, T - 1);
+            seg.fork_pos = nd.fork_pos;
+            seg.mean_perplexity = nd.mean_perplexity;
+            res.segments.push_back(std::move(seg));
+
+            if (i > 0) sum_oss << " → ";
+            sum_oss << nd.node_id;
+            if (nd.op != LoomForkOp::Root) {
+              sum_oss << " (" << loom_fork_op_to_string(nd.op) << ")";
+            }
+          }
+          res.chain_summary = sum_oss.str();
+
+          // Encode flat [T, num_taps, H] FP32 residuals into compact BF16 payload.
+          const std::size_t stride =
+              static_cast<std::size_t>(num_taps) * static_cast<std::size_t>(H);
+          const std::size_t total_vals = static_cast<std::size_t>(T) * stride;
+          res.taps_bf16.resize(total_vals);
+          const float* src = rb.data.data() + static_cast<std::size_t>(slice_start) * stride;
+          for (std::size_t k = 0; k < total_vals; ++k) {
+            res.taps_bf16[k] = f32_to_bf16(src[k]);
+          }
+          return 0;
+        });
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+
+  res.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return res;
+}
+
 // ── 3. Session & Tree Management ──────────────────────────────────────────────────────────────────
 
 std::optional<LoomSession> LoomService::toggle_bookmark(const std::string& session_id,
@@ -2967,6 +3271,43 @@ nlohmann::json LoomService::rollout_result_to_json(const LoomRolloutResult& res)
       {"elapsed_ms", res.elapsed_ms},
       {"nodes", std::move(nodes_arr)},
       {"session", res.ok ? session_to_json(res.session, true) : json(nullptr)},
+  };
+}
+
+nlohmann::json LoomService::to_autobrane_meta_json(const LoomToAutobraneResult& res) {
+  json segs = json::array();
+  for (const auto& s : res.segments) {
+    segs.push_back({
+        {"node_id", s.node_id},
+        {"op", loom_fork_op_to_string(s.op)},
+        {"label", s.label},
+        {"user_turn", s.user_turn},
+        {"start_pos", s.start_pos},
+        {"end_pos", s.end_pos},
+        {"fork_pos", s.fork_pos},
+        {"mean_perplexity", s.mean_perplexity},
+    });
+  }
+  json think_arr = json::array();
+  for (uint8_t f : res.in_thinking) think_arr.push_back(f != 0);
+  return json{
+      {"ok", res.ok},
+      {"error", res.error},
+      {"session_id", res.session_id},
+      {"node_id", res.node_id},
+      {"model_id", res.model_id},
+      {"chain_summary", res.chain_summary},
+      {"num_tokens", res.num_tokens},
+      {"num_taps", res.num_taps},
+      {"hidden_dim", res.hidden_dim},
+      {"layer_indices", res.layer_indices},
+      {"layer_labels", res.layer_labels},
+      {"token_ids", res.token_ids},
+      {"token_texts", res.token_texts},
+      {"in_thinking", std::move(think_arr)},
+      {"segments", std::move(segs)},
+      {"taps_bf16_bytes", res.taps_bf16.size() * sizeof(uint16_t)},
+      {"elapsed_ms", res.elapsed_ms},
   };
 }
 

@@ -59,6 +59,16 @@ Item {
         }
     }
 
+    Connections {
+        target: engine
+        function onLoomAutobraneFlightReady(mid, meta, bf16Taps) {
+            if (mid !== ws.modelId) return
+            if (autobranePage.loadLoomChainFlight(meta, bf16Taps)) {
+                ws.currentSubPage = 1
+            }
+        }
+    }
+
     readonly property var subPages: {
         var list = [
             { id: "telemetry", label: qsTr("Telemetry") },
@@ -165,6 +175,7 @@ Item {
                 accentCol: ws.accentCol
                 secondaryCol: ws.secondaryCol
                 accentFgCol: ws.accentFgCol
+                onReturnToLoomRequested: ws.currentSubPage = 6
             }
 
             AffectLabPage {

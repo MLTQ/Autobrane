@@ -2983,6 +2983,47 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  svr.Post("/v1/loom/to_autobrane", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      LoomToAutobraneReq tr;
+      tr.session_id = body.at("session_id").get<std::string>();
+      tr.node_id = body.value("node_id", std::string{});
+      tr.max_tokens = std::clamp(body.value("max_tokens", 2048), 8, 2048);
+      const std::string fmt = body.value("format", std::string("binary"));
+
+      const auto r = loom_.export_chain_to_autobrane(tr);
+      push_log("Loom -> Autobrane " + tr.session_id + " (" + r.node_id + "): " +
+               (r.ok ? (std::to_string(r.num_tokens) + " tok x " + std::to_string(r.num_taps) +
+                        " taps [" + r.chain_summary + "]")
+                     : ("error: " + r.error)));
+
+      const json meta = LoomService::to_autobrane_meta_json(r);
+      if (!r.ok || fmt == "json") {
+        if (!r.ok) res.status = 400;
+        res.set_content(meta.dump(), "application/json");
+        return;
+      }
+
+      // Compact binary framing ("ABFL" + uint32 LE json_len + JSON meta + raw BF16 [T, num_taps, H])
+      const std::string meta_bytes = meta.dump();
+      const uint32_t meta_len = static_cast<uint32_t>(meta_bytes.size());
+      const std::size_t taps_bytes = r.taps_bf16.size() * sizeof(uint16_t);
+      std::string out;
+      out.reserve(8 + meta_bytes.size() + taps_bytes);
+      out.append("ABFL", 4);
+      out.append(reinterpret_cast<const char*>(&meta_len), sizeof(uint32_t));
+      out.append(meta_bytes);
+      if (taps_bytes > 0) {
+        out.append(reinterpret_cast<const char*>(r.taps_bf16.data()), taps_bytes);
+      }
+      res.set_content(std::move(out), "application/octet-stream");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
   svr.Post("/v1/loom/prune", [this](const httplib::Request& req, httplib::Response& res) {
     try {
       const json body = req.body.empty() ? json::object() : json::parse(req.body);

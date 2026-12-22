@@ -116,6 +116,14 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(bool hasGhostFork READ hasGhostFork NOTIFY sculptChanged)
     Q_PROPERTY(QString sculptStatus READ sculptStatus NOTIFY sculptChanged)
 
+    // Loom Single-Chain Flight Import ("Move to Autobrane")
+    Q_PROPERTY(bool hasLoomChain READ hasLoomChain NOTIFY loomChainChanged)
+    Q_PROPERTY(QString loomSessionId READ loomSessionId NOTIFY loomChainChanged)
+    Q_PROPERTY(QString loomNodeId READ loomNodeId NOTIFY loomChainChanged)
+    Q_PROPERTY(QString loomChainSummary READ loomChainSummary NOTIFY loomChainChanged)
+    Q_PROPERTY(QVariantList loomChainSegments READ loomChainSegments NOTIFY loomChainChanged)
+    Q_PROPERTY(int activeLoomSegmentIdx READ activeLoomSegmentIdx NOTIFY flightChanged)
+
 public:
     static constexpr int kMaxTaps = 64;
 
@@ -267,6 +275,13 @@ public:
     bool hasGhostFork() const { return !m_ghostRibbon.empty() && m_branchStepIdx >= 0; }
     QString sculptStatus() const { return m_sculptStatus; }
 
+    bool hasLoomChain() const { return !m_loomChainSegments.isEmpty() && !m_steps.empty(); }
+    QString loomSessionId() const { return m_loomSessionId; }
+    QString loomNodeId() const { return m_loomNodeId; }
+    QString loomChainSummary() const { return m_loomChainSummary; }
+    QVariantList loomChainSegments() const { return m_loomChainSegments; }
+    int activeLoomSegmentIdx() const;
+
     Q_INVOKABLE void reloadPack();
     Q_INVOKABLE void toggleWrapGlobe();
     Q_INVOKABLE void setCameraPreset(const QString &preset);
@@ -291,6 +306,8 @@ public:
     Q_INVOKABLE void runBranchFromCurrentToken();
     Q_INVOKABLE void ingestServerSculptLocks(const QVariantList &locks);
     Q_INVOKABLE void refreshSculptLocksFromServer();
+    Q_INVOKABLE bool ingestLoomChainFlight(const QVariantMap &meta, const QByteArray &bf16Taps);
+    Q_INVOKABLE void clearLoomChain();
 
 public slots:
     // Direct ingestion slot for live multi-depth taps [numTaps * H] FP32
@@ -318,6 +335,7 @@ signals:
     void sculptChanged();
     void sculptPinsChanged();
     void sculptPinStrengthChanged(const QString &pinId, double strength);
+    void loomChainChanged();
 
 protected:
     void hoverMoveEvent(QHoverEvent *event) override;
@@ -338,7 +356,7 @@ private:
     static constexpr int kCoarseGrid = kCoarseLon * kCoarseLat;
     static constexpr int kWLon = 40;
     static constexpr int kWLat = 20;
-    static constexpr int kMaxSteps = 512;
+    static constexpr int kMaxSteps = 2048;
 
     struct DomainMeta {
         QString name;
@@ -389,6 +407,11 @@ private:
         int pos = 0;
         bool inThinking = false;
         bool isPrefill = false;
+        int segmentIdx = -1;
+        QString segmentNodeId;
+        QString segmentOp;
+        QString segmentLabel;
+        bool isSegmentStart = false;
         std::vector<std::vector<float>> rawZ;           // [numTaps][kDim]
         std::vector<std::vector<float>> emaZ;           // [numTaps][kDim]
         std::vector<float> outOfBrane;                  // [numTaps] ||h_perp|| / ||h_c|| in [0..1], <0 if n/a
@@ -493,6 +516,7 @@ private:
                                 float localSpikeH, bool fromCanvas);
 
     // Concept Sculpting, Locked Excitations/Ablations & Counterfactual Branch helpers
+    void projectTapsIntoStep(const float *tapsNxH, int numTapsIn, int hiddenDim, FlightStep &step);
     QString resolvedApiBaseUrl() const;
     std::vector<float> buildContrastiveVecFromZ(const float *z, int kDim);
     QJsonObject serializeSculptPinJson(const SculptPin &pin) const;
@@ -680,6 +704,12 @@ private:
     QPointer<QNetworkReply> m_extractReply;
     QPointer<QNetworkReply> m_lockReply;
     QPointer<QNetworkReply> m_branchReply;
+
+    // Imported Loom single-chain metadata (root -> selected branch)
+    QString m_loomSessionId;
+    QString m_loomNodeId;
+    QString m_loomChainSummary;
+    QVariantList m_loomChainSegments;
 
     QTimer m_timer;
 };

@@ -112,6 +112,7 @@ class EngineClient : public QObject {
 
     // Activation-Guided Loom (/v1/loom/*)
     Q_PROPERTY(bool loomBusy READ loomBusy NOTIFY loomBusyChanged)
+    Q_PROPERTY(bool loomAutobraneBusy READ loomAutobraneBusy NOTIFY loomAutobraneBusyChanged)
 
     // Braid multi-self extension
     Q_PROPERTY(QVariantMap braidState READ braidState NOTIFY braidChanged)
@@ -216,6 +217,7 @@ public:
     bool xenoPortBusy() const { return m_xenoPortBusy; }
     bool conceptLibraryBusy() const { return m_conceptBusyCount > 0; }
     bool loomBusy() const { return m_loomBusyCount > 0; }
+    bool loomAutobraneBusy() const { return m_loomAutobraneBusy; }
 
     QVariantMap braidState() const { return m_braidState; }
     QVariantList braidCheckpoints() const { return m_braidCheckpoints; }
@@ -385,7 +387,10 @@ public:
                                       bool isEdit = false, bool analyzeChild = true);
     Q_INVOKABLE void toggleLoomBookmark(const QString &sessionId, const QString &nodeId);
     Q_INVOKABLE void pruneLoomNode(const QString &sessionId, const QString &nodeId);
+    Q_INVOKABLE void exportLoomChainToAutobrane(const QString &sessionId, const QString &nodeId);
     Q_INVOKABLE void injectLoomSessionForTest(const QString &modelId, const QVariantMap &session);
+    Q_INVOKABLE void injectLoomAutobraneFlightForTest(const QString &modelId, const QVariantMap &meta,
+                                                      const QByteArray &bf16Taps);
 
     // Braid Multi-Self Extension API
     Q_INVOKABLE void fetchBraidState();
@@ -455,8 +460,11 @@ signals:
     void conceptKnockoutVerified(const QString &modelId, const QVariantMap &data);
     void conceptProjectedToXenobrane(const QString &modelId, const QVariantMap &data);
     void loomBusyChanged();
+    void loomAutobraneBusyChanged();
     void loomSessionsLoaded(const QString &modelId, const QVariantList &sessions);
     void loomSessionUpdated(const QString &modelId, const QVariantMap &session);
+    void loomAutobraneFlightReady(const QString &modelId, const QVariantMap &meta,
+                                  const QByteArray &bf16Taps);
     void rawProbeFinished(int statusCode, const QString &responseText);
     void toast(const QString &message, bool isError = false);
 
@@ -574,6 +582,7 @@ private:
     bool m_xenoPortBusy = false;
     int m_conceptBusyCount = 0;
     int m_loomBusyCount = 0;
+    bool m_loomAutobraneBusy = false;
 
     QVariantMap m_braidState;
     QVariantList m_braidCheckpoints;

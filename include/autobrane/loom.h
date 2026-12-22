@@ -226,4 +226,44 @@ struct LoomFollowUpReq {
   bool analyze_child = true;
 };
 
+// One lineage step along a single root -> target DAG chain exported to the Autobrane 3D flight viewer.
+struct LoomAutobraneSegment {
+  std::string node_id;
+  LoomForkOp op = LoomForkOp::Root;
+  std::string label;
+  std::string user_turn;
+  int start_pos = 0;   // Inclusive 0-based token index in the exported chain flight
+  int end_pos = 0;     // Inclusive end token index (< start_pos if overwritten by an earlier child fork)
+  int fork_pos = -1;
+  float mean_perplexity = 0.0f;
+};
+
+// Request to extract the full multi-depth cortical flight of a single DAG lineage chain (root -> node_id).
+struct LoomToAutobraneReq {
+  std::string session_id;
+  std::string node_id;
+  int max_tokens = 2048;
+};
+
+// Multi-depth BF16 cortical flight payload for a single Loom DAG chain, ready for AutobraneFlightItem.
+struct LoomToAutobraneResult {
+  bool ok = true;
+  std::string error;
+  std::string session_id;
+  std::string node_id;
+  std::string model_id;
+  std::string chain_summary;
+  int num_tokens = 0;
+  int num_taps = 0;
+  int hidden_dim = 0;
+  std::vector<int> layer_indices;
+  std::vector<std::string> layer_labels;
+  std::vector<int32_t> token_ids;
+  std::vector<std::string> token_texts;
+  std::vector<uint8_t> in_thinking;
+  std::vector<LoomAutobraneSegment> segments;
+  std::vector<uint16_t> taps_bf16;  // Flat [num_tokens, num_taps, hidden_dim] BF16
+  double elapsed_ms = 0.0;
+};
+
 }  // namespace autobrane

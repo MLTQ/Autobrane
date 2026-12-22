@@ -62,6 +62,10 @@ class LoomService {
   std::optional<LoomSession> toggle_bookmark(const std::string& session_id,
                                              const std::string& node_id);
 
+  // Extracts the full multi-depth cortical activation flight for the single root -> node_id
+  // lineage chain so the Autobrane 3D flight viewer can replay how the chain evolved.
+  LoomToAutobraneResult export_chain_to_autobrane(const LoomToAutobraneReq& req);
+
   // Thread-safe session & tree management (never trigger GPU model swaps).
   std::vector<LoomSessionSummary> list_sessions(const std::string& model_id = "") const;
   std::optional<LoomSession> get_session(const std::string& session_id) const;
@@ -79,6 +83,7 @@ class LoomService {
   static nlohmann::json analyze_result_to_json(const LoomAnalyzeResult& res);
   static nlohmann::json fork_result_to_json(const LoomForkResult& res);
   static nlohmann::json rollout_result_to_json(const LoomRolloutResult& res);
+  static nlohmann::json to_autobrane_meta_json(const LoomToAutobraneResult& res);
 
  private:
   struct BraneHandle {
