@@ -3,11 +3,14 @@
 #include "interp/jacobian_math.h"
 #include "interp/xenobrane_engine.h"
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <numeric>
 #include <random>
 #include <vector>
 
@@ -212,6 +215,360 @@ int main() {
       assert(!fd[0].name.empty() && fd[0].name.rfind("Domain ", 0) != 0);
       std::cout << "[PASS] load_fhk_10000_json (concepts=" << fc.size()
                 << ", domains=" << fd.size() << ", d0=" << fd[0].name << ")\n";
+    }
+  }
+
+  // 5. Test High-D k_dim=256/512, Exact out_of_brane_ratio, GPU Layout Fidelity,
+  //    Spectral Stats (variance_captured / effective_rank), and XBRN v1/v2 Round-Trip
+  {
+    XenobraneMath math(hw.primary_device);
+
+    // 5a. Auto k_dim resolution policy
+    assert(XenobraneMath::resolve_k_dim(0, 1000) == 64);
+    assert(XenobraneMath::resolve_k_dim(0, 4999) == 64);
+    assert(XenobraneMath::resolve_k_dim(0, 5000) == 256);
+    assert(XenobraneMath::resolve_k_dim(0, 10000) == 256);
+    assert(XenobraneMath::resolve_k_dim(128, 1000) == 128);
+    assert(XenobraneMath::resolve_k_dim(512, 10000) == 512);
+    assert(XenobraneMath::resolve_k_dim(2048, 10000) == 1024);
+
+    // 5b. Exact out_of_brane_ratio (0.0 in-subspace, 1.0 orthogonal complement, ~0.7071 50/50 split)
+    {
+      const int H = 64;
+      const int K = 16;
+      XenobraneMemberModel mm;
+      mm.hidden_dim = H;
+      mm.num_taps = 1;
+      mm.mu_x.assign(H, 0.0f);
+      mm.mu_t.assign(K, 0.35f);  // Non-zero mu_t must NOT affect raw orthogonal projection residual
+      mm.w_pk.assign(static_cast<std::size_t>(H) * K, 0.0f);
+      // Orthonormal columns: standard basis e_0 .. e_{K-1}
+      for (int k = 0; k < K; ++k) {
+        mm.w_pk[static_cast<std::size_t>(k) * K + k] = 1.0f;
+      }
+
+      // Case 1: strictly in-subspace vector
+      std::vector<float> h_in(H, 0.0f);
+      h_in[0] = 3.0f;
+      h_in[5] = -4.0f;
+      const auto p_in = XenobraneMath::project_residual_full(mm, 0, h_in.data(), K);
+      assert(p_in.z_unit.size() == static_cast<std::size_t>(K));
+      assert(p_in.out_of_brane_ratio < 1e-5f);
+      assert(std::fabs(p_in.brane_explained_var - 1.0f) < 1e-5f);
+      const auto z_compat = XenobraneMath::project_residual(mm, 0, h_in.data(), K);
+      for (int k = 0; k < K; ++k) assert(std::fabs(z_compat[k] - p_in.z_unit[k]) < 1e-6f);
+
+      // Case 2: strictly orthogonal complement vector
+      std::vector<float> h_orth(H, 0.0f);
+      h_orth[K] = 2.0f;
+      h_orth[K + 7] = -1.5f;
+      const auto p_orth = XenobraneMath::project_residual_full(mm, 0, h_orth.data(), K);
+      assert(std::fabs(p_orth.out_of_brane_ratio - 1.0f) < 1e-5f);
+      assert(p_orth.brane_explained_var < 1e-5f);
+
+      // Case 3: exact 50/50 energy split between subspace and orthogonal complement
+      std::vector<float> h_half(H, 0.0f);
+      h_half[2] = 1.0f;
+      h_half[K + 2] = 1.0f;
+      const auto p_half = XenobraneMath::project_residual_full(mm, 0, h_half.data(), K);
+      assert(std::fabs(p_half.out_of_brane_ratio - std::sqrt(0.5f)) < 1e-4f);
+      assert(std::fabs(p_half.brane_explained_var - 0.5f) < 1e-4f);
+
+      // Case 4: non-zero mu_x centering consistency
+      mm.mu_x[0] = 0.25f;
+      mm.mu_x[K] = -0.25f;
+      // Construct unit h such that h_unit - mu_x lies purely in subspace:
+      // Let delta = (0.5, 0, ...) in subspace; choose h_unit = mu_x + delta, scaled after picking
+      // delta purely in subspace? Easier: set mu_x[K] = 0 so h_unit = (a, 0..0) has h_c purely in subspace!
+      mm.mu_x[K] = 0.0f;
+      std::vector<float> h_centered_in(H, 0.0f);
+      h_centered_in[0] = 0.6f;
+      h_centered_in[1] = 0.8f;  // unit vector; mu_x only nonzero in index 0 -> h_c still in span(e_0..e_{K-1})!
+      const auto p_cin = XenobraneMath::project_residual_full(mm, 0, h_centered_in.data(), K);
+      assert(p_cin.out_of_brane_ratio < 1e-5f);
+      assert(std::fabs(p_cin.brane_explained_var - 1.0f) < 1e-5f);
+
+      std::cout << "[PASS] out_of_brane_ratio_exact (in=" << p_in.out_of_brane_ratio
+                << ", half=" << p_half.out_of_brane_ratio
+                << ", orth=" << p_orth.out_of_brane_ratio << ")\n";
+    }
+
+    // 5c. GPU Layout Fidelity exactness, range, and monotonicity
+    {
+      const int C_sph = 240;
+      constexpr double kPi = 3.14159265358979323846;
+      constexpr double kLatScale = 0.46 * kPi;
+      std::vector<float> u3(static_cast<std::size_t>(C_sph) * 3);
+      std::vector<float> lon(C_sph), lat(C_sph);
+      // Fibonacci-like spiral inside [-0.75, 0.75] latitude (no pole clamping)
+      const double golden = kPi * (3.0 - std::sqrt(5.0));
+      for (int i = 0; i < C_sph; ++i) {
+        const double t = -0.75 + 1.50 * (static_cast<double>(i) + 0.5) / static_cast<double>(C_sph);
+        const double lat_rad = t * kLatScale;
+        const double lon_rad = std::remainder(golden * i, 2.0 * kPi);
+        lon[i] = static_cast<float>(lon_rad / kPi);
+        lat[i] = static_cast<float>(t);
+        const double cl = std::cos(lat_rad);
+        u3[static_cast<std::size_t>(i) * 3 + 0] = static_cast<float>(cl * std::cos(lon_rad));
+        u3[static_cast<std::size_t>(i) * 3 + 1] = static_cast<float>(std::sin(lat_rad));
+        u3[static_cast<std::size_t>(i) * 3 + 2] = static_cast<float>(cl * std::sin(lon_rad));
+      }
+      std::vector<float> fid_ok, fid_ok_wide;
+      math.compute_layout_fidelity(u3.data(), C_sph, 3, lon.data(), lat.data(), fid_ok, fid_ok_wide, 15);
+      double mean_ok = 0.0, mean_ok_w = 0.0;
+      for (int i = 0; i < C_sph; ++i) {
+        assert(fid_ok[i] >= 0.0f && fid_ok[i] <= fid_ok_wide[i] && fid_ok_wide[i] <= 1.0f);
+        mean_ok += fid_ok[i];
+        mean_ok_w += fid_ok_wide[i];
+      }
+      mean_ok /= C_sph;
+      mean_ok_w /= C_sph;
+      assert(mean_ok > 0.99);
+      assert(mean_ok_w > 0.99);
+
+      // Scramble screen coordinates -> fidelity must drop dramatically while preserving fid <= fid_wide
+      std::vector<float> lon_shuf = lon, lat_shuf = lat;
+      std::mt19937 shuf_rng(999);
+      std::vector<int> perm(C_sph);
+      std::iota(perm.begin(), perm.end(), 0);
+      std::shuffle(perm.begin(), perm.end(), shuf_rng);
+      for (int i = 0; i < C_sph; ++i) {
+        lon_shuf[i] = lon[perm[i]];
+        lat_shuf[i] = lat[perm[i]];
+      }
+      std::vector<float> fid_bad, fid_bad_wide;
+      math.compute_layout_fidelity(u3.data(), C_sph, 3, lon_shuf.data(), lat_shuf.data(),
+                                   fid_bad, fid_bad_wide, 15);
+      double mean_bad = 0.0, mean_bad_w = 0.0;
+      for (int i = 0; i < C_sph; ++i) {
+        assert(fid_bad[i] >= 0.0f && fid_bad[i] <= fid_bad_wide[i] && fid_bad_wide[i] <= 1.0f);
+        mean_bad += fid_bad[i];
+        mean_bad_w += fid_bad_wide[i];
+      }
+      mean_bad /= C_sph;
+      mean_bad_w /= C_sph;
+      assert(mean_bad < 0.20);
+      assert(mean_bad_w > mean_bad);
+      std::cout << "[PASS] gpu_layout_fidelity (exact3d=" << mean_ok
+                << ", scrambled15=" << mean_bad << ", scrambled150=" << mean_bad_w << ")\n";
+    }
+
+    // 5d. Spectral stats (variance_captured & effective_rank) on known low-rank data
+    {
+      const int N = 200, D = 64, R_true = 16;
+      std::mt19937 rng(777);
+      std::normal_distribution<float> nd(0.0f, 1.0f);
+      std::vector<float> X(static_cast<std::size_t>(N) * D, 0.0f);
+      for (int i = 0; i < N; ++i) {
+        for (int r = 0; r < R_true; ++r) {
+          X[static_cast<std::size_t>(i) * D + r] = nd(rng);
+        }
+      }
+      float vc16 = 0.0f, er16 = 0.0f, vc8 = 0.0f, er8 = 0.0f;
+      (void)math.top_k_pcs(X.data(), N, D, 16, &vc16, &er16);
+      (void)math.top_k_pcs(X.data(), N, D, 8, &vc8, &er8);
+      assert(vc16 > 0.99f && vc16 <= 1.0f);
+      assert(vc8 > 0.45f && vc8 < 0.75f && vc8 < vc16);
+      assert(std::fabs(er16 - er8) < 1e-4f);  // effective_rank depends on full spectrum, not K
+      assert(er16 > 12.0f && er16 <= 16.5f);
+      std::cout << "[PASS] spectral_stats (var16=" << vc16 << ", var8=" << vc8
+                << ", eRank=" << er16 << ")\n";
+    }
+
+    // 5e. k_dim = 256 consensus build + custom_z 256D pin lift + XBRN v1/v2 serialization round-trip
+    {
+      const int C256 = 320;
+      const int K256 = 256;
+      const int R_lat = 48;
+      std::mt19937 rng(2026);
+      std::normal_distribution<float> nd(0.0f, 1.0f);
+
+      std::vector<float> Z_lat(static_cast<std::size_t>(C256) * R_lat);
+      for (float& v : Z_lat) v = nd(rng);
+
+      auto make_hi = [&](const std::string& id, int H) {
+        ModelConceptActivations ma;
+        ma.model_id = id;
+        ma.display_name = id;
+        ma.theme_hex = "#38BDF8";
+        ma.hidden_dim = H;
+        ma.tap_blocks = {0, 1};
+        ma.tap_labels = {"L0", "L1"};
+        ma.h_layers.resize(static_cast<std::size_t>(2) * C256 * H);
+        std::vector<float> P(static_cast<std::size_t>(R_lat) * H);
+        for (float& v : P) v = nd(rng);
+        for (int d = 0; d < 2; ++d) {
+          const float noise = (d == 1) ? 0.08f : 2.5f;
+          for (int c = 0; c < C256; ++c) {
+            for (int h = 0; h < H; ++h) {
+              float acc = noise * nd(rng);
+              for (int r = 0; r < R_lat; ++r) {
+                acc += Z_lat[static_cast<std::size_t>(c) * R_lat + r] *
+                       P[static_cast<std::size_t>(r) * H + h];
+              }
+              ma.h_layers[(static_cast<std::size_t>(d) * C256 + c) * H + h] = acc;
+            }
+          }
+        }
+        return ma;
+      };
+
+      std::vector<DomainMeta> doms = {{"Science", "#38bdf8", 0.0f, 0.0f}};
+      std::vector<ConceptMeta> concepts(C256);
+      for (int i = 0; i < C256; ++i) {
+        concepts[i] = ConceptMeta{i, "C" + std::to_string(i), "Concept " + std::to_string(i),
+                                  "Prompt " + std::to_string(i), 0, false};
+      }
+      std::vector<ModelConceptActivations> mods = {make_hi("mA", 288), make_hi("mB", 304)};
+      const auto b256 = math.build_consensus("test_k256", "Test 256D", "synth_256", doms, concepts,
+                                             mods, K256, 4);
+      assert(b256.k_dim == 256);
+      assert(b256.u_xeno.size() == static_cast<std::size_t>(C256) * K256);
+      assert(b256.layout_fidelity.size() == static_cast<std::size_t>(C256));
+      assert(b256.layout_fidelity_wide.size() == static_cast<std::size_t>(C256));
+      assert(b256.mean_layout_fidelity > 0.0f &&
+             b256.mean_layout_fidelity <= b256.mean_layout_fidelity_wide &&
+             b256.mean_layout_fidelity_wide <= 1.0f);
+      for (const auto& mm : b256.members) {
+        assert(mm.optimal_tap_index == 1);
+        assert(mm.variance_captured > 0.90f && mm.variance_captured <= 1.0f);
+        assert(mm.effective_rank > 10.0f);
+      }
+
+      // Test arbitrary-length custom_z pin lift at k_dim = 256
+      XenobranePin pin256;
+      pin256.concept_id = -1;
+      pin256.label = "Custom256";
+      pin256.delta_beta = 0.8f;
+      pin256.custom_z.assign(K256, 0.0f);
+      pin256.custom_z[0] = 1.0f;
+      pin256.custom_z[255] = -0.5f;
+      const auto lock256 = XenobraneMath::lift_pin_to_model(b256, b256.members[0], pin256);
+      assert(lock256.direction.size() == 288);
+      double dn2 = 0.0;
+      for (float v : lock256.direction) dn2 += static_cast<double>(v) * v;
+      assert(std::fabs(std::sqrt(dn2) - 1.0) < 1e-4);
+
+      // Round-trip XBRN v2 and XBRN v1 verifying all honesty fields survive exact serialization
+      const auto tmp = std::filesystem::temp_directory_path() / "autobrane_test_xbrn_256";
+      std::filesystem::remove_all(tmp);
+      const auto v2p = tmp / "test256.xbrn2";
+      save_xbrn_v2(b256, v2p);
+      const auto lv2 = load_xbrn_v2(v2p);
+      assert(lv2.k_dim == 256);
+      assert(lv2.layout_fidelity.size() == static_cast<std::size_t>(C256));
+      assert(lv2.layout_fidelity_wide.size() == static_cast<std::size_t>(C256));
+      assert(std::fabs(lv2.mean_layout_fidelity - b256.mean_layout_fidelity) < 1e-5f);
+      assert(std::fabs(lv2.mean_layout_fidelity_wide - b256.mean_layout_fidelity_wide) < 1e-5f);
+      for (int i = 0; i < C256; ++i) {
+        assert(std::fabs(lv2.layout_fidelity[i] - b256.layout_fidelity[i]) < 1e-5f);
+        assert(std::fabs(lv2.layout_fidelity_wide[i] - b256.layout_fidelity_wide[i]) < 1e-5f);
+      }
+      for (std::size_t m = 0; m < b256.members.size(); ++m) {
+        assert(std::fabs(lv2.members[m].variance_captured - b256.members[m].variance_captured) < 1e-5f);
+        assert(std::fabs(lv2.members[m].effective_rank - b256.members[m].effective_rank) < 1e-4f);
+      }
+
+      const auto v1 = XenobraneMath::extract_v1_pack(lv2, 0);
+      const auto v1p = tmp / "test256.bin";
+      save_xbrn_v1(v1, v1p);
+      const auto lv1 = load_xbrn_v1(v1p);
+      assert(lv1.k_dim == 256);
+      assert(lv1.layout_fidelity.size() == static_cast<std::size_t>(C256));
+      assert(lv1.layout_fidelity_wide.size() == static_cast<std::size_t>(C256));
+      assert(std::fabs(lv1.mean_layout_fidelity - b256.mean_layout_fidelity) < 1e-5f);
+      assert(std::fabs(lv1.mean_layout_fidelity_wide - b256.mean_layout_fidelity_wide) < 1e-5f);
+      assert(std::fabs(lv1.variance_captured - b256.members[0].variance_captured) < 1e-5f);
+      assert(std::fabs(lv1.effective_rank - b256.members[0].effective_rank) < 1e-4f);
+      for (int i = 0; i < C256; ++i) {
+        assert(std::fabs(lv1.layout_fidelity[i] - b256.layout_fidelity[i]) < 1e-5f);
+        assert(std::fabs(lv1.layout_fidelity_wide[i] - b256.layout_fidelity_wide[i]) < 1e-5f);
+      }
+
+      std::filesystem::remove_all(tmp);
+      std::cout << "[PASS] xenobrane_k256_honesty_roundtrip (fid15=" << b256.mean_layout_fidelity
+                << ", fid150=" << b256.mean_layout_fidelity_wide
+                << ", var=" << b256.members[0].variance_captured
+                << ", eRank=" << b256.members[0].effective_rank << ")\n";
+    }
+
+    // 5f. Verify k_dim = 512 at C = 10,000 runs fast and cleanly without OOM across full pipeline
+    {
+      const auto t512 = std::chrono::steady_clock::now();
+      const int C512 = 10000;
+      const int K512 = 512;
+      const int H512 = 512;
+      std::mt19937 rng(51200);
+      std::normal_distribution<float> nd(0.0f, 1.0f);
+      std::vector<float> h0(static_cast<std::size_t>(C512) * H512);
+      std::vector<float> h1(static_cast<std::size_t>(C512) * H512);
+      for (std::size_t i = 0; i < h0.size(); ++i) {
+        const float s = nd(rng);
+        h0[i] = s + 0.1f * nd(rng);
+        h1[i] = s + 0.1f * nd(rng);
+      }
+      float vc0 = 0.0f, er0 = 0.0f, vc1 = 0.0f, er1 = 0.0f;
+      auto z0 = math.top_k_pcs(h0.data(), C512, H512, K512, &vc0, &er0);
+      auto z1 = math.top_k_pcs(h1.data(), C512, H512, K512, &vc1, &er1);
+      assert(vc0 > 0.99f && er0 > 100.0f);
+
+      std::vector<double> consensus;
+      std::vector<std::vector<double>> aligned;
+      math.generalized_procrustes({z0, z1}, C512, K512, 3, consensus, aligned);
+      const auto u_f64 = XenobraneMath::centered_unit_rows_f64(consensus.data(), C512, K512);
+      std::vector<float> u_f32(u_f64.begin(), u_f64.end());
+
+      std::vector<float> lon, lat, canopy;
+      XenobraneMath::compute_spherical_map(u_f32.data(), C512, K512, lon, lat, canopy);
+
+      std::vector<float> fid, fid_wide;
+      math.compute_layout_fidelity(u_f32.data(), C512, K512, lon.data(), lat.data(), fid, fid_wide, 15);
+      assert(fid.size() == static_cast<std::size_t>(C512));
+      assert(fid_wide.size() == static_cast<std::size_t>(C512));
+      for (int i = 0; i < C512; ++i) {
+        assert(fid[i] >= 0.0f && fid[i] <= fid_wide[i] && fid_wide[i] <= 1.0f);
+      }
+
+      const auto pk = math.fit_platos_key(h0.data(), C512, H512, u_f64.data(), K512);
+      assert(pk.w_pk.size() == static_cast<std::size_t>(H512) * K512);
+      assert(pk.w_pk_pinv.size() == static_cast<std::size_t>(K512) * H512);
+      assert(pk.mean_cos > 0.90f);
+
+      const double elapsed_512 =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t512).count();
+      std::cout << "[PASS] xenobrane_10k_k512_pipeline (C=10000, K=512, cos=" << pk.mean_cos
+                << ", eRank=" << er0 << ", elapsed=" << elapsed_512 << "s)\n";
+    }
+
+    // 5g. Backward compatibility: legacy XBRN v1/v2 without honesty JSON keys load with empty/0 defaults
+    {
+      const auto tmp = std::filesystem::temp_directory_path() / "autobrane_test_xbrn_legacy";
+      std::filesystem::remove_all(tmp);
+      std::filesystem::create_directories(tmp);
+      const auto leg_v1 = tmp / "legacy.bin";
+      {
+        const uint32_t C = 4, K = 8, T = 1, H = 8;
+        const std::string meta = R"({"fam_tag":"old","mode":"legacy","tap_labels":["L0"],"domains":[{"n":"D0","c":"#fff","lon":0,"lat":0}],"concepts":[{"n":"A","fn":"A","d":"D0","x":0},{"n":"B","fn":"B","d":"D0","x":0},{"n":"C","fn":"C","d":"D0","x":0},{"n":"D","fn":"D","d":"D0","x":0}]})";
+        std::ofstream ofs(leg_v1, std::ios::binary);
+        ofs.write("XBRN", 4);
+        const uint32_t hdr[7] = {1u, C, K, T, H, 1u, static_cast<uint32_t>(meta.size())};
+        ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+        int32_t tb = 0;
+        float pc = 0.9f;
+        ofs.write(reinterpret_cast<const char*>(&tb), sizeof(tb));
+        ofs.write(reinterpret_cast<const char*>(&pc), sizeof(pc));
+        std::vector<float> zeros(C * 3 + C * K + T * H + T * H * K + T * K, 0.0f);
+        ofs.write(reinterpret_cast<const char*>(zeros.data()),
+                  static_cast<std::streamsize>(zeros.size() * sizeof(float)));
+        ofs.write(meta.data(), static_cast<std::streamsize>(meta.size()));
+      }
+      const auto p_old = load_xbrn_v1(leg_v1);
+      assert(p_old.concept_count == 4 && p_old.k_dim == 8);
+      assert(p_old.layout_fidelity.empty() && p_old.layout_fidelity_wide.empty());
+      assert(p_old.mean_layout_fidelity == 0.0f && p_old.mean_layout_fidelity_wide == 0.0f);
+      assert(p_old.variance_captured == 0.0f && p_old.effective_rank == 0.0f);
+      std::filesystem::remove_all(tmp);
+      std::cout << "[PASS] xbrn_v1_legacy_backward_compat\n";
     }
   }
 

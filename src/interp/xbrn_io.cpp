@@ -2,6 +2,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -10,6 +12,71 @@
 namespace autobrane {
 
 namespace {
+
+std::string b64_encode(const uint8_t* data, std::size_t len) {
+  static constexpr char kTab[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((len + 2) / 3) * 4);
+  for (std::size_t i = 0; i < len; i += 3) {
+    const uint32_t a = data[i];
+    const uint32_t b = (i + 1 < len) ? data[i + 1] : 0;
+    const uint32_t c = (i + 2 < len) ? data[i + 2] : 0;
+    const uint32_t tri = (a << 16) | (b << 8) | c;
+    out.push_back(kTab[(tri >> 18) & 63]);
+    out.push_back(kTab[(tri >> 12) & 63]);
+    out.push_back((i + 1 < len) ? kTab[(tri >> 6) & 63] : '=');
+    out.push_back((i + 2 < len) ? kTab[tri & 63] : '=');
+  }
+  return out;
+}
+
+std::vector<uint8_t> b64_decode(const std::string& in) {
+  static constexpr int8_t kInv[256] = {
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+      -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+      -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+      -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+  };
+  std::vector<uint8_t> out;
+  out.reserve((in.size() * 3) / 4);
+  int val = 0, valb = -8;
+  for (unsigned char c : in) {
+    if (c == '=') break;
+    const int d = kInv[c];
+    if (d < 0) continue;
+    val = (val << 6) + d;
+    valb += 6;
+    if (valb >= 0) {
+      out.push_back(static_cast<uint8_t>((val >> valb) & 0xFF));
+      valb -= 8;
+    }
+  }
+  return out;
+}
+
+std::string encode_u8_fidelity_b64(const std::vector<float>& fid) {
+  std::vector<uint8_t> bytes(fid.size(), 0);
+  for (std::size_t i = 0; i < fid.size(); ++i) {
+    const float clamped = std::isfinite(fid[i]) ? std::clamp(fid[i], 0.0f, 1.0f) : 0.0f;
+    bytes[i] = static_cast<uint8_t>(std::clamp<long>(std::lround(clamped * 255.0f), 0L, 255L));
+  }
+  return b64_encode(bytes.data(), bytes.size());
+}
+
+std::vector<float> decode_u8_fidelity_b64(const std::string& b64, std::size_t expected_len) {
+  const auto bytes = b64_decode(b64);
+  if (expected_len > 0 && bytes.size() != expected_len) return {};
+  std::vector<float> out(bytes.size());
+  for (std::size_t i = 0; i < bytes.size(); ++i) {
+    out[i] = static_cast<float>(bytes[i]) / 255.0f;
+  }
+  return out;
+}
 
 template <typename T>
 void read_pod(std::ifstream& ifs, T& val) {
@@ -139,6 +206,19 @@ XbrnV1Pack load_xbrn_v1(const std::filesystem::path& path) {
         p.concepts.push_back(std::move(cm));
       }
     }
+    p.mean_layout_fidelity = meta.value("mean_layout_fidelity", 0.0f);
+    p.mean_layout_fidelity_wide = meta.value("mean_layout_fidelity_wide", 0.0f);
+    p.variance_captured = meta.value("variance_captured", 0.0f);
+    p.effective_rank = meta.value("effective_rank", 0.0f);
+    if (meta.contains("layout_fidelity_u8_b64") && meta["layout_fidelity_u8_b64"].is_string()) {
+      p.layout_fidelity =
+          decode_u8_fidelity_b64(meta["layout_fidelity_u8_b64"].get<std::string>(), C);
+    }
+    if (meta.contains("layout_fidelity_wide_u8_b64") &&
+        meta["layout_fidelity_wide_u8_b64"].is_string()) {
+      p.layout_fidelity_wide =
+          decode_u8_fidelity_b64(meta["layout_fidelity_wide_u8_b64"].get<std::string>(), C);
+    }
   }
   if (p.tap_labels.size() != T) {
     p.tap_labels.clear();
@@ -169,6 +249,18 @@ void save_xbrn_v1(const XbrnV1Pack& p, const std::filesystem::path& path) {
     meta["concepts"].push_back(
         {{"n", c.name}, {"fn", c.full_name}, {"d", dom_name}, {"x", c.is_xeno ? 1 : 0}});
   }
+  if (p.layout_fidelity.size() == static_cast<std::size_t>(p.concept_count) &&
+      p.concept_count > 0) {
+    meta["layout_fidelity_u8_b64"] = encode_u8_fidelity_b64(p.layout_fidelity);
+  }
+  if (p.layout_fidelity_wide.size() == static_cast<std::size_t>(p.concept_count) &&
+      p.concept_count > 0) {
+    meta["layout_fidelity_wide_u8_b64"] = encode_u8_fidelity_b64(p.layout_fidelity_wide);
+  }
+  meta["mean_layout_fidelity"] = p.mean_layout_fidelity;
+  meta["mean_layout_fidelity_wide"] = p.mean_layout_fidelity_wide;
+  meta["variance_captured"] = p.variance_captured;
+  meta["effective_rank"] = p.effective_rank;
   const std::string meta_str = meta.dump();
 
   const auto tmp = path.string() + ".tmp";
@@ -247,6 +339,17 @@ XbrnV2Bundle load_xbrn_v2(const std::filesystem::path& path) {
     cm.is_xeno = c.value("x", false);
     b.concepts.push_back(std::move(cm));
   }
+  b.mean_layout_fidelity = meta.value("mean_layout_fidelity", 0.0f);
+  b.mean_layout_fidelity_wide = meta.value("mean_layout_fidelity_wide", 0.0f);
+  if (meta.contains("layout_fidelity_u8_b64") && meta["layout_fidelity_u8_b64"].is_string()) {
+    b.layout_fidelity =
+        decode_u8_fidelity_b64(meta["layout_fidelity_u8_b64"].get<std::string>(), C);
+  }
+  if (meta.contains("layout_fidelity_wide_u8_b64") &&
+      meta["layout_fidelity_wide_u8_b64"].is_string()) {
+    b.layout_fidelity_wide =
+        decode_u8_fidelity_b64(meta["layout_fidelity_wide_u8_b64"].get<std::string>(), C);
+  }
 
   read_vec(ifs, b.lon, C);
   read_vec(ifs, b.lat, C);
@@ -268,6 +371,8 @@ XbrnV2Bundle load_xbrn_v2(const std::filesystem::path& path) {
     mm.optimal_tap_index = jm.value("optimal_tap_index", 0);
     mm.lofo_mnn25 = jm.value("lofo_mnn25", 0.0f);
     mm.consensus_cka = jm.value("consensus_cka", 0.0f);
+    mm.variance_captured = jm.value("variance_captured", 0.0f);
+    mm.effective_rank = jm.value("effective_rank", 0.0f);
     if (jm.contains("tap_labels")) {
       for (const auto& tl : jm["tap_labels"]) mm.tap_labels.push_back(tl.get<std::string>());
     }
@@ -300,6 +405,16 @@ void save_xbrn_v2(const XbrnV2Bundle& b, const std::filesystem::path& path) {
     meta["concepts"].push_back({{"n", c.name}, {"fn", c.full_name}, {"p", c.prompt},
                                 {"d", c.domain_id}, {"x", c.is_xeno}});
   }
+  if (b.layout_fidelity.size() == static_cast<std::size_t>(b.concept_count) &&
+      b.concept_count > 0) {
+    meta["layout_fidelity_u8_b64"] = encode_u8_fidelity_b64(b.layout_fidelity);
+  }
+  if (b.layout_fidelity_wide.size() == static_cast<std::size_t>(b.concept_count) &&
+      b.concept_count > 0) {
+    meta["layout_fidelity_wide_u8_b64"] = encode_u8_fidelity_b64(b.layout_fidelity_wide);
+  }
+  meta["mean_layout_fidelity"] = b.mean_layout_fidelity;
+  meta["mean_layout_fidelity_wide"] = b.mean_layout_fidelity_wide;
   meta["members"] = nlohmann::json::array();
   for (const auto& mm : b.members) {
     meta["members"].push_back({
@@ -311,6 +426,8 @@ void save_xbrn_v2(const XbrnV2Bundle& b, const std::filesystem::path& path) {
         {"optimal_tap_index", mm.optimal_tap_index},
         {"lofo_mnn25", mm.lofo_mnn25},
         {"consensus_cka", mm.consensus_cka},
+        {"variance_captured", mm.variance_captured},
+        {"effective_rank", mm.effective_rank},
         {"tap_labels", mm.tap_labels},
     });
   }

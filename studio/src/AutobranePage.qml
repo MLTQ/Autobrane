@@ -31,6 +31,82 @@ Item {
         autobraneJob &&
         (autobraneJob.state === "pending" || autobraneJob.state === "extracting" || autobraneJob.state === "fitting"))
 
+    // Right sidebar mode: 0 = SCULPT & READER, 1 = LIVING LIBRARY (xi)
+    property int sidebarMode: 0
+    property string conceptFilter: "all"  // "all" | "verified" | "xeno" | "candidate"
+    property var conceptLibraryData: ({})
+    property var lastDecompData: ({})
+    property string conceptActionNote: ""
+
+    readonly property var conceptSummary: (conceptLibraryData && conceptLibraryData.summary)
+                                          ? conceptLibraryData.summary
+                                          : (conceptLibraryData || ({}))
+    readonly property var conceptAtoms: (conceptLibraryData && conceptLibraryData.atoms)
+                                        ? conceptLibraryData.atoms
+                                        : []
+    readonly property int conceptPoolSize: Number(
+        (lastDecompData && lastDecompData.pool_size !== undefined)
+            ? lastDecompData.pool_size
+            : (conceptSummary && conceptSummary.pool_size !== undefined ? conceptSummary.pool_size : 0))
+    readonly property bool hasDecompShares: Boolean(
+        lastDecompData && lastDecompData.mean_unexplained_share !== undefined)
+    readonly property real decompVerbal: hasDecompShares ? Math.max(0, Number(lastDecompData.mean_verbal_share || 0)) : 0
+    readonly property real decompSink: hasDecompShares ? Math.max(0, Number(lastDecompData.mean_sink_share || 0)) : 0
+    readonly property real decompKnown: hasDecompShares ? Math.max(0, Number(lastDecompData.mean_known_atom_share || 0)) : 0
+    readonly property real decompUnexplained: hasDecompShares ? Math.max(0, Number(lastDecompData.mean_unexplained_share || 0)) : 0
+    readonly property real decompSum: Math.max(0.0001, decompVerbal + decompSink + decompKnown + decompUnexplained)
+
+    readonly property var filteredConceptAtoms: {
+        var arr = root.conceptAtoms || []
+        if (root.conceptFilter === "all") return arr
+        var out = []
+        for (var i = 0; i < arr.length; ++i) {
+            var st = String(arr[i].status || "candidate").toLowerCase()
+            if (st === root.conceptFilter) out.push(arr[i])
+        }
+        return out
+    }
+
+    function countAtomsByStatus(stKey) {
+        var arr = root.conceptAtoms || []
+        if (stKey === "all") return arr.length
+        var n = 0
+        for (var i = 0; i < arr.length; ++i) {
+            if (String(arr[i].status || "candidate").toLowerCase() === stKey) n += 1
+        }
+        return n
+    }
+
+    function defaultBundleId() {
+        if (engine.xenoBundles && engine.xenoBundles.length > 0) {
+            return String(engine.xenoBundles[0].bundle_id || "")
+        }
+        return ""
+    }
+
+    function atomPromptForKnockout(atom) {
+        var typed = libPromptField.text.trim()
+        if (typed.length > 0) return typed
+        if (atom && atom.exemplars && atom.exemplars.length > 0 && atom.exemplars[0].prompt) {
+            return String(atom.exemplars[0].prompt)
+        }
+        return "Explain the hidden geometric mechanism behind this reasoning step."
+    }
+
+    function fidelityBadgeColor(fid) {
+        if (fid < 0) return "#94A3B8"
+        if (fid >= 0.30) return "#10B981"
+        if (fid >= 0.10) return "#F59E0B"
+        return "#EF4444"
+    }
+
+    function oobBadgeColor(oob) {
+        if (oob < 0) return "#94A3B8"
+        if (oob < 0.35) return "#34D399"
+        if (oob < 0.60) return "#F59E0B"
+        return "#F87171"
+    }
+
     function tryAutoHydrateLive() {
         if (!engine.connected || engine.activeModel !== root.modelId)
             return
@@ -44,7 +120,14 @@ Item {
         if (pageActive) {
             refreshLocks()
             tryAutoHydrateLive()
+            if (sidebarMode === 1 && engine.connected)
+                engine.fetchConceptLibrary(root.modelId)
         }
+    }
+
+    onSidebarModeChanged: {
+        if (sidebarMode === 1 && engine.connected)
+            engine.fetchConceptLibrary(root.modelId)
     }
 
     function refreshLocks() {
@@ -122,6 +205,53 @@ Item {
         function onStatusChanged() {
             if (root.pageActive)
                 root.tryAutoHydrateLive()
+        }
+        function onConceptLibraryLoaded(mid, data) {
+            if (mid === root.modelId)
+                root.conceptLibraryData = data || ({})
+        }
+        function onConceptDecomposed(mid, data) {
+            if (mid !== root.modelId) return
+            root.lastDecompData = data || ({})
+            var unexp = (Number(data.mean_unexplained_share || 0) * 100.0).toFixed(1)
+            var added = Number(data.pool_appended || 0)
+            root.conceptActionNote = qsTr("Decomposed L%1 · %2% unexplained · +%3 pool")
+                .arg(Number(data.layer || 0)).arg(unexp).arg(added)
+        }
+        function onConceptHarvested(mid, data) {
+            if (mid !== root.modelId) return
+            root.conceptActionNote = qsTr("Harvested +%1 new atoms (%2 total · %3 machinery)")
+                .arg(Number(data.new_atoms_added || 0))
+                .arg(Number(data.total_atoms || 0))
+                .arg(Number(data.machinery_flagged || 0))
+        }
+        function onConceptAutointerped(mid, data) {
+            if (mid !== root.modelId) return
+            root.conceptActionNote = qsTr("Falsified %1 · %2 verified · %3 ξ-xeno")
+                .arg(Number(data.processed || 0))
+                .arg(Number(data.verified_count || 0))
+                .arg(Number(data.xeno_count || 0))
+        }
+        function onConceptKnockoutVerified(mid, data) {
+            if (mid !== root.modelId) return
+            var okCausal = Boolean(data.causal_verified)
+            var ratio = Number(data.causal_ratio || 0).toFixed(2)
+            root.conceptActionNote = qsTr("Knockout %1: %2 · ratio %3×")
+                .arg(String(data.atom_id || ""))
+                .arg(okCausal ? "CAUSAL ✓" : "sub-threshold")
+                .arg(ratio)
+        }
+        function onConceptProjectedToXenobrane(mid, data) {
+            if (mid !== root.modelId) return
+            var oob = (Number(data.out_of_brane_ratio || 0) * 100.0).toFixed(1)
+            var near = (data.nearest_concepts && data.nearest_concepts.length > 0)
+                       ? String(data.nearest_concepts[0].concept || data.nearest_concepts[0].name || data.nearest_concepts[0][0] || "")
+                       : ""
+            root.conceptActionNote = qsTr("%1 → %2D Xeno · OOB %3%%4")
+                .arg(String(data.atom_id || ""))
+                .arg(Number(data.k_dim || 0))
+                .arg(oob)
+                .arg(near.length > 0 ? (" · near " + near) : "")
         }
     }
 
@@ -420,8 +550,66 @@ Item {
                                 pillEnabled: engine.connected && !root.buildRunning
                                 tip: root.buildRunning
                                      ? String(root.autobraneJob.stage || qsTr("Building native XBRN v1 Autobrane pack…"))
-                                     : qsTr("Extract FHK concepts from %1 and fit a real 64D Plato's Key XBRN v1 Autobrane pack natively via C++/cuSOLVER").arg(root.displayName)
-                                onClicked: engine.startAutobraneBuild(root.modelId, 1000)
+                                     : qsTr("Extract FHK concepts from %1 and fit a 256D Plato's Key XBRN v1 Autobrane pack natively via C++/cuSOLVER").arg(root.displayName)
+                                onClicked: engine.startAutobraneBuild(root.modelId, 1000, 256)
+                            }
+
+                            // Subspace K-DIM Telemetry Pill
+                            Rectangle {
+                                height: 24
+                                width: kDimBadgeTxt.implicitWidth + 12
+                                radius: root.cornerRadius
+                                color: flight.packKDim >= 256 ? Qt.rgba(0.22, 0.74, 0.97, 0.16) : root.cellCol
+                                border.width: 1
+                                border.color: flight.packKDim >= 256 ? "#38BDF8" : root.borderCol
+                                Text {
+                                    id: kDimBadgeTxt
+                                    anchors.centerIn: parent
+                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                    color: flight.packKDim >= 256 ? "#7DD3FC" : theme.textMuted
+                                    text: flight.packKDim + "D"
+                                }
+                                HoverHandler { id: kDimHov }
+                                ToolTip.visible: kDimHov.hovered
+                                ToolTip.delay: 260
+                                ToolTip.text: qsTr("Active Plato's Key brane subspace dimensionality (%1D)").arg(flight.packKDim)
+                            }
+
+                            // Live Out-of-Brane Energy Ratio Pill (||h_perp|| / ||h_c||)
+                            Rectangle {
+                                height: 24
+                                width: oobBadgeTxt.implicitWidth + 12
+                                radius: root.cornerRadius
+                                readonly property color oobCol: root.oobBadgeColor(flight.liveOutOfBrane)
+                                color: flight.liveOutOfBrane >= 0
+                                       ? Qt.rgba(oobCol.r, oobCol.g, oobCol.b, 0.16)
+                                       : root.cellCol
+                                border.width: 1
+                                border.color: flight.liveOutOfBrane >= 0 ? oobCol : root.borderCol
+                                Text {
+                                    id: oobBadgeTxt
+                                    anchors.centerIn: parent
+                                    font.family: "monospace"; font.pixelSize: 9; font.bold: flight.liveOutOfBrane >= 0
+                                    color: flight.liveOutOfBrane >= 0 ? parent.oobCol : theme.textMuted
+                                    text: flight.liveOutOfBrane >= 0
+                                          ? qsTr("OOB %1%").arg((flight.liveOutOfBrane * 100.0).toFixed(1))
+                                          : qsTr("OOB —")
+                                }
+                                HoverHandler { id: oobHov }
+                                ToolTip.visible: oobHov.hovered
+                                ToolTip.delay: 260
+                                ToolTip.text: qsTr("Out-of-Brane Energy Ratio (||h⊥|| / ||h||): residual energy lying outside the %1D brane subspace").arg(flight.packKDim)
+                            }
+
+                            // 15-NN Layout Fidelity Readout + Visual Overlay Toggle
+                            AbPill {
+                                text: flight.meanLayoutFidelity >= 0
+                                      ? qsTr("FID %1%").arg(Math.round(flight.meanLayoutFidelity * 100.0))
+                                      : qsTr("FIDELITY")
+                                active: flight.showFidelityOverlay
+                                activeColor: root.fidelityBadgeColor(flight.meanLayoutFidelity)
+                                tip: qsTr("Toggle 15-NN 2.5D Layout Fidelity overlay (emerald = faithful local neighborhood, amber/red = projection distortion)")
+                                onClicked: flight.showFidelityOverlay = !flight.showFidelityOverlay
                             }
 
                             // Plato's Key / Atlas Calibration Status Badge
@@ -501,6 +689,21 @@ Item {
                             spacing: 3
 
                             RowLayout {
+                                visible: flight.showFidelityOverlay
+                                spacing: 6
+                                Rectangle {
+                                    width: 18; height: 6; radius: 2
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0.0; color: "#EF4444" }
+                                        GradientStop { position: 0.45; color: "#F59E0B" }
+                                        GradientStop { position: 1.0; color: "#10B981" }
+                                    }
+                                }
+                                Text { text: qsTr("15-NN Fidelity: <10% distorted · ≥30% faithful"); font.family: "monospace"; font.pixelSize: 8; color: "#6EE7B7" }
+                            }
+                            RowLayout {
+                                visible: !flight.showFidelityOverlay
                                 spacing: 6
                                 Rectangle {
                                     width: 18; height: 6; radius: 2
@@ -724,9 +927,9 @@ Item {
             }
         }
 
-        // ── Right 320px Side Rail: Cortical Stack Optics + Search/Sculpt + Live Mind Reader ─────
+        // ── Right 334px Side Rail: SCULPT & READER <-> LIVING LIBRARY (ξ) ───────────────────────
         Rectangle {
-            Layout.preferredWidth: 320
+            Layout.preferredWidth: 334
             Layout.fillHeight: true
             color: root.panelCol
             Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: root.borderCol }
@@ -734,27 +937,96 @@ Item {
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 8
-                spacing: 8
+                spacing: 7
 
-                // Card 1: CORTICAL STACK · OPTICS
+                // Sidebar Mode Switcher: SCULPT & READER vs LIVING LIBRARY (ξ)
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: opticsCol.implicitHeight + 14
+                    Layout.preferredHeight: 28
                     radius: root.cornerRadius
-                    color: root.cellCol
+                    color: root.groundCol
                     border.width: 1
                     border.color: root.borderCol
 
-                    ColumnLayout {
-                        id: opticsCol
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                        anchors.margins: 7
-                        spacing: 4
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        spacing: 2
 
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: 6
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: Math.max(2, root.cornerRadius - 1)
+                            color: root.sidebarMode === 0
+                                   ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24)
+                                   : "transparent"
+                            border.width: root.sidebarMode === 0 ? 1 : 0
+                            border.color: root.accentCol
                             Text {
-                                text: qsTr("CORTICAL STACK · OPTICS")
+                                anchors.centerIn: parent
+                                text: qsTr("SCULPT & READER")
+                                font.family: "monospace"; font.pixelSize: 9; font.bold: root.sidebarMode === 0
+                                color: root.sidebarMode === 0 ? theme.textPrimary : theme.textMuted
+                            }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: root.sidebarMode = 0
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: Math.max(2, root.cornerRadius - 1)
+                            color: root.sidebarMode === 1
+                                   ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24)
+                                   : "transparent"
+                            border.width: root.sidebarMode === 1 ? 1 : 0
+                            border.color: root.secondaryCol
+                            Text {
+                                anchors.centerIn: parent
+                                text: root.conceptAtoms.length > 0
+                                      ? qsTr("LIVING LIBRARY (ξ·%1)").arg(root.conceptAtoms.length)
+                                      : qsTr("LIVING LIBRARY (ξ)")
+                                font.family: "monospace"; font.pixelSize: 9; font.bold: root.sidebarMode === 1
+                                color: root.sidebarMode === 1 ? theme.textPrimary : theme.textMuted
+                            }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: root.sidebarMode = 1
+                            }
+                        }
+                    }
+                }
+
+                StackLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    currentIndex: root.sidebarMode
+
+                    // ── MODE 0: SCULPT & READER (Optics + Search/Sculpt + Live Mind Reader) ────
+                    ColumnLayout {
+                        spacing: 7
+
+                        // Card 1: CORTICAL STACK · OPTICS
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: opticsCol.implicitHeight + 14
+                            radius: root.cornerRadius
+                            color: root.cellCol
+                            border.width: 1
+                            border.color: root.borderCol
+
+                            ColumnLayout {
+                                id: opticsCol
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                anchors.margins: 7
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text {
+                                        text: qsTr("CORTICAL STACK · OPTICS")
                                 font.family: "monospace"; font.pixelSize: 9; font.bold: true
                                 color: "#F2C57C"
                             }
@@ -811,6 +1083,7 @@ Item {
                             AbPill { text: "RIBBON";       active: flight.showRibbon;    activeColor: "#E4B267"; onClicked: flight.showRibbon = !flight.showRibbon }
                             AbPill { text: "PILLAR";       active: flight.showOrbit;     activeColor: "#F472B6"; onClicked: flight.showOrbit = !flight.showOrbit }
                             AbPill { text: flight.peakDecodeBusy ? "SELFIE…" : "SELFIE"; active: flight.selfIeEnabled; activeColor: "#F472B6"; tip: qsTr("Decode active peaks directly from the model via Patchscopes / SelfIE"); onClicked: flight.selfIeEnabled = !flight.selfIeEnabled }
+                            AbPill { text: "FIDELITY";     active: flight.showFidelityOverlay; activeColor: root.fidelityBadgeColor(flight.meanLayoutFidelity); tip: qsTr("Tint active brane by per-point 15-NN layout fidelity (crimson = distorted, amber = mixed, emerald = faithful)"); onClicked: flight.showFidelityOverlay = !flight.showFidelityOverlay }
                             AbPill { text: "PEAKS";        active: flight.showPeakLabels; activeColor: "#F59E0B"; onClicked: flight.showPeakLabels = !flight.showPeakLabels }
                             AbPill { text: "DOMAINS";      active: flight.showDomainLabels; activeColor: "#34D399"; onClicked: flight.showDomainLabels = !flight.showDomainLabels }
                             AbPill { text: "SPIN";         active: flight.autoSpin;      activeColor: "#4ADE80"; onClicked: flight.autoSpin = !flight.autoSpin }
@@ -1147,6 +1420,447 @@ Item {
                         }
                     }
                 }
+                    }  // end Mode 0 ColumnLayout
+
+                    // ── MODE 1: LIVING CONCEPT LIBRARY (ξ) ─────────────────────────────────────
+                    ColumnLayout {
+                        spacing: 7
+
+                        // Card A: NATIVE R^H ENERGY DECOMPOSITION & UNCHARTED POOL
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: decompCol.implicitHeight + 14
+                            radius: root.cornerRadius
+                            color: root.cellCol
+                            border.width: 1
+                            border.color: root.borderCol
+
+                            ColumnLayout {
+                                id: decompCol
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                anchors.margins: 7
+                                spacing: 5
+
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text {
+                                        text: qsTr("LIVING LIBRARY (ξ) · R^H SPLIT")
+                                        font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                        color: root.accentCol
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Rectangle {
+                                        height: 16; width: poolBadgeLbl.implicitWidth + 10; radius: 3
+                                        color: root.conceptPoolSize > 0
+                                               ? Qt.rgba(0.96, 0.62, 0.04, 0.20)
+                                               : root.groundCol
+                                        border.width: 1
+                                        border.color: root.conceptPoolSize > 0 ? "#F59E0B" : root.borderCol
+                                        Text {
+                                            id: poolBadgeLbl; anchors.centerIn: parent
+                                            text: qsTr("POOL: %1").arg(root.conceptPoolSize)
+                                            font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                            color: root.conceptPoolSize > 0 ? "#FDE68A" : theme.textMuted
+                                        }
+                                    }
+                                    AbPill {
+                                        text: "↻"
+                                        pillEnabled: engine.connected
+                                        tip: qsTr("Refresh Living Concept Library for %1").arg(root.displayName)
+                                        onClicked: engine.fetchConceptLibrary(root.modelId)
+                                    }
+                                }
+
+                                // 4-Segment Energy Decomposition Bar: Verbal | Sink | Known | Unexplained
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    height: 10
+                                    radius: 3
+                                    color: root.groundCol
+                                    border.width: 1; border.color: root.borderCol
+                                    clip: true
+
+                                    Row {
+                                        anchors.fill: parent; anchors.margins: 1
+                                        visible: root.hasDecompShares
+                                        Rectangle {
+                                            height: parent.height
+                                            width: parent.width * (root.decompVerbal / root.decompSum)
+                                            color: "#38BDF8"
+                                        }
+                                        Rectangle {
+                                            height: parent.height
+                                            width: parent.width * (root.decompSink / root.decompSum)
+                                            color: "#64748B"
+                                        }
+                                        Rectangle {
+                                            height: parent.height
+                                            width: parent.width * (root.decompKnown / root.decompSum)
+                                            color: "#10B981"
+                                        }
+                                        Rectangle {
+                                            height: parent.height
+                                            width: Math.max(0, parent.width - (parent.width * ((root.decompVerbal + root.decompSink + root.decompKnown) / root.decompSum)))
+                                            color: "#F59E0B"
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: !root.hasDecompShares
+                                        text: qsTr("Decompose a prompt to inspect R^H energy shares")
+                                        font.family: "monospace"; font.pixelSize: 7; color: theme.textMuted
+                                    }
+                                }
+
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    columns: 2
+                                    columnSpacing: 8; rowSpacing: 2
+
+                                    Row {
+                                        spacing: 4
+                                        Rectangle { width: 6; height: 6; radius: 1; color: "#38BDF8"; anchors.verticalCenter: parent.verticalCenter }
+                                        Text {
+                                            text: root.hasDecompShares
+                                                  ? qsTr("Verbal %1%").arg((root.decompVerbal * 100.0).toFixed(1))
+                                                  : qsTr("Verbal —")
+                                            font.family: "monospace"; font.pixelSize: 8; color: "#7DD3FC"
+                                        }
+                                    }
+                                    Row {
+                                        spacing: 4
+                                        Rectangle { width: 6; height: 6; radius: 1; color: "#64748B"; anchors.verticalCenter: parent.verticalCenter }
+                                        Text {
+                                            text: root.hasDecompShares
+                                                  ? qsTr("Sink %1%").arg((root.decompSink * 100.0).toFixed(1))
+                                                  : qsTr("Sink —")
+                                            font.family: "monospace"; font.pixelSize: 8; color: "#94A3B8"
+                                        }
+                                    }
+                                    Row {
+                                        spacing: 4
+                                        Rectangle { width: 6; height: 6; radius: 1; color: "#10B981"; anchors.verticalCenter: parent.verticalCenter }
+                                        Text {
+                                            text: root.hasDecompShares
+                                                  ? qsTr("Known ξ %1%").arg((root.decompKnown * 100.0).toFixed(1))
+                                                  : qsTr("Known ξ —")
+                                            font.family: "monospace"; font.pixelSize: 8; color: "#6EE7B7"
+                                        }
+                                    }
+                                    Row {
+                                        spacing: 4
+                                        Rectangle { width: 6; height: 6; radius: 1; color: "#F59E0B"; anchors.verticalCenter: parent.verticalCenter }
+                                        Text {
+                                            text: root.hasDecompShares
+                                                  ? qsTr("Unexplained %1%").arg((root.decompUnexplained * 100.0).toFixed(1))
+                                                  : qsTr("Unexplained —")
+                                            font.family: "monospace"; font.pixelSize: 8; color: "#FCD34D"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Card B: DECOMPOSE / HARVEST / AUTOINTERP FALSIFICATION CONTROLS
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: libCtrlCol.implicitHeight + 14
+                            radius: root.cornerRadius
+                            color: root.cellCol
+                            border.width: 1
+                            border.color: engine.conceptLibraryBusy ? root.accentCol : root.borderCol
+
+                            ColumnLayout {
+                                id: libCtrlCol
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                anchors.margins: 7
+                                spacing: 5
+
+                                TextField {
+                                    id: libPromptField
+                                    Layout.fillWidth: true
+                                    height: 26; implicitHeight: 26
+                                    topPadding: 2; bottomPadding: 2; leftPadding: 6; rightPadding: 6
+                                    font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                    placeholderText: qsTr("Prompt to decompose & harvest / test knockout…")
+                                    onAccepted: {
+                                        if (text.trim().length > 0 && engine.connected && !engine.conceptLibraryBusy)
+                                            engine.decomposeConceptPrompt(root.modelId, text.trim(), true)
+                                    }
+                                    background: Rectangle {
+                                        radius: 3; color: root.groundCol
+                                        border.width: 1; border.color: libPromptField.activeFocus ? root.accentCol : root.borderCol
+                                    }
+                                }
+
+                                AbPill {
+                                    Layout.fillWidth: true
+                                    text: engine.conceptLibraryBusy ? qsTr("WORKING…") : qsTr("⚡ DECOMPOSE & HARVEST")
+                                    active: !engine.conceptLibraryBusy && libPromptField.text.trim().length > 0
+                                    activeColor: root.accentCol
+                                    pillEnabled: engine.connected && !engine.conceptLibraryBusy && libPromptField.text.trim().length > 0
+                                    tip: qsTr("Split residual activations into Verbal (NNLS) / Sink / Known Atoms / Unexplained and append unexplained vectors to the Uncharted Pool")
+                                    onClicked: engine.decomposeConceptPrompt(root.modelId, libPromptField.text.trim(), true)
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 4
+                                    AbPill {
+                                        Layout.fillWidth: true
+                                        text: qsTr("CLUSTER POOL")
+                                        active: root.conceptPoolSize >= 4
+                                        activeColor: "#38BDF8"
+                                        pillEnabled: engine.connected && !engine.conceptLibraryBusy
+                                        tip: qsTr("Spherical clustering on the Uncharted Pool to extract new candidate full-H concept atoms")
+                                        onClicked: engine.harvestConceptAtoms(root.modelId, 12)
+                                    }
+                                    AbPill {
+                                        Layout.fillWidth: true
+                                        text: qsTr("FALSIFY (AUROC)")
+                                        active: root.countAtomsByStatus("candidate") > 0
+                                        activeColor: "#A855F7"
+                                        pillEnabled: engine.connected && !engine.conceptLibraryBusy && root.conceptAtoms.length > 0
+                                        tip: qsTr("Generate ≤12-word labels and falsify with held-out Yes/No AUROC + shuffled-label control")
+                                        onClicked: engine.autointerpConceptAtoms(root.modelId, [], "")
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: root.conceptActionNote.length > 0
+                                    text: root.conceptActionNote
+                                    font.family: "monospace"; font.pixelSize: 8
+                                    color: "#6EE7B7"
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        // Card C: FILTER TABS + DISCOVERED CONCEPT ATOMS LIST
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: root.cornerRadius
+                            color: root.cellCol
+                            border.width: 1
+                            border.color: root.borderCol
+                            clip: true
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 7
+                                spacing: 5
+
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 4
+                                    AbPill {
+                                        text: qsTr("ALL (%1)").arg(root.countAtomsByStatus("all"))
+                                        active: root.conceptFilter === "all"
+                                        activeColor: root.secondaryCol
+                                        onClicked: root.conceptFilter = "all"
+                                    }
+                                    AbPill {
+                                        text: qsTr("VERIFIED (%1)").arg(root.countAtomsByStatus("verified"))
+                                        active: root.conceptFilter === "verified"
+                                        activeColor: "#10B981"
+                                        onClicked: root.conceptFilter = "verified"
+                                    }
+                                    AbPill {
+                                        text: qsTr("ξ-XENO (%1)").arg(root.countAtomsByStatus("xeno"))
+                                        active: root.conceptFilter === "xeno"
+                                        activeColor: "#F59E0B"
+                                        onClicked: root.conceptFilter = "xeno"
+                                    }
+                                    AbPill {
+                                        text: qsTr("CAND (%1)").arg(root.countAtomsByStatus("candidate"))
+                                        active: root.conceptFilter === "candidate"
+                                        activeColor: "#94A3B8"
+                                        onClicked: root.conceptFilter = "candidate"
+                                    }
+                                }
+
+                                ListView {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    clip: true
+                                    spacing: 5
+                                    model: root.filteredConceptAtoms
+
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property string atomId: String(modelData.atom_id || modelData.id || "xi_?")
+                                        readonly property string st: String(modelData.status || "candidate").toLowerCase()
+                                        readonly property bool isVerified: st === "verified"
+                                        readonly property bool isXeno: st === "xeno"
+                                        readonly property bool isCausal: Boolean(modelData.causal_verified)
+                                        readonly property color stCol: isVerified ? "#10B981"
+                                                                                  : (isXeno ? "#F59E0B"
+                                                                                            : (st === "machinery" ? "#64748B" : "#94A3B8"))
+                                        readonly property real aurocVal: (modelData.heldout_auroc !== undefined) ? Number(modelData.heldout_auroc) : -1.0
+                                        readonly property real ctrlVal: (modelData.shuffled_control_auroc !== undefined) ? Number(modelData.shuffled_control_auroc) : -1.0
+                                        readonly property real causalRatio: Number(modelData.causal_ratio || 0.0)
+                                        readonly property real atomOob: (modelData.out_of_brane_ratio !== undefined) ? Number(modelData.out_of_brane_ratio) : -1.0
+                                        readonly property string rawLbl: String(modelData.label || "").trim()
+                                        readonly property string displayLbl: isXeno
+                                                                             ? qsTr("Undescribable Xeno-Candidate")
+                                                                             : (rawLbl.length > 0 ? rawLbl : qsTr("Unlabeled candidate atom"))
+
+                                        width: ListView.view.width
+                                        height: atomCardCol.implicitHeight + 12
+                                        radius: 4
+                                        color: root.groundCol
+                                        border.width: 1
+                                        border.color: isXeno ? "#B45309" : (isVerified ? "#047857" : root.borderCol)
+
+                                        ColumnLayout {
+                                            id: atomCardCol
+                                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                            anchors.margins: 6
+                                            spacing: 4
+
+                                            // Row 1: atom_id + status pill + optional CAUSAL ✓ pill
+                                            RowLayout {
+                                                Layout.fillWidth: true; spacing: 4
+                                                Text {
+                                                    text: atomId
+                                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                    color: root.secondaryCol
+                                                }
+                                                Rectangle {
+                                                    height: 15; width: stBadgeLbl.implicitWidth + 8; radius: 3
+                                                    color: Qt.rgba(stCol.r, stCol.g, stCol.b, 0.20)
+                                                    border.width: 1; border.color: stCol
+                                                    Text {
+                                                        id: stBadgeLbl; anchors.centerIn: parent
+                                                        text: isXeno ? "ξ-XENO" : st.toUpperCase()
+                                                        font.family: "monospace"; font.pixelSize: 7; font.bold: true
+                                                        color: stCol
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    visible: isCausal
+                                                    height: 15; width: cauLbl.implicitWidth + 8; radius: 3
+                                                    color: Qt.rgba(0.06, 0.73, 0.51, 0.22)
+                                                    border.width: 1; border.color: "#10B981"
+                                                    Text {
+                                                        id: cauLbl; anchors.centerIn: parent
+                                                        text: qsTr("CAUSAL ✓")
+                                                        font.family: "monospace"; font.pixelSize: 7; font.bold: true
+                                                        color: "#6EE7B7"
+                                                    }
+                                                }
+                                                Item { Layout.fillWidth: true }
+                                                Text {
+                                                    text: "L" + Number(modelData.peak_layer || 0) + " · n=" + Number(modelData.firing_count || 0)
+                                                    font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
+                                                }
+                                            }
+
+                                            // Row 2: Generated label (or "Undescribable Xeno-Candidate")
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: displayLbl
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: 2
+                                                elide: Text.ElideRight
+                                                font.family: "monospace"; font.pixelSize: 9; font.bold: isVerified || isXeno
+                                                font.italic: isXeno
+                                                color: isXeno ? "#FCD34D" : (isVerified ? theme.textPrimary : theme.textMuted)
+                                            }
+
+                                            // Row 3: AUROC vs Shuffled Control, Causal Ratio, and Xenobrane OOB
+                                            Flow {
+                                                Layout.fillWidth: true; spacing: 6
+                                                Text {
+                                                    text: aurocVal >= 0
+                                                          ? qsTr("AUROC %1").arg(aurocVal.toFixed(2))
+                                                          : qsTr("AUROC —")
+                                                    font.family: "monospace"; font.pixelSize: 8; font.bold: aurocVal >= 0.78
+                                                    color: aurocVal >= 0.78 ? "#34D399"
+                                                                            : (aurocVal >= 0 && aurocVal < 0.62 ? "#F59E0B" : theme.textMuted)
+                                                }
+                                                Text {
+                                                    text: ctrlVal >= 0
+                                                          ? qsTr("Ctrl %1").arg(ctrlVal.toFixed(2))
+                                                          : qsTr("Ctrl —")
+                                                    font.family: "monospace"; font.pixelSize: 8; color: "#94A3B8"
+                                                }
+                                                Text {
+                                                    visible: causalRatio > 0.01
+                                                    text: qsTr("Causal %1×").arg(causalRatio.toFixed(2))
+                                                    font.family: "monospace"; font.pixelSize: 8; font.bold: isCausal
+                                                    color: isCausal ? "#34D399" : "#CBD5E1"
+                                                }
+                                                Text {
+                                                    visible: atomOob >= 0
+                                                    text: qsTr("OOB %1%").arg((atomOob * 100.0).toFixed(0))
+                                                    font.family: "monospace"; font.pixelSize: 8
+                                                    color: root.oobBadgeColor(atomOob)
+                                                }
+                                            }
+
+                                            // Row 4: Compact Actions (KNOCKOUT & -> XENOBRANE)
+                                            RowLayout {
+                                                Layout.fillWidth: true; spacing: 4
+                                                Rectangle {
+                                                    Layout.fillWidth: true; height: 20; radius: 3
+                                                    color: koMa.containsMouse ? Qt.rgba(0.96, 0.25, 0.37, 0.24) : root.cellCol
+                                                    border.width: 1; border.color: isCausal ? "#10B981" : "#F43F5E"
+                                                    opacity: (engine.connected && !engine.conceptLibraryBusy) ? 1.0 : 0.45
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: qsTr("KNOCKOUT")
+                                                        font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                                        color: isCausal ? "#6EE7B7" : "#FDA4AF"
+                                                    }
+                                                    MouseArea {
+                                                        id: koMa; anchors.fill: parent; hoverEnabled: true
+                                                        enabled: engine.connected && !engine.conceptLibraryBusy
+                                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                        onClicked: engine.verifyConceptKnockout(
+                                                            root.modelId, atomId, root.atomPromptForKnockout(modelData), -1)
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    Layout.fillWidth: true; height: 20; radius: 3
+                                                    color: pxMa.containsMouse ? Qt.rgba(0.22, 0.74, 0.97, 0.24) : root.cellCol
+                                                    border.width: 1; border.color: "#38BDF8"
+                                                    opacity: (engine.connected && !engine.conceptLibraryBusy) ? 1.0 : 0.45
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: qsTr("→ XENOBRANE")
+                                                        font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                                        color: "#7DD3FC"
+                                                    }
+                                                    MouseArea {
+                                                        id: pxMa; anchors.fill: parent; hoverEnabled: true
+                                                        enabled: engine.connected && !engine.conceptLibraryBusy
+                                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                        onClicked: engine.projectConceptToXenobrane(
+                                                            root.modelId, atomId, root.defaultBundleId())
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 16
+                                        visible: root.filteredConceptAtoms.length === 0
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                        text: root.conceptAtoms.length === 0
+                                              ? qsTr("No discovered ξ atoms yet for %1.\n\n1. Enter a prompt → DECOMPOSE & HARVEST\n2. CLUSTER POOL to extract full-H atoms\n3. FALSIFY (AUROC) to separate Verified vs ξ-Xeno\n4. KNOCKOUT to verify causal power vs random control").arg(root.displayName)
+                                              : qsTr("No atoms match filter '%1'.").arg(root.conceptFilter.toUpperCase())
+                                    }
+                                }
+                            }
+                        }
+                    }  // end Mode 1 ColumnLayout
+                }  // end StackLayout
             }
         }
     }

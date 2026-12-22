@@ -156,6 +156,7 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       coord_(cfg_, hw_),
       hermes_(cfg_.hermes, coord_),
       xeno_(coord_, cfg_.xenobrane_dir, cfg_.probe_dir),
+      concepts_(coord_, xeno_, cfg_.data_dir),
       setup_(hw_),
       start_unloaded_(cfg_.start_unloaded),
       auto_load_(cfg_.auto_load) {
@@ -296,7 +297,7 @@ nlohmann::json AutobraneServer::server_config_json() const {
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
                     "/v1/steering", "/v1/steering/extract", "/v1/lexotomy", "/v1/loop",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
-                    "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*"})},
+                    "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*"})},
   };
 }
 
@@ -1710,6 +1711,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       AutobranePackBuildReq br;
       br.model_id = target;
       br.max_concepts = std::clamp(body.value("max_concepts", 1000), 128, 10000);
+      br.k_dim = body.value("k_dim", 0);
       br.reuse_cached_npz = body.value("reuse_cached_npz", true);
       if (body.contains("probe_json") && body["probe_json"].is_string()) {
         br.probe_json = body["probe_json"].get<std::string>();
@@ -2244,6 +2246,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"member_themes", b.member_themes},
           {"mnn25_matrix", b.mnn25_matrix},
           {"cka_matrix", b.cka_matrix},
+          {"mean_layout_fidelity", b.mean_layout_fidelity},
+          {"mean_layout_fidelity_wide", b.mean_layout_fidelity_wide},
+          {"member_variance_captured", b.member_variance_captured},
+          {"member_effective_rank", b.member_effective_rank},
       });
     }
     res.set_content(json({{"ok", true}, {"bundles", std::move(arr)}}).dump(), "application/json");
@@ -2258,7 +2264,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         br.probe_json = body["probe_json"].get<std::string>();
       }
       br.model_ids = body.at("model_ids").get<std::vector<std::string>>();
-      br.k_dim = body.value("k_dim", 64);
+      br.k_dim = body.value("k_dim", 0);
       br.max_concepts = body.value("max_concepts", 0);
       br.procrustes_iters = body.value("procrustes_iters", 10);
       br.reuse_cached_npz = body.value("reuse_cached_npz", true);
@@ -2307,6 +2313,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             {"token_texts", tr.token_texts},
             {"z_proj_b64", b64_encode(reinterpret_cast<const uint8_t*>(tr.z_proj.data()),
                                       tr.z_proj.size() * sizeof(float))},
+            {"out_of_brane_b64", b64_encode(reinterpret_cast<const uint8_t*>(tr.out_of_brane_ratios.data()),
+                                            tr.out_of_brane_ratios.size() * sizeof(float))},
+            {"mean_out_of_brane", tr.mean_out_of_brane},
         });
       }
       res.set_content(json({{"ok", true},
@@ -2337,6 +2346,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         pin.concept_id = jp.value("concept_id", -1);
         pin.label = jp.value("label", "");
         pin.delta_beta = jp.value("delta_beta", 0.0f);
+        if (jp.contains("custom_z") && jp["custom_z"].is_array()) {
+          pin.custom_z = jp["custom_z"].get<std::vector<float>>();
+        }
         if (jp.contains("custom_z64") && jp["custom_z64"].is_array()) {
           pin.custom_z64 = jp["custom_z64"].get<std::vector<float>>();
         }
@@ -2474,6 +2486,166 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
              const bool ok = setup_.cancel_job(req.matches[1]);
              res.set_content(json({{"ok", ok}}).dump(), "application/json");
            });
+
+  // ── Living Concept Library & Non-Verbal Xeno-Atom Routes (/v1/concepts/*) ────────────────────
+  svr.Get("/v1/concepts/library", [this, pinned_model_key](const httplib::Request& req,
+                                                           httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      const auto sum = concepts_.summary(target);
+      const auto atoms = concepts_.list_atoms(target, std::nullopt, false);
+      json out = ConceptLibraryService::summary_to_json(sum);
+      out["ok"] = true;
+      out["counts"] = {
+          {"verified", sum.verified_count},
+          {"xeno", sum.xeno_count},
+          {"candidate", sum.candidate_count},
+          {"machinery", sum.machinery_count},
+      };
+      json arr = json::array();
+      for (const auto& a : atoms) arr.push_back(ConceptLibraryService::atom_to_json(a, false));
+      out["atoms"] = std::move(arr);
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/concepts/decompose", [this, pinned_model_key](const httplib::Request& req,
+                                                              httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      DecomposeReq dr;
+      dr.model_id = target;
+      dr.prompt = body.value("prompt", "");
+      dr.layer = body.value("layer", -1);
+      dr.top_k_verbal = body.value("top_k_tokens", body.value("top_k_verbal", 24));
+      dr.max_positions = body.value("max_positions", 64);
+      dr.harvest_to_pool = body.value("harvest_to_pool", true);
+      dr.harvest_min_unexplained = body.value("harvest_min_unexplained", 0.25f);
+      const auto r = concepts_.decompose_prompt(dr);
+      json out = ConceptLibraryService::decompose_to_json(r);
+      out["harvested_count"] = r.pool_appended;
+      out["per_token"] = out["points"];
+      push_log("Decomposed prompt on " + target + ": verbal=" +
+               std::to_string(static_cast<int>(r.mean_verbal_share * 100.0f)) + "% unexplained=" +
+               std::to_string(static_cast<int>(r.mean_unexplained_share * 100.0f)) + "% (+" +
+               std::to_string(r.pool_appended) + " pool)");
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/concepts/harvest", [this, pinned_model_key](const httplib::Request& req,
+                                                            httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      HarvestReq hr;
+      hr.model_id = target;
+      hr.max_new_atoms = body.value("max_new_atoms", 16);
+      hr.min_cluster_size = body.value("min_cluster_size", 4);
+      hr.min_cohesion_cos = body.value("min_cohesion_cos", 0.45f);
+      hr.merge_cos_thresh = body.value("merge_cos_thresh", 0.80f);
+      hr.machinery_freq_thresh = body.value("machinery_freq_thresh", 0.15f);
+      hr.clear_matched_from_pool = body.value("clear_matched_from_pool", false);
+      const auto r = concepts_.harvest_candidates(hr);
+      json out = ConceptLibraryService::harvest_to_json(r);
+      out["created_atoms"] = r.new_atom_ids;
+      out["machinery_filtered"] = r.machinery_flagged;
+      push_log("Harvested Living Library on " + target + ": +" +
+               std::to_string(r.new_atoms_added) + " atoms (total=" +
+               std::to_string(r.total_atoms) + ")");
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/concepts/autointerp", [this, pinned_model_key](const httplib::Request& req,
+                                                               httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      AutointerpReq ar;
+      ar.model_id = target;
+      ar.describer_model = body.value("describer_model", "");
+      if (body.contains("atom_ids") && body["atom_ids"].is_array()) {
+        ar.atom_ids = body["atom_ids"].get<std::vector<std::string>>();
+      }
+      ar.max_atoms = body.value("max_atoms", 16);
+      ar.n_describe = body.value("n_describe", 12);
+      ar.n_pos = body.value("n_pos", 8);
+      ar.n_neg = body.value("n_neg", 8);
+      ar.force_relabel = body.value("force_relabel", false);
+      const auto r = concepts_.run_autointerp_falsify(ar);
+      json out = ConceptLibraryService::autointerp_to_json(r);
+      out["evaluated"] = out["items"];
+      push_log("Autointerp falsification on " + target + ": verified=" +
+               std::to_string(r.verified_count) + " xeno=" + std::to_string(r.xeno_count) +
+               " candidate=" + std::to_string(r.candidate_count));
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/concepts/knockout_verify", [this, pinned_model_key](const httplib::Request& req,
+                                                                    httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      KnockoutVerifyReq kr;
+      kr.model_id = target;
+      kr.atom_id = body.at("atom_id").get<std::string>();
+      kr.prompt = body.value("prompt", "");
+      kr.pos = body.value("pos", -1);
+      kr.max_tokens = body.value("max_tokens", 24);
+      kr.strength = body.value("strength", 1.0f);
+      kr.layer_half_window = body.value("layer_half_window", 2);
+      const auto r = concepts_.verify_knockout(kr);
+      json out = ConceptLibraryService::knockout_to_json(r);
+      out["base_text"] = r.baseline_text;
+      push_log("Knockout verify " + kr.atom_id + " on " + target + ": ratio=" +
+               std::to_string(r.causal_ratio) +
+               (r.causal_verified ? " [VERIFIED]" : " [BELOW CONTROL]"));
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/concepts/project_xenobrane", [this, pinned_model_key](const httplib::Request& req,
+                                                                      httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      ProjectAtomXenobraneReq pr;
+      pr.model_id = target;
+      pr.atom_id = body.at("atom_id").get<std::string>();
+      pr.bundle_id = body.value("bundle_id", "");
+      if (pr.bundle_id.empty()) {
+        const auto bundles = xeno_.list_bundles();
+        if (!bundles.empty()) pr.bundle_id = bundles.front().bundle_id;
+      }
+      pr.top_k_concepts = body.value("top_k_concepts", 10);
+      const auto r = concepts_.project_to_xenobrane(pr);
+      json out = ConceptLibraryService::xenobrane_project_to_json(r);
+      const float oob = std::clamp(r.out_of_brane_ratio, 0.0f, 1.0f);
+      out["brane_explained_var"] = std::max(0.0f, 1.0f - oob * oob);
+      res.set_content(out.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
 }
 
 void AutobraneServer::start() {

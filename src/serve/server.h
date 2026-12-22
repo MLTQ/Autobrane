@@ -4,6 +4,7 @@
 #include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "interp/space_builder.h"
+#include "serve/concept_library_service.h"
 #include "serve/hermes_watcher.h"
 #include "serve/live_hub.h"
 #include "serve/steering_store.h"
@@ -33,6 +34,7 @@ class AutobraneServer {
 
   VRAMCoordinator& coordinator() noexcept { return coord_; }
   XenobraneService& xenobrane() noexcept { return xeno_; }
+  ConceptLibraryService& concept_library() noexcept { return concepts_; }
   SetupManager& setup_manager() noexcept { return setup_; }
 
   // Starts master listener (:8010), optional legacy per-model port listeners, and Hermes watcher.
@@ -58,6 +60,7 @@ class AutobraneServer {
   VRAMCoordinator coord_;
   HermesSwitchWatcher hermes_;
   XenobraneService xeno_;
+  ConceptLibraryService concepts_;
   SetupManager setup_;
   LiveOutputHub live_hub_;
   SteeringStore steering_store_;

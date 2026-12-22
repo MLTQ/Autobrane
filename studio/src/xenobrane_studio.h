@@ -32,6 +32,11 @@ class XenobraneStudioItem : public QQuickPaintedItem {
     Q_PROPERTY(QString bundleName READ bundleName NOTIFY bundleChanged)
     Q_PROPERTY(QString famTag READ famTag NOTIFY bundleChanged)
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY bundleChanged)
+    Q_PROPERTY(int kDim READ kDim NOTIFY bundleChanged)
+    Q_PROPERTY(double meanLayoutFidelity READ meanLayoutFidelity NOTIFY bundleChanged)
+    Q_PROPERTY(double liveOutOfBrane READ liveOutOfBrane NOTIFY flightChanged)
+    Q_PROPERTY(bool showFidelityOverlay READ showFidelityOverlay WRITE setShowFidelityOverlay NOTIFY viewChanged)
+    Q_PROPERTY(QVariantList memberStats READ memberStats NOTIFY bundleChanged)
     Q_PROPERTY(int numTaps READ numTaps NOTIFY flightChanged)
     Q_PROPERTY(QStringList tapLabels READ tapLabels NOTIFY flightChanged)
     Q_PROPERTY(bool bundleLoaded READ bundleLoaded NOTIFY bundleChanged)
@@ -100,6 +105,12 @@ public:
     QString bundleName() const { return m_bundleName; }
     QString famTag() const { return m_famTag; }
     int conceptCount() const { return static_cast<int>(m_concepts.size()); }
+    int kDim() const { return m_kDim; }
+    double meanLayoutFidelity() const { return m_hasLayoutFidelity ? double(m_meanLayoutFidelity) : -1.0; }
+    double liveOutOfBrane() const { return m_liveOutOfBrane; }
+    bool showFidelityOverlay() const { return m_showFidelityOverlay; }
+    void setShowFidelityOverlay(bool v);
+    QVariantList memberStats() const { return m_memberStats; }
     int numTaps() const;
     QStringList tapLabels() const;
     bool bundleLoaded() const { return m_bundleLoaded; }
@@ -271,6 +282,7 @@ private:
         float lon = 0.f;
         float lat = 0.f;
         float canopyH = 0.25f;
+        float layoutFidelity = -1.f;
         std::array<float, 3> u3{1.f, 0.f, 0.f};
     };
 
@@ -285,6 +297,9 @@ private:
         QStringList tokenTexts;
         std::vector<float> zProj;               // [numTokens * numTaps * kDim] raw
         std::vector<float> zEma;                // [numTokens * numTaps * kDim] EMA-smoothed
+        std::vector<float> outOfBrane;          // [numTokens * numTaps] optional ||h_perp|| / ||h_c||
+        float meanOutOfBrane = -1.f;
+        float activeOutOfBrane = -1.f;
         std::vector<float> activeCoarse;        // [kCoarseGrid] active layer coarse heightmap
         std::vector<QPointF> ribbonLonLat;      // [numTokens] peak lon/lat trajectory at active depth
         std::vector<QPointF> pillarLonLat;      // [numTaps] peak lon/lat across depth layers at active token
@@ -338,6 +353,7 @@ private:
     void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
     void buildDefaultAtlas();
     void rebuildCanopyField();
+    void rebuildFidelityField();
     void rebuildAllEma();
     void rebuildTokenList();
     void sampleTraceZ(const ModelTrace &tr, double tFrac, double dFrac, std::vector<float> &outZ) const;
@@ -392,8 +408,16 @@ private:
 
     std::vector<float> m_coarseCan;     // [kCoarseGrid]
     std::vector<float> m_curZCan;       // [kNGrid]
+    std::vector<float> m_coarseFid;     // [kCoarseGrid]
+    std::vector<float> m_curZFid;       // [kNGrid]
     std::vector<float> m_coarseAct;     // [kCoarseGrid]
     std::vector<float> m_curZAct;       // [kNGrid] (signed in diff/delta modes, [0..1] in overlay)
+    bool m_hasLayoutFidelity = false;
+    float m_meanLayoutFidelity = -1.f;
+    bool m_showFidelityOverlay = false;
+    bool m_fidelityDirty = true;
+    double m_liveOutOfBrane = -1.0;
+    QVariantList m_memberStats;
     bool m_curTerrainDiverging = false;
     QColor m_divPosCol{"#A855F7"};
     QColor m_divNegCol{"#38BDF8"};

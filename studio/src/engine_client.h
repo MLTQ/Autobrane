@@ -106,6 +106,9 @@ class EngineClient : public QObject {
     Q_PROPERTY(bool xenoFlightBusy READ xenoFlightBusy NOTIFY xenoChanged)
     Q_PROPERTY(bool xenoPortBusy READ xenoPortBusy NOTIFY xenoChanged)
 
+    // Living Concept Library (xi)
+    Q_PROPERTY(bool conceptLibraryBusy READ conceptLibraryBusy NOTIFY conceptLibraryBusyChanged)
+
     // Braid multi-self extension
     Q_PROPERTY(QVariantMap braidState READ braidState NOTIFY braidChanged)
     Q_PROPERTY(QVariantList braidCheckpoints READ braidCheckpoints NOTIFY braidChanged)
@@ -206,6 +209,7 @@ public:
     QVariantList xenoBuildJobs() const { return m_xenoBuildJobs; }
     bool xenoFlightBusy() const { return m_xenoFlightBusy; }
     bool xenoPortBusy() const { return m_xenoPortBusy; }
+    bool conceptLibraryBusy() const { return m_conceptBusyCount > 0; }
 
     QVariantMap braidState() const { return m_braidState; }
     QVariantList braidCheckpoints() const { return m_braidCheckpoints; }
@@ -297,7 +301,7 @@ public:
     Q_INVOKABLE void startSpaceBuild(const QString &modelId);
     Q_INVOKABLE void pollSpaceJobs();
     Q_INVOKABLE QVariantMap activeSpaceJob(const QString &modelId) const;
-    Q_INVOKABLE void startAutobraneBuild(const QString &modelId, int maxConcepts = 1000);
+    Q_INVOKABLE void startAutobraneBuild(const QString &modelId, int maxConcepts = 1000, int kDim = 256);
     Q_INVOKABLE void pollAutobraneJobs();
     Q_INVOKABLE QVariantMap activeAutobraneJob(const QString &modelId) const;
     Q_INVOKABLE void replayLiveTaps(const QString &modelId, bool notifyIfEmpty = false);
@@ -324,7 +328,7 @@ public:
 
     // Cross-Model Xenobrane Tab API
     Q_INVOKABLE void startXenobraneBuild(const QString &bundleName, const QString &probeJsonPath,
-                                         const QStringList &modelIds, int kDim = 64,
+                                         const QStringList &modelIds, int kDim = 256,
                                          int maxConcepts = 0, int procrustesIters = 10,
                                          bool reuseCachedNpz = true,
                                          bool alsoExportV1Packs = true);
@@ -334,6 +338,18 @@ public:
                                        const QStringList &targetModelIds, int layerStart = -1,
                                        int layerEnd = -1, bool refineExactOnLoad = false,
                                        bool applyIfLoaded = true);
+
+    // Living Concept Library (xi) API (/v1/concepts/*)
+    Q_INVOKABLE void fetchConceptLibrary(const QString &modelId);
+    Q_INVOKABLE void decomposeConceptPrompt(const QString &modelId, const QString &prompt,
+                                            bool harvestToPool = true);
+    Q_INVOKABLE void harvestConceptAtoms(const QString &modelId, int maxNewAtoms = 12);
+    Q_INVOKABLE void autointerpConceptAtoms(const QString &modelId, const QStringList &atomIds = {},
+                                            const QString &describerModel = {});
+    Q_INVOKABLE void verifyConceptKnockout(const QString &modelId, const QString &atomId,
+                                           const QString &prompt, int pos = -1);
+    Q_INVOKABLE void projectConceptToXenobrane(const QString &modelId, const QString &atomId,
+                                               const QString &bundleId);
 
     // Braid Multi-Self Extension API
     Q_INVOKABLE void fetchBraidState();
@@ -392,6 +408,13 @@ signals:
                                 const QVariantList &direction);
     void xenoFlightReady(const QVariantMap &result);
     void xenoPinsPorted(const QVariantMap &result);
+    void conceptLibraryBusyChanged();
+    void conceptLibraryLoaded(const QString &modelId, const QVariantMap &data);
+    void conceptDecomposed(const QString &modelId, const QVariantMap &data);
+    void conceptHarvested(const QString &modelId, const QVariantMap &data);
+    void conceptAutointerped(const QString &modelId, const QVariantMap &data);
+    void conceptKnockoutVerified(const QString &modelId, const QVariantMap &data);
+    void conceptProjectedToXenobrane(const QString &modelId, const QVariantMap &data);
     void rawProbeFinished(int statusCode, const QString &responseText);
     void toast(const QString &message, bool isError = false);
 
@@ -499,6 +522,7 @@ private:
     QVariantList m_xenoBuildJobs;
     bool m_xenoFlightBusy = false;
     bool m_xenoPortBusy = false;
+    int m_conceptBusyCount = 0;
 
     QVariantMap m_braidState;
     QVariantList m_braidCheckpoints;

@@ -29,6 +29,8 @@ Item {
     property string matrixMetric: "mnn25"  // "mnn25" | "cka"
     property int selectedBundleIdx: 0
     property var lastPortResult: ({})
+    property string selectedProbeBank: "10k"   // "1k" (default 64D) | "10k" (default 256D)
+    property int selectedKDim: 256             // 64 | 128 | 256 | 512
 
     readonly property var modelTabs: theme.tabs.slice(1)
     readonly property var activeBundle: {
@@ -37,14 +39,89 @@ Item {
         return {
             bundle_id: "preview_atlas",
             name: qsTr("Canonical Frontier Preview"),
-            probe_bank_name: "FHK-1000",
-            concept_count: 1000,
-            k_dim: 64,
+            probe_bank_name: "FHK-10K",
+            concept_count: 10000,
+            k_dim: 256,
+            mean_layout_fidelity: 0.224,
             member_ids: ["qwen4", "nemochonk", "deepseek", "muse"],
             member_names: ["Qwen 4", "Mistral NemoChonk", "DeepSeek-V4.1", "Meta Muse Glimmer 1.5"],
             member_themes: ["#A855F7", "#CF3C4E", "#38BDF8", "#0866FF"],
+            member_effective_rank: [279.7, 364.4, 232.4, 594.5],
+            member_variance_captured: [0.768, 0.765, 0.782, 0.654],
             mnn25_matrix: [1.0, 0.62, 0.68, 0.65,  0.62, 1.0, 0.64, 0.61,  0.68, 0.64, 1.0, 0.71,  0.65, 0.61, 0.71, 1.0],
             cka_matrix:   [1.0, 0.81, 0.86, 0.84,  0.81, 1.0, 0.83, 0.79,  0.86, 0.83, 1.0, 0.88,  0.84, 0.79, 0.88, 1.0]
+        }
+    }
+
+    readonly property int activeKDim: xenoCanvas.bundleLoaded
+                                      ? xenoCanvas.kDim
+                                      : Number(root.activeBundle.k_dim || xenoCanvas.kDim || 64)
+    readonly property real activeMeanFidelity: {
+        if (xenoCanvas.bundleLoaded && xenoCanvas.meanLayoutFidelity >= 0)
+            return xenoCanvas.meanLayoutFidelity
+        if (root.activeBundle && root.activeBundle.mean_layout_fidelity !== undefined &&
+            Number(root.activeBundle.mean_layout_fidelity) > 0)
+            return Number(root.activeBundle.mean_layout_fidelity)
+        return xenoCanvas.meanLayoutFidelity
+    }
+
+    function memberEffectiveRank(idx) {
+        if (root.activeBundle && root.activeBundle.member_effective_rank &&
+            idx < root.activeBundle.member_effective_rank.length) {
+            return Number(root.activeBundle.member_effective_rank[idx])
+        }
+        if (root.activeBundle && root.activeBundle.members && idx < root.activeBundle.members.length &&
+            root.activeBundle.members[idx].effective_rank !== undefined) {
+            return Number(root.activeBundle.members[idx].effective_rank)
+        }
+        if (xenoCanvas.memberStats && idx < xenoCanvas.memberStats.length &&
+            xenoCanvas.memberStats[idx].effective_rank !== undefined) {
+            return Number(xenoCanvas.memberStats[idx].effective_rank)
+        }
+        return -1.0
+    }
+
+    function memberVarianceCaptured(idx) {
+        if (root.activeBundle && root.activeBundle.member_variance_captured &&
+            idx < root.activeBundle.member_variance_captured.length) {
+            return Number(root.activeBundle.member_variance_captured[idx])
+        }
+        if (root.activeBundle && root.activeBundle.members && idx < root.activeBundle.members.length &&
+            root.activeBundle.members[idx].variance_captured !== undefined) {
+            return Number(root.activeBundle.members[idx].variance_captured)
+        }
+        if (xenoCanvas.memberStats && idx < xenoCanvas.memberStats.length &&
+            xenoCanvas.memberStats[idx].variance_captured !== undefined) {
+            return Number(xenoCanvas.memberStats[idx].variance_captured)
+        }
+        return -1.0
+    }
+
+    function fidelityBadgeColor(fid) {
+        if (fid < 0) return "#94A3B8"
+        if (fid >= 0.30) return "#10B981"
+        if (fid >= 0.10) return "#F59E0B"
+        return "#EF4444"
+    }
+
+    function oobBadgeColor(oob) {
+        if (oob < 0) return "#94A3B8"
+        if (oob < 0.35) return "#34D399"
+        if (oob < 0.60) return "#F59E0B"
+        return "#F87171"
+    }
+
+    function applyProbeBankDefaultDim(bankKey) {
+        root.selectedProbeBank = bankKey
+        root.selectedKDim = (bankKey === "1k") ? 64 : 256
+    }
+
+    function maybeInferBankFromPath(path) {
+        var low = String(path || "").toLowerCase()
+        if (low.indexOf("10k") >= 0 || low.indexOf("10000") >= 0) {
+            root.applyProbeBankDefaultDim("10k")
+        } else if (low.indexOf("1k") >= 0 || low.indexOf("1000") >= 0) {
+            root.applyProbeBankDefaultDim("1k")
         }
     }
 
@@ -138,10 +215,12 @@ Item {
     Connections {
         target: filePicker
         function onOpenSelected(path, tag) {
-            if (tag === "xeno_probe")
+            if (tag === "xeno_probe") {
                 probePathInput.text = path
-            else if (tag === "xeno_bundle")
+                root.maybeInferBankFromPath(path)
+            } else if (tag === "xeno_bundle") {
                 xenoCanvas.loadBundleFile(path)
+            }
         }
     }
 
@@ -218,6 +297,60 @@ Item {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                // Compact DIM / FIDELITY / OUT-OF-BRANE Telemetry Pills in Header Bar
+                Rectangle {
+                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: hdrDimTxt.implicitWidth + 12
+                    radius: root.cornerRadius
+                    color: root.activeKDim >= 256 ? Qt.rgba(0.22, 0.74, 0.97, 0.16) : root.cellCol
+                    border.width: 1
+                    border.color: root.activeKDim >= 256 ? "#38BDF8" : root.borderCol
+                    Text {
+                        id: hdrDimTxt; anchors.centerIn: parent
+                        text: qsTr("DIM %1D").arg(root.activeKDim)
+                        font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                        color: root.activeKDim >= 256 ? "#7DD3FC" : theme.textMuted
+                    }
+                    HoverHandler { id: hdrDimHov }
+                    ToolTip.visible: hdrDimHov.hovered
+                    ToolTip.delay: 260
+                    ToolTip.text: qsTr("Shared Xenobrane consensus subspace dimensionality (%1D)").arg(root.activeKDim)
+                }
+
+                XenoPill {
+                    text: root.activeMeanFidelity >= 0
+                          ? qsTr("FID %1%").arg((root.activeMeanFidelity * 100.0).toFixed(1))
+                          : qsTr("FIDELITY")
+                    active: xenoCanvas.showFidelityOverlay
+                    activeColor: root.fidelityBadgeColor(root.activeMeanFidelity)
+                    tip: qsTr("Mean 15-NN 2.5D Layout Fidelity — click to toggle FIDELITY distortion overlay on canvas")
+                    onClicked: xenoCanvas.showFidelityOverlay = !xenoCanvas.showFidelityOverlay
+                }
+
+                Rectangle {
+                    Layout.preferredHeight: 24
+                    Layout.preferredWidth: hdrOobTxt.implicitWidth + 12
+                    radius: root.cornerRadius
+                    readonly property color oCol: root.oobBadgeColor(xenoCanvas.liveOutOfBrane)
+                    color: xenoCanvas.liveOutOfBrane >= 0
+                           ? Qt.rgba(oCol.r, oCol.g, oCol.b, 0.16)
+                           : root.cellCol
+                    border.width: 1
+                    border.color: xenoCanvas.liveOutOfBrane >= 0 ? oCol : root.borderCol
+                    Text {
+                        id: hdrOobTxt; anchors.centerIn: parent
+                        text: xenoCanvas.liveOutOfBrane >= 0
+                              ? qsTr("OOB %1%").arg((xenoCanvas.liveOutOfBrane * 100.0).toFixed(1))
+                              : qsTr("OOB —")
+                        font.family: "monospace"; font.pixelSize: 9; font.bold: xenoCanvas.liveOutOfBrane >= 0
+                        color: xenoCanvas.liveOutOfBrane >= 0 ? parent.oCol : theme.textMuted
+                    }
+                    HoverHandler { id: hdrOobHov }
+                    ToolTip.visible: hdrOobHov.hovered
+                    ToolTip.delay: 260
+                    ToolTip.text: qsTr("Out-of-Brane Energy Ratio (||h⊥|| / ||h||) across visible flight trace(s)")
+                }
 
                 Text {
                     text: qsTr("Bundle: %1").arg(root.activeBundle.name || "—")
@@ -351,6 +484,7 @@ Item {
                                                 text: ""
                                                 font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
                                                 verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                                                onTextEdited: root.maybeInferBankFromPath(text)
                                             }
                                             Text {
                                                 anchors.fill: parent; anchors.margins: 6
@@ -365,6 +499,52 @@ Item {
                                             radius: root.cornerRadius; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                             Text { anchors.centerIn: parent; text: qsTr("BROWSE"); font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: filePicker.openFile(qsTr("Select Probe Bank JSON"), "xeno_probe") }
+                                        }
+                                    }
+
+                                    Text { text: qsTr("Probe Scale"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 6
+                                        XenoPill {
+                                            text: qsTr("10K FULL (256D DEF)")
+                                            active: root.selectedProbeBank === "10k"
+                                            activeColor: root.accentCol
+                                            tip: qsTr("Full 10,000-concept bank — auto-selects 256D Procrustes sweet spot")
+                                            onClicked: root.applyProbeBankDefaultDim("10k")
+                                        }
+                                        XenoPill {
+                                            text: qsTr("1K FAST (64D DEF)")
+                                            active: root.selectedProbeBank === "1k"
+                                            activeColor: root.secondaryCol
+                                            tip: qsTr("1,000-concept fast bank — auto-selects 64D sample-safe subspace")
+                                            onClicked: root.applyProbeBankDefaultDim("1k")
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    Text { text: qsTr("Brane DIM"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 6
+                                        Repeater {
+                                            model: [64, 128, 256, 512]
+                                            delegate: XenoPill {
+                                                required property int modelData
+                                                text: modelData + "D"
+                                                active: root.selectedKDim === modelData
+                                                activeColor: modelData === 256 ? "#38BDF8" : root.accentCol
+                                                tip: modelData === 256
+                                                     ? qsTr("256D consensus sweet spot (~77% variance captured, <1.6% overfit gap on 10K)")
+                                                     : qsTr("Project & Procrustes-align in %1D shared subspace").arg(modelData)
+                                                onClicked: root.selectedKDim = modelData
+                                            }
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: root.selectedKDim === 256
+                                                  ? qsTr("Sweet spot for 10K")
+                                                  : (root.selectedKDim === 512 ? qsTr("High-D (best ≥10K)") : "")
+                                            font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
+                                            elide: Text.ElideRight
                                         }
                                     }
                                 }
@@ -415,7 +595,8 @@ Item {
                                             enabled: root.selectedBuildModels.length >= 2
                                             onClicked: engine.startXenobraneBuild(
                                                 bundleNameInput.text, probePathInput.text,
-                                                root.selectedBuildModels, 64, 0, 10,
+                                                root.selectedBuildModels, root.selectedKDim,
+                                                root.selectedProbeBank === "1k" ? 1000 : 0, 10,
                                                 buildOptsRow.reuseNpz, buildOptsRow.exportV1)
                                         }
                                     }
@@ -495,7 +676,7 @@ Item {
                                             border.width: 1; border.color: sel ? root.accentCol : root.borderCol
                                             Text {
                                                 id: bdlLbl; anchors.centerIn: parent
-                                                text: (modelData.name || modelData.bundle_id) + " (" + (modelData.concept_count || 0) + "C)"
+                                                text: (modelData.name || modelData.bundle_id) + " (" + (modelData.concept_count || 0) + "C · " + (modelData.k_dim || 64) + "D)"
                                                 font.family: "monospace"; font.pixelSize: 10
                                                 color: sel ? theme.textPrimary : theme.textMuted
                                             }
@@ -572,6 +753,70 @@ Item {
                                                     font.family: "monospace"; font.pixelSize: isHdr ? 9 : 11; font.bold: isHdr || r === c - 1
                                                     color: isHdr ? (root.activeBundle.member_themes[r] || theme.textPrimary)
                                                                  : (score > 0.72 && r !== c - 1 ? "#070912" : theme.textPrimary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Per-Member Spectral Diagnostics (eRank & % Variance Captured)
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
+
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text {
+                                        text: qsTr("MEMBER SPECTRAL COVERAGE (%1D SUBSPACE)").arg(root.activeKDim)
+                                        font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                        color: root.accentCol
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Text {
+                                        visible: root.activeMeanFidelity >= 0
+                                        text: qsTr("15-NN FIDELITY %1%").arg((root.activeMeanFidelity * 100.0).toFixed(1))
+                                        font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                        color: root.fidelityBadgeColor(root.activeMeanFidelity)
+                                    }
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Repeater {
+                                        model: (root.activeBundle.member_names || []).length
+                                        delegate: Rectangle {
+                                            readonly property string mName: String((root.activeBundle.member_names || [])[index] || ("M" + index))
+                                            readonly property color mCol: String((root.activeBundle.member_themes || [])[index] || root.secondaryCol)
+                                            readonly property real eRankVal: root.memberEffectiveRank(index)
+                                            readonly property real varCapVal: root.memberVarianceCaptured(index)
+                                            height: 26
+                                            width: specRow.implicitWidth + 14
+                                            radius: root.cornerRadius
+                                            color: root.cellCol
+                                            border.width: 1
+                                            border.color: Qt.rgba(mCol.r, mCol.g, mCol.b, 0.55)
+
+                                            Row {
+                                                id: specRow
+                                                anchors.centerIn: parent
+                                                spacing: 6
+                                                Rectangle { width: 6; height: 6; radius: 3; color: mCol; anchors.verticalCenter: parent.verticalCenter }
+                                                Text {
+                                                    text: mName.split(" ")[0]
+                                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                                    color: theme.textPrimary
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                }
+                                                Text {
+                                                    text: eRankVal > 0 ? qsTr("eRank %1").arg(eRankVal.toFixed(1)) : qsTr("eRank —")
+                                                    font.family: "monospace"; font.pixelSize: 8
+                                                    color: "#7DD3FC"
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                }
+                                                Text {
+                                                    text: varCapVal > 0 ? qsTr("%1% var").arg((varCapVal * 100.0).toFixed(1)) : qsTr("—% var")
+                                                    font.family: "monospace"; font.pixelSize: 8; font.bold: varCapVal >= 0.70
+                                                    color: varCapVal >= 0.70 ? "#34D399" : (varCapVal > 0 ? "#F59E0B" : theme.textMuted)
+                                                    anchors.verticalCenter: parent.verticalCenter
                                                 }
                                             }
                                         }
@@ -881,6 +1126,17 @@ Item {
 
                                     Rectangle { width: 1; height: 22; color: root.borderCol }
 
+                                    // 15-NN Layout Fidelity Toggle Pill in Top HUD Strip
+                                    XenoPill {
+                                        text: root.activeMeanFidelity >= 0
+                                              ? qsTr("FID %1%").arg(Math.round(root.activeMeanFidelity * 100.0))
+                                              : qsTr("FIDELITY")
+                                        active: xenoCanvas.showFidelityOverlay
+                                        activeColor: root.fidelityBadgeColor(root.activeMeanFidelity)
+                                        tip: qsTr("Toggle 15-NN 2.5D Layout Fidelity overlay (emerald = faithful local neighborhood, amber/red = 2.5D distortion)")
+                                        onClicked: xenoCanvas.showFidelityOverlay = !xenoCanvas.showFidelityOverlay
+                                    }
+
                                     // Consensus Alignment Status Badge (CKA & Mutual-25NN)
                                     Rectangle {
                                         height: 24; width: alignBadgeTxt.implicitWidth + 14
@@ -942,6 +1198,21 @@ Item {
                                 ColumnLayout {
                                     id: xLegendCol; anchors.centerIn: parent; spacing: 3
                                     RowLayout {
+                                        visible: xenoCanvas.showFidelityOverlay
+                                        spacing: 6
+                                        Rectangle {
+                                            width: 18; height: 6; radius: 2
+                                            gradient: Gradient {
+                                                orientation: Gradient.Horizontal
+                                                GradientStop { position: 0.0; color: "#EF4444" }
+                                                GradientStop { position: 0.45; color: "#F59E0B" }
+                                                GradientStop { position: 1.0; color: "#10B981" }
+                                            }
+                                        }
+                                        Text { text: qsTr("15-NN Fidelity: <10% distorted · ≥30% faithful"); font.family: "monospace"; font.pixelSize: 8; color: "#6EE7B7" }
+                                    }
+                                    RowLayout {
+                                        visible: !xenoCanvas.showFidelityOverlay
                                         spacing: 6
                                         Rectangle {
                                             width: 18; height: 6; radius: 2
@@ -1176,6 +1447,7 @@ Item {
                                     XenoPill { text: "CANOPY";       active: xenoCanvas.showWire;      activeColor: "#FDE047"; onClicked: xenoCanvas.showWire = !xenoCanvas.showWire }
                                     XenoPill { text: "RIBBON";       active: xenoCanvas.showRibbons;   activeColor: "#E4B267"; onClicked: xenoCanvas.showRibbons = !xenoCanvas.showRibbons }
                                     XenoPill { text: "PILLAR";       active: xenoCanvas.showPillar;    activeColor: "#F472B6"; onClicked: xenoCanvas.showPillar = !xenoCanvas.showPillar }
+                                    XenoPill { text: "FIDELITY";     active: xenoCanvas.showFidelityOverlay; activeColor: root.fidelityBadgeColor(root.activeMeanFidelity); tip: qsTr("Tint terrain by per-point 15-NN layout fidelity (crimson = distorted, amber = mixed, emerald = faithful)"); onClicked: xenoCanvas.showFidelityOverlay = !xenoCanvas.showFidelityOverlay }
                                     XenoPill { text: "PEAKS";        active: xenoCanvas.showPeakLabels; activeColor: "#F59E0B"; onClicked: xenoCanvas.showPeakLabels = !xenoCanvas.showPeakLabels }
                                     XenoPill { text: "DOMAINS";      active: xenoCanvas.showDomainLabels; activeColor: "#34D399"; onClicked: xenoCanvas.showDomainLabels = !xenoCanvas.showDomainLabels }
                                     XenoPill { text: "SPIN";         active: xenoCanvas.autoSpin;      activeColor: "#4ADE80"; onClicked: xenoCanvas.autoSpin = !xenoCanvas.autoSpin }
@@ -1223,9 +1495,14 @@ Item {
                                         model: xenoCanvas.traceSummaries
                                         delegate: XenoPill {
                                             required property var modelData
-                                            text: (modelData.display_name || modelData.model_id).split(" ")[0]
+                                            readonly property real trOob: (modelData.out_of_brane !== undefined) ? Number(modelData.out_of_brane) : -1.0
+                                            text: (modelData.display_name || modelData.model_id).split(" ")[0] +
+                                                  (trOob >= 0 ? (" · OOB " + Math.round(trOob * 100) + "%") : "")
                                             active: xenoCanvas.focusModel === modelData.model_id
                                             activeColor: modelData.color || root.secondaryCol
+                                            tip: (modelData.display_name || modelData.model_id) +
+                                                 " · Peak: " + (modelData.top_concept || "—") +
+                                                 (trOob >= 0 ? (" · Out-of-Brane: " + (trOob * 100.0).toFixed(1) + "%") : "")
                                             onClicked: xenoCanvas.focusModel = (xenoCanvas.focusModel === modelData.model_id ? "" : modelData.model_id)
                                         }
                                     }

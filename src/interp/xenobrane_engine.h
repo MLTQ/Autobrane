@@ -28,17 +28,30 @@ struct PlatosKeyFit {
   float mean_cos = 0.0f;
 };
 
+struct BraneProjection {
+  std::vector<float> z_unit;
+  float out_of_brane_ratio = 0.0f;
+  float brane_explained_var = 0.0f;
+};
+
 // Native C++/CUDA/cuBLAS/cuSOLVER Xenobrane mathematics (zero Python).
 class XenobraneMath {
  public:
   explicit XenobraneMath(int device_id = 0);
+
+  // Resolves k_dim: 0 -> auto (256 if concept_count >= 5000 else 64), explicit > 0 clamped to [8, 1024],
+  // and bounded by max(1, concept_count - 1).
+  static int resolve_k_dim(int requested_k, int concept_count);
 
   // Computes row-unit-normalized, centered, re-normalized embeddings U [N, D] (FP64).
   static std::vector<double> centered_unit_rows(const float* h_f32, int N, int D);
   static std::vector<double> centered_unit_rows_f64(const double* h_f64, int N, int D);
 
   // Top-K principal components Z [N, K] (Frobenius-normalized to sqrt(N)) using GPU cuBLAS + cuSOLVER.
-  std::vector<double> top_k_pcs(const float* h_f32, int N, int D, int K) const;
+  // Optionally captures exact fraction of centered-unit variance in top-K PCs and covariance effective rank.
+  std::vector<double> top_k_pcs(const float* h_f32, int N, int D, int K,
+                                float* out_variance_captured = nullptr,
+                                float* out_effective_rank = nullptr) const;
 
   // Dual-Gram Linear CKA between U1 [N, D1] and U2 [N, D2] on GPU.
   double linear_cka(const double* u1, int N, int D1, const double* u2, int D2) const;
@@ -58,9 +71,14 @@ class XenobraneMath {
   PlatosKeyFit fit_platos_key(const float* h_src, int N, int H, const double* z_tgt, int K,
                               double ridge_lambda = 1e-3) const;
 
-  // Tangent-plane spherical whitening from 64D consensus U_xeno -> (lon, lat, canopy_h).
+  // Tangent-plane spherical whitening from K-D consensus U_xeno -> (lon, lat, canopy_h).
   static void compute_spherical_map(const float* u_xeno, int C, int K, std::vector<float>& out_lon,
                                     std::vector<float>& out_lat, std::vector<float>& out_canopy);
+
+  // GPU-accelerated per-point k-NN (strict) and 10*k-NN (wide) spherical layout fidelity in [0, 1].
+  void compute_layout_fidelity(const float* u_xeno, int C, int K, const float* lon,
+                               const float* lat, std::vector<float>& out_fid,
+                               std::vector<float>& out_fid_wide, int k_nn = 15) const;
 
   // Full native multi-model Xenobrane consensus builder (2-pass LOFO + Procrustes + W_PK + W_PK^+).
   XbrnV2Bundle build_consensus(const std::string& bundle_id, const std::string& name,
@@ -68,11 +86,16 @@ class XenobraneMath {
                                const std::vector<DomainMeta>& domains,
                                const std::vector<ConceptMeta>& concepts,
                                const std::vector<ModelConceptActivations>& models,
-                               int k_dim = 64, int procrustes_iters = 10,
+                               int k_dim = 0, int procrustes_iters = 10,
                                std::function<void(double, const std::string&)> progress = nullptr) const;
 
   // Extracts a single-model XBRN v1 Autobrane pack from an XBRN v2 bundle member.
   static XbrnV1Pack extract_v1_pack(const XbrnV2Bundle& bundle, int member_index);
+
+  // Projects a single residual vector h [H] through member's Plato's Key at depth `d`
+  // -> unit z [K], exact orthogonal out-of-brane energy ratio, and explained variance fraction.
+  static BraneProjection project_residual_full(const XenobraneMemberModel& member, int depth_idx,
+                                               const float* h_f32, int K);
 
   // Projects a single residual vector h [H] through member's Plato's Key at depth `d` -> unit z [K].
   static std::vector<float> project_residual(const XenobraneMemberModel& member, int depth_idx,

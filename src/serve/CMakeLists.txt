@@ -3,6 +3,7 @@ add_library(autobrane_serve STATIC
   hermes_watcher.cpp
   steering_store.cpp
   xenobrane_service.cpp
+  concept_library_service.cpp
   server.cpp
 )
 autobrane_public_includes(autobrane_serve)

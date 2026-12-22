@@ -39,8 +39,15 @@ VRAMCoordinator::~VRAMCoordinator() {
 
 void VRAMCoordinator::register_backend(const std::string& model_key,
                                        std::unique_ptr<ModelBackend> backend) {
-  std::lock_guard<std::mutex> lk(swap_mu_);
-  backends_[model_key] = std::move(backend);
+  TelemetrySnapshot init_snap = backend ? backend->telemetry() : TelemetrySnapshot{};
+  {
+    std::lock_guard<std::mutex> lk(swap_mu_);
+    backends_[model_key] = std::move(backend);
+  }
+  {
+    std::lock_guard<std::mutex> tl(telemetry_cache_mu_);
+    cached_telemetry_[model_key] = std::move(init_snap);
+  }
 }
 
 void VRAMCoordinator::start() {
@@ -129,7 +136,10 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
         }
         prev_it->second->unload();
       }
-      active_key_.clear();
+      {
+        std::lock_guard<std::mutex> sl(state_mu_);
+        active_key_.clear();
+      }
       verify_zero_vram_after_unload();
     }
 
@@ -171,7 +181,18 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
       }
     }
 
-    active_key_ = canonical;
+    {
+      std::lock_guard<std::mutex> sl(state_mu_);
+      active_key_ = canonical;
+    }
+    {
+      std::map<std::string, TelemetrySnapshot> fresh;
+      for (const auto& [k, b] : backends_) {
+        if (b) fresh[k] = b->telemetry();
+      }
+      std::lock_guard<std::mutex> tl(telemetry_cache_mu_);
+      cached_telemetry_ = std::move(fresh);
+    }
     ev.ok = true;
   } catch (const std::exception& ex) {
     ev.ok = false;
@@ -232,9 +253,20 @@ void VRAMCoordinator::unload_all(const std::string& reason) {
         unloaded_any = true;
       }
     }
-    active_key_.clear();
+    {
+      std::lock_guard<std::mutex> sl(state_mu_);
+      active_key_.clear();
+    }
   }
   if (unloaded_any) verify_zero_vram_after_unload();
+  {
+    std::map<std::string, TelemetrySnapshot> fresh;
+    for (const auto& [k, b] : backends_) {
+      if (b) fresh[k] = b->telemetry();
+    }
+    std::lock_guard<std::mutex> tl(telemetry_cache_mu_);
+    cached_telemetry_ = std::move(fresh);
+  }
 
   SwapEvent ev;
   ev.target = "";
@@ -375,10 +407,34 @@ CoordinatorStatus VRAMCoordinator::status() const {
     st.last_swap = last_swap_;
     st.last_watcher_event = last_watcher_;
   }
-  refresh_vram_free(hw_);
-  st.hardware = hw_;
-  for (const auto& [k, b] : backends_) {
-    if (b) st.model_telemetry[k] = b->telemetry();
+  HardwareInventory hw_snap = hw_;
+  refresh_vram_free(hw_snap);
+  st.hardware = std::move(hw_snap);
+
+  // Non-blocking status: only poll live backend telemetry when neither swap_mu_ nor exec_mu_
+  // is held (e.g., idle). During long generations or 10K MoE extractions, return cached_telemetry_
+  // immediately without blocking on backend locks.
+  std::unique_lock<std::mutex> swap_lk(swap_mu_, std::try_to_lock);
+  std::unique_lock<std::mutex> exec_lk(exec_mu_, std::try_to_lock);
+  if (swap_lk.owns_lock() && exec_lk.owns_lock() && !st.swapping) {
+    std::map<std::string, TelemetrySnapshot> fresh;
+    for (const auto& [k, b] : backends_) {
+      if (b) fresh[k] = b->telemetry();
+    }
+    std::lock_guard<std::mutex> tl(telemetry_cache_mu_);
+    cached_telemetry_ = fresh;
+    st.model_telemetry = std::move(fresh);
+  } else {
+    std::lock_guard<std::mutex> tl(telemetry_cache_mu_);
+    st.model_telemetry = cached_telemetry_;
+    if (!exec_lk.owns_lock() && !st.active_model.empty()) {
+      auto& snap = st.model_telemetry[st.active_model];
+      snap.loaded = true;
+      snap.busy = true;
+      if (snap.state.empty() || snap.state == "idle" || snap.state == "loaded") {
+        snap.state = "busy";
+      }
+    }
   }
   return st;
 }
