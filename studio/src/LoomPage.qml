@@ -23,6 +23,9 @@ Item {
     property color secondaryCol: "#C084FC"
     property color accentFgCol: "white"
 
+    signal launchThoughtChainRequested(string promptText)
+    signal launchLogitRaceRequested(string promptText, int tokenPos, var candidateIds)
+
     readonly property int cornerRadius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
 
     // Session & selection state
@@ -856,6 +859,52 @@ Item {
             root.rolloutTemperature,
             true
         )
+    }
+
+    function buildCausalLensText() {
+        var nd = root.selectedNode
+        var joined = ""
+        if (nd) {
+            var pfx = String(nd.prompt_prefix || "")
+            var txt = String(nd.text || "")
+            joined = (pfx + txt).trim()
+        }
+        if (joined.length > 0) return joined
+        var r = root.activeRibbon
+        var s = ""
+        for (var i = 0; i < r.length; ++i) s += String(r[i].token_text || "")
+        return s.trim()
+    }
+
+    function buildRacePrefixAndPos() {
+        var r = root.activeRibbon
+        if (r && r.length > 0 && root.selectedTokenPos > 0) {
+            var prefix = ""
+            for (var i = 0; i < r.length; ++i) {
+                var p = Number(r[i].pos !== undefined ? r[i].pos : i)
+                if (p < root.selectedTokenPos) {
+                    prefix += String(r[i].token_text || "")
+                }
+            }
+            if (prefix.length > 0) {
+                return { prompt: prefix, pos: -1 }
+            }
+        }
+        return { prompt: root.buildCausalLensText(), pos: root.selectedTokenPos }
+    }
+
+    function buildRaceCandidateIds() {
+        var ids = []
+        var tok = root.selectedTokenData
+        if (tok && tok.token_id !== undefined && Number(tok.token_id) >= 0) {
+            ids.push(Number(tok.token_id))
+        }
+        var rivals = (tok && tok.surface_rivals) ? tok.surface_rivals : []
+        for (var i = 0; i < rivals.length && ids.length < 3; ++i) {
+            var rid = Number(rivals[i].token_id !== undefined ? rivals[i].token_id : -1)
+            if (rid >= 0 && ids.indexOf(rid) < 0) ids.push(rid)
+        }
+        return ids
     }
 
     function submitInject(isEdit) {
@@ -2037,6 +2086,41 @@ Item {
                                 onClicked: engine.exportLoomChainToAutobrane(root.sessionId, root.selectedNodeId)
                             }
 
+                            // THOUGHT CHAIN launch (sends selected branch text to Lens Lab Thought Chain causal graph)
+                            LoomPill {
+                                objectName: "loomLaunchThoughtChain"
+                                visible: root.hasActiveSession
+                                implicitHeight: 19; height: 19
+                                text: qsTr("THOUGHT CHAIN")
+                                active: false
+                                activeColor: "#38BDF8"
+                                pillEnabled: root.hasActiveSession && root.buildCausalLensText().length > 0
+                                tip: qsTr("Trace the concept-to-concept causal Thought Chain (with ξ atoms & 3D Brane arcs) for this branch in Lens Lab")
+                                onClicked: {
+                                    var t = root.buildCausalLensText()
+                                    if (t.length > 0) root.launchThoughtChainRequested(t)
+                                }
+                            }
+
+                            // RACE @t launch (sends selected bifurcation token + rivals to Lens Lab Logit Race)
+                            LoomPill {
+                                objectName: "loomLaunchLogitRace"
+                                visible: root.hasActiveSession && root.selectedTokenPos >= 0
+                                implicitHeight: 19; height: 19
+                                text: qsTr("RACE @t%1").arg(root.selectedTokenPos)
+                                active: Boolean(root.selectedTokenData && root.selectedTokenData.is_bifurcation)
+                                activeColor: "#F59E0B"
+                                pillEnabled: root.hasActiveSession && root.selectedTokenPos >= 0 && root.buildCausalLensText().length > 0
+                                tip: qsTr("Open Logit Race in Lens Lab to see which layers and 256D Brane vs OOB components decided token @t%1 vs its rivals")
+                                     .arg(root.selectedTokenPos)
+                                onClicked: {
+                                    var r = root.buildRacePrefixAndPos()
+                                    if (r.prompt.length > 0) {
+                                        root.launchLogitRaceRequested(r.prompt, r.pos, root.buildRaceCandidateIds())
+                                    }
+                                }
+                            }
+
                             Item { Layout.fillWidth: true }
 
                             // Live click-to-jump / armed fork indicator
@@ -2052,7 +2136,7 @@ Item {
                                 font.bold: root.sliceAtSelectedToken
                                 color: root.sliceAtSelectedToken ? "#FDE68A" : theme.textMuted
                                 elide: Text.ElideRight
-                                Layout.maximumWidth: 340
+                                Layout.maximumWidth: 240
                             }
                         }
                     }

@@ -122,6 +122,11 @@ class Runtime {
   // Loads or updates live Stranded Multi-Filament Euler Crown-Tori overlay (re-captures graphs only when passes/load changes).
   CrownToriStatus set_crown_tori(const CrownToriControl& ctrl);
   CrownToriStatus get_crown_tori() const;
+  // Runtime PEFT LoRA hot-swap, live scale update (<0.05ms, zero graph recapture), and clear.
+  LoraStateInfo get_lora() const;
+  LoraStateInfo set_lora(const LoraLoadRequest& req, bool* graphs_recaptured = nullptr);
+  LoraStateInfo set_lora_scale(float scale);
+  LoraStateInfo clear_lora(bool* graphs_recaptured = nullptr);
 
   // Call widths available: {1}, or {1, 2, 4, 8} with options.spec.
   bool has_width(int m) const;
@@ -218,6 +223,7 @@ class Runtime {
   MappedHostBuffer chain_host_;  // int32 [2]: tokens published by chain_advance, by position parity
   std::array<cudaEvent_t, 2> chain_done_{};
   cudaStream_t capture_stream_ = nullptr;
+  LoraStateInfo merged_lora_{};  // populated when a LoRA was merged into base weights at load time
 };
 
 // The Generator (make_generator) over given weights and ablation, for tests: plain decoding only

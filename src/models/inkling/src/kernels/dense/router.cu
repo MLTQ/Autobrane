@@ -50,7 +50,8 @@ __global__ void __launch_bounds__(32 * EXPERTS / CL) router_kernel(const __nv_bf
                                                                    const void* __restrict__ w,
                                                                    const float* __restrict__ bias,
                                                                    int* __restrict__ idx, float* __restrict__ wts,
-                                                                   uint32_t zero) {
+                                                                   uint32_t zero,
+                                                                   const float* __restrict__ lora_delta) {
   constexpr int RPC = EXPERTS / CL, NT = 32 * RPC;
   constexpr int EPC = WF32 ? 4 : 8;  // weights per 16-byte chunk
   constexpr int CH = H / (EPC * 32);
@@ -155,7 +156,9 @@ __global__ void __launch_bounds__(32 * EXPERTS / CL) router_kernel(const __nv_bf
   const int m = rank;
   float s = 0.f;
   if (t < EXPERTS) {
-    s = 1.f / (1.f + expf(-logits[t]));
+    float lg = logits[t];
+    if (lora_delta) lg += lora_delta[m * EXPERTS + t];
+    s = 1.f / (1.f + expf(-lg));
     const uint32_t u = __float_as_uint(s + b + 0.f);  // + 0: -0 -> +0, which compares equal
     const uint32_t o = (u & 0x80000000u) ? ~u : (u | 0x80000000u);
     keys[t] = (static_cast<unsigned long long>(o) << 7) | static_cast<unsigned>(EXPERTS - 1 - t);
@@ -195,11 +198,11 @@ __global__ void __launch_bounds__(32 * EXPERTS / CL) router_kernel(const __nv_bf
 
 template <int CL, bool WF32>
 void launch_router(int M, const __nv_bfloat16* x, const void* w, const float* bias, int* idx, float* wts, bool pdl,
-                   cudaStream_t stream) {
+                   cudaStream_t stream, const float* lora_delta) {
   auto go = [&](auto mc) {
     constexpr int MM = decltype(mc)::value;
     launch_ex(router_kernel<CL, WF32, MM>, dim3(CL), 32 * EXPERTS / CL, 0, CL, pdl, stream, x, w, bias, idx, wts,
-              0u);
+              0u, lora_delta);
   };
   switch (M) {
     case 1: go(std::integral_constant<int, 1>{}); break;
@@ -249,15 +252,15 @@ int router_cluster_size() {
 }  // namespace
 
 void router(const __nv_bfloat16* x, int M, const void* w, bool w_fp32, const float* bias, int* idx, float* wts,
-            bool pdl, cudaStream_t stream) {
+            bool pdl, cudaStream_t stream, const float* lora_delta) {
   require(x && w && bias && idx && wts, "router: null argument");
   const bool c16 = router_cluster_size() == 16;
   if (w_fp32) {
-    if (c16) launch_router<16, true>(M, x, w, bias, idx, wts, pdl, stream);
-    else launch_router<8, true>(M, x, w, bias, idx, wts, pdl, stream);
+    if (c16) launch_router<16, true>(M, x, w, bias, idx, wts, pdl, stream, lora_delta);
+    else launch_router<8, true>(M, x, w, bias, idx, wts, pdl, stream, lora_delta);
   } else {
-    if (c16) launch_router<16, false>(M, x, w, bias, idx, wts, pdl, stream);
-    else launch_router<8, false>(M, x, w, bias, idx, wts, pdl, stream);
+    if (c16) launch_router<16, false>(M, x, w, bias, idx, wts, pdl, stream, lora_delta);
+    else launch_router<8, false>(M, x, w, bias, idx, wts, pdl, stream, lora_delta);
   }
 }
 

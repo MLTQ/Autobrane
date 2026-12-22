@@ -94,7 +94,11 @@ std::string http_get_string(const std::string& url, const std::string& token) {
     throw std::runtime_error("HTTPS GET failed (" + url + "): " + curl_easy_strerror(rc));
   }
   if (http_code < 200 || http_code >= 300) {
-    throw std::runtime_error("HTTPS GET returned HTTP " + std::to_string(http_code) + " for " + url);
+    std::string hint;
+    if (http_code == 401 || http_code == 403) {
+      hint = " (gated or private repo: accept the repo terms on huggingface.co and set HF_TOKEN or ~/.cache/huggingface/token)";
+    }
+    throw std::runtime_error("HTTPS GET returned HTTP " + std::to_string(http_code) + " for " + url + hint);
   }
   return body;
 }
@@ -205,7 +209,11 @@ void HfDownloader::download_file(const std::string& repo_id, const std::string& 
   }
   // HTTP 416 means already completely downloaded in .part
   if (http_code != 200 && http_code != 206 && http_code != 416) {
-    throw std::runtime_error("HTTP " + std::to_string(http_code) + " downloading " + remote_path);
+    std::string hint;
+    if (http_code == 401 || http_code == 403) {
+      hint = " (gated or private repo: accept terms on huggingface.co and set HF_TOKEN or ~/.cache/huggingface/token)";
+    }
+    throw std::runtime_error("HTTP " + std::to_string(http_code) + " downloading " + remote_path + hint);
   }
   std::filesystem::rename(part_path, local_path);
 }
@@ -219,10 +227,11 @@ void HfDownloader::download_model_repo(const std::string& repo_id,
 
   auto is_needed = [](const std::string& p) -> bool {
     if (p == "config.json" || p == "params.json" || p == "generation_config.json" ||
+        p == "adapter_config.json" || p == "adapter_model.safetensors.index.json" ||
         p == "tokenizer.json" || p == "tokenizer_config.json" || p == "tekken.json" ||
         p == "tiktoken.model" || p == "chat_template.jinja" ||
         p == "model.safetensors.index.json" || p == "hf_quant_config.json" ||
-        p == "packed_quant_config.json") {
+        p == "packed_quant_config.json" || p == "README.md") {
       return true;
     }
     return p.size() > 12 && p.substr(p.size() - 12) == ".safetensors";
@@ -233,11 +242,16 @@ void HfDownloader::download_model_repo(const std::string& repo_id,
     for (auto& f : list_repo_files(repo_id, revision)) {
       if (is_needed(f.path)) files.push_back(std::move(f));
     }
-  } catch (...) {
-    // Fallback: download config.json, tokenizer.json, and model.safetensors.index.json directly
+  } catch (const std::exception& ex) {
+    // Re-throw auth errors immediately instead of hiding gated-repo 401/403 behind a fallback.
+    const std::string msg = ex.what();
+    if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
+      throw;
+    }
+    // Fallback: download config/adapter_config + index/adapter_model directly
     const std::vector<std::string> core_files = {
-        "config.json", "generation_config.json", "tokenizer.json",
-        "tokenizer_config.json", "model.safetensors.index.json"
+        "config.json", "adapter_config.json", "generation_config.json", "tokenizer.json",
+        "tokenizer_config.json", "model.safetensors.index.json", "adapter_model.safetensors.index.json"
     };
     for (const auto& cf : core_files) {
       const auto dst = target_dir / cf;
@@ -248,7 +262,9 @@ void HfDownloader::download_model_repo(const std::string& repo_id,
         }
       }
     }
-    const auto idx_path = target_dir / "model.safetensors.index.json";
+    const auto idx_path = std::filesystem::exists(target_dir / "adapter_model.safetensors.index.json")
+                              ? (target_dir / "adapter_model.safetensors.index.json")
+                              : (target_dir / "model.safetensors.index.json");
     if (std::filesystem::exists(idx_path)) {
       std::ifstream ifs(idx_path);
       auto j = nlohmann::json::parse(ifs);
@@ -259,6 +275,8 @@ void HfDownloader::download_model_repo(const std::string& repo_id,
       std::sort(shards.begin(), shards.end());
       shards.erase(std::unique(shards.begin(), shards.end()), shards.end());
       for (const auto& s : shards) files.push_back(HfRepoFile{s, 0, {}});
+    } else if (std::filesystem::exists(target_dir / "adapter_config.json")) {
+      files.push_back(HfRepoFile{"adapter_model.safetensors", 0, {}});
     }
   }
 

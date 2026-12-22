@@ -206,8 +206,11 @@ int main() {
     assert(secs < 10.0);
 
     // Also verify real FHK-10000 probe bank JSON loads cleanly with all 20 named domains if present
-    const std::filesystem::path fhk10 = "/home/m/Code/Xenobrane/data/probes/full_human_knowledge_10000.json";
-    if (std::filesystem::exists(fhk10)) {
+    const char* home = std::getenv("HOME");
+    const std::filesystem::path fhk10 =
+        (home && *home) ? (std::filesystem::path(home) / "Code/Xenobrane/data/probes/full_human_knowledge_10000.json")
+                        : std::filesystem::path{};
+    if (!fhk10.empty() && std::filesystem::exists(fhk10)) {
       std::vector<DomainMeta> fd;
       std::vector<ConceptMeta> fc;
       load_probe_bank_json(fhk10, 0, fd, fc);

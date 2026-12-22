@@ -80,6 +80,13 @@ void gr_patch_additive(float* X, const float* delta_vec, std::int32_t tok_slot, 
                        std::int32_t hidden, std::int32_t streams, float scale,
                        cudaStream_t stream);
 
+// Single-token positive directional ablation across all GR streams:
+//   dot = <X[tok_slot, s], unit_vec>; if (dot > 0) X[tok_slot, s] -= scale * dot * unit_vec
+// Used by position-scoped Thought Chain causal stream knockouts.
+void gr_patch_ablate_slot(float* X, const float* unit_vec, std::int32_t tok_slot, std::int32_t T,
+                          std::int32_t hidden, std::int32_t streams, float scale,
+                          cudaStream_t stream);
+
 // CUDA-graph-capturable per-token, per-stream orthogonal directional ablation hook:
 //   *layer_mask_dev == 0 => instant no-op (0% overhead when inactive)
 //   Otherwise, for each bit k set in *layer_mask_dev and stream s enabled in ablate_smasks[k]:

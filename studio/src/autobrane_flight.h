@@ -15,6 +15,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 #include <array>
@@ -123,6 +124,11 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(QString loomChainSummary READ loomChainSummary NOTIFY loomChainChanged)
     Q_PROPERTY(QVariantList loomChainSegments READ loomChainSegments NOTIFY loomChainChanged)
     Q_PROPERTY(int activeLoomSegmentIdx READ activeLoomSegmentIdx NOTIFY flightChanged)
+
+    // Thought Chain 3D Causal Arc Overlay ("Send to Autobrane")
+    Q_PROPERTY(bool hasCausalOverlay READ hasCausalOverlay NOTIFY causalOverlayChanged)
+    Q_PROPERTY(int causalEdgeCount READ causalEdgeCount NOTIFY causalOverlayChanged)
+    Q_PROPERTY(QString causalOverlaySummary READ causalOverlaySummary NOTIFY causalOverlayChanged)
 
 public:
     static constexpr int kMaxTaps = 64;
@@ -282,6 +288,10 @@ public:
     QVariantList loomChainSegments() const { return m_loomChainSegments; }
     int activeLoomSegmentIdx() const;
 
+    bool hasCausalOverlay() const { return !m_causalNodes.empty(); }
+    int causalEdgeCount() const { return static_cast<int>(m_causalEdges.size()); }
+    QString causalOverlaySummary() const { return m_causalOverlaySummary; }
+
     Q_INVOKABLE void reloadPack();
     Q_INVOKABLE void toggleWrapGlobe();
     Q_INVOKABLE void setCameraPreset(const QString &preset);
@@ -308,6 +318,9 @@ public:
     Q_INVOKABLE void refreshSculptLocksFromServer();
     Q_INVOKABLE bool ingestLoomChainFlight(const QVariantMap &meta, const QByteArray &bf16Taps);
     Q_INVOKABLE void clearLoomChain();
+    Q_INVOKABLE void setThoughtChainOverlay(const QVariantMap &chainResult);
+    Q_INVOKABLE void clearThoughtChainOverlay();
+    Q_INVOKABLE void jumpToModelLayer(int modelLayer);
 
 public slots:
     // Direct ingestion slot for live multi-depth taps [numTaps * H] FP32
@@ -336,6 +349,7 @@ signals:
     void sculptPinsChanged();
     void sculptPinStrengthChanged(const QString &pinId, double strength);
     void loomChainChanged();
+    void causalOverlayChanged();
 
 protected:
     void hoverMoveEvent(QHoverEvent *event) override;
@@ -480,6 +494,29 @@ private:
         bool handleVisible = false;
     };
 
+    struct CausalNode {
+        QString id;
+        QString label;
+        QString kind;        // "verbal" | "xi_atom" | "output"
+        int pos = 0;
+        int peakLayer = 0;
+        bool hasBranePos = false;
+        float braneLon = 0.f;
+        float braneLat = 0.f;
+        QString braneTopConcept;
+        float outputDeltaLogp = 0.f;
+    };
+
+    struct CausalEdge {
+        QString srcId;
+        QString dstId;
+        int srcIdx = -1;
+        int dstIdx = -1;
+        float causalEffect = 0.f;
+        float controlEffect = 0.f;
+        bool clearsControl = false;
+    };
+
     void initUnitGrids();
     void buildPreviewAtlas();
     void loadPackFile();
@@ -523,6 +560,7 @@ private:
     void syncSculptLocksToServer(bool forceClear = false);
     int hitTestSculptHandle(const QPointF &pos) const;
     void drawSculptHandles(QPainter *painter, int W, int H, float wEase);
+    void drawCausalOverlay(QPainter *painter, int W, int H, float wEase) const;
 
     // 3D math & fast z-buffered rasterizer helpers
     void mapWorldPos(float lonN, float latN, float h, float yOff, float hScale, float wAmt,
@@ -710,6 +748,11 @@ private:
     QString m_loomNodeId;
     QString m_loomChainSummary;
     QVariantList m_loomChainSegments;
+
+    // Thought Chain 3D Causal Arc Overlay
+    std::vector<CausalNode> m_causalNodes;
+    std::vector<CausalEdge> m_causalEdges;
+    QString m_causalOverlaySummary;
 
     QTimer m_timer;
 };

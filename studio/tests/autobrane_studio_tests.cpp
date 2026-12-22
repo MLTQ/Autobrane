@@ -1233,8 +1233,8 @@ private slots:
                               {QStringLiteral("display_name"), QStringLiteral("Mistral NemoChonk")},
                               {QStringLiteral("model_id"), QStringLiteral("mistralai/NemoChonk-Nano-95B-A7B-Preview")},
                               {QStringLiteral("files_present"), true},
-                              {QStringLiteral("space_pack_present"), QFileInfo::exists(QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))},
-                              {QStringLiteral("space_pack_path"), QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin")},
+                              {QStringLiteral("space_pack_present"), QFileInfo::exists(QDir::homePath() + QStringLiteral("/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))},
+                              {QStringLiteral("space_pack_path"), QDir::homePath() + QStringLiteral("/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin")},
                               {QStringLiteral("legacy_port"), 8017},
                               {QStringLiteral("num_layers"), 40},
                               {QStringLiteral("hidden_dim"), 3072},
@@ -1685,7 +1685,7 @@ private slots:
         }
 
         // 5. Mistral NemoChonk Space (REAL 262K SSPC v1 pack + live token trajectory + expanded Live Output Drawer!)
-        if (QFileInfo::exists(QStringLiteral("/home/m/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))) {
+        if (QFileInfo::exists(QDir::homePath() + QStringLiteral("/Code/LeChatonFat/results/space/nemochonk-nano-95b-space.bin"))) {
             QMetaObject::invokeMethod(win, "jumpToModelSubPage",
                                       Q_ARG(QVariant, QStringLiteral("nemochonk")), Q_ARG(QVariant, 4));
             QTest::qWait(800);
@@ -2154,6 +2154,401 @@ private slots:
             grab(QStringLiteral("16_qwen4_autobrane_loom_chain.png"));
         }
 
+        // 8c. Inkling LoRA card + live scale slider + adapter browser drawer (zero warnings)
+        {
+            theme.selectTabById(QStringLiteral("inkling"));
+            QTest::qWait(80);
+            click(QStringLiteral("workspace_inkling_telemetry"));
+            QTest::qWait(80);
+            QJsonObject loraPayload{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("model"), QStringLiteral("inkling")},
+                {QStringLiteral("family"), QStringLiteral("inkling")},
+                {QStringLiteral("supported"), true},
+                {QStringLiteral("loaded_on_gpu"), true},
+                {QStringLiteral("lora_dir"), QStringLiteral("/tmp/loras")},
+                {QStringLiteral("active"),
+                 QJsonObject{
+                     {QStringLiteral("supported"), true},
+                     {QStringLiteral("loaded"), true},
+                     {QStringLiteral("active"), true},
+                     {QStringLiteral("name"), QStringLiteral("inkling-2-mini-4chan-anon-graft")},
+                     {QStringLiteral("path"), QStringLiteral("/tmp/loras/inkling-2-mini-4chan-anon-graft")},
+                     {QStringLiteral("mode"), QStringLiteral("runtime")},
+                     {QStringLiteral("dtype"), QStringLiteral("auto")},
+                     {QStringLiteral("rank"), 64},
+                     {QStringLiteral("alpha"), 32.0},
+                     {QStringLiteral("scale"), 1.0},
+                     {QStringLiteral("vram_mb"), 780},
+                     {QStringLiteral("live_scale_supported"), true},
+                 }},
+                {QStringLiteral("available"),
+                 QJsonArray{QJsonObject{
+                     {QStringLiteral("id"), QStringLiteral("inkling-2-mini-4chan-anon-graft")},
+                     {QStringLiteral("name"), QStringLiteral("inkling-2-mini-4chan-anon-graft")},
+                     {QStringLiteral("path"), QStringLiteral("/tmp/loras/inkling-2-mini-4chan-anon-graft")},
+                     {QStringLiteral("model_family"), QStringLiteral("inkling")},
+                     {QStringLiteral("compatible"), true},
+                     {QStringLiteral("rank"), 64},
+                     {QStringLiteral("alpha"), 32.0},
+                     {QStringLiteral("file_mb"), 2920},
+                     {QStringLiteral("has_moe_adapters"), true},
+                 }}},
+            };
+            engineClient.ingestLoraJson(QStringLiteral("inkling"), loraPayload);
+            QTest::qWait(80);
+            auto *slider = find(QStringLiteral("loraScaleSlider_inkling"));
+            QVERIFY(slider && slider->isVisible());
+            auto *toggleBtn = find(QStringLiteral("toggleLora_inkling"));
+            QVERIFY(toggleBtn && toggleBtn->isVisible());
+            click(QStringLiteral("toggleLora_inkling"));
+            QTest::qWait(100);
+            grab(QStringLiteral("17_inkling_lora.png"));
+        }
+
+        // 8d. Qwen 4 Logit Lens 3D J-Volume & Pinned-Token Rank Heatmap
+        {
+            theme.selectTabById(QStringLiteral("qwen4"));
+            QTest::qWait(60);
+            QMetaObject::invokeMethod(win, "setModelLensTab",
+                                      Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 0));
+            QTest::qWait(60);
+            QVariantMap logitVol;
+            logitVol.insert(QStringLiteral("layers"), QVariantList{0, 6, 12, 18, 24, 30, 36, 39});
+            logitVol.insert(QStringLiteral("layer_labels"), QVariantList{"L0", "L6", "L12", "L18", "L24", "L30", "L36", "L39"});
+            logitVol.insert(QStringLiteral("prompt_tokens"), QVariantList{"The", "capital", "of", "France", "is"});
+            logitVol.insert(QStringLiteral("elapsed_ms"), 16.2);
+            QVariantList vCells;
+            const QList<int> vLayers = {0, 6, 12, 18, 24, 30, 36, 39};
+            for (int li = 0; li < vLayers.size(); ++li) {
+                for (int pi = 0; pi < 5; ++pi) {
+                    const double parisProb = std::min(0.95, 0.04 + 0.12 * li + (pi == 4 ? 0.10 : -0.02));
+                    const double lyonProb  = std::max(0.03, (1.0 - parisProb) * (li < 4 ? 0.52 : 0.25));
+                    const double cityProb  = std::max(0.02, (1.0 - parisProb - lyonProb) * 0.55);
+                    QVariantList tk;
+                    if (li >= 3 || pi == 4) {
+                        tk << QVariantMap{{QStringLiteral("id"), 4242}, {QStringLiteral("text"), QStringLiteral(" Paris")}, {QStringLiteral("prob"), parisProb}, {QStringLiteral("logit"), 14.5}}
+                           << QVariantMap{{QStringLiteral("id"), 2020}, {QStringLiteral("text"), QStringLiteral(" Lyon")}, {QStringLiteral("prob"), lyonProb}, {QStringLiteral("logit"), 9.4}}
+                           << QVariantMap{{QStringLiteral("id"), 3030}, {QStringLiteral("text"), QStringLiteral(" city")}, {QStringLiteral("prob"), cityProb}, {QStringLiteral("logit"), 7.8}};
+                    } else {
+                        tk << QVariantMap{{QStringLiteral("id"), 3030}, {QStringLiteral("text"), QStringLiteral(" city")}, {QStringLiteral("prob"), 0.42}, {QStringLiteral("logit"), 8.6}}
+                           << QVariantMap{{QStringLiteral("id"), 2020}, {QStringLiteral("text"), QStringLiteral(" Lyon")}, {QStringLiteral("prob"), 0.24}, {QStringLiteral("logit"), 7.2}}
+                           << QVariantMap{{QStringLiteral("id"), 4242}, {QStringLiteral("text"), QStringLiteral(" Paris")}, {QStringLiteral("prob"), parisProb}, {QStringLiteral("logit"), 6.1}};
+                    }
+                    QVariantMap c;
+                    c.insert(QStringLiteral("layer"), vLayers[li]);
+                    c.insert(QStringLiteral("pos"), pi);
+                    c.insert(QStringLiteral("entropy"), std::max(0.18, 5.1 - li * 0.6));
+                    c.insert(QStringLiteral("kl_to_final"), std::max(0.0, (7 - li) * 0.64));
+                    c.insert(QStringLiteral("top_k"), tk);
+                    vCells.append(c);
+                }
+            }
+            logitVol.insert(QStringLiteral("cells"), vCells);
+            emit engineClient.logitLensReady(QStringLiteral("qwen4"), logitVol);
+            QTest::qWait(80);
+            click(QStringLiteral("logitVolumeModeBtn"));
+            QTest::qWait(120);
+            grab(QStringLiteral("37_qwen4_logit_3d_volume.png"));
+            click(QStringLiteral("logitGridModeBtn"));
+            QTest::qWait(60);
+        }
+
+        // 8e. Qwen 4 Swap (Interchange Activation Patching × 256D Brane)
+        {
+            QMetaObject::invokeMethod(win, "setModelLensTab",
+                                      Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 2));
+            QTest::qWait(80);
+            const QVariantList sLayers = {0, 5, 10, 15, 20, 25, 30, 35, 39};
+            const QVariantList dToks = {"The", " country", " shaped", " like", " a", " boot", " uses", " the", " currency", " called", " the"};
+            const QVariantList rToks = {"The", " country", " shaped", " like", " a", " dragon", " uses", " the", " currency", " called", " the"};
+            QVariantList sCells;
+            for (int li = 0; li < sLayers.size(); ++li) {
+                const int lay = sLayers[li].toInt();
+                for (int pi = 0; pi < dToks.size(); ++pi) {
+                    const bool skip = (pi < 5);
+                    double rec = 0.0;
+                    if (!skip) {
+                        if (pi == 5 && lay >= 5 && lay <= 20) rec = 0.68 + 0.16 * std::sin(li * 0.7);
+                        else if (pi == 10 && lay >= 20) rec = 0.42 + 0.57 * double(lay - 18) / 21.0;
+                        else if (pi == 8 && lay >= 15 && lay <= 25) rec = 0.31;
+                        else rec = 0.04 * std::sin(li + pi);
+                    }
+                    sCells.append(QVariantMap{
+                        {QStringLiteral("layer"), lay},
+                        {QStringLiteral("pos"), pi},
+                        {QStringLiteral("recovery"), rec},
+                        {QStringLiteral("patched_gap"), -2.4 + 6.2 * rec},
+                        {QStringLiteral("brane_energy_frac"), skip ? 0.0 : (0.58 + 0.03 * li)},
+                        {QStringLiteral("delta_norm"), skip ? 0.0 : 14.2},
+                        {QStringLiteral("donor_top_tok"), QStringLiteral(" Euro")},
+                        {QStringLiteral("receiver_top_tok"), QStringLiteral(" yuan")},
+                        {QStringLiteral("top_brane_gain"), QStringLiteral("Italy")},
+                        {QStringLiteral("top_brane_drop"), QStringLiteral("China")},
+                        {QStringLiteral("skipped_identical"), skip},
+                    });
+                }
+            }
+            const QVariantMap swapRes{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+                {QStringLiteral("direction"), QStringLiteral("donor_to_receiver")},
+                {QStringLiteral("subspace_mode"), QStringLiteral("brane_only")},
+                {QStringLiteral("aligned_exact"), true},
+                {QStringLiteral("has_brane"), true},
+                {QStringLiteral("brane_k_dim"), 256},
+                {QStringLiteral("first_diff_pos"), 5},
+                {QStringLiteral("target_a_id"), 7710},
+                {QStringLiteral("target_b_id"), 8820},
+                {QStringLiteral("target_a_text"), QStringLiteral(" Euro")},
+                {QStringLiteral("target_b_text"), QStringLiteral(" yuan")},
+                {QStringLiteral("baseline_gap_a"), 3.82},
+                {QStringLiteral("baseline_gap_b"), -2.44},
+                {QStringLiteral("final_cell_recovery"), 0.998},
+                {QStringLiteral("layers"), sLayers},
+                {QStringLiteral("donor_tokens"), dToks},
+                {QStringLiteral("receiver_tokens"), rToks},
+                {QStringLiteral("cells"), sCells},
+                {QStringLiteral("elapsed_ms"), 214.6},
+            };
+            engineClient.injectSwapForTest(QStringLiteral("qwen4"), swapRes);
+            const QVariantMap swapCell{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+                {QStringLiteral("layer"), 15},
+                {QStringLiteral("pos"), 5},
+                {QStringLiteral("subspace_mode"), QStringLiteral("brane_only")},
+                {QStringLiteral("recovery"), 0.84},
+                {QStringLiteral("brane_energy_frac"), 0.72},
+                {QStringLiteral("brane_k_dim"), 256},
+                {QStringLiteral("top_patched_tokens"), QVariantList{
+                    QVariantMap{{QStringLiteral("token"), QStringLiteral(" Euro")}, {QStringLiteral("prob"), 0.78}},
+                    QVariantMap{{QStringLiteral("token"), QStringLiteral(" Lira")}, {QStringLiteral("prob"), 0.11}},
+                    QVariantMap{{QStringLiteral("token"), QStringLiteral(" euro")}, {QStringLiteral("prob"), 0.06}},
+                }},
+                {QStringLiteral("top_baseline_tokens"), QVariantList{
+                    QVariantMap{{QStringLiteral("token"), QStringLiteral(" yuan")}, {QStringLiteral("prob"), 0.64}},
+                    QVariantMap{{QStringLiteral("token"), QStringLiteral(" ngultrum")}, {QStringLiteral("prob"), 0.19}},
+                    QVariantMap{{QStringLiteral("token"), QStringLiteral(" pound")}, {QStringLiteral("prob"), 0.07}},
+                }},
+                {QStringLiteral("top_risen_concepts"), QVariantList{
+                    QVariantMap{{QStringLiteral("concept_id"), 12}, {QStringLiteral("name"), QStringLiteral("Italy")}, {QStringLiteral("delta_cos"), 0.41}, {QStringLiteral("lon"), 0.62}, {QStringLiteral("lat"), 0.34}},
+                    QVariantMap{{QStringLiteral("concept_id"), 48}, {QStringLiteral("name"), QStringLiteral("Eurozone")}, {QStringLiteral("delta_cos"), 0.32}, {QStringLiteral("lon"), 0.54}, {QStringLiteral("lat"), 0.28}},
+                    QVariantMap{{QStringLiteral("concept_id"), 91}, {QStringLiteral("name"), QStringLiteral("Mediterranean")}, {QStringLiteral("delta_cos"), 0.24}, {QStringLiteral("lon"), 0.70}, {QStringLiteral("lat"), 0.19}},
+                }},
+                {QStringLiteral("top_fallen_concepts"), QVariantList{
+                    QVariantMap{{QStringLiteral("concept_id"), 19}, {QStringLiteral("name"), QStringLiteral("China")}, {QStringLiteral("delta_cos"), -0.39}, {QStringLiteral("lon"), -0.58}, {QStringLiteral("lat"), -0.22}},
+                    QVariantMap{{QStringLiteral("concept_id"), 77}, {QStringLiteral("name"), QStringLiteral("Bhutan")}, {QStringLiteral("delta_cos"), -0.27}, {QStringLiteral("lon"), -0.44}, {QStringLiteral("lat"), -0.15}},
+                }},
+                {QStringLiteral("pin_armed"), false},
+                {QStringLiteral("elapsed_ms"), 18.2},
+            };
+            emit engineClient.swapCellInspected(QStringLiteral("qwen4"), swapCell);
+            QTest::qWait(140);
+            grab(QStringLiteral("38_qwen4_lens_swap.png"));
+        }
+
+        // 8f. Qwen 4 Logit Race × 256D Brane & OOB Split
+        {
+            QMetaObject::invokeMethod(win, "setModelLensTab",
+                                      Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 3));
+            QTest::qWait(80);
+            QVariantList rSteps;
+            double cumR1 = 0.0, cumR2 = 0.0;
+            double c0 = 0.0, c1 = 0.0, c2 = 0.0;
+            const QStringList rConcepts = {"Syntax", "Geography", "Peninsula", "Boot shape", "Italy", "Europe", "Currency", "Eurozone", "Monetary", "Lexical", "Euro", "Final"};
+            for (int i = 0; i < 12; ++i) {
+                const int lay = (i == 0) ? 0 : i * 3 + 3;
+                const double d1 = (i < 4) ? (-0.18 + 0.06 * i) : (0.14 + 0.18 * (i - 3));
+                const double d2 = (i < 3) ? (0.05) : (0.22 + 0.14 * (i - 2));
+                const double b1 = d1 * (0.55 + 0.02 * i);
+                const double b2 = d2 * (0.58 + 0.015 * i);
+                const double dl0 = 0.55 + 0.18 * i;
+                const double dl1 = dl0 - d1;
+                const double dl2 = dl0 - d2;
+                c0 += dl0; c1 += dl1; c2 += dl2;
+                cumR1 += d1; cumR2 += d2;
+                rSteps.append(QVariantMap{
+                    {QStringLiteral("layer"), lay},
+                    {QStringLiteral("label"), QStringLiteral("L%1").arg(lay)},
+                    {QStringLiteral("delta_logits"), QVariantList{dl0, dl1, dl2}},
+                    {QStringLiteral("cum_logits"), QVariantList{c0, c1, c2}},
+                    {QStringLiteral("delta_margin_r1"), d1},
+                    {QStringLiteral("delta_margin_r2"), d2},
+                    {QStringLiteral("cum_margin_r1"), cumR1},
+                    {QStringLiteral("cum_margin_r2"), cumR2},
+                    {QStringLiteral("brane_margin_r1"), b1},
+                    {QStringLiteral("brane_margin_r2"), b2},
+                    {QStringLiteral("oob_margin_r1"), d1 - b1},
+                    {QStringLiteral("oob_margin_r2"), d2 - b2},
+                    {QStringLiteral("brane_energy_frac"), 0.56 + 0.02 * i},
+                    {QStringLiteral("top_brane_concept"), rConcepts[i]},
+                    {QStringLiteral("top_brane_cos"), 0.42 + 0.03 * i},
+                    {QStringLiteral("top_xi_atom_id"), i >= 5 ? QStringLiteral("xi_geo_cur") : QString()},
+                    {QStringLiteral("top_xi_label"), i >= 5 ? QStringLiteral("ξ[geo→currency]") : QString()},
+                    {QStringLiteral("xi_margin_r1"), i >= 5 ? d1 * 0.24 : 0.0},
+                    {QStringLiteral("xi_margin_r2"), i >= 5 ? d2 * 0.21 : 0.0},
+                    {QStringLiteral("write_norm"), 3.4 + 0.4 * i},
+                });
+            }
+            const QVariantMap raceRes{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+                {QStringLiteral("token_pos"), 10},
+                {QStringLiteral("token_text"), QStringLiteral(" the")},
+                {QStringLiteral("prompt_tokens"), QVariantList{"The", " country", " shaped", " like", " a", " boot", " uses", " the", " currency", " called", " the"}},
+                {QStringLiteral("candidate_ids"), QVariantList{7710, 7711, 7712}},
+                {QStringLiteral("candidate_texts"), QVariantList{QStringLiteral(" Euro"), QStringLiteral(" Lira"), QStringLiteral(" dollar")}},
+                {QStringLiteral("actual_final_logits"), QVariantList{c0, c1, c2}},
+                {QStringLiteral("actual_final_probs"), QVariantList{0.81, 0.13, 0.04}},
+                {QStringLiteral("exactness_error"), 0.00018},
+                {QStringLiteral("has_brane"), true},
+                {QStringLiteral("brane_k_dim"), 256},
+                {QStringLiteral("steps"), rSteps},
+                {QStringLiteral("elapsed_ms"), 34.5},
+            };
+            engineClient.injectLogitRaceForTest(QStringLiteral("qwen4"), raceRes);
+            QTest::qWait(140);
+            grab(QStringLiteral("39_qwen4_lens_race.png"));
+        }
+
+        // 8g. Qwen 4 Thought Chain × ξ Representations + 3D Autobrane Causal Arc Overlay
+        {
+            QMetaObject::invokeMethod(win, "setModelLensTab",
+                                      Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 4));
+            QTest::qWait(80);
+            const QVariantList cNodes = {
+                QVariantMap{
+                    {QStringLiteral("id"), QStringLiteral("t0")}, {QStringLiteral("pos"), 5},
+                    {QStringLiteral("kind"), QStringLiteral("verbal")}, {QStringLiteral("label"), QStringLiteral("boot")},
+                    {QStringLiteral("peak_layer"), 8}, {QStringLiteral("peak_score"), 0.71}, {QStringLiteral("total_mass"), 2.4},
+                    {QStringLiteral("layer_curve"), QVariantList{0.15, 0.62, 0.71, 0.44, 0.22, 0.10}},
+                    {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), -1.1}, {QStringLiteral("brane_lat"), 0.45},
+                    {QStringLiteral("brane_top_concept"), QStringLiteral("Footwear / Shape")},
+                    {QStringLiteral("output_delta_logp"), -0.84}, {QStringLiteral("ctrl_delta_logp"), -0.09},
+                    {QStringLiteral("clears_output_ctrl"), true}, {QStringLiteral("pre_pos_max_drift"), 0.00001},
+                },
+                QVariantMap{
+                    {QStringLiteral("id"), QStringLiteral("t1")}, {QStringLiteral("pos"), 5},
+                    {QStringLiteral("kind"), QStringLiteral("verbal")}, {QStringLiteral("label"), QStringLiteral("Italy")},
+                    {QStringLiteral("peak_layer"), 16}, {QStringLiteral("peak_score"), 0.88}, {QStringLiteral("total_mass"), 3.6},
+                    {QStringLiteral("layer_curve"), QVariantList{0.05, 0.28, 0.88, 0.79, 0.52, 0.21}},
+                    {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), 0.22}, {QStringLiteral("brane_lat"), 0.58},
+                    {QStringLiteral("brane_top_concept"), QStringLiteral("Italy")},
+                    {QStringLiteral("output_delta_logp"), -1.62}, {QStringLiteral("ctrl_delta_logp"), -0.11},
+                    {QStringLiteral("clears_output_ctrl"), true}, {QStringLiteral("pre_pos_max_drift"), 0.00002},
+                },
+                QVariantMap{
+                    {QStringLiteral("id"), QStringLiteral("t2")}, {QStringLiteral("pos"), 8},
+                    {QStringLiteral("kind"), QStringLiteral("xi_atom")}, {QStringLiteral("label"), QStringLiteral("ξ[geo→currency]")},
+                    {QStringLiteral("atom_id"), QStringLiteral("xi_geo_cur")},
+                    {QStringLiteral("peak_layer"), 22}, {QStringLiteral("peak_score"), 0.79}, {QStringLiteral("total_mass"), 2.9},
+                    {QStringLiteral("layer_curve"), QVariantList{0.02, 0.14, 0.49, 0.79, 0.66, 0.30}},
+                    {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), 0.85}, {QStringLiteral("brane_lat"), -0.18},
+                    {QStringLiteral("brane_top_concept"), QStringLiteral("Monetary Union")},
+                    {QStringLiteral("output_delta_logp"), -1.18}, {QStringLiteral("ctrl_delta_logp"), -0.12},
+                    {QStringLiteral("clears_output_ctrl"), true}, {QStringLiteral("pre_pos_max_drift"), 0.00001},
+                },
+                QVariantMap{
+                    {QStringLiteral("id"), QStringLiteral("t3")}, {QStringLiteral("pos"), 8},
+                    {QStringLiteral("kind"), QStringLiteral("verbal")}, {QStringLiteral("label"), QStringLiteral("Lira")},
+                    {QStringLiteral("peak_layer"), 26}, {QStringLiteral("peak_score"), 0.46}, {QStringLiteral("total_mass"), 1.5},
+                    {QStringLiteral("layer_curve"), QVariantList{0.01, 0.08, 0.26, 0.46, 0.31, 0.14}},
+                    {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), -0.45}, {QStringLiteral("brane_lat"), -0.52},
+                    {QStringLiteral("brane_top_concept"), QStringLiteral("Italian Lira")},
+                    {QStringLiteral("output_delta_logp"), 0.29}, {QStringLiteral("ctrl_delta_logp"), 0.07},
+                    {QStringLiteral("clears_output_ctrl"), true}, {QStringLiteral("pre_pos_max_drift"), 0.00001},
+                },
+                QVariantMap{
+                    {QStringLiteral("id"), QStringLiteral("out")}, {QStringLiteral("pos"), 10},
+                    {QStringLiteral("kind"), QStringLiteral("output")}, {QStringLiteral("label"), QStringLiteral(" Euro")},
+                    {QStringLiteral("peak_layer"), 39}, {QStringLiteral("peak_score"), 0.94}, {QStringLiteral("total_mass"), 4.2},
+                    {QStringLiteral("layer_curve"), QVariantList{0.01, 0.04, 0.18, 0.54, 0.82, 0.94}},
+                    {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), 1.42}, {QStringLiteral("brane_lat"), 0.32},
+                    {QStringLiteral("brane_top_concept"), QStringLiteral("Euro")},
+                    {QStringLiteral("output_delta_logp"), 0.0}, {QStringLiteral("ctrl_delta_logp"), 0.0},
+                    {QStringLiteral("clears_output_ctrl"), false}, {QStringLiteral("pre_pos_max_drift"), 0.0},
+                },
+            };
+            const QVariantList cEdges = {
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("t0")}, {QStringLiteral("dst_id"), QStringLiteral("t1")},
+                            {QStringLiteral("causal_effect"), 0.58}, {QStringLiteral("raw_drop"), 0.62}, {QStringLiteral("geometry_drop"), 0.04},
+                            {QStringLiteral("control_effect"), 0.08}, {QStringLiteral("clears_control"), true},
+                            {QStringLiteral("dst_curve_after_ko"), QVariantList{0.04, 0.14, 0.36, 0.32, 0.21, 0.09}}},
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("t1")}, {QStringLiteral("dst_id"), QStringLiteral("t2")},
+                            {QStringLiteral("causal_effect"), 0.64}, {QStringLiteral("raw_drop"), 0.66}, {QStringLiteral("geometry_drop"), 0.02},
+                            {QStringLiteral("control_effect"), 0.09}, {QStringLiteral("clears_control"), true},
+                            {QStringLiteral("dst_curve_after_ko"), QVariantList{0.02, 0.07, 0.19, 0.28, 0.22, 0.11}}},
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("t1")}, {QStringLiteral("dst_id"), QStringLiteral("out")},
+                            {QStringLiteral("causal_effect"), 0.72}, {QStringLiteral("raw_drop"), 0.72}, {QStringLiteral("geometry_drop"), 0.0},
+                            {QStringLiteral("control_effect"), 0.10}, {QStringLiteral("clears_control"), true},
+                            {QStringLiteral("dst_curve_after_ko"), QVariantList{0.01, 0.02, 0.08, 0.19, 0.28, 0.31}}},
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("t2")}, {QStringLiteral("dst_id"), QStringLiteral("out")},
+                            {QStringLiteral("causal_effect"), 0.53}, {QStringLiteral("raw_drop"), 0.53}, {QStringLiteral("geometry_drop"), 0.0},
+                            {QStringLiteral("control_effect"), 0.07}, {QStringLiteral("clears_control"), true},
+                            {QStringLiteral("dst_curve_after_ko"), QVariantList{0.01, 0.03, 0.11, 0.24, 0.39, 0.44}}},
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("t3")}, {QStringLiteral("dst_id"), QStringLiteral("out")},
+                            {QStringLiteral("causal_effect"), -0.26}, {QStringLiteral("raw_drop"), -0.26}, {QStringLiteral("geometry_drop"), 0.0},
+                            {QStringLiteral("control_effect"), 0.06}, {QStringLiteral("clears_control"), true},
+                            {QStringLiteral("dst_curve_after_ko"), QVariantList{0.01, 0.05, 0.22, 0.64, 0.91, 0.98}}},
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("t0")}, {QStringLiteral("dst_id"), QStringLiteral("t3")},
+                            {QStringLiteral("causal_effect"), 0.09}, {QStringLiteral("raw_drop"), 0.11}, {QStringLiteral("geometry_drop"), 0.02},
+                            {QStringLiteral("control_effect"), 0.08}, {QStringLiteral("clears_control"), false},
+                            {QStringLiteral("dst_curve_after_ko"), QVariantList{0.01, 0.07, 0.23, 0.41, 0.28, 0.12}}},
+            };
+            const QVariantMap chainRes{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("model_id"), QStringLiteral("qwen4")},
+                {QStringLiteral("knockout_mode"), QStringLiteral("stream_multi_layer")},
+                {QStringLiteral("has_brane"), true},
+                {QStringLiteral("brane_k_dim"), 256},
+                {QStringLiteral("target_token_id"), 7710},
+                {QStringLiteral("target_token_text"), QStringLiteral(" Euro")},
+                {QStringLiteral("target_base_prob"), 0.81},
+                {QStringLiteral("capture_layers"), QVariantList{0, 8, 16, 22, 26, 39}},
+                {QStringLiteral("prompt_tokens"), QVariantList{"The", " country", " shaped", " like", " a", " boot", " uses", " the", " currency", " called", " the"}},
+                {QStringLiteral("nodes"), cNodes},
+                {QStringLiteral("edges"), cEdges},
+                {QStringLiteral("elapsed_ms"), 312.4},
+            };
+            engineClient.injectThoughtChainForTest(QStringLiteral("qwen4"), chainRes);
+            QTest::qWait(160);
+            grab(QStringLiteral("40_qwen4_lens_thought_chain.png"));
+
+            // Click "OVERLAY ON AUTOBRANE ->" and verify cross-tab switch + causal banner + 3D arcs
+            click(QStringLiteral("overlayChainOnAutobraneBtn"));
+            QTest::qWait(220);
+            auto *abTab = find(QStringLiteral("workspace_qwen4_autobrane"));
+            QVERIFY(abTab && abTab->property("selected").toBool());
+            auto *causalBanner = find(QStringLiteral("autobraneCausalOverlayBanner"));
+            QVERIFY(causalBanner && causalBanner->property("visible").toBool());
+            grab(QStringLiteral("41_qwen4_autobrane_causal_arcs.png"));
+        }
+
+        // 8h. Qwen 4 Space View C (ξ Elevation)
+        {
+            QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                      Q_ARG(QVariant, QStringLiteral("qwen4")), Q_ARG(QVariant, 4));
+            QTest::qWait(80);
+            const QVariantList xiAtoms = {
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_0")}, {QStringLiteral("label"), QStringLiteral("ξ[geo→currency]")}, {QStringLiteral("status"), QStringLiteral("xeno")}, {QStringLiteral("auroc"), 0.96}, {QStringLiteral("elevation"), 0.88}, {QStringLiteral("max_word_cos"), 0.12}, {QStringLiteral("layer"), 22}, {QStringLiteral("nearest_token_texts"), QVariantList{"Euro", "Italy", "currency"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_1")}, {QStringLiteral("label"), QStringLiteral("ξ[epistemic_hedge]")}, {QStringLiteral("status"), QStringLiteral("xeno")}, {QStringLiteral("auroc"), 0.93}, {QStringLiteral("elevation"), 0.79}, {QStringLiteral("max_word_cos"), 0.21}, {QStringLiteral("layer"), 26}, {QStringLiteral("nearest_token_texts"), QVariantList{"perhaps", "likely", "might"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_2")}, {QStringLiteral("label"), QStringLiteral("ξ[refusal_gate]")}, {QStringLiteral("status"), QStringLiteral("verified")}, {QStringLiteral("auroc"), 0.98}, {QStringLiteral("elevation"), 0.64}, {QStringLiteral("max_word_cos"), 0.36}, {QStringLiteral("layer"), 18}, {QStringLiteral("nearest_token_texts"), QVariantList{"cannot", "sorry", "policy"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_3")}, {QStringLiteral("label"), QStringLiteral("ξ[analogical_bridge]")}, {QStringLiteral("status"), QStringLiteral("xeno")}, {QStringLiteral("auroc"), 0.89}, {QStringLiteral("elevation"), 0.92}, {QStringLiteral("max_word_cos"), 0.08}, {QStringLiteral("layer"), 20}, {QStringLiteral("nearest_token_texts"), QVariantList{"like", "resembles", "shaped"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_4")}, {QStringLiteral("label"), QStringLiteral("ξ[code_closure]")}, {QStringLiteral("status"), QStringLiteral("verified")}, {QStringLiteral("auroc"), 0.91}, {QStringLiteral("elevation"), 0.42}, {QStringLiteral("max_word_cos"), 0.58}, {QStringLiteral("layer"), 14}, {QStringLiteral("nearest_token_texts"), QVariantList{"return", "}", "end"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_5")}, {QStringLiteral("label"), QStringLiteral("ξ[temporal_shift]")}, {QStringLiteral("status"), QStringLiteral("candidate")}, {QStringLiteral("auroc"), 0.81}, {QStringLiteral("elevation"), 0.54}, {QStringLiteral("max_word_cos"), 0.46}, {QStringLiteral("layer"), 12}, {QStringLiteral("nearest_token_texts"), QVariantList{"was", "formerly", "until"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_6")}, {QStringLiteral("label"), QStringLiteral("ξ[ironic_register]")}, {QStringLiteral("status"), QStringLiteral("xeno")}, {QStringLiteral("auroc"), 0.87}, {QStringLiteral("elevation"), 0.84}, {QStringLiteral("max_word_cos"), 0.16}, {QStringLiteral("layer"), 28}, {QStringLiteral("nearest_token_texts"), QVariantList{"surely", "obviously", "totally"}}},
+                QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("xi_7")}, {QStringLiteral("label"), QStringLiteral("ξ[list_continuation]")}, {QStringLiteral("status"), QStringLiteral("verified")}, {QStringLiteral("auroc"), 0.94}, {QStringLiteral("elevation"), 0.28}, {QStringLiteral("max_word_cos"), 0.72}, {QStringLiteral("layer"), 10}, {QStringLiteral("nearest_token_texts"), QVariantList{"1.", "2.", "first"}}},
+            };
+            engineClient.injectSpaceAtomsForTest(QStringLiteral("qwen4"), xiAtoms);
+            QTest::qWait(80);
+            click(QStringLiteral("spaceViewXi"));
+            QTest::qWait(160);
+            auto *xiBadge = find(QStringLiteral("spaceXiBadge"));
+            QVERIFY(xiBadge && xiBadge->property("visible").toBool());
+            grab(QStringLiteral("42_qwen4_space_xi_elevation.png"));
+        }
+
         // 9. Keyboard Shortcuts (?) overlay
         win->setProperty("helpVisible", true);
         grab(QStringLiteral("11_shortcuts_overlay.png"));
@@ -2238,6 +2633,158 @@ private slots:
         flight.clearLoomChain();
         QVERIFY(!flight.hasLoomChain());
         QCOMPARE(flight.activeLoomSegmentIdx(), -1);
+    }
+
+    void loraClientStateIngestion() {
+        EngineClient client;
+        QSignalSpy spy(&client, &EngineClient::loraChanged);
+        QVERIFY(client.loraStateFor(QStringLiteral("inkling")).isEmpty());
+
+        QJsonObject payload{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("model"), QStringLiteral("inkling")},
+            {QStringLiteral("supported"), true},
+            {QStringLiteral("lora_dir"), QStringLiteral("/tmp/test_loras")},
+            {QStringLiteral("active"),
+             QJsonObject{
+                 {QStringLiteral("loaded"), true},
+                 {QStringLiteral("active"), true},
+                 {QStringLiteral("name"), QStringLiteral("inkling-2-mini-4chan-anon-graft")},
+                 {QStringLiteral("mode"), QStringLiteral("runtime")},
+                 {QStringLiteral("scale"), 1.25},
+                 {QStringLiteral("rank"), 64},
+                 {QStringLiteral("live_scale_supported"), true},
+             }},
+            {QStringLiteral("available"),
+             QJsonArray{QJsonObject{
+                 {QStringLiteral("id"), QStringLiteral("inkling-2-mini-4chan-anon-graft")},
+                 {QStringLiteral("compatible"), true},
+                 {QStringLiteral("rank"), 64},
+             }}},
+        };
+        client.ingestLoraJson(QStringLiteral("inkling"), payload);
+        QCOMPARE(spy.count(), 1);
+
+        const QVariantMap st = client.loraStateFor(QStringLiteral("inkling"));
+        QCOMPARE(st.value(QStringLiteral("supported")).toBool(), true);
+        const QVariantMap act = st.value(QStringLiteral("active")).toMap();
+        QCOMPARE(act.value(QStringLiteral("loaded")).toBool(), true);
+        QCOMPARE(act.value(QStringLiteral("name")).toString(), QStringLiteral("inkling-2-mini-4chan-anon-graft"));
+        QCOMPARE(act.value(QStringLiteral("scale")).toDouble(), 1.25);
+        QCOMPARE(st.value(QStringLiteral("available")).toList().size(), 1);
+    }
+
+    void logitLensPinAnd3DVolumeMode() {
+        LogitLensCanvas canvas;
+        canvas.setSize(QSizeF(820, 480));
+        QVariantMap res;
+        res.insert(QStringLiteral("layers"), QVariantList{0, 10, 20, 30});
+        res.insert(QStringLiteral("layer_labels"), QVariantList{"L0", "L10", "L20", "L30"});
+        res.insert(QStringLiteral("prompt_tokens"), QVariantList{"The", "boot", "uses"});
+        QVariantList cells;
+        const QList<int> ls = {0, 10, 20, 30};
+        for (int li = 0; li < ls.size(); ++li) {
+            for (int pi = 0; pi < 3; ++pi) {
+                cells.append(QVariantMap{
+                    {QStringLiteral("layer"), ls[li]},
+                    {QStringLiteral("pos"), pi},
+                    {QStringLiteral("entropy"), 4.0 - li * 0.9},
+                    {QStringLiteral("kl_to_final"), (3 - li) * 0.7},
+                    {QStringLiteral("top_k"), QVariantList{
+                        QVariantMap{{QStringLiteral("id"), 99}, {QStringLiteral("text"), QStringLiteral(" Euro")}, {QStringLiteral("prob"), 0.12 + 0.25 * li}},
+                        QVariantMap{{QStringLiteral("id"), 100}, {QStringLiteral("text"), QStringLiteral(" Lira")}, {QStringLiteral("prob"), 0.15}},
+                    }},
+                });
+            }
+        }
+        res.insert(QStringLiteral("cells"), cells);
+        canvas.setResult(res);
+
+        QVERIFY(!canvas.hasPinnedToken());
+        QVERIFY(!canvas.volumeMode());
+        canvas.pinToken(99, QStringLiteral(" Euro"));
+        QVERIFY(canvas.hasPinnedToken());
+        QCOMPARE(canvas.pinnedTokenId(), 99);
+        QCOMPARE(canvas.pinnedTokenText(), QStringLiteral(" Euro"));
+
+        QImage img2d(820, 480, QImage::Format_ARGB32_Premultiplied);
+        img2d.fill(Qt::black);
+        {
+            QPainter p(&img2d);
+            canvas.paint(&p);
+        }
+        QVERIFY(!img2d.isNull());
+
+        canvas.setVolumeMode(true);
+        QVERIFY(canvas.volumeMode());
+        QImage img3d(820, 480, QImage::Format_ARGB32_Premultiplied);
+        img3d.fill(Qt::black);
+        {
+            QPainter p(&img3d);
+            canvas.paint(&p);
+        }
+        QVERIFY(img3d != img2d);
+
+        canvas.clearPinnedToken();
+        QVERIFY(!canvas.hasPinnedToken());
+    }
+
+    void autobraneCausalOverlayAndLayerJump() {
+        AutobraneFlightItem flight;
+        QVERIFY(!flight.hasCausalOverlay());
+        QCOMPARE(flight.causalEdgeCount(), 0);
+
+        const QVariantMap chain{
+            {QStringLiteral("target_token_text"), QStringLiteral(" Euro")},
+            {QStringLiteral("nodes"), QVariantList{
+                QVariantMap{{QStringLiteral("id"), QStringLiteral("n0")}, {QStringLiteral("label"), QStringLiteral("Italy")}, {QStringLiteral("kind"), QStringLiteral("verbal")}, {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), 0.2}, {QStringLiteral("brane_lat"), 0.5}},
+                QVariantMap{{QStringLiteral("id"), QStringLiteral("n1")}, {QStringLiteral("label"), QStringLiteral("ξ[geo→cur]")}, {QStringLiteral("kind"), QStringLiteral("xi_atom")}, {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), 0.9}, {QStringLiteral("brane_lat"), -0.2}},
+                QVariantMap{{QStringLiteral("id"), QStringLiteral("out")}, {QStringLiteral("label"), QStringLiteral(" Euro")}, {QStringLiteral("kind"), QStringLiteral("output")}, {QStringLiteral("has_brane_pos"), true}, {QStringLiteral("brane_lon"), 1.3}, {QStringLiteral("brane_lat"), 0.2}},
+            }},
+            {QStringLiteral("edges"), QVariantList{
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("n0")}, {QStringLiteral("dst_id"), QStringLiteral("n1")}, {QStringLiteral("causal_effect"), 0.62}, {QStringLiteral("control_effect"), 0.08}, {QStringLiteral("clears_control"), true}},
+                QVariantMap{{QStringLiteral("src_id"), QStringLiteral("n1")}, {QStringLiteral("dst_id"), QStringLiteral("out")}, {QStringLiteral("causal_effect"), 0.55}, {QStringLiteral("control_effect"), 0.06}, {QStringLiteral("clears_control"), true}},
+            }},
+        };
+        flight.setThoughtChainOverlay(chain);
+        QVERIFY(flight.hasCausalOverlay());
+        QCOMPARE(flight.causalEdgeCount(), 2);
+        QVERIFY(flight.causalOverlaySummary().contains(QStringLiteral("Euro")));
+
+        flight.jumpToModelLayer(24);
+        flight.clearThoughtChainOverlay();
+        QVERIFY(!flight.hasCausalOverlay());
+        QCOMPARE(flight.causalEdgeCount(), 0);
+    }
+
+    void spaceViewerXiElevationMode() {
+        SpaceViewerItem viewer;
+        viewer.setSize(QSizeF(800, 500));
+        QCOMPARE(viewer.xiAtomCount(), 0);
+        const QVariantList atoms = {
+            QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("a0")}, {QStringLiteral("label"), QStringLiteral("ξ[test_xeno]")}, {QStringLiteral("status"), QStringLiteral("xeno")}, {QStringLiteral("auroc"), 0.94}, {QStringLiteral("elevation"), 0.82}, {QStringLiteral("nearest_token_texts"), QVariantList{"alpha", "beta"}}},
+            QVariantMap{{QStringLiteral("atom_id"), QStringLiteral("a1")}, {QStringLiteral("label"), QStringLiteral("ξ[test_ver]")}, {QStringLiteral("status"), QStringLiteral("verified")}, {QStringLiteral("auroc"), 0.91}, {QStringLiteral("elevation"), 0.35}, {QStringLiteral("nearest_token_texts"), QVariantList{"gamma"}}},
+        };
+        viewer.setSpaceAtoms(atoms);
+        QCOMPARE(viewer.xiAtomCount(), 2);
+        viewer.setViewMode(QStringLiteral("xi"));
+        QCOMPARE(viewer.viewMode(), QStringLiteral("xi"));
+
+        QImage img(800, 500, QImage::Format_ARGB32_Premultiplied);
+        img.fill(QColor(8, 8, 12));
+        {
+            QPainter p(&img);
+            viewer.paint(&p);
+        }
+        // Verify non-blank render (grid + elevated ξ atoms drawn)
+        int nonBgPixels = 0;
+        for (int y = 0; y < img.height(); y += 4) {
+            for (int x = 0; x < img.width(); x += 4) {
+                const QRgb px = img.pixel(x, y);
+                if (qRed(px) > 25 || qGreen(px) > 25 || qBlue(px) > 30) ++nonBgPixels;
+            }
+        }
+        QVERIFY2(nonBgPixels > 100, qPrintable(QStringLiteral("Expected elevated ξ scene pixels, got %1").arg(nonBgPixels)));
     }
 
 private:

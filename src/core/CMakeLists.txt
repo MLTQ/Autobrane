@@ -1,6 +1,7 @@
 add_library(autobrane_core STATIC
   hardware_probe.cpp
   config.cpp
+  lora.cpp
   safetensors.cpp
   npz_io.cpp
   tap_stream.cpp

@@ -25,6 +25,7 @@ namespace ingine::model {
 
 class CrownTori;
 class KvField;
+class LoraRuntime;
 
 // ------------------------------------------------------------------------------------ weights.py constants
 
@@ -328,6 +329,8 @@ struct State {
   Tensor ablate_count;        // int32 [1] (0 = neutral fast-exit, 1..MAX_ABLATE = active)
   // Optional Stranded Multi-Filament Euler Crown-Tori overlay (sits between final_read `xf` and frozen unembed head).
   std::shared_ptr<CrownTori> crown_tori;
+  // Optional unmerged runtime PEFT LoRA adapter (CUDA-graph safe; live scale updated via 4-byte device copy).
+  std::shared_ptr<LoraRuntime> lora;
   int length = 0;             // tokens in the context (host copy; decode steps do not advance it)
 
   std::vector<DeviceBuffer> storage;

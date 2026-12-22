@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="braneSurf" x1="8%" y1="18%" x2="92%" y2="82%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#E879F9"/>
+    </linearGradient>
+    <linearGradient id="braneUnder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#D97706" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#C026D3" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="braneRim" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="50%" stop-color="#FDE68A"/>
+      <stop offset="100%" stop-color="#F5D0FE"/>
+    </linearGradient>
+    <radialGradient id="braneGlow" cx="50%" cy="56%" r="44%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.36"/>
+      <stop offset="55%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#070912" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- Ambient under-glow -->
+  <ellipse cx="32" cy="40" rx="25" ry="13" fill="url(#braneGlow)"/>
+  <!-- Lower ghost echo sheet (depth wave) -->
+  <path d="M 8 38 C 16 32, 23 44, 32 37 C 41 30, 48 41, 56 34 C 52 44, 44 50, 35 48 C 25 46, 17 53, 10 47 Z"
+        fill="url(#braneUnder)" stroke="#38BDF8" stroke-opacity="0.4" stroke-width="0.9"/>
+  <!-- Main wiggling flying-carpet brane sheet with lifted curled corners -->
+  <path d="M 6 30
+           C 14 21, 21 34, 30 24
+           C 39 14, 47 25, 58 17
+           C 57 26, 54 34, 51 39
+           C 42 46, 35 35, 26 44
+           C 18 51, 12 41, 6 43
+           C 7 38, 7 34, 6 30 Z"
+        fill="url(#braneSurf)" fill-opacity="0.88" stroke="url(#braneRim)" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Luminous undulating longitudinal contour lines -->
+  <path d="M 8 34 C 16 26, 23 37, 32 28 C 41 19, 48 29, 56 23"
+        fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M 8 39 C 16 32, 23 42, 32 34 C 40 26, 47 35, 53 30"
+        fill="none" stroke="#FEF08A" stroke-opacity="0.65" stroke-width="1.0" stroke-linecap="round"/>
+  <!-- Luminous undulating cross-grid contours -->
+  <path d="M 16 26 C 17 34, 15 40, 14 45" fill="none" stroke="#E0F2FE" stroke-opacity="0.55" stroke-width="0.95"/>
+  <path d="M 27 25 C 28 32, 27 38, 25 44" fill="none" stroke="#FEF9C3" stroke-opacity="0.6" stroke-width="0.95"/>
+  <path d="M 38 20 C 39 27, 38 34, 37 40" fill="none" stroke="#FDE68A" stroke-opacity="0.6" stroke-width="0.95"/>
+  <path d="M 49 20 C 49 27, 48 33, 46 39" fill="none" stroke="#F5D0FE" stroke-opacity="0.6" stroke-width="0.95"/>
+  <!-- Iridescent crest sparks at lifted wave peaks -->
+  <circle cx="38" cy="20" r="2.1" fill="#FEF08A"/>
+  <circle cx="15" cy="26" r="1.7" fill="#7DD3FC"/>
+  <circle cx="55" cy="19" r="1.8" fill="#F5D0FE"/>
+  <circle cx="26" cy="43" r="1.5" fill="#38BDF8"/>
+</svg>

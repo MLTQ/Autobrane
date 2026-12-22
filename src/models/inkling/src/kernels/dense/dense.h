@@ -32,7 +32,8 @@ void proj(const __nv_bfloat16* xin, int M, Matrix w, const int* segments, int ns
 // x bf16 [M, 3072]; conv_w fp32 [H, 4]; conv_state fp32 [3, H]; out fp32 [M, H]; conv_hist fp32 [M, H]
 // (BF16-rounded conv inputs, for speculative rollback) or nullptr.
 void proj_conv(const __nv_bfloat16* x, int M, Matrix w, const float* conv_w, float* conv_state, float* out,
-               float* conv_hist, bool pdl, cudaStream_t stream, const kernels::TreePlan* tree = nullptr);
+               float* conv_hist, bool pdl, cudaStream_t stream, const kernels::TreePlan* tree = nullptr,
+               const float* lora_delta = nullptr);
 
 // head: out[m, v] = 30 tanh(bf16(w_v . x[m]) / 30), x bf16 [M, H], out fp32 [M, V], V = w.rows.
 void head(const __nv_bfloat16* x, int M, Matrix w, float* out, bool pdl, cudaStream_t stream);
@@ -50,7 +51,7 @@ void dequant_rows(const void* q, const float* scale, int rows, int K, __nv_bfloa
 // router: x bf16 [M, H]; w [128, H] fp32 (w_fp32) or bf16 holding BF16 values; bias fp32 [128];
 // idx int32 [M, 8] (descending score), wts fp32 [M, 8] = 8 s / (sum s + 1e-20).
 void router(const __nv_bfloat16* x, int M, const void* w, bool w_fp32, const float* bias, int* idx, float* wts,
-            bool pdl, cudaStream_t stream);
+            bool pdl, cudaStream_t stream, const float* lora_delta = nullptr);
 
 // mix: ablated residual update + attention residual over block states + RMS norm (KERNELS.md).
 // Side copies: FP32 rows copied by the same launch (dst + m * dst_stride <- src + m * src_stride, `cols`

@@ -73,6 +73,7 @@ struct GemmArgs {
   const uint16_t* a = nullptr;      // activations (bf16)
   MoeWork w;                        // tiles and pair lists
   uint16_t* out = nullptr;
+  const __half* up_delta = nullptr; // optional fp16 [T * 8, 2 * kInter] interleaved (gate, up) LoRA delta
 };
 
 __device__ __forceinline__ void cp_async4(void* smem_dst, const void* gmem_src) {
@@ -303,8 +304,14 @@ __global__ void __launch_bounds__(NT, 1) wgemm_kernel(const GemmArgs g) {
 #pragma unroll
       for (int nt = 0; nt < 2; ++nt) {
         const int cl = warp * 16 + nt * 8 + c * 2;  // column inside the tile
-        const float c0 = acc[mt][nt][2 * half], c1 = acc[mt][nt][2 * half + 1];
+        float c0 = acc[mt][nt][2 * half], c1 = acc[mt][nt][2 * half + 1];
         if constexpr (MODE == Mode::Up) {
+          if (g.up_delta) {
+            const float2 d01 = __half22float2(
+                *reinterpret_cast<const __half2*>(g.up_delta + size_t(pb + row) * (2 * kInter) + n0 + cl));
+            c0 += d01.x;
+            c1 += d01.y;
+          }
           const float gt = round_bf16(c0), u = round_bf16(c1);
           const float sig = 1.f / (1.f + expf(-gt));
           const float v = __fmul_rn(__fmul_rn(softcap(gt, 4.f), sig), softcap(u, 25.f));
@@ -365,8 +372,9 @@ void set_oq3_codebook(const float* h_cb_8) {
 }
 
 void moe_gate_up(const MoeExperts& e, const __nv_bfloat16* x, int T, const MoeWork& w, __nv_bfloat16* act,
-                 cudaStream_t stream) {
-  const GemmArgs g = expert_args(e.w13, e.w13_scale, e.w13_factor, x, w, act);
+                 cudaStream_t stream, const __half* lora_up_delta) {
+  GemmArgs g = expert_args(e.w13, e.w13_scale, e.w13_factor, x, w, act);
+  g.up_delta = lora_up_delta;
   switch (e.fmt) {
     case FMT_NVFP4: launch_rows<FMT_NVFP4, Mode::Up, kHidden>(g, moe_tile_rows(T), 2 * kInter / TN, moe_max_tiles(T), stream); break;
     case FMT_MXFP8: launch_rows<FMT_MXFP8, Mode::Up, kHidden>(g, moe_tile_rows(T), 2 * kInter / TN, moe_max_tiles(T), stream); break;

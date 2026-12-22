@@ -534,11 +534,19 @@ void run_layer_ffn_and_taps(const Weights& w, ModelState& state, ForwardWorkspac
                    T, cfg.hidden, cfg.streams, ForwardWorkspace::kMaxAblate, stream);
   }
 
-  // Optional Patchscopes / SelfIE single-token per-stream RMS-matched or additive JVP residual injection
+  // Optional Patchscopes / SelfIE / Swap / Thought-Chain residual patch hook
   // (ws.active_patch.d_unit_vec is always nullptr during normal decode / CUDA graph capture).
-  if (is_final_visit && ws.active_patch.d_unit_vec != nullptr && ws.active_patch.block_idx == l &&
+  const std::int32_t patch_end =
+      (ws.active_patch.block_end >= ws.active_patch.block_idx) ? ws.active_patch.block_end
+                                                               : ws.active_patch.block_idx;
+  if (is_final_visit && ws.active_patch.d_unit_vec != nullptr &&
+      l >= ws.active_patch.block_idx && l <= patch_end &&
       ws.active_patch.tok_slot >= 0 && ws.active_patch.tok_slot < T) {
-    if (ws.active_patch.additive) {
+    if (ws.active_patch.directional_ablate) {
+      gr_patch_ablate_slot(static_cast<float*>(ws.X.p), ws.active_patch.d_unit_vec,
+                           ws.active_patch.tok_slot, T, cfg.hidden, cfg.streams,
+                           ws.active_patch.scale, stream);
+    } else if (ws.active_patch.additive) {
       gr_patch_additive(static_cast<float*>(ws.X.p), ws.active_patch.d_unit_vec,
                         ws.active_patch.tok_slot, T, cfg.hidden, cfg.streams,
                         ws.active_patch.scale, stream);
@@ -4448,6 +4456,115 @@ class QwunnerGenerator final : public Generator {
     return res;
   }
 
+  PerturbedEvalResult eval_patched_trajectory(
+      std::span<const std::int32_t> prompt, std::int32_t patch_layer_start,
+      std::int32_t patch_layer_end, std::int32_t tok_slot, std::span<const float> delta_vec,
+      float scale, bool directional_ablate, std::span<const std::int32_t> capture_layers,
+      bool want_logits, std::int32_t logits_pos) override {
+    if (prompt.empty()) throw std::invalid_argument("eval_patched_trajectory: prompt cannot be empty");
+    const auto& cfg = weights_.cfg;
+    const int L = cfg.layers;
+    const int H = cfg.hidden;
+    const int V = cfg.vocab;
+    const std::int32_t T =
+        std::min<std::int32_t>(static_cast<std::int32_t>(prompt.size()), opt_.prefill_chunk);
+    const std::int32_t slot = std::clamp(tok_slot, 0, T - 1);
+    const std::int32_t l_pos = (logits_pos < 0) ? (T - 1) : std::clamp(logits_pos, 0, T - 1);
+
+    SuspendSteeringGuard steer_guard(ws_, L, stream_);
+    struct PatchResetGuard {
+      ForwardWorkspace& ws;
+      ~PatchResetGuard() {
+        ws.active_patch = {};
+        ws.traj_layer_mix_dev = nullptr;
+        ws.traj_stride_T = 0;
+      }
+    } pguard{ws_};
+
+    if (patch_layer_start >= 0 && !delta_vec.empty() && static_cast<int>(delta_vec.size()) == H &&
+        scale != 0.0f) {
+      const std::int32_t ls = std::clamp(patch_layer_start, 0, L - 1);
+      const std::int32_t le =
+          (patch_layer_end >= ls) ? std::clamp(patch_layer_end, ls, L - 1) : ls;
+      CUDA_CHECK(cudaMemcpyAsync(ws_.patch_vec_dev.p, delta_vec.data(),
+                                 static_cast<std::size_t>(H) * sizeof(float),
+                                 cudaMemcpyHostToDevice, stream_));
+      ws_.active_patch.block_idx = ls;
+      ws_.active_patch.block_end = le;
+      ws_.active_patch.tok_slot = slot;
+      ws_.active_patch.d_unit_vec = static_cast<const float*>(ws_.patch_vec_dev.p);
+      ws_.active_patch.scale = scale;
+      ws_.active_patch.blend = 1.0f;
+      ws_.active_patch.additive = !directional_ablate;
+      ws_.active_patch.directional_ablate = directional_ablate;
+    }
+
+    state_.reset(cfg, stream_);
+    DeviceBuffer traj_dev;
+    if (!capture_layers.empty()) {
+      traj_dev = DeviceBuffer(static_cast<std::size_t>(L) * T * H * 2);
+      ws_.traj_layer_mix_dev = static_cast<__nv_bfloat16*>(traj_dev.p);
+      ws_.traj_stride_T = T;
+    }
+
+    prepare_step_inputs(weights_, state_, ws_, prompt.data(), T, 0, stream_);
+    forward_body(weights_, state_, ws_, T, 0, /*is_decode_graph=*/false,
+                 /*all_token_logits=*/false, cublas_, stream_, &aux_);
+    ws_.traj_layer_mix_dev = nullptr;
+    ws_.traj_stride_T = 0;
+
+    PerturbedEvalResult res;
+    auto bf16_to_f = [](std::uint16_t b) noexcept -> float {
+      const std::uint32_t u = static_cast<std::uint32_t>(b) << 16;
+      float f = 0.0f;
+      std::memcpy(&f, &u, 4);
+      return std::isfinite(f) ? f : 0.0f;
+    };
+
+    if (!capture_layers.empty()) {
+      // Also compute final_mixer(X_{L-1}) so capturing layer L-1 returns exact final_mix!
+      bool need_final = false;
+      for (std::int32_t cl : capture_layers) {
+        if (std::clamp(cl, 0, L - 1) == L - 1) need_final = true;
+      }
+      if (need_final) {
+        run_gr_read(cfg, weights_.final_mixer, static_cast<const float*>(ws_.X.p), T, false, ws_,
+                    cublas_, stream_);
+      }
+      res.dst_residuals.resize(capture_layers.size() * static_cast<std::size_t>(T) * H);
+      std::vector<std::uint16_t> raw(static_cast<std::size_t>(T) * H);
+      for (std::size_t ci = 0; ci < capture_layers.size(); ++ci) {
+        const int cl = std::clamp(capture_layers[ci], 0, L - 1);
+        const void* src_ptr =
+            (cl == L - 1)
+                ? static_cast<const void*>(ws_.mix.p)
+                : static_cast<const void*>(static_cast<const std::uint16_t*>(traj_dev.p) +
+                                           static_cast<std::size_t>(cl) * T * H);
+        CUDA_CHECK(cudaMemcpyAsync(raw.data(), src_ptr, raw.size() * 2, cudaMemcpyDeviceToHost,
+                                   stream_));
+        CUDA_CHECK(cudaStreamSynchronize(stream_));
+        float* dst = res.dst_residuals.data() + ci * static_cast<std::size_t>(T) * H;
+        for (std::size_t i = 0; i < raw.size(); ++i) dst[i] = bf16_to_f(raw[i]);
+      }
+    }
+
+    if (want_logits) {
+      const float* x_slot = static_cast<const float*>(ws_.X.p) +
+                            static_cast<std::size_t>(l_pos) * cfg.stream_hidden();
+      run_gr_read(cfg, weights_.final_mixer, x_slot, 1, false, ws_, cublas_, stream_);
+      run_lm_head(weights_, ws_, static_cast<const __nv_bfloat16*>(ws_.mix.p), 1,
+                  static_cast<float*>(ws_.logits.p), cublas_, stream_);
+      res.logits.resize(static_cast<std::size_t>(V));
+      CUDA_CHECK(cudaMemcpyAsync(res.logits.data(), ws_.logits.p,
+                                 static_cast<std::size_t>(V) * sizeof(float),
+                                 cudaMemcpyDeviceToHost, stream_));
+      CUDA_CHECK(cudaStreamSynchronize(stream_));
+    }
+
+    state_.reset(cfg, stream_);
+    return res;
+  }
+
  private:
   bool is_any_tap_suppressed() const noexcept {
     if (taps_) return taps_->suppressed();
@@ -4942,6 +5059,19 @@ class ManageableGenerator final : public Generator {
     bind_primary_locked();
     return inner_->eval_perturbed(prompt, src_layer, dst_layer, tok_slot, delta_vec, scale,
                                   all_positions, want_logits);
+  }
+
+  PerturbedEvalResult eval_patched_trajectory(
+      std::span<const std::int32_t> prompt, std::int32_t patch_layer_start,
+      std::int32_t patch_layer_end, std::int32_t tok_slot, std::span<const float> delta_vec,
+      float scale, bool directional_ablate, std::span<const std::int32_t> capture_layers,
+      bool want_logits, std::int32_t logits_pos) override {
+    std::shared_lock<std::shared_mutex> ilk(inner_mu_);
+    if (!inner_) throw std::runtime_error("model is unloaded");
+    bind_primary_locked();
+    return inner_->eval_patched_trajectory(prompt, patch_layer_start, patch_layer_end, tok_slot,
+                                           delta_vec, scale, directional_ablate, capture_layers,
+                                           want_logits, logits_pos);
   }
 
  private:

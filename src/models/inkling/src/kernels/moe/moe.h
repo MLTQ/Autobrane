@@ -26,7 +26,8 @@ void set_oq3_codebook(const float* h_cb_8);
 // MXFP8: w13 e4m3 [128, 2I, H], w13_scale u8 E8M0 [128, 2I, H/32], factor unused (may be null).
 // pdl: the kernel waits for its predecessor before reading anything.
 void moe_up(const __nv_bfloat16* x, int M, const int* idx, const void* w13, const void* w13_scale,
-            const float* w13_factor, Format fmt, __nv_bfloat16* out, bool pdl, cudaStream_t stream);
+            const float* w13_factor, Format fmt, __nv_bfloat16* out, bool pdl, cudaStream_t stream,
+            const float* lora_up_delta = nullptr);
 
 // moe_down: W2 GEMV + routing-weighted sum + post-MLP conv with state update. act bf16 [M, 8, I],
 // wts fp32 [M, 8], w2 [128, H, I(/2)] + scales [128, H, I/16 | I/32] (+ factor), conv_w fp32 [H, 4],
@@ -35,7 +36,7 @@ void moe_up(const __nv_bfloat16* x, int M, const int* idx, const void* w13, cons
 void moe_down(const __nv_bfloat16* act, int M, const int* idx, const float* wts, const void* w2,
               const void* w2_scale, const float* w2_factor, Format fmt, const float* conv_w, float* conv_state,
               float* out, float* conv_hist, bool pdl, cudaStream_t stream,
-              const kernels::TreePlan* tree = nullptr);
+              const kernels::TreePlan* tree = nullptr, const float* lora_down_delta = nullptr);
 
 // dequant_experts: decode experts[0..n) (int32 device) of one weight ([128, rows, cols] in checkpoint
 // encoding: NVFP4 codes u8 [128, rows, cols/2] + e4m3 scales [128, rows, cols/16] + factor fp32 [128];

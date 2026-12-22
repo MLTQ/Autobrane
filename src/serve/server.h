@@ -4,6 +4,7 @@
 #include "autobrane/decision_api.h"
 #include "core/tap_stream.h"
 #include "interp/space_builder.h"
+#include "serve/causal_lens_service.h"
 #include "serve/concept_library_service.h"
 #include "serve/hermes_watcher.h"
 #include "serve/live_hub.h"
@@ -36,6 +37,7 @@ class AutobraneServer {
   VRAMCoordinator& coordinator() noexcept { return coord_; }
   XenobraneService& xenobrane() noexcept { return xeno_; }
   ConceptLibraryService& concept_library() noexcept { return concepts_; }
+  CausalLensService& causal_lens() noexcept { return causal_lens_; }
   LoomService& loom() noexcept { return loom_; }
   SetupManager& setup_manager() noexcept { return setup_; }
 
@@ -63,6 +65,7 @@ class AutobraneServer {
   HermesSwitchWatcher hermes_;
   XenobraneService xeno_;
   ConceptLibraryService concepts_;
+  CausalLensService causal_lens_;
   LoomService loom_;
   SetupManager setup_;
   LiveOutputHub live_hub_;

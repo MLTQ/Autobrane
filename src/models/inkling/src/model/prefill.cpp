@@ -11,6 +11,7 @@
 #include "model/crown_tori.h"
 #include "model/deep_crown.h"
 #include "model/kv_field.h"
+#include "model/lora.h"
 #include "model/model_kernels.h"
 
 #include "core/device.h"
@@ -353,6 +354,7 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     const int R = proj_rows(layer.full);
     const __nv_bfloat16* wp = bf16_rows(layer.wproj);
     const bool single = !layer.full && !msgs;
+    LoraRuntime* lora = st.lora.get();
     if (single) {
       gemm_->run(xin_, H, wp, H, proj_, R, false, T, R, H, s);
     } else {
@@ -369,6 +371,9 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
         gemm_->run(xin_ + std::size_t(part.input) * slab, H, wp + std::size_t(part.begin) * H, H, proj_ + part.begin,
                    R, false, T, part.end - part.begin, H, s);
       }
+    }
+    if (lora) {
+      lora->apply_proj_prefill(l, xin_, T, layer.full, msgs, proj_, R, s);
     }
 
     // ---- attention
@@ -476,6 +481,9 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     // ---- output projection + post-attention conv
     const __nv_bfloat16* wo = bf16_rows(layer.wo);
     gemm_->run(attn_out_, HEADS * HEAD_DIM, wo, HEADS * HEAD_DIM, wo_out_, H, false, T, H, HEADS * HEAD_DIM, s);
+    if (lora) {
+      lora->apply_wo_prefill(l, attn_out_, T, wo_out_, s);
+    }
     if (hook && hook->on_linear) {
       hook->on_linear(l, p, HookMatrix::Wo, attn_out_, false, wo_out_, false, T, HEADS * HEAD_DIM, H, s);
     }
@@ -500,6 +508,9 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
 
     // ---- routed experts (model._moe_grouped) + post-MLP conv
     gemm_->run(xm_, H, bf16p(layer.router_bf16), H, router_logits_, EXPERTS, true, T, EXPERTS, H, s);
+    if (lora) {
+      lora->apply_router_prefill(l, xm_, T, router_logits_, s);
+    }
     if (hook && hook->on_linear) {
       hook->on_linear(l, p, HookMatrix::Router, xm_, false, router_logits_, true, T, H, EXPERTS, s);
     }
@@ -510,9 +521,13 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     const Experts& ex = layer.experts;
     const pk::MoeExperts me{static_cast<int>(ex.fmt), ex.w13.data, ex.w13_scale.data,
                             f32p(ex.w13_factor), ex.w2.data, ex.w2_scale.data, f32p(ex.w2_factor)};
-    pk::moe_gate_up(me, xm_, T, work, act_, s);
+    const __half* up_lora = lora ? lora->compute_moe_up_prefill(l, xm_, T, work, s) : nullptr;
+    pk::moe_gate_up(me, xm_, T, work, act_, s, up_lora);
     pk::moe_down(me, act_, T, work, down_, s);
     pk::moe_combine(down_, wts_, T, moe_sum_, s);
+    if (lora) {
+      lora->apply_moe_down_prefill(l, act_, T, work, idx_, wts_, moe_sum_, s);
+    }
     pk::static_conv(moe_sum_, H, T, H, f32p(layer.mlp_conv), st.conv_mlp_at(v), y2_, s);
     pk::conv_state_update(st.conv_mlp_at(v), moe_sum_, H, T, H, s);
     if (hook && hook->on_visit_out) hook->on_visit_out(v, l, p, y2_, T, H, s);

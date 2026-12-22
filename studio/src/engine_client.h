@@ -81,6 +81,9 @@ class EngineClient : public QObject {
     // Lens & Affect busy states
     Q_PROPERTY(bool logitLensBusy READ logitLensBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool jacobianLensBusy READ jacobianLensBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool swapBusy READ swapBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool raceBusy READ raceBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool thoughtChainBusy READ thoughtChainBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool affectBusy READ affectBusy NOTIFY affectChanged)
     Q_PROPERTY(QVariantMap affectTriplet READ affectTriplet NOTIFY affectChanged)
 
@@ -121,6 +124,10 @@ class EngineClient : public QObject {
     Q_PROPERTY(QVariantMap braidSelvesResult READ braidSelvesResult NOTIFY braidChanged)
     Q_PROPERTY(QVariantMap braidLesionResult READ braidLesionResult NOTIFY braidChanged)
     Q_PROPERTY(QVariantMap braidLinkMass READ braidLinkMass NOTIFY braidChanged)
+
+    // Universal PEFT LoRA Adapter Management (/v1/lora*)
+    Q_PROPERTY(QVariantMap loraByModel READ loraByModel NOTIFY loraChanged)
+    Q_PROPERTY(bool loraBusy READ loraBusy NOTIFY loraChanged)
 
 public:
     explicit EngineClient(QObject *parent = nullptr);
@@ -194,6 +201,9 @@ public:
 
     bool logitLensBusy() const { return m_logitLensBusy; }
     bool jacobianLensBusy() const { return m_jacobianLensBusy; }
+    bool swapBusy() const { return m_swapBusy; }
+    bool raceBusy() const { return m_raceBusy; }
+    bool thoughtChainBusy() const { return m_thoughtChainBusy; }
     bool affectBusy() const { return m_affectBusy; }
     QVariantMap affectTriplet() const { return m_affectTriplet; }
 
@@ -225,6 +235,8 @@ public:
     QVariantMap braidSelvesResult() const { return m_braidSelvesResult; }
     QVariantMap braidLesionResult() const { return m_braidLesionResult; }
     QVariantMap braidLinkMass() const { return m_braidLinkMass; }
+    QVariantMap loraByModel() const { return m_loraByModel; }
+    bool loraBusy() const { return m_loraBusy; }
 
     // Polling & Lifecycle
     Q_INVOKABLE void startPolling(int intervalMs = 1800);
@@ -302,10 +314,19 @@ public:
     Q_INVOKABLE void runAffectTripletProbe(const QString &modelId, const QString &prompt,
                                            const QVariantMap &vectorSpec, int maxTokens = 96);
 
-    // Per-Model Runtime Config, Loop Passes & Native Space Builder
+    // Per-Model Runtime Config, Loop Passes, LoRA Adapters & Native Space Builder
     Q_INVOKABLE void updateModelConfig(const QString &modelId, const QVariantMap &patch,
                                        bool reload = false);
     Q_INVOKABLE void setLoopPasses(const QString &modelId, int passes);
+    Q_INVOKABLE QVariantMap loraStateFor(const QString &modelId) const;
+    Q_INVOKABLE void fetchLora(const QString &modelId);
+    Q_INVOKABLE void loadLora(const QString &modelId, const QString &path, double scale = 1.0,
+                              const QString &mode = QStringLiteral("runtime"),
+                              const QString &dtype = QStringLiteral("auto"), bool reload = true);
+    Q_INVOKABLE void setLoraScale(const QString &modelId, double scale, bool saveConfig = false);
+    Q_INVOKABLE void unloadLora(const QString &modelId);
+    Q_INVOKABLE void downloadLora(const QString &modelId, const QString &repoId,
+                                  const QString &hfToken = {});
     Q_INVOKABLE void startSpaceBuild(const QString &modelId);
     Q_INVOKABLE void pollSpaceJobs();
     Q_INVOKABLE QVariantMap activeSpaceJob(const QString &modelId) const;
@@ -324,6 +345,28 @@ public:
                                      int srcLayer = 0, int dstLayer = -1, int tokenPos = -1,
                                      int rank = 8, int topK = 8, double epsScale = 1e-3,
                                      bool hubStrip = true);
+
+    // Causal Lens Suite: Swap (Interchange Patching), Logit Race, Thought Chain & Space ξ Atoms
+    Q_INVOKABLE void runSwapPatch(const QString &modelId, const QString &donorPrompt,
+                                  const QString &receiverPrompt,
+                                  const QString &direction = QStringLiteral("donor_to_receiver"),
+                                  const QString &subspaceMode = QStringLiteral("full"),
+                                  int layerStride = 0);
+    Q_INVOKABLE void inspectSwapCell(const QString &modelId, const QString &donorPrompt,
+                                     const QString &receiverPrompt,
+                                     const QString &direction, const QString &subspaceMode,
+                                     int layer, int pos, bool armSculptPin = false,
+                                     double pinStrength = 1.0);
+    Q_INVOKABLE void runLogitRace(const QString &modelId, const QString &prompt,
+                                  int tokenPos = -1, const QVariantList &candidateIds = {});
+    Q_INVOKABLE void runThoughtChain(const QString &modelId, const QString &prompt,
+                                     int maxThoughts = 8, bool includeXiAtoms = true,
+                                     int targetTokenId = -1);
+    Q_INVOKABLE void fetchSpaceAtoms(const QString &modelId, int maxAtoms = 128);
+    Q_INVOKABLE void injectSwapForTest(const QString &modelId, const QVariantMap &result);
+    Q_INVOKABLE void injectLogitRaceForTest(const QString &modelId, const QVariantMap &result);
+    Q_INVOKABLE void injectThoughtChainForTest(const QString &modelId, const QVariantMap &result);
+    Q_INVOKABLE void injectSpaceAtomsForTest(const QString &modelId, const QVariantList &atoms);
 
     // Sculpt Locks, Lexotomy & Raw Console Probe
     Q_INVOKABLE void fetchSculptLocks(const QString &modelId);
@@ -413,6 +456,7 @@ public:
     void ingestSteeringJson(const QString &modelId, const QJsonObject &obj);
     void ingestSpaceJobsJson(const QJsonObject &obj);
     void ingestAutobraneJobsJson(const QJsonObject &obj);
+    void ingestLoraJson(const QString &modelId, const QJsonObject &obj);
 
 signals:
     void apiBaseUrlChanged();
@@ -441,9 +485,15 @@ signals:
     void autobranePackReady(const QString &modelId, const QString &path);
     void xenoChanged();
     void braidChanged();
+    void loraChanged();
 
     void logitLensReady(const QString &modelId, const QVariantMap &result);
     void jacobianLensReady(const QString &modelId, const QVariantMap &result);
+    void swapPatchReady(const QString &modelId, const QVariantMap &result);
+    void swapCellInspected(const QString &modelId, const QVariantMap &result);
+    void logitRaceReady(const QString &modelId, const QVariantMap &result);
+    void thoughtChainReady(const QString &modelId, const QVariantMap &result);
+    void spaceAtomsReady(const QString &modelId, const QVariantList &atoms);
     void sculptLocksReady(const QString &modelId, const QVariantList &locks);
     void affectVectorDiscovered(const QString &modelId, const QString &label,
                                 const QVariantList &direction);
@@ -554,6 +604,9 @@ private:
 
     bool m_logitLensBusy = false;
     bool m_jacobianLensBusy = false;
+    bool m_swapBusy = false;
+    bool m_raceBusy = false;
+    bool m_thoughtChainBusy = false;
     bool m_affectBusy = false;
     QVariantMap m_affectTriplet;
 
@@ -590,6 +643,8 @@ private:
     QVariantMap m_braidSelvesResult;
     QVariantMap m_braidLesionResult;
     QVariantMap m_braidLinkMass;
+    QVariantMap m_loraByModel;
+    bool m_loraBusy = false;
 
     bool m_statusInFlight = false;
     bool m_hwInFlight = false;

@@ -1210,6 +1210,90 @@ class MuseBackend final : public ModelBackend {
     return res;
   }
 
+  std::string decode_token_text(int32_t token_id) const override {
+    return tokenizer_ ? tokenizer_->decode_token(token_id, false) : std::string{};
+  }
+
+  std::vector<float> project_residuals_to_logits(std::span<const float> vecs_f32,
+                                                 int count) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    if (count <= 0 || vecs_f32.empty()) return {};
+    return runtime_->project_residuals_to_logits(vecs_f32.data(), count, /*apply_final_norm=*/true,
+                                                 /*apply_softcap=*/false);
+  }
+
+  PatchedForwardResult eval_patched_forward(const PatchedForwardReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    BusyGuard bg(busy_);
+    PatchedForwardResult out;
+    if (req.token_ids.empty()) return out;
+
+    const int L = manifest_.config.text.num_hidden_layers;
+    const int H = manifest_.config.text.hidden_size;
+    const int V = manifest_.config.text.vocab_size;
+    std::vector<int32_t> ids(req.token_ids.begin(), req.token_ids.end());
+    const int T = static_cast<int>(ids.size());
+    const int slot = (req.patch_pos < 0) ? (T - 1) : std::clamp(req.patch_pos, 0, T - 1);
+    const int src_l = (req.patch_layer < 0) ? -1 : std::clamp(req.patch_layer, 0, L - 1);
+    const int l_pos = (req.logits_pos < 0) ? (T - 1) : std::clamp(req.logits_pos, 0, T - 1);
+
+    std::vector<float> delta = req.delta_vec;
+    float sc = req.scale;
+    if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == H) {
+      auto base_bf16 = runtime_->extract_trajectory(ids, {src_l});
+      if (base_bf16.size() >= static_cast<std::size_t>(slot + 1) * H) {
+        double dot = 0.0;
+        for (int i = 0; i < H; ++i) {
+          dot += static_cast<double>(bf16_bits_to_f32(base_bf16[static_cast<std::size_t>(slot) * H + i])) *
+                 delta[static_cast<std::size_t>(i)];
+        }
+        sc = (dot > 0.0) ? static_cast<float>(-req.scale * dot) : 0.0f;
+      }
+    }
+
+    std::vector<int> cap_layers = req.capture_layers;
+    for (int& l : cap_layers) l = std::clamp(l, 0, L - 1);
+
+    out.supported = true;
+    out.hidden_dim = H;
+    out.vocab_size = V;
+    out.num_tokens = T;
+    out.captured_layers = cap_layers;
+    out.captured_residuals.resize(cap_layers.size() * static_cast<std::size_t>(T) * H, 0.0f);
+
+    bool got_logits = false;
+    for (std::size_t ci = 0; ci < cap_layers.size(); ++ci) {
+      std::vector<float> h_cap, lg_last;
+      const bool want_last = req.return_logits && !got_logits && l_pos == T - 1 && cap_layers[ci] == L - 1;
+      runtime_->extract_perturbed_layer(ids, src_l, cap_layers[ci], slot, delta, sc, true,
+                                        want_last, &h_cap, want_last ? &lg_last : nullptr);
+      if (h_cap.size() >= static_cast<std::size_t>(T) * H) {
+        std::copy_n(h_cap.data(), static_cast<std::size_t>(T) * H,
+                    out.captured_residuals.data() + ci * static_cast<std::size_t>(T) * H);
+      }
+      if (want_last && static_cast<int>(lg_last.size()) >= V) {
+        out.logits = std::move(lg_last);
+        got_logits = true;
+      }
+    }
+    if (req.return_logits && !got_logits) {
+      std::vector<float> h_fin, lg_last;
+      runtime_->extract_perturbed_layer(ids, src_l, L - 1, slot, delta, sc, true,
+                                        l_pos == T - 1, &h_fin, l_pos == T - 1 ? &lg_last : nullptr);
+      if (l_pos == T - 1 && static_cast<int>(lg_last.size()) >= V) {
+        out.logits = std::move(lg_last);
+      } else if (h_fin.size() >= static_cast<std::size_t>(l_pos + 1) * H) {
+        out.logits = runtime_->project_residuals_to_logits(
+            h_fin.data() + static_cast<std::size_t>(l_pos) * H, 1, /*apply_final_norm=*/true,
+            /*apply_softcap=*/true);
+      }
+    }
+    return out;
+  }
+
  private:
   struct BusyGuard {
     std::atomic<bool>& flag;

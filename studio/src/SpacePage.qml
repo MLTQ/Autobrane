@@ -21,6 +21,7 @@ Item {
 
     property bool legendOpen: true
     property string manualSpacePath: ""
+    property bool xiAtomsAutoFetched: false
 
     readonly property var modelInfoObj: (engine.backends && engine.backends[root.modelId])
                                         ? engine.backends[root.modelId] : ({})
@@ -41,6 +42,18 @@ Item {
     readonly property bool loaded: spaceView.loaded
     readonly property int tokenCount: spaceView.tokenCount
     readonly property int traceLength: spaceView.traceLength
+    readonly property int xiAtomCount: spaceView.xiAtomCount
+
+    function maybeAutoFetchSpaceAtoms() {
+        if (visible && engine.connected && spaceView.xiAtomCount === 0 && !xiAtomsAutoFetched) {
+            xiAtomsAutoFetched = true
+            engine.fetchSpaceAtoms(root.modelId, 128)
+        }
+    }
+
+    onModelIdChanged: xiAtomsAutoFetched = false
+    onVisibleChanged: maybeAutoFetchSpaceAtoms()
+    Component.onCompleted: maybeAutoFetchSpaceAtoms()
 
     Connections {
         target: filePicker
@@ -64,6 +77,11 @@ Item {
         function onLiveSnapshotChanged() {
             if (engine.liveModelKey === root.modelId && engine.liveTokenPpls && engine.liveTokenPpls.length > 0) {
                 spaceView.syncExternalLiveTokens(engine.liveRunId, engine.liveTokenPpls)
+            }
+        }
+        function onSpaceAtomsReady(mid, atoms) {
+            if (mid === root.modelId) {
+                spaceView.setSpaceAtoms(atoms)
             }
         }
     }
@@ -155,6 +173,47 @@ Item {
             SpacePill { text: "A3 3D";     active: spaceView.viewMode === "A3";  onClicked: spaceView.viewMode = "A3" }
             SpacePill { text: "A3L local"; active: spaceView.viewMode === "A3L"; onClicked: spaceView.viewMode = "A3L" }
             SpacePill { text: "A2 2D";     active: spaceView.viewMode === "A2";  onClicked: spaceView.viewMode = "A2" }
+            SpacePill {
+                objectName: "spaceViewXi"
+                text: "ξ ELEV"
+                active: spaceView.viewMode === "xi"
+                activeCol: "#C084FC"
+                onClicked: {
+                    spaceView.viewMode = "xi"
+                    engine.fetchSpaceAtoms(root.modelId, 128)
+                }
+            }
+            Rectangle {
+                objectName: "spaceXiBadge"
+                visible: spaceView.xiAtomCount > 0
+                height: 22
+                width: xiBadgeTxt.implicitWidth + 12
+                radius: 4
+                color: spaceView.viewMode === "xi"
+                       ? Qt.rgba(0.75, 0.52, 0.99, 0.24)
+                       : root.cellCol
+                border.width: 1
+                border.color: spaceView.viewMode === "xi" ? "#C084FC" : root.borderCol
+                Text {
+                    id: xiBadgeTxt
+                    anchors.centerIn: parent
+                    text: "ξ " + spaceView.xiAtomCount
+                    font.family: "monospace"
+                    font.pixelSize: 10
+                    font.bold: true
+                    color: "#C084FC"
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (spaceView.viewMode !== "xi") {
+                            spaceView.viewMode = "xi"
+                        }
+                        engine.fetchSpaceAtoms(root.modelId, 128)
+                    }
+                }
+            }
 
             Rectangle { width: 1; height: 22; color: root.borderCol }
 
@@ -193,7 +252,7 @@ Item {
 
     // ── Floating Native Space Build Progress Callout (when empty or building) ────────────────────
     Rectangle {
-        visible: (!spaceView.loaded && !root.spaceBuildBusy) || root.spaceBuildBusy
+        visible: ((!spaceView.loaded && !(spaceView.viewMode === "xi" && spaceView.xiAtomCount > 0)) && !root.spaceBuildBusy) || root.spaceBuildBusy
         anchors.centerIn: parent
         width: Math.min(parent.width - 80, 480)
         height: emptyCol.implicitHeight + 28

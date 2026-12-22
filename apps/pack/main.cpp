@@ -1,4 +1,6 @@
+#include "autobrane/config.h"
 #include "autobrane/hardware.h"
+#include "autobrane/lora.h"
 #include "interp/space_builder.h"
 #include "setup/hf_downloader.h"
 #include "setup/nvfp4_packer.h"
@@ -13,6 +15,7 @@ int main(int argc, char** argv) {
   std::filesystem::path target_dir;
   std::filesystem::path space_out;
   bool build_space = false;
+  bool lora_mode = false;
   bool download = true;
   bool pack_nvfp4 = true;
   int device_id = -1;
@@ -23,6 +26,7 @@ int main(int argc, char** argv) {
     if (a == "--repo" && i + 1 < argc) repo_id = argv[++i];
     else if (a == "--dir" && i + 1 < argc) target_dir = argv[++i];
     else if (a == "--build-space") build_space = true;
+    else if (a == "--lora") { lora_mode = true; pack_nvfp4 = false; }
     else if (a == "--out" && i + 1 < argc) space_out = argv[++i];
     else if (a == "--epochs" && i + 1 < argc) umap_epochs = std::stoi(argv[++i]);
     else if (a == "--no-download") download = false;
@@ -31,9 +35,19 @@ int main(int argc, char** argv) {
     else if (a == "--help" || a == "-h") {
       std::cout << "Usage:\n"
                 << "  autobrane-pack --dir <out_dir> [--repo org/name] [--no-download] [--no-pack] [--device N]\n"
+                << "  autobrane-pack --lora --repo <org/lora-repo> [--dir <out_dir>]\n"
                 << "  autobrane-pack --build-space --dir <model_dir> --out <space.bin> [--epochs 120] [--device N]\n";
       return 0;
     }
+  }
+
+  if (lora_mode && target_dir.empty()) {
+    std::string slug = repo_id;
+    if (const auto slash = slug.rfind('/'); slash != std::string::npos) {
+      slug = slug.substr(slash + 1);
+    }
+    const auto cfg = autobrane::load_or_create_config();
+    target_dir = (cfg.lora_dir.empty() ? (cfg.data_dir / "loras") : cfg.lora_dir) / slug;
   }
 
   if (target_dir.empty()) {
@@ -68,9 +82,6 @@ int main(int argc, char** argv) {
       return 0;
     }
 
-    const auto hw = autobrane::probe_hardware(device_id);
-    const int dev = device_id >= 0 ? device_id : hw.primary_device;
-
     if (download) {
       std::cout << "[autobrane-pack] Downloading " << repo_id << " -> " << target_dir << "\n";
       autobrane::HfDownloader dl;
@@ -85,6 +96,22 @@ int main(int argc, char** argv) {
           cancel);
       std::cout << "\n";
     }
+
+    if (lora_mode) {
+      const auto desc = autobrane::inspect_lora_adapter(target_dir);
+      std::cout << "[autobrane-pack] LoRA ready: " << desc.name
+                << " (family=" << (desc.model_family.empty() ? "unknown" : desc.model_family)
+                << ", base=" << (desc.base_model.empty() ? "unspecified" : desc.base_model)
+                << ", r=" << desc.rank << ", alpha=" << desc.alpha
+                << ", tensors=" << desc.num_tensors
+                << ", moe=" << (desc.has_moe_adapters ? "yes" : "no")
+                << ", size=" << (desc.file_bytes / (1024ULL * 1024ULL)) << " MiB) -> "
+                << target_dir << "\n";
+      return 0;
+    }
+
+    const auto hw = autobrane::probe_hardware(device_id);
+    const int dev = device_id >= 0 ? device_id : hw.primary_device;
 
     if (pack_nvfp4) {
       const auto out_pack = target_dir / "experts_nvfp4.safetensors";

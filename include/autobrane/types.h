@@ -122,6 +122,11 @@ struct TelemetrySnapshot {
   int active_sculpt_lock_count = 0;
   int active_loop_passes = 0;
   float effective_temp = 0.0f;
+  bool lora_loaded = false;
+  float lora_scale = 0.0f;
+  std::string lora_name;
+  std::string lora_mode;
+  std::size_t lora_vram_bytes = 0;
   std::string last_error;
 };
 

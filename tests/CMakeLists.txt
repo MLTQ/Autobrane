@@ -47,6 +47,16 @@ target_link_libraries(test_loom_service PRIVATE
 add_test(NAME test_loom_service COMMAND test_loom_service)
 set_tests_properties(test_loom_service PROPERTIES LABELS "interp;serve")
 
+add_executable(test_causal_lens test_causal_lens.cpp)
+autobrane_internal_includes(test_causal_lens)
+target_link_libraries(test_causal_lens PRIVATE
+  autobrane_core
+  autobrane_interp
+  autobrane_serve
+)
+add_test(NAME test_causal_lens COMMAND test_causal_lens)
+set_tests_properties(test_causal_lens PROPERTIES LABELS "interp;serve")
+
 if(ENABLE_CASCADE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/nemotron_cascade/CMakeLists.txt)
   add_executable(test_cascade_oracle test_cascade_oracle.cu)
   autobrane_internal_includes(test_cascade_oracle)
@@ -57,4 +67,23 @@ if(ENABLE_CASCADE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/nemotron_cascade/C
   )
   add_test(NAME test_cascade_oracle COMMAND test_cascade_oracle)
   set_tests_properties(test_cascade_oracle PROPERTIES LABELS "cascade;kernels;interp")
+endif()
+
+if(ENABLE_INKLING AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/inkling/CMakeLists.txt)
+  add_executable(test_inkling_lora test_inkling_lora.cu)
+  autobrane_internal_includes(test_inkling_lora)
+  autobrane_cuda_target(test_inkling_lora)
+  target_include_directories(test_inkling_lora BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/models/inkling/include
+    ${PROJECT_SOURCE_DIR}/src/models/inkling/src
+  )
+  target_link_libraries(test_inkling_lora PRIVATE
+    autobrane_core
+    inkling_engine_core
+    nlohmann_json::nlohmann_json
+    CUDA::cudart
+    CUDA::cublas
+  )
+  add_test(NAME test_inkling_lora COMMAND test_inkling_lora)
+  set_tests_properties(test_inkling_lora PROPERTIES LABELS "inkling;lora;kernels")
 endif()

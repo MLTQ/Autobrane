@@ -9,6 +9,10 @@ studio/.qmake.stash
 *.a
 *.so
 *.tmp
+*.bin
+*.xbrn2
+*.safetensors
+*.gguf
 /models/
 /results/
 .cache/

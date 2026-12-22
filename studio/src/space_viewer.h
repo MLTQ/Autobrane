@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QQuickPaintedItem>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantList>
 
@@ -36,13 +37,17 @@ class SpaceViewerItem : public QQuickPaintedItem {
     Q_PROPERTY(QString selectedToken READ selectedToken NOTIFY selectionChanged)
     Q_PROPERTY(QVariantList categories READ categories NOTIFY categoriesChanged)
 
-    Q_PROPERTY(QString viewMode READ viewMode WRITE setViewMode NOTIFY viewChanged)         // "A3" | "A3L" | "A2"
+    Q_PROPERTY(QString viewMode READ viewMode WRITE setViewMode NOTIFY viewChanged)         // "A3" | "A3L" | "A2" | "xi"
     Q_PROPERTY(QString colorMode READ colorMode WRITE setColorMode NOTIFY viewChanged)     // "cat" | "norm" | "fid" | "iso"
     Q_PROPERTY(bool showRegions READ showRegions WRITE setShowRegions NOTIFY viewChanged)
     Q_PROPERTY(bool traceEnabled READ traceEnabled WRITE setTraceEnabled NOTIFY viewChanged)
     Q_PROPERTY(bool showTraceLabels READ showTraceLabels WRITE setShowTraceLabels NOTIFY viewChanged)
     Q_PROPERTY(bool autoOrbit READ autoOrbit WRITE setAutoOrbit NOTIFY viewChanged)
     Q_PROPERTY(double branchThreshold READ branchThreshold WRITE setBranchThreshold NOTIFY viewChanged)
+
+    // Space View C (ξ Non-Verbal Atom Elevation over 2D Vocabulary Floor)
+    Q_PROPERTY(int xiAtomCount READ xiAtomCount NOTIFY xiAtomsChanged)
+    Q_PROPERTY(bool showXiAtoms READ showXiAtoms WRITE setShowXiAtoms NOTIFY viewChanged)
 
     // 4D Playback state
     Q_PROPERTY(bool playbackActive READ playbackActive NOTIFY playbackChanged)
@@ -100,6 +105,10 @@ public:
     double branchThreshold() const { return m_branchThreshold; }
     void setBranchThreshold(double v);
 
+    int xiAtomCount() const { return static_cast<int>(m_xiAtoms.size()); }
+    bool showXiAtoms() const { return m_showXiAtoms; }
+    void setShowXiAtoms(bool v);
+
     bool playbackActive() const { return m_pbActive; }
     bool playing() const { return m_pbPlaying; }
     int playStep() const { return m_pbStep; }
@@ -121,6 +130,7 @@ public:
     Q_INVOKABLE void jumpToStep(int stepIdx);
     Q_INVOKABLE void reload();
     Q_INVOKABLE void syncExternalLiveTokens(int runId, const QVariantList &tokenPpls);
+    Q_INVOKABLE void setSpaceAtoms(const QVariantList &atoms);
 
 signals:
     void sourceChanged();
@@ -134,6 +144,7 @@ signals:
     void viewChanged();
     void playbackChanged();
     void traceChanged();
+    void xiAtomsChanged();
 
 protected:
     void hoverMoveEvent(QHoverEvent *event) override;
@@ -161,6 +172,24 @@ private:
         std::vector<TraceBranch> branches;
     };
 
+    struct XiAtom {
+        QString atomId;
+        QString label;
+        QString status;              // "xeno" | "verified" | "candidate" | "machinery"
+        float auroc = 0.f;
+        float elevation = 0.5f;      // 1.0 - max_word_cos in [0..1]
+        float maxWordCos = 0.5f;
+        int layer = 0;
+        std::vector<int> nearestTokenIds;
+        QStringList nearestTokenTexts;
+        std::vector<float> nearestWeights;
+        // Resolved coordinates (2D UMAP floor + 3D space fallbacks)
+        float floorX = 0.f;
+        float floorY = 0.f;
+        float posA3[3] = {0.f, 0.f, 0.f};
+        float posA3L[3] = {0.f, 0.f, 0.f};
+    };
+
     void reloadSpaceAsync();
     void rebuildCategoryList();
     void rebuildColorLut();
@@ -169,6 +198,12 @@ private:
     void flyToIds(const std::vector<int> &ids);
     void selectNeighbors(int tokenId);
     int pickPointAt(const QPointF &pos, bool &isTraceNodeOut, QString &traceNoteOut) const;
+    void resolveXiAtomPositions();
+    void xiAtomCoordsFor(int idx, float &x, float &y, float &z) const;
+    int pickXiAtomAt(const QPointF &pos) const;
+    QString formatXiAtomSummary(int idx) const;
+    void drawXiFloorGrid(QPainter *p, int W, int H) const;
+    void drawXiAtomsLayer(QPainter *p, int W, int H) const;
 
     bool projectPoint(float wx, float wy, float wz, double W, double H,
                       float &sx, float &sy, float &depthOut) const;
@@ -192,13 +227,21 @@ private:
     std::vector<std::uint32_t> m_colorLut;  // RGB 0x00RRGGBB per token for active colorMode
 
     // View & display options
-    QString m_viewMode = "A3";   // "A3" | "A3L" | "A2"
+    QString m_viewMode = "A3";   // "A3" | "A3L" | "A2" | "xi"
     QString m_colorMode = "cat"; // "cat" | "norm" | "fid" | "iso"
     bool m_showRegions = true;
     bool m_traceEnabled = true;
     bool m_showTraceLabels = true;
     bool m_autoOrbit = false;
+    bool m_showXiAtoms = true;
     double m_branchThreshold = 0.03;
+
+    // Space View C (ξ Elevation) atoms & hover/selection state
+    std::vector<XiAtom> m_xiAtoms;
+    int m_hoverXiIdx = -1;
+    int m_selectedXiIdx = -1;
+    bool m_selectionFromXiHover = false;
+    QString m_savedSelectionText;
 
     // Selection / search / NN star state
     int m_focusId = -1;

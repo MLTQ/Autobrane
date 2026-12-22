@@ -34,6 +34,7 @@ enum ModelCaps : uint64_t {
   kCapLoopDepth        = 1ULL << 13,
   kCapMultiSelfStrands = 1ULL << 14,
   kCapRSLensPack       = 1ULL << 15,
+  kCapLora             = 1ULL << 16,
 };
 
 struct ModelInfo {
@@ -109,9 +110,20 @@ class ModelBackend {
   virtual LogitLensResult run_logit_lens(const LogitLensReq& req) = 0;
   virtual JacobianLensResult run_jacobian_lens(const JacobianLensReq& req) = 0;
 
+  // Universal causal-patching, direct logit projection & token decode hooks
+  virtual std::string decode_token_text(int32_t /*token_id*/) const { return {}; }
+  virtual std::vector<float> project_residuals_to_logits(std::span<const float> /*vecs_f32*/,
+                                                         int /*count*/) {
+    return {};
+  }
+  virtual PatchedForwardResult eval_patched_forward(const PatchedForwardReq& /*req*/) {
+    return {};
+  }
+
   // Optional family extensions
   virtual BraidExtension* braid_ext() { return nullptr; }
   virtual LoopExtension* loop_ext() { return nullptr; }
+  virtual LoraExtension* lora_ext() { return nullptr; }
 };
 
 using BackendFactoryFn = std::function<std::unique_ptr<ModelBackend>(const ProfileConfig&)>;

@@ -1304,6 +1304,50 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     return res;
   }
 
+  std::string decode_token_text(int32_t token_id) const override {
+    if (!chat_) return {};
+    return chat_->tokenizer().token_bytes(token_id);
+  }
+
+  std::vector<float> project_residuals_to_logits(std::span<const float> vecs_f32,
+                                                 int count) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    ActiveReqGuard req_guard(active_reqs_);
+    if (count <= 0 || vecs_f32.empty()) return {};
+    return gen_->project_lm_head_f32(vecs_f32, count);
+  }
+
+  PatchedForwardResult eval_patched_forward(const PatchedForwardReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    ActiveReqGuard req_guard(active_reqs_);
+    PatchedForwardResult out;
+    if (req.token_ids.empty()) return out;
+
+    const int L = model_cfg_.layers;
+    const int H = model_cfg_.hidden;
+    const int V = model_cfg_.vocab;
+    std::vector<std::int32_t> ids(req.token_ids.begin(), req.token_ids.end());
+    std::vector<std::int32_t> cap_l(req.capture_layers.begin(), req.capture_layers.end());
+    for (auto& l : cap_l) l = std::clamp(l, 0, L - 1);
+
+    const auto r = gen_->eval_patched_trajectory(
+        ids, req.patch_layer, req.patch_layer_end, req.patch_pos, req.delta_vec, req.scale,
+        req.directional_ablate, cap_l, req.return_logits, req.logits_pos);
+
+    out.supported = true;
+    out.used_multi_layer_stream =
+        (req.patch_layer >= 0 && req.patch_layer_end > req.patch_layer);
+    out.hidden_dim = H;
+    out.vocab_size = V;
+    out.num_tokens = static_cast<int>(ids.size());
+    out.captured_layers.assign(cap_l.begin(), cap_l.end());
+    out.captured_residuals = std::move(r.dst_residuals);
+    out.logits = std::move(r.logits);
+    return out;
+  }
+
   // ── Optional LoopExtension ────────────────────────────────────────────────────────────────────
   LoopExtension* loop_ext() override { return this; }
 

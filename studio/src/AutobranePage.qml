@@ -23,6 +23,7 @@ Item {
     property color accentFgCol: "white"
 
     signal returnToLoomRequested()
+    signal returnToLensRequested()
 
     function loadLoomChainFlight(meta, bf16Taps) {
         var ok = flight.ingestLoomChainFlight(meta, bf16Taps)
@@ -30,6 +31,14 @@ Item {
             tokenRibbon.positionViewAtBeginning()
         }
         return ok
+    }
+
+    function loadThoughtChainOverlay(chainResult) {
+        flight.setThoughtChainOverlay(chainResult)
+    }
+
+    function jumpToModelLayer(modelLayer) {
+        flight.jumpToModelLayer(modelLayer)
     }
 
     function loomOpColor(op) {
@@ -773,6 +782,89 @@ Item {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: flight.clearLoomChain()
+                                }
+                            }
+                        }
+                    }
+
+                    // Thought Chain 3D Causal Arc Overlay Banner ("Send to Autobrane")
+                    Rectangle {
+                        id: causalOverlayBanner
+                        objectName: "autobraneCausalOverlayBanner"
+                        visible: flight.hasCausalOverlay
+                        anchors.top: loomChainBanner.visible
+                                     ? loomChainBanner.bottom
+                                     : (hudTitlePill.visible ? hudTitlePill.bottom : topHud.bottom)
+                        anchors.left: parent.left
+                        anchors.topMargin: 5
+                        anchors.leftMargin: 8
+                        height: 24
+                        width: Math.min(parent.width - 16, causalOverlayRow.implicitWidth + 14)
+                        radius: root.cornerRadius
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.92)
+                        border.width: 1
+                        border.color: "#F59E0B"
+                        clip: true
+
+                        Row {
+                            id: causalOverlayRow
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            anchors.leftMargin: 7
+                            spacing: 6
+
+                            Rectangle {
+                                width: 6; height: 6; radius: 3
+                                color: "#F59E0B"
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Text {
+                                text: qsTr("CAUSAL OVERLAY · %1 · %2 EDGES")
+                                          .arg(flight.causalOverlaySummary.length > 0 ? flight.causalOverlaySummary : qsTr("ACTIVE"))
+                                          .arg(flight.causalEdgeCount)
+                                font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                color: "#FDE68A"
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Rectangle {
+                                height: 17; width: backLensTxt.implicitWidth + 10; radius: 3
+                                color: backLensMa.containsMouse ? Qt.rgba(0.96, 0.62, 0.04, 0.28) : root.cellCol
+                                border.width: 1; border.color: backLensMa.containsMouse ? "#F59E0B" : root.borderCol
+                                anchors.verticalCenter: parent.verticalCenter
+                                Text {
+                                    id: backLensTxt
+                                    anchors.centerIn: parent
+                                    text: qsTr("← Chain")
+                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                    color: "#FBBF24"
+                                }
+                                MouseArea {
+                                    id: backLensMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.returnToLensRequested()
+                                }
+                            }
+
+                            Rectangle {
+                                height: 17; width: 17; radius: 3
+                                color: dismissCausalMa.containsMouse ? Qt.rgba(0.97, 0.44, 0.44, 0.24) : "transparent"
+                                anchors.verticalCenter: parent.verticalCenter
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "×"
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    color: dismissCausalMa.containsMouse ? "#FCA5A5" : theme.textMuted
+                                }
+                                MouseArea {
+                                    id: dismissCausalMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: flight.clearThoughtChainOverlay()
                                 }
                             }
                         }

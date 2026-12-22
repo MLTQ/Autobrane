@@ -3,23 +3,29 @@
 #include "autobrane/config.h"
 #include "autobrane/decision_api.h"
 #include "autobrane/hardware.h"
+#include "autobrane/lora.h"
 #include "cache/tiered_expert_cache.h"
 #include "core/npz_io.h"
 #include "core/safetensors.h"
 #include "interp/space_builder.h"
 #include "serve/hermes_watcher.h"
+#include "serve/server.h"
 #include "serve/steering_store.h"
 #include "serve/vram_coordinator.h"
 
 #include <cuda_runtime.h>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <thread>
 #include <vector>
 
 using namespace autobrane;
@@ -86,6 +92,95 @@ class MockBackend : public ModelBackend {
   int H_ = 64;
   bool loaded_ = false;
   std::vector<std::string>* log_ = nullptr;
+};
+
+class MockLoraBackend : public MockBackend, public LoraExtension {
+ public:
+  MockLoraBackend(std::string id, int H, std::vector<std::string>* log)
+      : MockBackend(std::move(id), H, log) {}
+
+  ModelInfo info() const override {
+    auto mi = MockBackend::info();
+    mi.caps |= kCapLora;
+    return mi;
+  }
+
+  LoraExtension* lora_ext() override { return this; }
+
+  void load(const ProfileConfig& prof, const HardwareInventory& hw, ProgressCb cb) override {
+    MockBackend::load(prof, hw, std::move(cb));
+    ++load_count;
+    lora_ = LoraStatus{};
+    lora_.supported = true;
+    if (!prof.lora_path.empty()) {
+      LoraLoadSpec sp;
+      sp.path = prof.lora_path;
+      sp.scale = prof.lora_scale;
+      sp.mode = parse_lora_mode(prof.lora_mode);
+      sp.dtype = parse_lora_dtype(prof.lora_dtype);
+      set_lora(sp);
+    }
+  }
+
+  void unload() override {
+    MockBackend::unload();
+    lora_ = LoraStatus{};
+    lora_.supported = true;
+  }
+
+  TelemetrySnapshot telemetry() const override {
+    auto t = MockBackend::telemetry();
+    t.lora_loaded = lora_.loaded;
+    t.lora_scale = lora_.scale;
+    t.lora_name = lora_.name;
+    t.lora_mode = lora_.mode;
+    t.lora_vram_bytes = lora_.vram_bytes;
+    return t;
+  }
+
+  LoraStatus lora_status() const override { return lora_; }
+
+  LoraStatus set_lora(const LoraLoadSpec& spec) override {
+    lora_ = LoraStatus{};
+    lora_.supported = true;
+    if (spec.path.empty()) return lora_;
+    const auto desc = inspect_lora_adapter(spec.path);
+    lora_.loaded = true;
+    lora_.scale = spec.scale;
+    lora_.active = std::fabs(spec.scale) > 1e-6f;
+    lora_.path = spec.path.string();
+    lora_.name = desc.name;
+    lora_.base_model = desc.base_model;
+    lora_.mode = lora_mode_to_string(spec.mode);
+    lora_.dtype = lora_dtype_to_string(spec.dtype);
+    lora_.rank = desc.rank > 0 ? desc.rank : 64;
+    lora_.alpha = desc.alpha > 0.0f ? desc.alpha : 32.0f;
+    lora_.peft_scaling = lora_.alpha / static_cast<float>(lora_.rank);
+    lora_.live_scale_supported = (spec.mode == LoraMode::Runtime);
+    lora_.vram_bytes = (spec.mode == LoraMode::Runtime) ? (780ULL * 1024ULL * 1024ULL) : 0ULL;
+    return lora_;
+  }
+
+  LoraStatus set_lora_scale(float scale) override {
+    if (!lora_.loaded) return lora_;
+    if (!lora_.live_scale_supported) {
+      throw std::runtime_error("merge mode requires reload to change scale");
+    }
+    lora_.scale = scale;
+    lora_.active = std::fabs(scale) > 1e-6f;
+    return lora_;
+  }
+
+  LoraStatus clear_lora() override {
+    lora_ = LoraStatus{};
+    lora_.supported = true;
+    return lora_;
+  }
+
+  int load_count = 0;
+
+ private:
+  LoraStatus lora_{.supported = true};
 };
 
 void test_hardware_probe() {
@@ -404,15 +499,19 @@ void test_steering_store_and_space_builder(const std::filesystem::path& tmp) {
   assert(!std::filesystem::exists(steer_dir / "warmth_empathy.json"));
 
   // Verify real legacy steering banks if present on disk
-  if (std::filesystem::exists("/home/m/Code/LeChatonFat/results/steering")) {
-    SteeringStore legacy;
-    legacy.load_model_dir("nemochonk", "/home/m/Code/LeChatonFat/results/steering", 40);
-    assert(legacy.count("nemochonk") >= 10);
-  }
-  if (std::filesystem::exists("/home/m/Code/Squidling/steering")) {
-    SteeringStore legacy_sq;
-    legacy_sq.load_model_dir("inkling", "/home/m/Code/Squidling/steering", 32);
-    assert(legacy_sq.count("inkling") >= 5);
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const auto legacy_nemo = std::filesystem::path(home) / "Code/LeChatonFat/results/steering";
+    if (std::filesystem::exists(legacy_nemo)) {
+      SteeringStore legacy;
+      legacy.load_model_dir("nemochonk", legacy_nemo, 40);
+      assert(legacy.count("nemochonk") >= 10);
+    }
+    const auto legacy_ink = std::filesystem::path(home) / "Code/Squidling/steering";
+    if (std::filesystem::exists(legacy_ink)) {
+      SteeringStore legacy_sq;
+      legacy_sq.load_model_dir("inkling", legacy_ink, 32);
+      assert(legacy_sq.count("inkling") >= 5);
+    }
   }
   std::cout << "[PASS] steering_store (JSON + Squidling safetensors + atomic save/update/delete)\n";
 
@@ -458,6 +557,166 @@ void test_steering_store_and_space_builder(const std::filesystem::path& tmp) {
   std::cout << "[PASS] space_builder (native C++/CUDA SSPC v1 binary pack round-trip)\n";
 }
 
+void test_lora_http_api(const std::filesystem::path& tmp) {
+  // Create a synthetic PEFT adapter directory in tmp/loras/inkling-2-mini-4chan-anon-graft
+  const auto lora_root = tmp / "loras";
+  const auto adapter_dir = lora_root / "inkling-2-mini-4chan-anon-graft";
+  std::filesystem::create_directories(adapter_dir);
+  {
+    std::ofstream ofs(adapter_dir / "adapter_config.json");
+    ofs << R"({"peft_type":"LORA","base_model_name_or_path":"thinkingmachines/Inkling-2-Mini","r":64,"lora_alpha":32,"use_rslora":false})";
+  }
+  {
+    std::vector<float> dummy(64, 0.1f);
+    SafetensorsWriter sw;
+    sw.add_tensor("language_model.layers.0.attn.wq_du.lora_A.weight", "F32", {8, 8},
+                  std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(dummy.data()),
+                                           dummy.size() * sizeof(float)));
+    sw.write_atomic(adapter_dir / "adapter_model.safetensors");
+  }
+
+  auto cfg = build_default_config();
+  cfg.host = "127.0.0.1";
+  cfg.port = 18417;
+  cfg.data_dir = tmp / "srv_data";
+  cfg.state_dir = tmp / "srv_state";
+  cfg.lora_dir = lora_root;
+  cfg.start_unloaded = true;
+  cfg.unload_settle_seconds = 0.0;
+  cfg.hermes.enabled = false;
+  cfg.hermes.home = tmp / "srv_hermes";
+  cfg.tap_socket = (tmp / "test_taps.sock").string();
+  std::filesystem::create_directories(cfg.hermes.home);
+  for (auto& m : cfg.models) m.legacy_port = 0;
+
+  const auto hw = probe_hardware();
+  AutobraneServer srv(cfg, hw);
+  std::vector<std::string> log;
+  auto ink = std::make_unique<MockLoraBackend>("inkling", 64, &log);
+  auto* ink_ptr = ink.get();
+  auto muse = std::make_unique<MockBackend>("muse", 64, &log);
+  srv.coordinator().register_backend("inkling", std::move(ink));
+  srv.coordinator().register_backend("muse", std::move(muse));
+  srv.start();
+
+  httplib::Client cli("127.0.0.1", cfg.port);
+  cli.set_connection_timeout(2, 0);
+  cli.set_read_timeout(5, 0);
+
+  // Wait briefly for listener bind
+  bool ready = false;
+  for (int i = 0; i < 40; ++i) {
+    if (auto r = cli.Get("/status"); r && r->status == 200) {
+      ready = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  assert(ready);
+
+  // 1. GET /v1/lora?model=inkling lists our adapter & reports supported=true
+  {
+    auto r = cli.Get("/v1/lora?model=inkling");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["ok"].get<bool>() == true);
+    assert(j["supported"].get<bool>() == true);
+    assert(j["lora_dir"].get<std::string>() == lora_root.string());
+    assert(j["available"].size() == 1);
+    assert(j["available"][0]["id"].get<std::string>() == "inkling-2-mini-4chan-anon-graft");
+    assert(j["available"][0]["compatible"].get<bool>() == true);
+  }
+
+  // 2. Non-LoRA backend reports supported=false
+  {
+    auto r = cli.Get("/v1/lora?model=muse");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["supported"].get<bool>() == false);
+  }
+
+  // 3. Stage LoRA while unloaded, then load inkling -> picks up staged LoRA!
+  {
+    const nlohmann::json req = {
+        {"model", "inkling"},
+        {"path", adapter_dir.string()},
+        {"scale", 1.25},
+        {"mode", "runtime"},
+        {"dtype", "auto"},
+        {"save_config", false},
+    };
+    auto r = cli.Post("/v1/lora/load", req.dump(), "application/json");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["applied_live"].get<bool>() == false);
+    assert(j["configured"]["path"].get<std::string>() == adapter_dir.string());
+  }
+  {
+    auto r = cli.Post("/v1/load", R"({"model":"inkling"})", "application/json");
+    assert(r && r->status == 200);
+    assert(ink_ptr->load_count == 1);
+    assert(ink_ptr->lora_status().loaded == true);
+    assert(std::fabs(ink_ptr->lora_status().scale - 1.25f) < 1e-4f);
+  }
+
+  // 4. Live scale update while loaded -> applied_live=true without reload
+  {
+    auto r = cli.Post("/v1/lora/scale", R"({"model":"inkling","scale":-0.5,"save_config":false})", "application/json");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["applied_live"].get<bool>() == true);
+    assert(std::fabs(j["active"]["scale"].get<float>() - (-0.5f)) < 1e-4f);
+    assert(ink_ptr->load_count == 1);
+  }
+
+  // 5. /status includes telemetry lora_* fields and backend lora status block
+  {
+    auto r = cli.Get("/status");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    const auto& bk = j["backends"]["inkling"];
+    assert(bk["lora_supported"].get<bool>() == true);
+    assert(bk["lora"]["loaded"].get<bool>() == true);
+    const auto& tel = bk["telemetry"];
+    assert(tel["lora_loaded"].get<bool>() == true);
+    assert(std::fabs(tel["lora_scale"].get<float>() - (-0.5f)) < 1e-4f);
+    assert(tel["lora_mode"].get<std::string>() == "runtime");
+  }
+
+  // 6. Live unload clears LoRA with zero reload
+  {
+    auto r = cli.Post("/v1/lora/unload", R"({"model":"inkling","save_config":false})", "application/json");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["applied_live"].get<bool>() == true);
+    assert(j["active"]["loaded"].get<bool>() == false);
+    assert(ink_ptr->load_count == 1);
+  }
+
+  // 7. Merge mode request while loaded triggers reload with 0 B extra VRAM
+  {
+    const nlohmann::json req = {
+        {"model", "inkling"},
+        {"path", adapter_dir.string()},
+        {"scale", 1.0},
+        {"mode", "merge"},
+        {"reload", true},
+        {"save_config", false},
+    };
+    auto r = cli.Post("/v1/lora/load", req.dump(), "application/json");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["reloaded"].get<bool>() == true);
+    assert(j["active"]["mode"].get<std::string>() == "merge");
+    assert(j["active"]["vram_bytes"].get<std::uint64_t>() == 0ULL);
+    assert(j["active"]["live_scale_supported"].get<bool>() == false);
+    assert(ink_ptr->load_count == 2);
+  }
+
+  srv.stop();
+  std::cout << "[PASS] lora_http_api (/v1/lora, /v1/lora/load, /v1/lora/scale, /v1/lora/unload, /status)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -470,6 +729,7 @@ int main() {
   test_tiered_expert_cache(tmp);
   test_decision_api_and_auto_think();
   test_steering_store_and_space_builder(tmp);
+  test_lora_http_api(tmp);
   std::filesystem::remove_all(tmp);
   std::cout << "ALL CORE & COORDINATOR TESTS PASSED\n";
   return 0;

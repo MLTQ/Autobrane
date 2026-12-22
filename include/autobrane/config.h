@@ -24,6 +24,10 @@ struct ProfileConfig {
   std::filesystem::path autobrane_pack_path; // Optional XBRN v1 pack
   std::filesystem::path space_pack_path;     // Optional SSPC v1 pack
   std::filesystem::path steering_dir;        // Directory of saved Affect/steering JSON vectors
+  std::filesystem::path lora_path;           // Optional PEFT LoRA adapter dir or .safetensors
+  float lora_scale = 1.0f;                   // Multiplier on top of PEFT alpha/r (0.0 = base bypass)
+  std::string lora_mode = "runtime";         // "runtime" (live scale/hot-swap) | "merge" (0 B VRAM)
+  std::string lora_dtype = "auto";           // "auto" (BF16 dense + FP8 MoE) | "fp8" | "bf16"
 
   // Hardware-agnostic optionality (dynamically gated on detected hardware)
   int preferred_primary_gpu = -1;   // -1 = auto-select primary GPU
@@ -80,6 +84,7 @@ struct AutobraneConfig {
   std::filesystem::path state_dir;  // Defaults to ~/.local/state/autobrane
   std::filesystem::path probe_dir;  // Concept probe banks (e.g. FHK-1000 / FHK-10K)
   std::filesystem::path xenobrane_dir; // Saved XBRN v2 bundles & trajectory caches
+  std::filesystem::path lora_dir;      // Saved PEFT LoRA adapters (defaults to ~/.local/share/autobrane/loras)
   std::string tap_socket = "/tmp/autobrane-taps.sock";
 
   HermesWatchConfig hermes;

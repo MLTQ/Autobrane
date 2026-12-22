@@ -110,7 +110,7 @@ bool has_vision_files(const std::filesystem::path& model_dir) {
   return false;
 }
 
-class InklingBackend final : public ModelBackend, public LoopExtension {
+class InklingBackend final : public ModelBackend, public LoopExtension, public LoraExtension {
  public:
   explicit InklingBackend(ProfileConfig cfg) : cfg_(std::move(cfg)) {
     active_passes_ = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= 5) ? cfg_.loop_passes : 3;
@@ -141,7 +141,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     mi.default_tap_layers = default_taps_for_passes(p);
     mi.tap_labels = default_tap_labels_for_passes(p);
     mi.caps = kCapText | kCapVision | kCapThinking | kCapSpeculative | kCapSidecarKV | kCapSteering | kCapAblation |
-              kCapSelfIE | kCapLexotomy | kCapLogitLens | kCapJacobianLens | kCapLoopDepth |
+              kCapSelfIE | kCapLexotomy | kCapLogitLens | kCapJacobianLens | kCapLoopDepth | kCapLora |
               (rs_lens_.loaded() ? kCapRSLensPack : 0ULL);
     return mi;
   }
@@ -160,6 +160,10 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     if (!cfg.embed_cpu) weights_b += 950ULL * 1024 * 1024;
     if (cfg.enable_vision) weights_b += 640ULL * 1024 * 1024;
     if (cfg.enable_spec) weights_b += 550ULL * 1024 * 1024;
+    if (!cfg.lora_path.empty() && cfg.lora_mode != "merge") {
+      // Runtime LoRA: ~1.0-1.2 GiB in auto/fp8, ~2.0 GiB in bf16 for full MoE+attn grafts
+      weights_b += (cfg.lora_dtype == "bf16") ? (2048ULL * 1024 * 1024) : (1200ULL * 1024 * 1024);
+    }
 
     // KV cache bytes across full visits
     std::size_t bytes_per_tok_full = 0;
@@ -227,6 +231,12 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
       }
       if (!cfg_.es_overlay_path.empty() && std::filesystem::exists(cfg_.es_overlay_path)) {
         opt.es_weights = cfg_.es_overlay_path;
+      }
+      if (!cfg_.lora_path.empty() && std::filesystem::exists(cfg_.lora_path)) {
+        opt.lora_path = cfg_.lora_path;
+        opt.lora_scale = cfg_.lora_scale;
+        opt.lora_mode = cfg_.lora_mode.empty() ? "runtime" : cfg_.lora_mode;
+        opt.lora_dtype = cfg_.lora_dtype.empty() ? "auto" : cfg_.lora_dtype;
       }
       opt.loop_passes = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= 5) ? cfg_.loop_passes : 3;
       opt.max_ctx = cfg_.max_ctx > 0 ? cfg_.max_ctx : 131072;
@@ -336,6 +346,14 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     t.active_sculpt_lock_count = static_cast<int>(sculpt_locks_.size());
     t.active_loop_passes = t.loaded ? gen_->loop_passes() : active_passes_;
     t.effective_temp = last_effective_temp_;
+    if (t.loaded) {
+      const auto ls = gen_->get_lora();
+      t.lora_loaded = ls.loaded;
+      t.lora_scale = ls.scale;
+      t.lora_name = ls.name;
+      t.lora_mode = ls.mode;
+      t.lora_vram_bytes = ls.vram_bytes;
+    }
     t.last_error = last_error_;
 
     if (t.loaded) {
@@ -1070,6 +1088,77 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     return jr;
   }
 
+  std::string decode_token_text(int32_t token_id) const override {
+    if (!chat_fmt_) return {};
+    return chat_fmt_->tokenizer().decode_lossy(std::span<const int32_t>(&token_id, 1));
+  }
+
+  std::vector<float> project_residuals_to_logits(std::span<const float> vecs_f32,
+                                                 int count) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    if (count <= 0 || vecs_f32.empty()) return {};
+    return gen_->project_residuals_to_logits(vecs_f32, count);
+  }
+
+  PatchedForwardResult eval_patched_forward(const PatchedForwardReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    PatchedForwardResult out;
+    if (req.token_ids.empty()) return out;
+
+    const int L = num_visits_for_passes(gen_->loop_passes());
+    const int H = kInklingHidden;
+    const int V = kInklingVocab;
+    std::vector<std::int32_t> ids(req.token_ids.begin(), req.token_ids.end());
+    const int T = static_cast<int>(ids.size());
+    const int slot = (req.patch_pos < 0) ? (T - 1) : std::clamp(req.patch_pos, 0, T - 1);
+    const int src_l = (req.patch_layer < 0) ? -1 : std::clamp(req.patch_layer, 0, L - 1);
+    const int l_pos = (req.logits_pos < 0) ? (T - 1) : std::clamp(req.logits_pos, 0, T - 1);
+
+    std::vector<float> delta = req.delta_vec;
+    float sc = req.scale;
+    if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == H) {
+      const auto base_h = gen_->eval_perturbed_layer(ids, -1, src_l, slot, {}, 0.0f);
+      if (static_cast<int>(base_h.size()) == H) {
+        double dot = 0.0;
+        for (int i = 0; i < H; ++i) dot += static_cast<double>(base_h[i]) * delta[i];
+        sc = (dot > 0.0) ? static_cast<float>(-req.scale * dot) : 0.0f;
+      }
+    }
+
+    std::vector<int> cap_layers = req.capture_layers;
+    for (int& l : cap_layers) l = std::clamp(l, 0, L - 1);
+
+    out.supported = true;
+    out.hidden_dim = H;
+    out.vocab_size = V;
+    out.num_tokens = T;
+    out.captured_layers = cap_layers;
+    out.captured_residuals.resize(cap_layers.size() * static_cast<std::size_t>(T) * H, 0.0f);
+
+    std::vector<float> final_all;
+    for (std::size_t ci = 0; ci < cap_layers.size(); ++ci) {
+      std::vector<float> h_all;
+      (void)gen_->eval_perturbed_layer(ids, src_l, cap_layers[ci], slot, delta, sc, &h_all, nullptr);
+      if (h_all.size() >= static_cast<std::size_t>(T) * H) {
+        std::copy_n(h_all.data(), static_cast<std::size_t>(T) * H,
+                    out.captured_residuals.data() + ci * static_cast<std::size_t>(T) * H);
+        if (cap_layers[ci] == L - 1) final_all = h_all;
+      }
+    }
+    if (req.return_logits) {
+      if (final_all.size() < static_cast<std::size_t>(T) * H) {
+        (void)gen_->eval_perturbed_layer(ids, src_l, L - 1, slot, delta, sc, &final_all, nullptr);
+      }
+      if (final_all.size() >= static_cast<std::size_t>(l_pos + 1) * H) {
+        out.logits = gen_->project_residuals_to_logits(
+            std::span<const float>(final_all.data() + static_cast<std::size_t>(l_pos) * H, H), 1);
+      }
+    }
+    return out;
+  }
+
   // ── LoopExtension ───────────────────────────────────────────────────────────────────────────
 
   LoopExtension* loop_ext() override { return this; }
@@ -1095,7 +1184,93 @@ class InklingBackend final : public ModelBackend, public LoopExtension {
     }
   }
 
+  // ── LoraExtension ───────────────────────────────────────────────────────────────────────────
+
+  LoraExtension* lora_ext() override { return this; }
+
+  LoraStatus lora_status() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    return lora_status_locked();
+  }
+
+  LoraStatus set_lora(const LoraLoadSpec& spec) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_.lora_path = spec.path;
+    cfg_.lora_scale = spec.scale;
+    cfg_.lora_mode = lora_mode_to_string(spec.mode);
+    cfg_.lora_dtype = lora_dtype_to_string(spec.dtype);
+    if (!loaded_ || !gen_) {
+      return lora_status_locked();
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    ingine::model::LoraLoadRequest req;
+    req.path = spec.path;
+    req.scale = spec.scale;
+    req.mode = cfg_.lora_mode;
+    req.dtype = cfg_.lora_dtype;
+    return from_ingine_lora(gen_->set_lora(req));
+  }
+
+  LoraStatus set_lora_scale(float scale) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_.lora_scale = scale;
+    if (!loaded_ || !gen_) {
+      return lora_status_locked();
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    return from_ingine_lora(gen_->set_lora_scale(scale));
+  }
+
+  LoraStatus clear_lora() override {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_.lora_path.clear();
+    if (!loaded_ || !gen_) {
+      return lora_status_locked();
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    return from_ingine_lora(gen_->clear_lora());
+  }
+
  private:
+  static LoraStatus from_ingine_lora(const ingine::model::LoraStateInfo& src) {
+    LoraStatus out;
+    out.supported = true;
+    out.loaded = src.loaded;
+    out.active = src.active;
+    out.path = src.path;
+    out.name = src.name;
+    out.base_model = src.base_model;
+    out.mode = src.mode;
+    out.dtype = src.dtype;
+    out.rank = src.rank;
+    out.alpha = src.alpha;
+    out.peft_scaling = src.peft_scaling;
+    out.scale = src.scale;
+    out.num_attn_adapters = src.num_attn_adapters;
+    out.num_moe_adapters = src.num_moe_adapters;
+    out.vram_bytes = src.vram_bytes;
+    out.load_ms = src.load_ms;
+    out.live_scale_supported = src.live_scale_supported;
+    out.error = src.error;
+    return out;
+  }
+
+  LoraStatus lora_status_locked() const {
+    if (loaded_ && gen_) {
+      return from_ingine_lora(gen_->get_lora());
+    }
+    LoraStatus out;
+    out.supported = true;
+    out.loaded = false;
+    out.active = false;
+    out.path = cfg_.lora_path.string();
+    out.name = cfg_.lora_path.empty() ? std::string{} : cfg_.lora_path.filename().string();
+    out.mode = cfg_.lora_mode.empty() ? "runtime" : cfg_.lora_mode;
+    out.dtype = cfg_.lora_dtype.empty() ? "auto" : cfg_.lora_dtype;
+    out.scale = cfg_.lora_scale;
+    out.live_scale_supported = (out.mode != "merge");
+    return out;
+  }
   struct BusyGuard {
     std::atomic<bool>& flag;
     explicit BusyGuard(std::atomic<bool>& f) : flag(f) { flag.store(true, std::memory_order_release); }

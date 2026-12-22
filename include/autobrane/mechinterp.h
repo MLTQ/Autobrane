@@ -1,5 +1,6 @@
 #pragma once
 
+#include "autobrane/lora.h"
 #include "autobrane/types.h"
 
 #include <cstdint>
@@ -191,6 +192,32 @@ struct JacobianLensResult {
   double elapsed_ms = 0.0;
 };
 
+// ── Universal Patched Forward (Swap / Interchange Patching & Thought Chain Causal Knockouts) ─────
+
+struct PatchedForwardReq {
+  std::vector<int32_t> token_ids;
+  int patch_layer = -1;              // First layer to patch (-1 = clean unperturbed forward)
+  int patch_layer_end = -1;          // Inclusive end layer (-1 => same as patch_layer)
+  int patch_pos = -1;                // Token slot [0..T-1]
+  std::vector<float> delta_vec;      // [H]: additive delta OR unit direction if directional_ablate
+  float scale = 1.0f;                // Multiplier for delta_vec (or ablation beta when directional_ablate)
+  bool directional_ablate = false;   // If true, project out positive dot(x, delta_vec) * scale * delta_vec
+  std::vector<int> capture_layers;   // Layers to capture across all T tokens [K_cap, T, H]
+  bool return_logits = false;        // Return exact [V] final logits at `logits_pos`
+  int logits_pos = -1;               // Token position for logits (-1 => last token T - 1)
+};
+
+struct PatchedForwardResult {
+  bool supported = false;
+  bool used_multi_layer_stream = false;  // True when [patch_layer..patch_layer_end] was applied per layer
+  int hidden_dim = 0;
+  int vocab_size = 0;
+  int num_tokens = 0;
+  std::vector<int> captured_layers;
+  std::vector<float> captured_residuals;  // [captured_layers.size(), num_tokens, hidden_dim] FP32
+  std::vector<float> logits;              // [vocab_size] at logits_pos if return_logits
+};
+
 // ── Optional Backend Extensions ───────────────────────────────────────────────────────────────────
 
 class LoopExtension {
@@ -223,6 +250,15 @@ class BraidExtension {
   virtual std::string run_lesion_json(const std::string& req_json) = 0;
   virtual std::string list_checkpoints_json() const = 0;
   virtual std::string switch_checkpoint_json(const std::string& rev) = 0;
+};
+
+class LoraExtension {
+ public:
+  virtual ~LoraExtension() = default;
+  virtual LoraStatus lora_status() const = 0;
+  virtual LoraStatus set_lora(const LoraLoadSpec& spec) = 0;
+  virtual LoraStatus set_lora_scale(float scale) = 0;
+  virtual LoraStatus clear_lora() = 0;
 };
 
 }  // namespace autobrane

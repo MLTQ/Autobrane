@@ -475,6 +475,23 @@ class Generator {
     (void)want_logits;
     return {};
   }
+  virtual PerturbedEvalResult eval_patched_trajectory(
+      std::span<const std::int32_t> prompt, std::int32_t patch_layer_start,
+      std::int32_t patch_layer_end, std::int32_t tok_slot, std::span<const float> delta_vec,
+      float scale, bool directional_ablate, std::span<const std::int32_t> capture_layers,
+      bool want_logits, std::int32_t logits_pos) {
+    (void)prompt;
+    (void)patch_layer_start;
+    (void)patch_layer_end;
+    (void)tok_slot;
+    (void)delta_vec;
+    (void)scale;
+    (void)directional_ablate;
+    (void)capture_layers;
+    (void)want_logits;
+    (void)logits_pos;
+    return {};
+  }
 };
 
 std::unique_ptr<Generator> make_generator(const RuntimeOptions& options);

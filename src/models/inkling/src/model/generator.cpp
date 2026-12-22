@@ -938,6 +938,52 @@ class EngineGenerator final : public Generator {
     return st;
   }
 
+  LoraStateInfo get_lora() const override {
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(mutex_));
+    CUDA_CHECK(cudaSetDevice(device_));
+    return rt_.get_lora();
+  }
+
+  LoraStateInfo set_lora(const LoraLoadRequest& req) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    CUDA_CHECK(cudaSetDevice(device_));
+    forget_state();
+    parked_.clear();
+    bool recaptured = false;
+    auto st = rt_.set_lora(req, &recaptured);
+    options_.lora_path = req.path;
+    options_.lora_scale = req.scale;
+    options_.lora_mode = req.mode;
+    options_.lora_dtype = req.dtype;
+    if (recaptured && spec_) {
+      spec_ = std::make_unique<SpecLoop>(rt_, *drafter_);
+    }
+    return st;
+  }
+
+  LoraStateInfo set_lora_scale(float scale) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    CUDA_CHECK(cudaSetDevice(device_));
+    forget_state();
+    parked_.clear();
+    options_.lora_scale = scale;
+    return rt_.set_lora_scale(scale);
+  }
+
+  LoraStateInfo clear_lora() override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    CUDA_CHECK(cudaSetDevice(device_));
+    forget_state();
+    parked_.clear();
+    bool recaptured = false;
+    auto st = rt_.clear_lora(&recaptured);
+    options_.lora_path.clear();
+    if (recaptured && spec_) {
+      spec_ = std::make_unique<SpecLoop>(rt_, *drafter_);
+    }
+    return st;
+  }
+
   LexotomyStats set_lexotomy(const LexotomyConfig& cfg) override {
     {
       std::lock_guard<std::mutex> ll(lex_mutex_);
@@ -3590,6 +3636,46 @@ class ManagedEngineGenerator final : public Generator {
     s.control = ctrl;
     s.path = ctrl.path;
     return s;
+  }
+
+  LoraStateInfo get_lora() const override {
+    std::lock_guard<std::mutex> lock(api_mutex_);
+    if (inner_) return inner_->get_lora();
+    return {};
+  }
+
+  LoraStateInfo set_lora(const LoraLoadRequest& req) override {
+    std::lock_guard<std::mutex> lock(api_mutex_);
+    options_.lora_path = req.path;
+    options_.lora_scale = req.scale;
+    options_.lora_mode = req.mode;
+    options_.lora_dtype = req.dtype;
+    if (inner_) return inner_->set_lora(req);
+    LoraStateInfo s;
+    s.path = req.path.string();
+    s.scale = req.scale;
+    s.mode = req.mode;
+    s.dtype = req.dtype;
+    return s;
+  }
+
+  LoraStateInfo set_lora_scale(float scale) override {
+    std::lock_guard<std::mutex> lock(api_mutex_);
+    options_.lora_scale = scale;
+    if (inner_) return inner_->set_lora_scale(scale);
+    LoraStateInfo s;
+    s.path = options_.lora_path.string();
+    s.scale = scale;
+    s.mode = options_.lora_mode;
+    s.dtype = options_.lora_dtype;
+    return s;
+  }
+
+  LoraStateInfo clear_lora() override {
+    std::lock_guard<std::mutex> lock(api_mutex_);
+    options_.lora_path.clear();
+    if (inner_) return inner_->clear_lora();
+    return {};
   }
 
   LexotomyStats set_lexotomy(const LexotomyConfig& cfg) override {

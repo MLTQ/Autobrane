@@ -40,6 +40,9 @@ Item {
         return engine.steeringActiveCountFor(modelId)
     }
     readonly property bool spaceReady: Boolean(modelMeta && modelMeta.space_pack_present) || spacePage.loaded
+    readonly property var loraMeta: (modelMeta && modelMeta.lora) ? modelMeta.lora : ({})
+    readonly property bool loraLoaded: Boolean(loraMeta && loraMeta.loaded)
+    readonly property bool loraActive: Boolean(loraMeta && loraMeta.active)
 
     function refreshAutobraneLocks() {
         autobranePage.refreshLocks()
@@ -52,6 +55,7 @@ Item {
     onIsActiveChanged: {
         if (isActive) {
             autobranePage.refreshLocks()
+            engine.fetchLora(modelId)
             if (isBraid) {
                 engine.fetchBraidState()
                 engine.fetchBraidCheckpoints()
@@ -133,6 +137,28 @@ Item {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                Rectangle {
+                    visible: ws.loraLoaded && ws.width >= 960
+                    Layout.rightMargin: 10
+                    implicitHeight: 22
+                    implicitWidth: loraTopTxt.implicitWidth + 14
+                    radius: 3
+                    color: ws.loraActive
+                           ? Qt.rgba(ws.accentCol.r, ws.accentCol.g, ws.accentCol.b, 0.22)
+                           : Qt.rgba(1, 1, 1, 0.06)
+                    border.width: 1
+                    border.color: ws.loraActive ? ws.accentCol : ws.borderCol
+                    Text {
+                        id: loraTopTxt
+                        anchors.centerIn: parent
+                        text: "LoRA " + (ws.loraMeta.name || "") + " · " +
+                              Number(ws.loraMeta.scale || 0).toFixed(2) + "×"
+                        font.family: "monospace"
+                        font.pixelSize: 10
+                        font.bold: ws.loraActive
+                        color: ws.loraActive ? theme.textPrimary : theme.textMuted
+                    }
+                }
                 Text {
                     visible: ws.width >= 1080
                     text: ws.loadedNow ? qsTr("In VRAM") : qsTr("Standby")
@@ -176,6 +202,10 @@ Item {
                 secondaryCol: ws.secondaryCol
                 accentFgCol: ws.accentFgCol
                 onReturnToLoomRequested: ws.currentSubPage = 6
+                onReturnToLensRequested: {
+                    ws.currentSubPage = 3
+                    lensLabPage.activeLensTab = 4
+                }
             }
 
             AffectLabPage {
@@ -202,6 +232,16 @@ Item {
                 accentCol: ws.accentCol
                 secondaryCol: ws.secondaryCol
                 accentFgCol: ws.accentFgCol
+                onOverlayThoughtChainOnAutobrane: function(chainResult) {
+                    autobranePage.loadThoughtChainOverlay(chainResult)
+                    ws.currentSubPage = 1
+                }
+                onJumpAutobraneToLayer: function(modelLayer) {
+                    autobranePage.jumpToModelLayer(modelLayer)
+                }
+                onOpenAutobraneTab: {
+                    ws.currentSubPage = 1
+                }
             }
 
             SpacePage {
@@ -241,6 +281,14 @@ Item {
                 accentCol: ws.accentCol
                 secondaryCol: ws.secondaryCol
                 accentFgCol: ws.accentFgCol
+                onLaunchThoughtChainRequested: function(promptText) {
+                    ws.currentSubPage = 3
+                    lensLabPage.launchThoughtChain(promptText)
+                }
+                onLaunchLogitRaceRequested: function(promptText, tokenPos, candidateIds) {
+                    ws.currentSubPage = 3
+                    lensLabPage.launchLogitRace(promptText, tokenPos, candidateIds)
+                }
             }
 
             BraidSelvesPage {

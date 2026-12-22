@@ -845,6 +845,37 @@ __global__ void gr_patch_additive_kernel(float* __restrict__ X,
   }
 }
 
+__global__ void gr_patch_ablate_slot_kernel(float* __restrict__ X,
+                                            const float* __restrict__ unit_vec,
+                                            std::int32_t tok_slot, std::int32_t hidden,
+                                            std::int32_t streams, float scale) {
+  __shared__ float s_buf[kGrThreads];
+  const int tid = static_cast<int>(threadIdx.x);
+  const std::int64_t tok_base =
+      static_cast<std::int64_t>(tok_slot) * static_cast<std::int64_t>(streams) * hidden;
+  for (int s = 0; s < streams; ++s) {
+    float* st = X + tok_base + static_cast<std::int64_t>(s) * hidden;
+    float acc = 0.0f;
+    for (int d = tid; d < hidden; d += kGrThreads) {
+      acc += st[d] * unit_vec[d];
+    }
+    s_buf[tid] = acc;
+    __syncthreads();
+    for (int stride = kGrThreads >> 1; stride > 0; stride >>= 1) {
+      if (tid < stride) s_buf[tid] += s_buf[tid + stride];
+      __syncthreads();
+    }
+    const float dot = s_buf[0];
+    if (dot > 0.0f) {
+      const float coef = scale * dot;
+      for (int d = tid; d < hidden; d += kGrThreads) {
+        st[d] -= coef * unit_vec[d];
+      }
+    }
+    __syncthreads();
+  }
+}
+
 void gr_patch_rms_matched(float* X, const float* unit_vec, std::int32_t tok_slot, std::int32_t T,
                           std::int32_t hidden, std::int32_t streams, float scale, float blend,
                           cudaStream_t stream) {
@@ -860,6 +891,15 @@ void gr_patch_additive(float* X, const float* delta_vec, std::int32_t tok_slot, 
   if (T <= 0 || X == nullptr || delta_vec == nullptr || tok_slot < 0 || tok_slot >= T) return;
   gr_patch_additive_kernel<<<1, kGrThreads, 0, stream>>>(X, delta_vec, tok_slot, hidden, streams,
                                                          scale);
+  QWUNNER_CUDA_CHECK(cudaGetLastError());
+}
+
+void gr_patch_ablate_slot(float* X, const float* unit_vec, std::int32_t tok_slot, std::int32_t T,
+                          std::int32_t hidden, std::int32_t streams, float scale,
+                          cudaStream_t stream) {
+  if (T <= 0 || X == nullptr || unit_vec == nullptr || tok_slot < 0 || tok_slot >= T) return;
+  gr_patch_ablate_slot_kernel<<<1, kGrThreads, 0, stream>>>(X, unit_vec, tok_slot, hidden, streams,
+                                                            scale);
   QWUNNER_CUDA_CHECK(cudaGetLastError());
 }
 

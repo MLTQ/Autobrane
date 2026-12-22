@@ -423,7 +423,7 @@ template <int FMT>
 __global__ void __launch_bounds__(UP_WARPS * 32)
 moe_up_kernel(const __nv_bfloat16* __restrict__ x, const int* __restrict__ idx, const uint8_t* __restrict__ w,
               const uint8_t* __restrict__ ws, const float* __restrict__ wfactor, int M,
-              __nv_bfloat16* __restrict__ out) {
+              __nv_bfloat16* __restrict__ out, const float* __restrict__ lora_up_delta) {
     constexpr int K = H, R = 2 * I;
     constexpr int CB = Layout<FMT>::code_bytes(K), SB = Layout<FMT>::scale_bytes(K);
     __shared__ float red[UP_WARPS][32][4];
@@ -476,8 +476,16 @@ moe_up_kernel(const __nv_bfloat16* __restrict__ x, const int* __restrict__ idx, 
         const int p = threadIdx.x & 7, n = threadIdx.x >> 3;  // gate/up pair p, token n
         uint32_t kmask = n < M ? uint32_t(mask >> (8 * n)) & 0xffu : 0u;
         if (kmask) {
-            const float gate = bf16_round(tile_out[2 * p][n]);
-            const float up = bf16_round(tile_out[2 * p + 1][n]);
+            float g_val = tile_out[2 * p][n];
+            float u_val = tile_out[2 * p + 1][n];
+            if (lora_up_delta) {
+                const int k0 = __ffs(kmask) - 1;
+                const size_t off = (static_cast<size_t>(n) * TOPK + k0) * (2 * I) + tile * TILE + 2 * p;
+                g_val += ld_dep(lora_up_delta + off);
+                u_val += ld_dep(lora_up_delta + off + 1);
+            }
+            const float gate = bf16_round(g_val);
+            const float up = bf16_round(u_val);
             const float a = tanhf(gate / 4.f) * 4.f * (1.f / (1.f + expf(-gate))) * (tanhf(up / 25.f) * 25.f);
             const __nv_bfloat16 ab = __float2bfloat16_rn(a);
             while (kmask) {
@@ -496,7 +504,8 @@ __global__ void __launch_bounds__(DOWN_WARPS * 32)
 moe_down_kernel(const __nv_bfloat16* __restrict__ act, const int* __restrict__ idx, const float* __restrict__ wts,
                 const uint8_t* __restrict__ w, const uint8_t* __restrict__ ws, const float* __restrict__ wfactor,
                 int M, const float* __restrict__ conv_w, float* __restrict__ conv_state, float* __restrict__ out,
-                float* __restrict__ conv_hist, const kernels::TreePlan* __restrict__ tree) {
+                float* __restrict__ conv_hist, const kernels::TreePlan* __restrict__ tree,
+                const float* __restrict__ lora_down_delta) {
     constexpr int K = I, R = H;
     constexpr int CB = Layout<FMT>::code_bytes(K), SB = Layout<FMT>::scale_bytes(K);
     __shared__ float part[DOWN_WARPS][32][4];        // per-warp partial dots of the current round
@@ -591,6 +600,9 @@ moe_down_kernel(const __nv_bfloat16* __restrict__ act, const int* __restrict__ i
             const int sl = n * TOPK + k;
             s = __fadd_rn(s, __fmul_rn(ld_dep(wts + sl), ybuf[slot_u[sl]][r][n]));
         }
+        if (lora_down_delta) {
+            s = __fadd_rn(s, ld_dep(lora_down_delta + static_cast<size_t>(n) * H + tile * TILE + r));
+        }
         sbuf[n][r] = bf16_round(s);
     }
     __syncthreads();
@@ -670,7 +682,8 @@ void set_oq3_codebook(const float* h_cb_8) {
 }
 
 void moe_up(const __nv_bfloat16* x, int M, const int* idx, const void* w13, const void* w13_scale,
-            const float* w13_factor, Format fmt, __nv_bfloat16* out, bool pdl, cudaStream_t stream) {
+            const float* w13_factor, Format fmt, __nv_bfloat16* out, bool pdl, cudaStream_t stream,
+            const float* lora_up_delta) {
     require(M >= 1 && M <= MAXM, "M must be in 1..8");
     require(x && idx && w13 && w13_scale && out, "moe_up: null argument");
     require(fmt == Format::MXFP8 || w13_factor, "sub-byte experts need a factor tensor");
@@ -679,17 +692,18 @@ void moe_up(const __nv_bfloat16* x, int M, const int* idx, const void* w13, cons
     const auto* ws = static_cast<const uint8_t*>(w13_scale);
     const float* wf = fmt == Format::MXFP8 ? nullptr : w13_factor;
     switch (fmt) {
-        case Format::NVFP4: launch(moe_up_kernel<0>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out); break;
-        case Format::MXFP8: launch(moe_up_kernel<1>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out); break;
-        case Format::VQ2:   launch(moe_up_kernel<2>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out); break;
-        case Format::OQ3:   launch(moe_up_kernel<3>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out); break;
+        case Format::NVFP4: launch(moe_up_kernel<0>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out, lora_up_delta); break;
+        case Format::MXFP8: launch(moe_up_kernel<1>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out, lora_up_delta); break;
+        case Format::VQ2:   launch(moe_up_kernel<2>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out, lora_up_delta); break;
+        case Format::OQ3:   launch(moe_up_kernel<3>, grid, UP_WARPS * 32, pdl, stream, x, idx, w, ws, wf, M, out, lora_up_delta); break;
         default: require(false, "moe_up: unknown format");
     }
 }
 
 void moe_down(const __nv_bfloat16* act, int M, const int* idx, const float* wts, const void* w2,
               const void* w2_scale, const float* w2_factor, Format fmt, const float* conv_w, float* conv_state,
-              float* out, float* conv_hist, bool pdl, cudaStream_t stream, const kernels::TreePlan* tree) {
+              float* out, float* conv_hist, bool pdl, cudaStream_t stream, const kernels::TreePlan* tree,
+              const float* lora_down_delta) {
     require(M >= 1 && M <= MAXM, "M must be in 1..8");
     require(act && idx && wts && w2 && w2_scale && conv_w && conv_state && out, "moe_down: null argument");
     require(fmt == Format::MXFP8 || w2_factor, "sub-byte experts need a factor tensor");
@@ -699,19 +713,19 @@ void moe_down(const __nv_bfloat16* act, int M, const int* idx, const float* wts,
     switch (fmt) {
         case Format::NVFP4:
             launch(moe_down_kernel<0>, dim3(H / TILE), DOWN_WARPS * 32, pdl, stream, act, idx, wts, w, ws, wf, M,
-                   conv_w, conv_state, out, conv_hist, tree);
+                   conv_w, conv_state, out, conv_hist, tree, lora_down_delta);
             break;
         case Format::MXFP8:
             launch(moe_down_kernel<1>, dim3(H / TILE), DOWN_WARPS * 32, pdl, stream, act, idx, wts, w, ws, wf, M,
-                   conv_w, conv_state, out, conv_hist, tree);
+                   conv_w, conv_state, out, conv_hist, tree, lora_down_delta);
             break;
         case Format::VQ2:
             launch(moe_down_kernel<2>, dim3(H / TILE), DOWN_WARPS * 32, pdl, stream, act, idx, wts, w, ws, wf, M,
-                   conv_w, conv_state, out, conv_hist, tree);
+                   conv_w, conv_state, out, conv_hist, tree, lora_down_delta);
             break;
         case Format::OQ3:
             launch(moe_down_kernel<3>, dim3(H / TILE), DOWN_WARPS * 32, pdl, stream, act, idx, wts, w, ws, wf, M,
-                   conv_w, conv_state, out, conv_hist, tree);
+                   conv_w, conv_state, out, conv_hist, tree, lora_down_delta);
             break;
         default: require(false, "moe_down: unknown format");
     }

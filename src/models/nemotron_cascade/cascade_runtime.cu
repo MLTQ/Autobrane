@@ -1478,6 +1478,123 @@ class NemotronCascadeBackend : public ModelBackend {
     return jr;
   }
 
+  std::string decode_token_text(int32_t token_id) const override {
+    return tok_.loaded() ? tok_.decode_token(token_id) : std::string{};
+  }
+
+  std::vector<float> project_residuals_to_logits(std::span<const float> vecs_f32,
+                                                 int count) override {
+    if (!loaded_ || count <= 0) return {};
+    AB_CUDA_CHECK(cudaSetDevice(device_id_));
+    const int H = mcfg_.hidden_size;
+    const int V = mcfg_.vocab_size;
+    if (vecs_f32.size() < static_cast<std::size_t>(count) * static_cast<std::size_t>(H)) return {};
+    std::vector<float> out(static_cast<std::size_t>(count) * static_cast<std::size_t>(V));
+    for (int i = 0; i < count; ++i) {
+      const auto lg = project_hidden_to_logits(vecs_f32.data() + static_cast<std::size_t>(i) * H);
+      if (static_cast<int>(lg.size()) >= V) {
+        std::copy_n(lg.data(), V, out.data() + static_cast<std::size_t>(i) * V);
+      }
+    }
+    return out;
+  }
+
+  PatchedForwardResult eval_patched_forward(const PatchedForwardReq& req) override {
+    PatchedForwardResult out;
+    if (!loaded_ || req.token_ids.empty()) return out;
+    AB_CUDA_CHECK(cudaSetDevice(device_id_));
+
+    const int L = mcfg_.num_layers;
+    const int H = mcfg_.hidden_size;
+    const int V = mcfg_.vocab_size;
+    const int T = static_cast<int>(req.token_ids.size());
+    const int slot = (req.patch_pos < 0) ? (T - 1) : std::clamp(req.patch_pos, 0, T - 1);
+    const int src_l = (req.patch_layer < 0) ? -1 : std::clamp(req.patch_layer, 0, L - 1);
+    const int l_pos = (req.logits_pos < 0) ? (T - 1) : std::clamp(req.logits_pos, 0, T - 1);
+
+    std::vector<float> delta = req.delta_vec;
+    float sc = req.scale;
+    if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == H) {
+      reset_states();
+      std::vector<int> cap_s = {src_l};
+      std::vector<float> base_src;
+      forward_tokens(req.token_ids, 0, nullptr, &cap_s, &base_src, src_l, nullptr, nullptr, false);
+      if (base_src.size() >= static_cast<std::size_t>(slot + 1) * H) {
+        double dot = 0.0;
+        for (int i = 0; i < H; ++i) {
+          dot += static_cast<double>(base_src[static_cast<std::size_t>(slot) * H + i]) * delta[i];
+        }
+        sc = (dot > 0.0) ? static_cast<float>(-req.scale * dot) : 0.0f;
+      }
+    }
+
+    float* d_vec = nullptr;
+    PatchSpec ps{};
+    const PatchSpec* ps_ptr = nullptr;
+    if (src_l >= 0 && static_cast<int>(delta.size()) == H && sc != 0.0f) {
+      AB_CUDA_CHECK(cudaMalloc(&d_vec, static_cast<std::size_t>(H) * sizeof(float)));
+      AB_CUDA_CHECK(cudaMemcpy(d_vec, delta.data(), static_cast<std::size_t>(H) * sizeof(float),
+                               cudaMemcpyHostToDevice));
+      ps = PatchSpec{src_l, slot, d_vec, sc, 1.0f, true};
+      ps_ptr = &ps;
+    }
+
+    std::vector<int> cap_layers = req.capture_layers;
+    for (int& l : cap_layers) l = std::clamp(l, 0, L - 1);
+    const bool need_fin_for_lpos = req.return_logits && l_pos != T - 1;
+    std::vector<int> fwd_cap = cap_layers;
+    int fin_cap_idx = -1;
+    if (need_fin_for_lpos) {
+      for (int i = 0; i < static_cast<int>(fwd_cap.size()); ++i) {
+        if (fwd_cap[static_cast<std::size_t>(i)] == L - 1) fin_cap_idx = i;
+      }
+      if (fin_cap_idx < 0) {
+        fin_cap_idx = static_cast<int>(fwd_cap.size());
+        fwd_cap.push_back(L - 1);
+      }
+    }
+
+    std::vector<float> cap_raw;
+    std::vector<float> lg_last;
+    if (req.return_logits && l_pos == T - 1) lg_last.resize(static_cast<std::size_t>(V), 0.0f);
+    reset_states();
+    forward_tokens(req.token_ids, 0, lg_last.empty() ? nullptr : lg_last.data(),
+                   fwd_cap.empty() ? nullptr : &fwd_cap,
+                   fwd_cap.empty() ? nullptr : &cap_raw, -1, ps_ptr, nullptr, false);
+    if (d_vec) cudaFree(d_vec);
+
+    out.supported = true;
+    out.hidden_dim = H;
+    out.vocab_size = V;
+    out.num_tokens = T;
+    out.captured_layers = cap_layers;
+    // `forward_tokens` captures [T, fwd_cap.size(), H]; transpose to [cap_layers.size(), T, H].
+    const int n_fwd = static_cast<int>(fwd_cap.size());
+    out.captured_residuals.resize(cap_layers.size() * static_cast<std::size_t>(T) * H, 0.0f);
+    if (n_fwd > 0 && cap_raw.size() >= static_cast<std::size_t>(T) * n_fwd * H) {
+      for (int ci = 0; ci < static_cast<int>(cap_layers.size()); ++ci) {
+        for (int t = 0; t < T; ++t) {
+          const float* src =
+              cap_raw.data() + (static_cast<std::size_t>(t) * n_fwd + ci) * H;
+          float* dst =
+              out.captured_residuals.data() + (static_cast<std::size_t>(ci) * T + t) * H;
+          std::memcpy(dst, src, static_cast<std::size_t>(H) * sizeof(float));
+        }
+      }
+    }
+    if (req.return_logits) {
+      if (l_pos == T - 1 && !lg_last.empty()) {
+        out.logits = std::move(lg_last);
+      } else if (fin_cap_idx >= 0 &&
+                 cap_raw.size() >= static_cast<std::size_t>(l_pos + 1) * n_fwd * H) {
+        const float* h_ptr =
+            cap_raw.data() + (static_cast<std::size_t>(l_pos) * n_fwd + fin_cap_idx) * H;
+        out.logits = project_hidden_to_logits(h_ptr);
+      }
+    }
+    return out;
+  }
+
  private:
   struct PatchSpec {
     int layer = 0;

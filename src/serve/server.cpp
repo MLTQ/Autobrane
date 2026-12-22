@@ -107,7 +107,57 @@ json telemetry_to_json(const TelemetrySnapshot& t) {
       {"active_sculpt_lock_count", t.active_sculpt_lock_count},
       {"active_loop_passes", t.active_loop_passes},
       {"effective_temp", t.effective_temp},
+      {"lora_loaded", t.lora_loaded},
+      {"lora_scale", t.lora_scale},
+      {"lora_name", t.lora_name},
+      {"lora_mode", t.lora_mode},
+      {"lora_vram_mb", t.lora_vram_bytes / (1024ULL * 1024ULL)},
       {"last_error", t.last_error},
+  };
+}
+
+json lora_status_to_json(const LoraStatus& s) {
+  return {
+      {"supported", s.supported},
+      {"loaded", s.loaded},
+      {"active", s.active},
+      {"path", s.path},
+      {"name", s.name},
+      {"base_model", s.base_model},
+      {"mode", s.mode},
+      {"dtype", s.dtype},
+      {"rank", s.rank},
+      {"alpha", s.alpha},
+      {"peft_scaling", s.peft_scaling},
+      {"scale", s.scale},
+      {"num_attn_adapters", s.num_attn_adapters},
+      {"num_moe_adapters", s.num_moe_adapters},
+      {"vram_bytes", s.vram_bytes},
+      {"vram_mb", s.vram_bytes / (1024ULL * 1024ULL)},
+      {"load_ms", s.load_ms},
+      {"live_scale_supported", s.live_scale_supported},
+      {"error", s.error},
+  };
+}
+
+json lora_desc_to_json(const LoraDescriptor& d, const std::string& target_family) {
+  const bool compatible = d.model_family.empty() || target_family.empty() || d.model_family == target_family;
+  return {
+      {"id", d.id},
+      {"name", d.name},
+      {"path", d.path.string()},
+      {"weights_path", d.weights_path.string()},
+      {"base_model", d.base_model},
+      {"model_family", d.model_family},
+      {"compatible", compatible},
+      {"rank", d.rank},
+      {"alpha", d.alpha},
+      {"use_rslora", d.use_rslora},
+      {"file_bytes", d.file_bytes},
+      {"file_mb", d.file_bytes / (1024ULL * 1024ULL)},
+      {"num_tensors", d.num_tensors},
+      {"has_moe_adapters", d.has_moe_adapters},
+      {"has_config_json", d.has_config_json},
   };
 }
 
@@ -157,6 +207,7 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       hermes_(cfg_.hermes, coord_),
       xeno_(coord_, cfg_.xenobrane_dir, cfg_.probe_dir),
       concepts_(coord_, xeno_, cfg_.data_dir),
+      causal_lens_(coord_, xeno_, concepts_),
       loom_(coord_, xeno_, concepts_, cfg_.data_dir, &live_hub_),
       setup_(hw_),
       start_unloaded_(cfg_.start_unloaded),
@@ -249,6 +300,10 @@ nlohmann::json AutobraneServer::model_config_json(const std::string& model_key) 
       {"auto_think", mc.auto_think},
       {"model_streams", streams},
       {"steering_dir", mc.steering_dir.string()},
+      {"lora_path", mc.lora_path.string()},
+      {"lora_scale", mc.lora_scale},
+      {"lora_mode", mc.lora_mode},
+      {"lora_dtype", mc.lora_dtype},
       {"space_pack_path", mc.space_pack_path.string()},
       {"autobrane_pack_path", mc.autobrane_pack_path.string()},
       {"config_dirty", coord_.is_config_dirty(mc.id)},
@@ -297,6 +352,7 @@ nlohmann::json AutobraneServer::server_config_json() const {
                     "/v1/models", "/v1/models/<id>/config", "/v1/load", "/v1/unload", "/unload-all",
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
                     "/v1/steering", "/v1/steering/extract", "/v1/lexotomy", "/v1/loop",
+                    "/v1/lora", "/v1/lora/load", "/v1/lora/scale", "/v1/lora/unload", "/v1/lora/download",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
                     "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*",
                     "/v1/loom/*"})},
@@ -389,10 +445,14 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           !mc.autobrane_pack_path.empty() && std::filesystem::exists(mc.autobrane_pack_path);
       std::vector<int> loop_opts;
       int live_loop = mc.loop_passes;
+      LoraStatus live_lora;
       if (b) {
         if (auto* le = const_cast<ModelBackend*>(b)->loop_ext()) {
           loop_opts = le->supported_loop_passes();
           if (le->loop_passes() > 0) live_loop = le->loop_passes();
+        }
+        if (auto* lre = const_cast<ModelBackend*>(b)->lora_ext()) {
+          live_lora = lre->lora_status();
         }
       }
       backends[mc.id] = {
@@ -437,6 +497,12 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"enable_vision", mc.enable_vision},
           {"enable_sidecar_kv", mc.enable_sidecar_kv},
           {"enable_sidecar_l1b", mc.enable_sidecar_l1b},
+          {"lora_path", mc.lora_path.string()},
+          {"lora_scale", mc.lora_scale},
+          {"lora_mode", mc.lora_mode},
+          {"lora_dtype", mc.lora_dtype},
+          {"lora_supported", live_lora.supported},
+          {"lora", lora_status_to_json(live_lora)},
           {"config_dirty", coord_.is_config_dirty(mc.id)},
           {"telemetry", telemetry_to_json(ts)},
       };
@@ -627,6 +693,30 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                      }
                      if (body.contains("autobrane_pack_path") && body["autobrane_pack_path"].is_string()) {
                        p.autobrane_pack_path = body["autobrane_pack_path"].get<std::string>();
+                     }
+                     if (body.contains("lora_path") && body["lora_path"].is_string()) {
+                       const std::filesystem::path v = body["lora_path"].get<std::string>();
+                       if (v != p.lora_path) {
+                         p.lora_path = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("lora_scale") && body["lora_scale"].is_number()) {
+                       p.lora_scale = std::clamp(body["lora_scale"].get<float>(), -4.0f, 4.0f);
+                     }
+                     if (body.contains("lora_mode") && body["lora_mode"].is_string()) {
+                       const std::string v = body["lora_mode"].get<std::string>();
+                       if ((v == "runtime" || v == "merge") && v != p.lora_mode) {
+                         p.lora_mode = v;
+                         requires_reload = true;
+                       }
+                     }
+                     if (body.contains("lora_dtype") && body["lora_dtype"].is_string()) {
+                       const std::string v = body["lora_dtype"].get<std::string>();
+                       if ((v == "auto" || v == "fp8" || v == "bf16") && v != p.lora_dtype) {
+                         p.lora_dtype = v;
+                         requires_reload = true;
+                       }
                      }
                    },
                    /*save_to_disk=*/true,
@@ -1388,6 +1478,283 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"model", target},
                             {"loop_passes", passes},
                             {"applied_live", applied_live}})
+                          .dump(),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  // ── Universal PEFT LoRA Adapter Management (/v1/lora*) ───────────────────────────────────────
+  auto build_lora_status_payload = [this](const std::string& target) -> json {
+    const auto prof_opt = coord_.model_profile(target);
+    const ProfileConfig prof = prof_opt ? *prof_opt : ProfileConfig{};
+    const auto* b = coord_.find_backend(target);
+    const bool loaded_on_gpu = (b != nullptr && b->is_loaded());
+    LoraStatus ls;
+    if (b) {
+      if (auto* lre = const_cast<ModelBackend*>(b)->lora_ext()) {
+        ls = lre->lora_status();
+      }
+    }
+    const auto lora_root = cfg_.lora_dir.empty() ? (cfg_.data_dir / "loras") : cfg_.lora_dir;
+    std::vector<std::filesystem::path> search_dirs = {lora_root};
+    if (!prof.model_dir.empty()) {
+      search_dirs.push_back(prof.model_dir / "loras");
+      if (prof.model_dir.has_parent_path()) {
+        search_dirs.push_back(prof.model_dir.parent_path() / "loras");
+      }
+    }
+    if (!prof.lora_path.empty() && std::filesystem::exists(prof.lora_path)) {
+      if (std::filesystem::is_directory(prof.lora_path)) search_dirs.push_back(prof.lora_path);
+      else if (prof.lora_path.has_parent_path()) search_dirs.push_back(prof.lora_path.parent_path());
+    }
+    json avail = json::array();
+    for (const auto& d : discover_lora_adapters(search_dirs)) {
+      avail.push_back(lora_desc_to_json(d, prof.family));
+    }
+    return {
+        {"ok", true},
+        {"model", target},
+        {"family", prof.family},
+        {"supported", ls.supported},
+        {"loaded_on_gpu", loaded_on_gpu},
+        {"lora_dir", lora_root.string()},
+        {"active", lora_status_to_json(ls)},
+        {"configured",
+         {
+             {"path", prof.lora_path.string()},
+             {"scale", prof.lora_scale},
+             {"mode", prof.lora_mode},
+             {"dtype", prof.lora_dtype},
+         }},
+        {"available", std::move(avail)},
+    };
+  };
+
+  svr.Get("/v1/lora", [this, pinned_model_key, build_lora_status_payload](const httplib::Request& req,
+                                                                          httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      res.set_content(build_lora_status_payload(target).dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lora/load", [this, pinned_model_key, build_lora_status_payload](const httplib::Request& req,
+                                                                                httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prof_opt = coord_.model_profile(target);
+      if (!prof_opt) throw std::invalid_argument("Unknown model: " + target);
+
+      const std::string path_str = body.value("path", prof_opt->lora_path.string());
+      const float scale = std::clamp(body.value("scale", prof_opt->lora_scale), -4.0f, 4.0f);
+      const std::string mode_str = body.value("mode", prof_opt->lora_mode);
+      const std::string dtype_str = body.value("dtype", prof_opt->lora_dtype);
+      const bool save_cfg = body.value("save_config", true);
+
+      if (!path_str.empty() && !std::filesystem::exists(path_str)) {
+        throw std::invalid_argument("LoRA path does not exist: " + path_str);
+      }
+
+      const LoraMode mode = parse_lora_mode(mode_str);
+      const LoraStorageDtype dtype = parse_lora_dtype(dtype_str);
+
+      coord_.update_model_profile(
+          target,
+          [&](ProfileConfig& p) {
+            p.lora_path = path_str;
+            p.lora_scale = scale;
+            p.lora_mode = lora_mode_to_string(mode);
+            p.lora_dtype = lora_dtype_to_string(dtype);
+          },
+          save_cfg,
+          /*mark_dirty_if_loaded=*/false);
+
+      bool applied_live = false;
+      bool reloaded = false;
+      bool requires_reload = false;
+      LoraStatus live_status;
+
+      auto* b = coord_.find_backend(target);
+      if (b && b->is_loaded()) {
+        if (auto* lre = b->lora_ext()) {
+          const LoraStatus cur = lre->lora_status();
+          const bool currently_merged = cur.loaded && cur.mode == "merge";
+          const bool need_reload = (mode == LoraMode::Merge) || currently_merged;
+          if (!need_reload) {
+            LoraLoadSpec spec;
+            spec.path = path_str;
+            spec.scale = scale;
+            spec.mode = LoraMode::Runtime;
+            spec.dtype = dtype;
+            const auto st = coord_.try_with_loaded_model(target, /*wait_lock=*/true, [&](ModelBackend& mb) {
+              if (auto* ext = mb.lora_ext()) {
+                live_status = ext->set_lora(spec);
+                applied_live = true;
+              }
+            });
+            if (st != VRAMCoordinator::TryLoadedStatus::Ok) {
+              requires_reload = true;
+            }
+          } else {
+            const bool do_reload = body.value("reload", true);
+            if (do_reload) {
+              coord_.reload_model(target, "api:lora_merge_reload");
+              reloaded = true;
+              live_status = lre->lora_status();
+            } else {
+              requires_reload = true;
+            }
+          }
+        }
+      }
+
+      push_log("LoRA " + (path_str.empty() ? std::string("cleared") : std::filesystem::path(path_str).filename().string()) +
+               " on " + target + " (mode=" + lora_mode_to_string(mode) + ", scale=" + std::to_string(scale) +
+               (applied_live ? ", live)" : (reloaded ? ", reloaded)" : ", saved)")));
+
+      json resp = build_lora_status_payload(target);
+      resp["applied_live"] = applied_live;
+      resp["reloaded"] = reloaded;
+      resp["requires_reload"] = requires_reload;
+      res.set_content(resp.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lora/scale", [this, pinned_model_key, build_lora_status_payload](const httplib::Request& req,
+                                                                                 httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const float scale = std::clamp(body.value("scale", 1.0f), -4.0f, 4.0f);
+      const bool save_cfg = body.value("save_config", false);
+
+      coord_.update_model_profile(
+          target, [&](ProfileConfig& p) { p.lora_scale = scale; }, save_cfg,
+          /*mark_dirty_if_loaded=*/false);
+
+      bool applied_live = false;
+      const auto st = coord_.try_with_loaded_model(target, /*wait_lock=*/true, [&](ModelBackend& mb) {
+        if (auto* ext = mb.lora_ext()) {
+          ext->set_lora_scale(scale);
+          applied_live = true;
+        }
+      });
+      (void)st;
+
+      json resp = build_lora_status_payload(target);
+      resp["applied_live"] = applied_live;
+      res.set_content(resp.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lora/unload", [this, pinned_model_key, build_lora_status_payload](const httplib::Request& req,
+                                                                                  httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const bool save_cfg = body.value("save_config", true);
+
+      coord_.update_model_profile(
+          target, [&](ProfileConfig& p) { p.lora_path.clear(); }, save_cfg,
+          /*mark_dirty_if_loaded=*/false);
+
+      bool applied_live = false;
+      bool reloaded = false;
+      auto* b = coord_.find_backend(target);
+      if (b && b->is_loaded()) {
+        if (auto* lre = b->lora_ext()) {
+          const LoraStatus cur = lre->lora_status();
+          if (cur.loaded && cur.mode == "merge") {
+            if (body.value("reload", true)) {
+              coord_.reload_model(target, "api:lora_unload_reload");
+              reloaded = true;
+            }
+          } else {
+            coord_.try_with_loaded_model(target, /*wait_lock=*/true, [&](ModelBackend& mb) {
+              if (auto* ext = mb.lora_ext()) {
+                ext->clear_lora();
+                applied_live = true;
+              }
+            });
+          }
+        }
+      }
+
+      push_log("Cleared LoRA on " + target + (applied_live ? " (live)" : (reloaded ? " (reloaded)" : " (saved)")));
+      json resp = build_lora_status_payload(target);
+      resp["applied_live"] = applied_live;
+      resp["reloaded"] = reloaded;
+      res.set_content(resp.dump(), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lora/download", [this, pinned_model_key](const httplib::Request& req,
+                                                         httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      std::string repo_id = body.value("repo_id", body.value("hf_repo_id", ""));
+      // Accept full https://huggingface.co/<org>/<repo> URLs as well as <org>/<repo>
+      const std::string hf_prefix = "https://huggingface.co/";
+      if (repo_id.rfind(hf_prefix, 0) == 0) repo_id = repo_id.substr(hf_prefix.size());
+      while (!repo_id.empty() && repo_id.back() == '/') repo_id.pop_back();
+      if (repo_id.empty() || repo_id.find('/') == std::string::npos) {
+        throw std::invalid_argument("repo_id must be 'org/name' or a HuggingFace URL");
+      }
+
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const std::string slug = repo_id.substr(repo_id.rfind('/') + 1);
+      const auto lora_root = cfg_.lora_dir.empty() ? (cfg_.data_dir / "loras") : cfg_.lora_dir;
+
+      SetupPrepareReq sr;
+      sr.model_key = target;
+      sr.hf_repo_id = repo_id;
+      sr.target_dir = body.contains("target_dir") && !body["target_dir"].get<std::string>().empty()
+                          ? std::filesystem::path(body["target_dir"].get<std::string>())
+                          : (lora_root / slug);
+      sr.download_from_hf = true;
+      sr.build_nvfp4_pack = false;
+      sr.is_lora_adapter = true;
+      sr.hf_token = body.value("hf_token", "");
+
+      const bool auto_select = body.value("auto_select", true);
+      if (auto_select) {
+        sr.on_complete = [this, target](const std::filesystem::path& out_dir) {
+          coord_.update_model_profile(
+              target,
+              [&](ProfileConfig& p) {
+                p.lora_path = out_dir;
+                if (p.lora_mode.empty()) p.lora_mode = "runtime";
+                if (p.lora_dtype.empty()) p.lora_dtype = "auto";
+              },
+              /*save_to_disk=*/true,
+              /*mark_dirty_if_loaded=*/false);
+          push_log("Downloaded LoRA adapter to " + out_dir.string() + " (selected for " + target + ")");
+        };
+      }
+
+      const std::string jid = setup_.start_prepare(sr);
+      push_log("Started LoRA download job " + jid + " for " + repo_id + " -> " + sr.target_dir.string());
+      res.set_content(json({{"ok", true},
+                            {"job_id", jid},
+                            {"repo_id", repo_id},
+                            {"target_dir", sr.target_dir.string()},
+                            {"model", target}})
                           .dump(),
                       "application/json");
     } catch (const std::exception& ex) {
@@ -3044,6 +3411,136 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(), "application/json");
+    }
+  });
+
+  // ── Causal Lens Suite: Swap (Interchange Patching), Logit Race, Thought Chain, Space ξ Atoms ──
+  auto dump_safe = [](const json& j) {
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
+  };
+  auto normalize_swap_dir = [](const std::string& d) -> std::string {
+    if (d == "receiver_to_donor" || d == "b_to_a") return "receiver_to_donor";
+    return "donor_to_receiver";
+  };
+
+  svr.Post("/v1/lens/swap", [this, pinned_model_key, dump_safe, normalize_swap_dir](
+                                const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      SwapPatchReq sr;
+      sr.model_id = resolve_target_model(req, body, pinned_model_key);
+      sr.donor_prompt = body.value("donor_prompt", body.value("prompt_a", ""));
+      sr.receiver_prompt = body.value("receiver_prompt", body.value("prompt_b", ""));
+      sr.direction = normalize_swap_dir(body.value("direction", "donor_to_receiver"));
+      sr.subspace_mode = body.value("subspace_mode", "full");
+      sr.layer_stride = body.value("layer_stride", body.value("stride", 0));
+      sr.max_positions = std::clamp(body.value("max_positions", 32), 2, 64);
+      sr.target_a_id = body.value("target_a_id", int32_t{-1});
+      sr.target_b_id = body.value("target_b_id", int32_t{-1});
+      sr.bundle_id = body.value("bundle_id", "");
+      const auto r = causal_lens_.run_swap(sr);
+      push_log("Swap (" + sr.subspace_mode + ", " + sr.direction + ") on " + sr.model_id + ": " +
+               (r.ok ? (r.target_a_text + " vs " + r.target_b_text + " · final_rec=" +
+                        std::to_string(r.final_cell_recovery))
+                     : ("error: " + r.error)));
+      res.set_content(dump_safe(CausalLensService::swap_result_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lens/swap_cell", [this, pinned_model_key, dump_safe, normalize_swap_dir](
+                                     const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      SwapCellInspectReq ir;
+      ir.model_id = resolve_target_model(req, body, pinned_model_key);
+      ir.donor_prompt = body.value("donor_prompt", body.value("prompt_a", ""));
+      ir.receiver_prompt = body.value("receiver_prompt", body.value("prompt_b", ""));
+      ir.direction = normalize_swap_dir(body.value("direction", "donor_to_receiver"));
+      ir.subspace_mode = body.value("subspace_mode", "full");
+      ir.layer = body.value("layer", 0);
+      ir.pos = body.value("pos", 0);
+      ir.top_k = std::clamp(body.value("top_k", 8), 1, 16);
+      ir.arm_sculpt_pin = body.value("arm_sculpt_pin", body.value("arm_pin", false));
+      ir.pin_strength = std::clamp(body.value("pin_strength", 1.0f), -2.0f, 2.0f);
+      ir.bundle_id = body.value("bundle_id", "");
+      const auto r = causal_lens_.inspect_swap_cell(ir);
+      res.set_content(dump_safe(CausalLensService::swap_inspect_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lens/race", [this, pinned_model_key, dump_safe](const httplib::Request& req,
+                                                                httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      LogitRaceReq rr;
+      rr.model_id = resolve_target_model(req, body, pinned_model_key);
+      rr.prompt = body.value("prompt", "");
+      rr.prompt_mode = body.value("prompt_mode", "raw");
+      rr.token_pos = body.value("token_pos", -1);
+      rr.bundle_id = body.value("bundle_id", "");
+      if (body.contains("candidate_ids") && body["candidate_ids"].is_array()) {
+        for (const auto& cid : body["candidate_ids"]) {
+          if (cid.is_number_integer()) rr.candidate_ids.push_back(cid.get<int32_t>());
+        }
+      }
+      const auto r = causal_lens_.run_logit_race(rr);
+      push_log("Logit Race on " + rr.model_id + ": " +
+               (r.ok ? (r.candidate_texts[0] + " vs " + r.candidate_texts[1] + " / " +
+                        r.candidate_texts[2] + " (err=" + std::to_string(r.exactness_error) + ")")
+                     : ("error: " + r.error)));
+      res.set_content(dump_safe(CausalLensService::logit_race_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lens/thought_chain", [this, pinned_model_key, dump_safe](
+                                         const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      ThoughtChainReq tr;
+      tr.model_id = resolve_target_model(req, body, pinned_model_key);
+      tr.prompt = body.value("prompt", "");
+      tr.prompt_mode = body.value("prompt_mode", "raw");
+      tr.max_thoughts = std::clamp(body.value("max_thoughts", 8), 2, 14);
+      tr.include_xi_atoms = body.value("include_xi_atoms", true);
+      tr.target_token_id = body.value("target_token_id", int32_t{-1});
+      tr.bundle_id = body.value("bundle_id", "");
+      const auto r = causal_lens_.run_thought_chain(tr);
+      push_log("Thought Chain on " + tr.model_id + ": " +
+               (r.ok ? (std::to_string(r.nodes.size()) + " thoughts, " +
+                        std::to_string(r.edges.size()) + " edges -> \"" + r.target_token_text + "\"")
+                     : ("error: " + r.error)));
+      res.set_content(dump_safe(CausalLensService::thought_chain_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
+    }
+  });
+
+  svr.Get("/v1/concepts/space_atoms", [this, pinned_model_key, dump_safe](
+                                          const httplib::Request& req, httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      int max_atoms = 128;
+      if (req.has_param("max_atoms")) {
+        try {
+          max_atoms = std::clamp(std::stoi(req.get_param_value("max_atoms")), 1, 256);
+        } catch (...) {
+        }
+      }
+      const auto r = causal_lens_.compute_space_atoms(target, max_atoms);
+      res.set_content(dump_safe(CausalLensService::space_atoms_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
     }
   });
 }

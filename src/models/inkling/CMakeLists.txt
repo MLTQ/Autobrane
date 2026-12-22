@@ -106,6 +106,7 @@ add_library(inkling_engine_core STATIC
   src/model/vision.cpp
   src/model/model_kernels.cu
   src/model/es_overlay.cu
+  src/model/lora.cu
   src/model/kv_field.cu
   src/model/crown_tori.cu
   src/model/deep_crown.cu

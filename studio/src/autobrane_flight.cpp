@@ -15,6 +15,7 @@
 #include <QMouseEvent>
 #include <QNetworkRequest>
 #include <QPainter>
+#include <QPainterPath>
 #include <QUrl>
 #include <QVariantMap>
 #include <QWheelEvent>
@@ -1879,6 +1880,136 @@ bool AutobraneFlightItem::ingestLoomChainFlight(const QVariantMap &meta, const Q
     return true;
 }
 
+void AutobraneFlightItem::setThoughtChainOverlay(const QVariantMap &chainResult) {
+    m_causalNodes.clear();
+    m_causalEdges.clear();
+    m_causalOverlaySummary.clear();
+
+    const QVariantList rawNodes = chainResult.value(QStringLiteral("nodes")).toList();
+    QHash<QString, int> idToIdx;
+    idToIdx.reserve(rawNodes.size());
+    int positionedCount = 0;
+
+    for (const QVariant &nv : rawNodes) {
+        const QVariantMap nm = nv.toMap();
+        const QString id = nm.value(QStringLiteral("id")).toString().trimmed();
+        if (id.isEmpty()) continue;
+
+        CausalNode node;
+        node.id = id;
+        node.label = nm.value(QStringLiteral("label"), id).toString().trimmed();
+        if (node.label.isEmpty()) node.label = id;
+        node.kind = nm.value(QStringLiteral("kind"), QStringLiteral("verbal")).toString().trimmed().toLower();
+        node.pos = nm.value(QStringLiteral("pos"), 0).toInt();
+        node.peakLayer = nm.value(QStringLiteral("peak_layer"), 0).toInt();
+        node.hasBranePos = nm.value(QStringLiteral("has_brane_pos"), false).toBool();
+        node.braneLon = clampf(float(nm.value(QStringLiteral("brane_lon"), 0.0).toDouble()), -1.f, 1.f);
+        node.braneLat = clampf(float(nm.value(QStringLiteral("brane_lat"), 0.0).toDouble()), -1.f, 1.f);
+        node.braneTopConcept = nm.value(QStringLiteral("brane_top_concept")).toString().trimmed();
+        node.outputDeltaLogp = float(nm.value(QStringLiteral("output_delta_logp"), 0.0).toDouble());
+        if (node.hasBranePos) ++positionedCount;
+
+        idToIdx.insert(node.id, static_cast<int>(m_causalNodes.size()));
+        m_causalNodes.push_back(std::move(node));
+    }
+
+    const QVariantList rawEdges = chainResult.value(QStringLiteral("edges")).toList();
+    int verifiedCount = 0;
+    for (const QVariant &ev : rawEdges) {
+        const QVariantMap em = ev.toMap();
+        const QString srcId = em.value(QStringLiteral("src_id")).toString().trimmed();
+        const QString dstId = em.value(QStringLiteral("dst_id")).toString().trimmed();
+        if (srcId.isEmpty() || dstId.isEmpty()) continue;
+
+        CausalEdge edge;
+        edge.srcId = srcId;
+        edge.dstId = dstId;
+        edge.srcIdx = idToIdx.value(srcId, -1);
+        edge.dstIdx = idToIdx.value(dstId, -1);
+        edge.causalEffect = float(em.value(QStringLiteral("causal_effect"), 0.0).toDouble());
+        edge.controlEffect = float(em.value(QStringLiteral("control_effect"), 0.0).toDouble());
+        edge.clearsControl = em.value(QStringLiteral("clears_control"), false).toBool();
+        if (edge.clearsControl) ++verifiedCount;
+        m_causalEdges.push_back(std::move(edge));
+    }
+
+    if (!m_causalNodes.empty()) {
+        QStringList parts;
+        const QString rawTarget = chainResult.value(QStringLiteral("target_token_text")).toString().trimmed();
+        if (!rawTarget.isEmpty()) {
+            parts << QStringLiteral("\"%1\"").arg(cleanTokChip(rawTarget).left(18));
+        }
+        parts << QStringLiteral("%1 nodes").arg(positionedCount > 0 ? positionedCount : static_cast<int>(m_causalNodes.size()));
+        if (verifiedCount > 0) {
+            parts << QStringLiteral("%1 verified").arg(verifiedCount);
+        }
+        m_causalOverlaySummary = parts.join(QStringLiteral(" · "));
+    }
+
+    emit causalOverlayChanged();
+    update();
+}
+
+void AutobraneFlightItem::clearThoughtChainOverlay() {
+    if (m_causalNodes.empty() && m_causalEdges.empty() && m_causalOverlaySummary.isEmpty()) return;
+    m_causalNodes.clear();
+    m_causalEdges.clear();
+    m_causalOverlaySummary.clear();
+    emit causalOverlayChanged();
+    update();
+}
+
+void AutobraneFlightItem::jumpToModelLayer(int modelLayer) {
+    if (!m_pack || m_pack->numTaps <= 1) {
+        setDepthT(0.0);
+        return;
+    }
+    const auto &blocks = m_pack->tapBlocks;
+    const int nT = m_pack->numTaps;
+    bool monotonic = (static_cast<int>(blocks.size()) == nT && blocks.back() > blocks.front());
+    for (int i = 0; monotonic && i + 1 < nT; ++i) {
+        if (blocks[static_cast<std::size_t>(i + 1)] < blocks[static_cast<std::size_t>(i)]) {
+            monotonic = false;
+        }
+    }
+
+    double targetDepth = 0.0;
+    if (monotonic) {
+        if (modelLayer <= blocks.front()) {
+            targetDepth = 0.0;
+        } else if (modelLayer >= blocks.back()) {
+            targetDepth = double(nT - 1);
+        } else {
+            targetDepth = double(nT - 1);
+            for (int i = 0; i + 1 < nT; ++i) {
+                const int b0 = blocks[static_cast<std::size_t>(i)];
+                const int b1 = blocks[static_cast<std::size_t>(i + 1)];
+                if (modelLayer >= b0 && modelLayer <= b1) {
+                    const double frac = (b1 > b0)
+                                            ? double(modelLayer - b0) / double(b1 - b0)
+                                            : 0.0;
+                    targetDepth = double(i) + frac;
+                    break;
+                }
+            }
+        }
+    } else if (!blocks.empty()) {
+        int bestIdx = 0;
+        int bestDiff = std::abs(blocks[0] - modelLayer);
+        for (int i = 1; i < static_cast<int>(blocks.size()); ++i) {
+            const int d = std::abs(blocks[static_cast<std::size_t>(i)] - modelLayer);
+            if (d < bestDiff) {
+                bestDiff = d;
+                bestIdx = i;
+            }
+        }
+        targetDepth = double(bestIdx);
+    } else {
+        targetDepth = std::clamp(double(modelLayer), 0.0, double(nT - 1));
+    }
+    setDepthT(targetDepth);
+}
+
 void AutobraneFlightItem::rebuildAllEma() {
     if (!m_pack || m_steps.empty()) return;
     const int T = m_pack->numTaps;
@@ -2584,9 +2715,14 @@ void AutobraneFlightItem::clearFlight() {
     m_loomNodeId.clear();
     m_loomChainSummary.clear();
     m_loomChainSegments.clear();
+    const bool hadCausal = !m_causalNodes.empty() || !m_causalEdges.empty() || !m_causalOverlaySummary.isEmpty();
+    m_causalNodes.clear();
+    m_causalEdges.clear();
+    m_causalOverlaySummary.clear();
     emit flightTokensChanged();
     emit sculptChanged();
     if (hadLoom) emit loomChainChanged();
+    if (hadCausal) emit causalOverlayChanged();
     syncFrame(true);
     update();
 }
@@ -2663,7 +2799,8 @@ void AutobraneFlightItem::tickAnimation() {
     }
     if (!needUpdate) {
         const bool hasPulse = (m_pinnedConceptId >= 0 || m_hoverSurfaceValid || m_sidebarHoverId >= 0 ||
-                               !m_sculptPins.empty() || (m_showRibbon && !m_steps.empty()));
+                               !m_sculptPins.empty() || !m_causalNodes.empty() ||
+                               (m_showRibbon && !m_steps.empty()));
         // Keep pulsing rings smooth at ~30 FPS (or ~20 FPS while generating) without saturating CPU!
         if (hasPulse) {
             const int tickPhase = int(std::round(m_animSec / dt));
@@ -4387,6 +4524,381 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
     }
 }
 
+void AutobraneFlightItem::drawCausalOverlay(QPainter *painter, int W, int H, float wEase) const {
+    if (!m_pack || m_causalNodes.empty() || static_cast<int>(m_curZAct.size()) != kNGrid) return;
+
+    struct ProjNode {
+        bool valid = false;
+        bool front = false;
+        bool surfValid = false;
+        float lon = 0.f;
+        float lat = 0.f;
+        float hSurf = 0.f;
+        float hNode = 0.f;
+        float wx = 0.f, wy = 0.f, wz = 0.f;
+        float rz = 0.f;
+        QPointF surfScr;
+        QPointF scr;
+    };
+
+    const int nNodes = static_cast<int>(m_causalNodes.size());
+    std::vector<ProjNode> proj(static_cast<std::size_t>(nNodes));
+    int anyValid = 0;
+
+    for (int i = 0; i < nNodes; ++i) {
+        const auto &node = m_causalNodes[static_cast<std::size_t>(i)];
+        if (!node.hasBranePos) continue;
+        auto &pn = proj[static_cast<std::size_t>(i)];
+        pn.lon = node.braneLon;
+        pn.lat = node.braneLat;
+        pn.hSurf = sampleGrid(m_curZAct, pn.lon, pn.lat);
+        pn.hNode = pn.hSurf + 0.06f;
+
+        mapWorldPos(pn.lon, pn.lat, pn.hNode, 0.f, kActiveHScale, wEase, pn.wx, pn.wy, pn.wz);
+        float rx = 0.f, ry = 0.f, rz = 0.f, sx = 0.f, sy = 0.f, zd = 0.f;
+        rotWorld(pn.wx, pn.wy, pn.wz, rx, ry, rz);
+        pn.rz = rz;
+        pn.front = (wEase < 0.55f || rz > -0.12f);
+        if (projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
+            pn.valid = true;
+            pn.scr = QPointF(sx, sy);
+            ++anyValid;
+        }
+
+        float swx = 0.f, swy = 0.f, swz = 0.f, srx = 0.f, sry = 0.f, srz = 0.f, ssx = 0.f, ssy = 0.f, szd = 0.f;
+        mapWorldPos(pn.lon, pn.lat, pn.hSurf + 0.01f, 0.f, kActiveHScale, wEase, swx, swy, swz);
+        rotWorld(swx, swy, swz, srx, sry, srz);
+        if (projectPt(srx, sry, srz, float(W), float(H), wEase, ssx, ssy, szd)) {
+            pn.surfValid = true;
+            pn.surfScr = QPointF(ssx, ssy);
+        }
+    }
+    if (anyValid == 0) return;
+
+    std::vector<QRectF> placedPills;
+    placedPills.reserve(static_cast<std::size_t>(nNodes + m_causalEdges.size()));
+
+    // 1. Draw 3D quadratic Bezier causal highway arcs (sub-control dashed underneath, verified glowing on top)
+    std::vector<int> edgeOrder(m_causalEdges.size());
+    std::iota(edgeOrder.begin(), edgeOrder.end(), 0);
+    std::sort(edgeOrder.begin(), edgeOrder.end(), [&](int a, int b) {
+        const auto &ea = m_causalEdges[static_cast<std::size_t>(a)];
+        const auto &eb = m_causalEdges[static_cast<std::size_t>(b)];
+        if (ea.clearsControl != eb.clearsControl) return !ea.clearsControl;
+        return std::abs(ea.causalEffect) < std::abs(eb.causalEffect);
+    });
+
+    QFont edgeFont(QStringLiteral("monospace"), 7, QFont::Bold);
+    QFontMetrics efm(edgeFont);
+
+    for (int ei : edgeOrder) {
+        const auto &e = m_causalEdges[static_cast<std::size_t>(ei)];
+        if (e.srcIdx < 0 || e.dstIdx < 0 || e.srcIdx >= nNodes || e.dstIdx >= nNodes || e.srcIdx == e.dstIdx) {
+            continue;
+        }
+        const auto &pSrc = proj[static_cast<std::size_t>(e.srcIdx)];
+        const auto &pDst = proj[static_cast<std::size_t>(e.dstIdx)];
+        if (!pSrc.valid || !pDst.valid || (!pSrc.front && !pDst.front)) continue;
+
+        const float dx = pDst.wx - pSrc.wx;
+        const float dy = pDst.wy - pSrc.wy;
+        const float dz = pDst.wz - pSrc.wz;
+        const float dist3 = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist3 < 1e-4f) continue;
+
+        const float mx = 0.5f * (pSrc.wx + pDst.wx);
+        const float my = 0.5f * (pSrc.wy + pDst.wy);
+        const float mz = 0.5f * (pSrc.wz + pDst.wz);
+        const float hMid = sampleGrid(m_curZAct, 0.5f * (pSrc.lon + pDst.lon), 0.5f * (pSrc.lat + pDst.lat));
+
+        // Flat Brane control point lifted proportionally above terrain peaks
+        const float flatLift = clampf(0.24f + dist3 * 0.28f, 0.26f, 0.96f);
+        const float fcx = mx;
+        const float fcy = std::max(my, kYBase + (hMid + 0.08f) * kActiveHScale) + flatLift;
+        const float fcz = mz;
+
+        // 3D Planet control point lifted radially outward above spherical shell
+        float gcx = fcx, gcy = fcy, gcz = fcz;
+        if (wEase > 1e-4f) {
+            const float mLen = std::sqrt(mx * mx + my * my + mz * mz);
+            float nx = 0.f, ny = 1.f, nz = 0.f;
+            if (mLen > 1e-4f) {
+                nx = mx / mLen;
+                ny = my / mLen;
+                nz = mz / mLen;
+            } else {
+                // Antipodal fallback orthogonal to segment direction
+                nx = -dz;
+                ny = 0.f;
+                nz = dx;
+                const float nLen = std::sqrt(nx * nx + nz * nz);
+                if (nLen > 1e-4f) {
+                    nx /= nLen;
+                    nz /= nLen;
+                } else {
+                    nx = 0.f;
+                    ny = 1.f;
+                    nz = 0.f;
+                }
+            }
+            const float surfR = 0.72f + (hMid + 0.06f) * (kActiveHScale * 0.62f);
+            const float apexR = std::max(mLen, surfR) + clampf(0.18f + dist3 * 0.22f, 0.20f, 0.68f);
+            const float ctrlR = std::max(apexR, 2.0f * apexR - mLen);
+            gcx = nx * ctrlR;
+            gcy = ny * ctrlR;
+            gcz = nz * ctrlR;
+        }
+
+        const float cx = fcx + (gcx - fcx) * wEase;
+        const float cy = fcy + (gcy - fcy) * wEase;
+        const float cz = fcz + (gcz - fcz) * wEase;
+
+        constexpr int kSegs = 20;
+        QPainterPath path;
+        bool penDown = false;
+        bool hasMid = false;
+        QPointF midPt;
+        bool hasTailPrev = false;
+        bool hasTailEnd = false;
+        QPointF tailPrev;
+        QPointF tailEnd;
+        int validPts = 0;
+
+        for (int s = 0; s <= kSegs; ++s) {
+            const float u = float(s) / float(kSegs);
+            const float om = 1.f - u;
+            const float wx = om * om * pSrc.wx + 2.f * om * u * cx + u * u * pDst.wx;
+            const float wy = om * om * pSrc.wy + 2.f * om * u * cy + u * u * pDst.wy;
+            const float wz = om * om * pSrc.wz + 2.f * om * u * cz + u * u * pDst.wz;
+
+            float rx = 0.f, ry = 0.f, rz = 0.f, sx = 0.f, sy = 0.f, zd = 0.f;
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if ((wEase > 0.55f && rz < -0.22f) ||
+                !projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
+                penDown = false;
+                continue;
+            }
+            const QPointF sp(sx, sy);
+            if (!penDown) {
+                path.moveTo(sp);
+                penDown = true;
+            } else {
+                path.lineTo(sp);
+            }
+            ++validPts;
+            if (s == kSegs / 2) {
+                midPt = sp;
+                hasMid = true;
+            }
+            if (s == kSegs - 2) {
+                tailPrev = sp;
+                hasTailPrev = true;
+            }
+            if (s == kSegs) {
+                tailEnd = sp;
+                hasTailEnd = true;
+            }
+        }
+        if (validPts < 2) continue;
+
+        const bool isPos = (e.causalEffect >= 0.f);
+        const QColor baseCol = isPos ? QColor(QStringLiteral("#F59E0B")) : QColor(QStringLiteral("#38BDF8"));
+
+        painter->setBrush(Qt::NoBrush);
+        if (e.clearsControl) {
+            const float mag = clampf(std::abs(e.causalEffect), 0.f, 1.f);
+            const double coreW = 2.2 + 1.6 * double(mag);
+            QColor glowCol = baseCol;
+            glowCol.setAlpha(72);
+            painter->setPen(QPen(glowCol, coreW + 4.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->drawPath(path);
+
+            QColor coreCol = baseCol;
+            coreCol.setAlpha(242);
+            painter->setPen(QPen(coreCol, coreW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->drawPath(path);
+        } else {
+            QColor subCol = baseCol;
+            subCol.setAlpha(128);
+            QPen dashPen(subCol, 1.1, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
+            dashPen.setDashPattern({4.0, 3.5});
+            painter->setPen(dashPen);
+            painter->drawPath(path);
+        }
+
+        // Crisp directional arrowhead near destination
+        if (pDst.front && hasTailPrev && hasTailEnd) {
+            const double vx = tailEnd.x() - tailPrev.x();
+            const double vy = tailEnd.y() - tailPrev.y();
+            const double vlen = std::hypot(vx, vy);
+            if (vlen > 1.5) {
+                const double ux = vx / vlen;
+                const double uy = vy / vlen;
+                const double px = -uy;
+                const double py = ux;
+                const double backoff = 8.0;
+                const double aLen = e.clearsControl ? 9.5 : 6.5;
+                const double aHalf = e.clearsControl ? 4.3 : 2.9;
+                const QPointF tip(tailEnd.x() - ux * backoff, tailEnd.y() - uy * backoff);
+                const QPolygonF arrow = {
+                    tip,
+                    QPointF(tip.x() - ux * aLen + px * aHalf, tip.y() - uy * aLen + py * aHalf),
+                    QPointF(tip.x() - ux * aLen - px * aHalf, tip.y() - uy * aLen - py * aHalf),
+                };
+                QColor arrowCol = baseCol;
+                arrowCol.setAlpha(e.clearsControl ? 248 : 138);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(arrowCol);
+                painter->drawPolygon(arrow);
+            }
+        }
+
+        // Compact causal percentage label at midpoint for verified edges
+        if (e.clearsControl && hasMid &&
+            midPt.x() > 16.0 && midPt.x() < W - 16.0 && midPt.y() > 50.0 && midPt.y() < H - 18.0) {
+            const int pct = int(std::round(e.causalEffect * 100.f));
+            const QString pctLbl = QStringLiteral("%1%2%")
+                                       .arg(pct >= 0 ? QStringLiteral("+") : QString())
+                                       .arg(pct);
+            const double tw = efm.horizontalAdvance(pctLbl) + 8.0;
+            const double th = 14.0;
+            const QRectF pRect(midPt.x() - tw * 0.5, midPt.y() - th * 0.5, tw, th);
+            bool overlaps = false;
+            for (const auto &ex : placedPills) {
+                if (pRect.adjusted(-2, -2, 2, 2).intersects(ex)) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) {
+                placedPills.push_back(pRect);
+                painter->setFont(edgeFont);
+                painter->setBrush(QColor(7, 17, 34, 232));
+                painter->setPen(QPen(baseCol, 1.0));
+                painter->drawRoundedRect(pRect, 3.0, 3.0);
+                painter->setPen(isPos ? QColor(QStringLiteral("#FDE68A")) : QColor(QStringLiteral("#BAE6FD")));
+                painter->drawText(pRect, Qt::AlignCenter, pctLbl);
+            }
+        }
+    }
+
+    // 2. Draw glowing Thought Chain node markers & dark-backed monospace pill labels on top
+    QFont nodeFont(QStringLiteral("monospace"), 8, QFont::Bold);
+    QFontMetrics nfm(nodeFont);
+
+    for (int i = 0; i < nNodes; ++i) {
+        const auto &node = m_causalNodes[static_cast<std::size_t>(i)];
+        const auto &pn = proj[static_cast<std::size_t>(i)];
+        if (!pn.valid || !pn.front) continue;
+
+        const bool isXi = (node.kind == QLatin1String("xi_atom"));
+        const bool isOutput = (node.kind == QLatin1String("output"));
+        const QColor col = isXi ? QColor(QStringLiteral("#34D399"))
+                                : (isOutput ? QColor(QStringLiteral("#FBBF24"))
+                                            : QColor(QStringLiteral("#C084FC")));
+
+        // Subtle vertical stem down to the brane surface footprint
+        if (pn.surfValid) {
+            QColor stemCol = col;
+            stemCol.setAlpha(120);
+            painter->setPen(QPen(stemCol, 1.2, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(pn.surfScr, pn.scr);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(stemCol);
+            painter->drawEllipse(pn.surfScr, 2.2, 2.2);
+        }
+
+        const QPointF pt = pn.scr;
+        QColor halo = col;
+        halo.setAlpha(68);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(halo);
+
+        if (isXi) {
+            // Emerald diamond for non-verbal xi_atom thought node
+            painter->drawEllipse(pt, 10.5, 10.5);
+            const QPolygonF dia = {
+                QPointF(pt.x(), pt.y() - 7.4),
+                QPointF(pt.x() + 6.4, pt.y()),
+                QPointF(pt.x(), pt.y() + 7.4),
+                QPointF(pt.x() - 6.4, pt.y())
+            };
+            painter->setBrush(col);
+            painter->setPen(QPen(QColor(QStringLiteral("#ECFDF5")), 1.5));
+            painter->drawPolygon(dia);
+        } else if (isOutput) {
+            // Gold star + pulsing ring for final output target node
+            const double ringR = 11.2 + 2.0 * std::sin(m_animSec * 6.5);
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(col, 1.8));
+            painter->drawEllipse(pt, ringR, ringR);
+
+            QPolygonF star;
+            star.reserve(10);
+            for (int k = 0; k < 10; ++k) {
+                const double ang = -double(kPi) * 0.5 + double(k) * (double(kPi) / 5.0);
+                const double r = (k % 2 == 0) ? 8.4 : 3.8;
+                star.append(QPointF(pt.x() + r * std::cos(ang), pt.y() + r * std::sin(ang)));
+            }
+            painter->setBrush(col);
+            painter->setPen(QPen(QColor(QStringLiteral("#FFFBEB")), 1.4));
+            painter->drawPolygon(star);
+        } else {
+            // Purple orb for verbal thought node
+            painter->drawEllipse(pt, 9.6, 9.6);
+            painter->setBrush(col);
+            painter->setPen(QPen(QColor(QStringLiteral("#F5F3FF")), 1.5));
+            painter->drawEllipse(pt, 5.4, 5.4);
+        }
+
+        // Dark-backed monospace pill label with collision avoidance
+        const QString lbl = node.label.left(24);
+        if (lbl.isEmpty()) continue;
+        const double tw = nfm.horizontalAdvance(lbl) + 10.0;
+        const double th = 16.0;
+        const QPointF candOffsets[4] = {
+            QPointF(10.0, -th * 0.5),
+            QPointF(-tw - 10.0, -th * 0.5),
+            QPointF(-tw * 0.5, -th - 10.0),
+            QPointF(-tw * 0.5, 11.0)
+        };
+        QRectF chosen;
+        bool okPlace = false;
+        for (const QPointF &off : candOffsets) {
+            const double px = std::clamp(pt.x() + off.x(), 8.0, std::max(8.0, double(W) - tw - 8.0));
+            const double py = std::clamp(pt.y() + off.y(), 48.0, std::max(48.0, double(H) - th - 10.0));
+            const QRectF cand(px, py, tw, th);
+            bool overlaps = false;
+            for (const auto &ex : placedPills) {
+                if (cand.adjusted(-2, -2, 2, 2).intersects(ex)) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) {
+                chosen = cand;
+                okPlace = true;
+                break;
+            }
+        }
+        if (!okPlace) {
+            const double px = std::clamp(pt.x() + 10.0, 8.0, std::max(8.0, double(W) - tw - 8.0));
+            const double py = std::clamp(pt.y() - th * 0.5, 48.0, std::max(48.0, double(H) - th - 10.0));
+            chosen = QRectF(px, py, tw, th);
+        }
+        placedPills.push_back(chosen);
+
+        painter->setFont(nodeFont);
+        painter->setBrush(QColor(7, 17, 34, 238));
+        painter->setPen(QPen(col, isOutput ? 1.5 : 1.1));
+        painter->drawRoundedRect(chosen, 3.5, 3.5);
+        painter->setPen(isOutput ? QColor(QStringLiteral("#FEF3C7"))
+                                 : (isXi ? QColor(QStringLiteral("#D1FAE5"))
+                                         : QColor(QStringLiteral("#F3E8FF"))));
+        painter->drawText(chosen, Qt::AlignCenter, lbl);
+    }
+}
+
 void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
     const bool prevValid = m_hoverSurfaceValid;
     const QString prevText = m_hoverText;
@@ -5386,7 +5898,8 @@ void AutobraneFlightItem::paint(QPainter *painter) {
     }
 
     const bool spotlight = !detailedMesh() && !m_showPeakLabels && m_pinnedConceptId < 0 &&
-                           !m_hoverSurfaceValid && m_sidebarHoverId < 0 && m_sculptPins.empty();
+                           !m_hoverSurfaceValid && m_sidebarHoverId < 0 && m_sculptPins.empty() &&
+                           m_causalNodes.empty();
     if ((m_showPeakLabels || spotlight) && !m_top10.empty()) {
         QFont lblFont("monospace", 8, QFont::DemiBold);
         painter->setFont(lblFont);
@@ -5468,6 +5981,9 @@ void AutobraneFlightItem::paint(QPainter *painter) {
 
     // PASS 5E-bis: Interactive 3D Concept Sculpt & Lock Drag Handles
     drawSculptHandles(painter, W, H, wEase);
+
+    // PASS 5E-ter: 3D Thought Chain Causal Arc Overlay
+    drawCausalOverlay(painter, W, H, wEase);
 
     // PASS 5F: Hover-to-Focus Active Brane Spike Inspector (always crisp & on top!)
     if (m_sidebarHoverId >= 0 && m_sidebarHoverId < pk.numConcepts) {

@@ -9,6 +9,7 @@
 #include "model/deep_crown.h"
 #include "model/es_overlay.h"
 #include "model/kv_field.h"
+#include "model/lora.h"
 
 #include <algorithm>
 #include <array>
@@ -48,6 +49,42 @@ std::size_t backup_bytes(int nv, int ns) {
          2 * carved(std::size_t(ns) * kMaxWidth * KV_DIM * 2) + carved(std::size_t(ns) * kMaxWidth * 8);
 }
 
+LoraStorage parse_lora_storage_str(const std::string& s) {
+  if (s == "fp8" || s == "e4m3") return LoraStorage::FP8;
+  if (s == "bf16" || s == "bfloat16") return LoraStorage::BF16;
+  return LoraStorage::Auto;
+}
+
+std::string lora_storage_str(LoraStorage st) {
+  switch (st) {
+    case LoraStorage::FP8: return "fp8";
+    case LoraStorage::BF16: return "bf16";
+    default: return "auto";
+  }
+}
+
+LoraStateInfo to_lora_state_info(const LoraInfo& li) {
+  LoraStateInfo out;
+  out.loaded = li.loaded;
+  out.active = li.active;
+  out.path = li.path;
+  out.name = li.name;
+  out.base_model = li.base_model;
+  out.mode = (li.mode == LoraMode::Merge) ? "merge" : "runtime";
+  out.dtype = lora_storage_str(li.storage);
+  out.rank = li.rank;
+  out.alpha = li.alpha;
+  out.peft_scaling = li.peft_scaling;
+  out.scale = li.scale;
+  out.num_attn_adapters = li.num_attn_adapters;
+  out.num_moe_adapters = li.num_moe_adapters;
+  out.vram_bytes = li.vram_bytes;
+  out.load_ms = li.load_ms;
+  out.live_scale_supported = li.live_scale_supported;
+  out.error = li.error;
+  return out;
+}
+
 }  // namespace
 
 GraphExec::~GraphExec() {
@@ -79,6 +116,14 @@ Runtime::Runtime(const RuntimeOptions& options) : options_(options) {
   weights_ = load_weights(options.model_dir, options.dense_fp8, stream_, options.embed_cpu, options.experts_fp4,
                           options.experts_quant);
   if (!options.es_weights.empty()) apply_es_weights(weights_, options.es_weights, stream_);
+  if (!options.lora_path.empty() && options.lora_mode == "merge") {
+    LoraControl lc;
+    lc.path = options.lora_path;
+    lc.scale = options.lora_scale;
+    lc.mode = LoraMode::Merge;
+    lc.storage = parse_lora_storage_str(options.lora_dtype);
+    merged_lora_ = to_lora_state_info(apply_lora_merge(weights_, lc, stream_));
+  }
   ablation_ = load_ablation(options.ablation);
   init();
 }
@@ -127,6 +172,14 @@ void Runtime::init() {
   }
   if (!options_.crown_tori.empty()) {
     state_.crown_tori = std::make_shared<CrownTori>(options_.crown_tori, kMaxWidth, stream_);
+  }
+  if (!options_.lora_path.empty() && options_.lora_mode != "merge") {
+    LoraControl lc;
+    lc.path = options_.lora_path;
+    lc.scale = options_.lora_scale;
+    lc.mode = LoraMode::Runtime;
+    lc.storage = parse_lora_storage_str(options_.lora_dtype);
+    state_.lora = std::make_shared<LoraRuntime>(lc, stream_);
   }
   decoder_ = std::make_unique<Decoder>(weights_, ablation_, state_, true);
   pos_ = DeviceBuffer(sizeof(std::int64_t));
@@ -212,6 +265,7 @@ void Runtime::set_loop_passes(int passes) {
   state_.sidecar.reset();
   state_.kv_field_state.reset();
   auto saved_crown = state_.crown_tori;
+  auto saved_lora = state_.lora;
 
   options_.loop_passes = passes;
   max_loop_passes_ = passes;
@@ -229,6 +283,7 @@ void Runtime::set_loop_passes(int passes) {
     state_.kv_field_state = std::make_shared<KvField>(fcfg, state_.plan.num_full_visits, stream_);
   }
   state_.crown_tori = saved_crown;
+  state_.lora = saved_lora;
   const int nv = state_.plan.num_visits;
   const int ns = state_.plan.num_sliding_visits;
   if (options_.kv_sidecar) {
@@ -324,6 +379,78 @@ CrownToriStatus Runtime::set_crown_tori(const CrownToriControl& ctrl) {
     CUDA_CHECK(cudaStreamSynchronize(stream_));
   }
   return get_crown_tori();
+}
+
+LoraStateInfo Runtime::get_lora() const {
+  if (state_.lora) return to_lora_state_info(state_.lora->info());
+  if (merged_lora_.loaded) return merged_lora_;
+  return {};
+}
+
+LoraStateInfo Runtime::set_lora(const LoraLoadRequest& req, bool* graphs_recaptured) {
+  if (graphs_recaptured) *graphs_recaptured = false;
+  if (req.path.empty()) return clear_lora(graphs_recaptured);
+  if (merged_lora_.loaded) {
+    throw std::runtime_error(
+        "A LoRA is currently merged into base weights; reload Inkling-2 to switch or clear a merged LoRA");
+  }
+  if (req.mode == "merge") {
+    throw std::runtime_error(
+        "Merge-mode LoRA applies at model load time; reload Inkling-2 with lora_mode='merge'");
+  }
+  const LoraStorage want_storage = parse_lora_storage_str(req.dtype);
+  if (state_.lora && state_.lora->info().path == req.path.string() &&
+      state_.lora->info().storage == want_storage) {
+    return set_lora_scale(req.scale);
+  }
+  CUDA_CHECK(cudaStreamSynchronize(stream_));
+  // Release previous runtime LoRA first so VRAM is reclaimed before allocating the new adapter.
+  state_.lora.reset();
+  LoraControl lc;
+  lc.path = req.path;
+  lc.scale = req.scale;
+  lc.mode = LoraMode::Runtime;
+  lc.storage = want_storage;
+  state_.lora = std::make_shared<LoraRuntime>(lc, stream_);
+  options_.lora_path = req.path;
+  options_.lora_scale = req.scale;
+  options_.lora_mode = "runtime";
+  options_.lora_dtype = req.dtype;
+
+  for (auto& [m, exec] : graphs_) cudaGraphExecDestroy(exec);
+  graphs_.clear();
+  for (const auto& [m, history] : history_) capture(m, history);
+  CUDA_CHECK(cudaStreamSynchronize(stream_));
+  if (graphs_recaptured) *graphs_recaptured = true;
+  return get_lora();
+}
+
+LoraStateInfo Runtime::set_lora_scale(float scale) {
+  if (merged_lora_.loaded) {
+    throw std::runtime_error("Cannot live-scale a merged LoRA; switch to lora_mode='runtime' or reload");
+  }
+  if (!state_.lora) return {};
+  state_.lora->set_scale(scale, stream_);
+  CUDA_CHECK(cudaStreamSynchronize(stream_));
+  options_.lora_scale = scale;
+  return get_lora();
+}
+
+LoraStateInfo Runtime::clear_lora(bool* graphs_recaptured) {
+  if (graphs_recaptured) *graphs_recaptured = false;
+  if (merged_lora_.loaded) {
+    throw std::runtime_error("Cannot unload a merged LoRA in place; reload Inkling-2 without lora_path");
+  }
+  options_.lora_path.clear();
+  if (!state_.lora) return {};
+  CUDA_CHECK(cudaStreamSynchronize(stream_));
+  state_.lora.reset();
+  for (auto& [m, exec] : graphs_) cudaGraphExecDestroy(exec);
+  graphs_.clear();
+  for (const auto& [m, history] : history_) capture(m, history);
+  CUDA_CHECK(cudaStreamSynchronize(stream_));
+  if (graphs_recaptured) *graphs_recaptured = true;
+  return {};
 }
 
 std::span<const int> Runtime::verify_widths() const { return verify_widths_; }

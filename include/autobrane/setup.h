@@ -23,8 +23,10 @@ struct SetupPrepareReq {
   bool download_from_hf = true;
   bool build_nvfp4_pack = true;     // Pack routed experts BF16 -> NVFP4 on GPU for resident execution
   bool keep_bf16_shards = true;     // Keep stock shards (false reclaims disk after packing)
+  bool is_lora_adapter = false;     // True when downloading a PEFT LoRA adapter repo
   int primary_gpu = -1;
   std::string hf_token;             // Optional; falls back to HF_TOKEN env or ~/.cache/huggingface/token
+  std::function<void(const std::filesystem::path&)> on_complete;  // Optional completion callback
 };
 
 struct SetupJobStatus {

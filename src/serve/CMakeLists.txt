@@ -4,6 +4,7 @@ add_library(autobrane_serve STATIC
   steering_store.cpp
   xenobrane_service.cpp
   concept_library_service.cpp
+  causal_lens_service.cpp
   loom_service.cpp
   server.cpp
 )

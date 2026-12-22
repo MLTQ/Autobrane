@@ -1,12 +1,92 @@
-# Autobrane
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Autobrane — Unified Inference & Mechanistic Interpretability Observatory" width="100%"/>
+</p>
 
-**Unified Native C++20 / CUDA Inference, Mechanistic Interpretability & Cross-Model Xenobrane Platform**
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Autobrane Logo" width="44" align="absmiddle"/>
+  &nbsp;&nbsp;
+  <strong>100% Native C++20 / CUDA / cuSOLVER + Qt6 Quick — Zero Python, Zero Trainers</strong>
+</p>
 
-Autobrane consolidates seven distinct LLM, VLM, and Toroidal inference runtimes, a native VRAM swap coordinator (replacing `vram-swap-proxy`), a GPU-accelerated cuSOLVER **Xenobrane** consensus builder, universal **Logit Lens** & **Jacobian Lens** tooling, and a themed native **Qt6 Quick** desktop studio into one zero-Python repository.
+<p align="center">
+  <a href="#supported-model-families">Models</a> ·
+  <a href="#observatory-capabilities">Capabilities</a> ·
+  <a href="#gallery">Gallery</a> ·
+  <a href="#build--test">Build &amp; Test</a> ·
+  <a href="#hardware-baseline--optionality">Hardware</a> ·
+  <a href="docs/high_d_branes_and_living_concept_library.md">Design Notes</a>
+</p>
 
 ---
 
-## Supported Model Families (Inference & Mechinterp Only)
+**Autobrane** unifies seven custom CUDA LLM, VLM, and Toroidal inference runtimes, an automatic `0 B` VRAM swap coordinator (drop-in replacement for `vram-swap-proxy`), a GPU-accelerated cuSOLVER **Xenobrane** cross-model consensus builder, an **Activation-Guided Loom**, a full **Causal Lens Suite** (Swap activation patching, exact Logit Race, Thought Chain causal graphs, Logit Lens + 3D J-Volume, and GPU-JVP Jacobian Lens), and a multi-themed native **Qt6 Quick** desktop observatory into a single zero-Python codebase.
+
+---
+
+## Observatory Capabilities
+
+- **256D Autobrane Cortical Terrain & Live Sculpting** — Projects live hidden states $h \in \mathbb{R}^H$ via depth-indexed ridge maps ($W_{\text{PK}}$) onto a 256D concept manifold rendered as a real-time 2.5D cortical stack (`Flat Brane` / `3D Planet`, upper/lower depth ghost layers, and exact Out-Of-Brane $h_\perp$ energy readout). Drop and lock **Sculpt Pins** lifted via $W_{\text{PK}}^+$ to steer or directionally ablate concepts during live generation, and decode any unlabelled activation spike directly with **SelfIE** peak probing.
+- **Living Representations (`ξ` Atoms)** — Discovers and tracks non-verbal / xeno concepts (`ξ`) that lie outside the 10k lexical concept bank, validated by held-out AUROC and orthogonal causal controls, with persistent cross-session storage.
+- **Xenobrane Cross-Model Observatory** — Builds shared multi-model concept manifolds (`XBRN v2`) natively in C++/cuBLAS/cuSOLVER using 2-pass Leave-One-Family-Out (LOFO) + Generalized Procrustes alignment across all seven architectures. Run the same prompt through multiple models side-by-side, inspect alignment metrics (CKA / MNN25), and port pinned activations back into any target model's Autobrane.
+- **Activation-Guided Loom** — Interactive branching DAG with multi-turn follow-ups, multi-sample temperature rollouts, non-destructive text injection/rewriting, and a 5-lane **Sparse Stratified Activation Ribbon** (`L0 Emitted`, `L1 Rivals`, `L2 Vetoed`, `L3 Latent / ξ`, `L4 Epistemic OOB Split`). Click any transcript word to jump the ribbon, fork counterfactual knockouts/rescues with matched-norm random controls, export any single lineage chain into **3D Autobrane flight** (`Move to Autobrane`), or launch **Thought Chain** / **Logit Race** directly on any bifurcation.
+- **Causal Lens Suite (Integrated with 256D Branes & `ξ`)**:
+  - **Swap (Interchange Activation Patching)** — Contrastive `(layer × token)` causal recovery heatmap with a 3-way causal subspace toggle (`FULL Δh` | `256D BRANE` | `OOB h⊥`), cell-level risen/fallen Brane concept deltas, and 1-click **Arm Diff as Sculpt Pin**.
+  - **Logit Race** — Exact telescoping linear residual-ledger 2D margin walk (`margin(win − r1)` vs `margin(win − r2)`) decomposed layer-by-layer into 256D Brane vs `h⊥` OOB vs `ξ` atom contributions.
+  - **Thought Chain** — Nominates persistent verbal thoughts, verified `ξ` atoms, and 256D Brane probes; runs multi-layer stream knockouts with analytical same-position geometry subtraction and `2×` matched-norm random controls; overlays verified causal arcs directly onto the **3D Autobrane** terrain.
+  - **Logit Lens & 3D J-Volume + GPU-JVP Jacobian Lens** — Click-to-pin token rank heatmaps, interactive orbitable 3D `pos × layer × rank` voxel volume with golden probability spine, and singular-value / Lyapunov contraction spectra.
+- **Vocabulary Space & View C (`ξ` Elevation)** — Interactive 262K-token 3D UMAP vocabulary explorer (`A3` / `A3L` / `A2`) with live generation traces plus **View C (`ξ ELEV`)**, lifting non-verbal `ξ` atoms vertically above the 2D verbal floor by their exact cosine distance ($1 - \max_w \cos(\xi, w)$) to the nearest word.
+- **Runtime LoRA & Affect Lab** — Live steering vector banks (load, blend, save, export) and hot-swappable runtime LoRA adapter scaling (starting with Inkling-2 MoE/dense runtime adapters and native HuggingFace download).
+
+---
+
+## Gallery
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screenshots/autobrane_causal_arcs.png" alt="3D Autobrane with Causal Thought Chain Arcs"/>
+      <br/><sub><strong>Autobrane 3D Cortical Stack</strong> — Loom lineage flight + glowing verified Thought Chain causal arcs &amp; Sculpt pins</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screenshots/xenobrane_observatory.png" alt="Xenobrane Multi-Model Observatory"/>
+      <br/><sub><strong>Xenobrane Observatory</strong> — Cross-model Procrustes flight and concept pin porting across architectures</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screenshots/activation_loom.png" alt="Activation-Guided Loom"/>
+      <br/><sub><strong>Activation-Guided Loom</strong> — Interactive branching DAG, clickable transcript, and 5-lane Stratified Activation Ribbon</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screenshots/lens_swap_brane.png" alt="Swap Interchange Activation Patching"/>
+      <br/><sub><strong>Swap × 256D Brane</strong> — Subspace-isolated causal recovery (<code>FULL Δh</code> | <code>256D BRANE</code> | <code>OOB h⊥</code>) &amp; Sculpt pin arming</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screenshots/lens_logit_race.png" alt="Logit Race 2D Margin Walk"/>
+      <br/><sub><strong>Logit Race</strong> — Exact linear residual-ledger 2D margin walk with per-layer Brane vs OOB &amp; <code>ξ</code> attribution</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screenshots/lens_thought_chain.png" alt="Thought Chain Causal Graph"/>
+      <br/><sub><strong>Thought Chain</strong> — Multi-layer stream knockouts, hover-to-lesion sparklines, and <code>2×</code> random-direction controls</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/screenshots/logit_3d_volume.png" alt="Logit Lens 3D J-Volume"/>
+      <br/><sub><strong>Logit Lens 3D J-Volume</strong> — Orbitable <code>pos × layer × rank</code> probability landscape with golden target spine</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/screenshots/space_xi_elevation.png" alt="Space View C xi Elevation"/>
+      <br/><sub><strong>Space View C (<code>ξ</code> Elevation)</strong> — Non-verbal <code>ξ</code> atoms elevated above the 2D UMAP vocabulary floor</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Supported Model Families
 
 | Tab | Model Family | Backend Key | Key Kernel Stack |
 | --- | --- | --- | --- |
@@ -15,18 +95,18 @@ Autobrane consolidates seven distinct LLM, VLM, and Toroidal inference runtimes,
 | 2 | **Mistral NemoChonk** | `nemochonk` | 3-stream Wide Residual, GDP, DSA Sparse MQA + VMM KV, Shortcut Latent MXFP4 MoE (`dp4a` + INT8 TC + AVX2 + optional L1B peer), Fast Partial-MTP |
 | 3 | **DeepSeek-V4.1** | `deepseek_v4` | 4-stream Sinkhorn-20 HC, Compressed Latent MLA + 2-level indexer, RHT + RTR + Hot-MXFP4 3-tier cache, NVMe Engram, LM6 head, DSpark |
 | 4 | **Meta Muse Glimmer 1.5** | `muse_glimmer` | W4A8 MMA, DFlash2 block-16 drafter, Q4/FP8/BF16 KV rings, 50-layer ViT-G/14 vision encoder |
-| 5 | **Inkling-2** | `inkling` | 3–5× mid-stack looped decoder (`LoopExtension`), TQ4/LoopDelta-TQ/BMS KV, DSpark, ViT-20 vision, ModalityBus, inference-only ES/ablation overlays |
-| 6 | **Braid Toroid** | `braid` | Pure C++20/CUDA (zero Qt), 40L Block AttnRes 2-step Simplex Energy Routing, `StrandDelta`, `StrandLink`, `StrandMerge`, Toroid v1/v2 & Nine Muses Choir, Selves & Links |
+| 5 | **Inkling-2** | `inkling` | 3–5× mid-stack looped decoder (`LoopExtension`), TQ4/LoopDelta-TQ/BMS KV, DSpark, ViT-20 vision, ModalityBus, runtime MoE/dense LoRA |
+| 6 | **Braid Toroid** | `braid` | Pure C++20/CUDA, 40L Block AttnRes 2-step Simplex Energy Routing, `StrandDelta`, `StrandLink`, `StrandMerge`, Selves & Links |
 | 7 | **NVIDIA Nemotron Cascade 3** | `nemotron_cascade` | Hybrid Mamba-2 (`M`) + NoPE GQA (`*`) + ReLU² 128-expert top-6 MoE (`E`) with built-in native HTTPS downloader & GPU BF16 → NVFP4 first-time packer |
 
 ---
 
 ## Hardware Baseline & Optionality
 
-Autobrane dynamically discovers your hardware at runtime via `cudaGetDeviceProperties`, `cudaMemGetInfo`, and `/proc/meminfo`:
+Autobrane discovers your hardware dynamically at runtime via `cudaGetDeviceProperties`, `cudaMemGetInfo`, and `/proc/meminfo`:
 
 - **Target baseline**: Any workstation with at least a **24 GB+ primary CUDA GPU** (`sm_89` or `sm_120a`) and **48–64 GB host RAM**.
-- **Optional Sidecar GPU**: When a second CUDA GPU (`sm_75+`) is detected and enabled in config/UI, backends automatically leverage it for split-attention KV caching (`enable_sidecar_kv`) and/or Tier 1B remote expert pooling (`enable_sidecar_l1b`). On single-GPU machines, all sidecar UI and paths gracefully hide/disable.
+- **Optional Sidecar GPU**: When a second CUDA GPU (`sm_75+`) is detected and enabled in config/UI, backends automatically leverage it for split-attention KV caching (`enable_sidecar_kv`) and/or Tier 1B remote expert pooling (`enable_sidecar_l1b`). On single-GPU workstations, all sidecar paths gracefully hide/disable.
 - **Optional Striped NVMe Streaming**: Configure one or more fast directories in `hardware.nvme_stripe_dirs` for parallel `O_DIRECT` + `io_uring` L3 expert streaming.
 
 ---
@@ -42,8 +122,8 @@ ctest --preset release --output-on-failure -V
 ```
 
 Produces:
-- `build/apps/serve/autobrane-serve` — Unified daemon (`:8010` master + optional legacy compatibility ports `:8011`, `:8013`–`:8019`, native SQLite+YAML Hermes watcher, `0 B` VRAM swap mutex)
-- `build/apps/ctl/autobrane-ctl` — CLI (`status`, `swap <model>`, `unload`, `models`, `hardware`, `pack`)
+- `build/apps/serve/autobrane-serve` — Unified daemon (`:8010` master + optional legacy compatibility ports `:8011`, `:8013`–`:8019`, `0 B` VRAM swap mutex)
+- `build/apps/ctl/autobrane-ctl` — CLI (`status`, `swap`, `unload`, `models`, `hardware`, `pack`, `lora-*`)
 - `build/apps/pack/autobrane-pack` — Native HTTPS HuggingFace downloader + GPU BF16 → NVFP4 expert packer (zero Python)
 - `build/apps/inspect/autobrane-inspect` — Hardware probe + checkpoint family auto-detector
 - `build/apps/bench/autobrane-bench` — Throughput benchmark CLI
@@ -52,7 +132,7 @@ Individual model families can be toggled via CMake options (`-DENABLE_QWEN4=ON`,
 
 ### 2. First-Time Setup for NVIDIA Nemotron Cascade 3 (Zero Python)
 
-Download `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` and build the ~15.5 GB GPU-resident NVFP4 expert pack directly via CLI or the Studio Telemetry/Loader page:
+Download `nvidia/Nemotron-Labs-Cascade-3-30B-A3B` and generate the ~15.5 GB GPU-resident NVFP4 expert pack directly via CLI or the Studio Telemetry/Loader page:
 
 ```bash
 ./build/apps/pack/autobrane-pack \
@@ -80,8 +160,14 @@ cd studio
    ```bash
    ./build/apps/serve/autobrane-serve --config ~/.config/autobrane/config.yaml
    ```
-   Or install & enable the user service [systemd/autobrane-serve.service](systemd/autobrane-serve.service):
+   Or enable the systemd user service [systemd/autobrane-serve.service](systemd/autobrane-serve.service):
    ```bash
    systemctl --user daemon-reload
    systemctl --user enable --now autobrane-serve.service
    ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

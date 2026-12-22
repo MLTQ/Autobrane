@@ -1312,6 +1312,92 @@ class DeepSeekV4Backend final : public ModelBackend {
     return res;
   }
 
+  std::string decode_token_text(int32_t token_id) const override {
+    return facade_.is_loaded() ? facade_.decode_token(token_id) : std::string{};
+  }
+
+  std::vector<float> project_residuals_to_logits(std::span<const float> vecs_f32,
+                                                 int count) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    ActiveReqGuard req_guard(active_reqs_);
+    const auto dc = facade_.config();
+    const int H = dc.dim;
+    const int V = dc.vocab_size;
+    if (count <= 0 || H <= 0 || V <= 0 ||
+        vecs_f32.size() < static_cast<std::size_t>(count) * static_cast<std::size_t>(H)) {
+      return {};
+    }
+    std::vector<float> out(static_cast<std::size_t>(count) * static_cast<std::size_t>(V));
+    std::vector<float> row_lg;
+    for (int i = 0; i < count; ++i) {
+      facade_.project_to_logits(vecs_f32.data() + static_cast<std::size_t>(i) * H, row_lg);
+      if (static_cast<int>(row_lg.size()) >= V) {
+        std::copy_n(row_lg.data(), V, out.data() + static_cast<std::size_t>(i) * V);
+      }
+    }
+    return out;
+  }
+
+  PatchedForwardResult eval_patched_forward(const PatchedForwardReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    ensure_loaded_locked();
+    ActiveReqGuard req_guard(active_reqs_);
+    PatchedForwardResult out;
+    if (req.token_ids.empty()) return out;
+
+    const auto dc = facade_.config();
+    const int L = dc.n_layers;
+    const int H = dc.dim;
+    const int V = dc.vocab_size;
+    std::vector<int> ids(req.token_ids.begin(), req.token_ids.end());
+    const int T = static_cast<int>(ids.size());
+    const int slot = (req.patch_pos < 0) ? (T - 1) : std::clamp(req.patch_pos, 0, T - 1);
+    const int src_l = (req.patch_layer < 0) ? -1 : std::clamp(req.patch_layer, 0, L - 1);
+    const int l_pos = (req.logits_pos < 0) ? (T - 1) : std::clamp(req.logits_pos, 0, T - 1);
+
+    std::vector<int> cap_layers = req.capture_layers;
+    for (int& l : cap_layers) l = std::clamp(l, 0, L - 1);
+
+    std::vector<float> delta = req.delta_vec;
+    float sc = req.scale;
+    if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == H) {
+      const auto base = facade_.eval_perturbed(ids, -1, src_l, slot, {}, 0.0f, false, false);
+      if (static_cast<int>(base.dst_residuals.size()) == H) {
+        double dot = 0.0;
+        for (int i = 0; i < H; ++i) dot += static_cast<double>(base.dst_residuals[i]) * delta[i];
+        sc = (dot > 0.0) ? static_cast<float>(-req.scale * dot) : 0.0f;
+      }
+    }
+
+    out.supported = true;
+    out.hidden_dim = H;
+    out.vocab_size = V;
+    out.num_tokens = T;
+    out.captured_layers = cap_layers;
+    out.captured_residuals.resize(cap_layers.size() * static_cast<std::size_t>(T) * H, 0.0f);
+
+    std::vector<float> final_all;
+    for (std::size_t ci = 0; ci < cap_layers.size(); ++ci) {
+      const auto r = facade_.eval_perturbed(ids, src_l, cap_layers[ci], slot, delta, sc, true, false);
+      if (r.dst_residuals.size() >= static_cast<std::size_t>(T) * H) {
+        std::copy_n(r.dst_residuals.data(), static_cast<std::size_t>(T) * H,
+                    out.captured_residuals.data() + ci * static_cast<std::size_t>(T) * H);
+        if (cap_layers[ci] == L - 1) final_all = r.dst_residuals;
+      }
+    }
+    if (req.return_logits) {
+      if (final_all.size() < static_cast<std::size_t>(T) * H) {
+        const auto r = facade_.eval_perturbed(ids, src_l, L - 1, slot, delta, sc, true, false);
+        final_all = r.dst_residuals;
+      }
+      if (final_all.size() >= static_cast<std::size_t>(l_pos + 1) * H) {
+        facade_.project_to_logits(final_all.data() + static_cast<std::size_t>(l_pos) * H, out.logits);
+      }
+    }
+    return out;
+  }
+
  private:
   struct ActiveReqGuard {
     std::atomic<int>& counter;

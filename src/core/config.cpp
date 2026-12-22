@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 
@@ -64,6 +65,7 @@ AutobraneConfig build_default_config() {
   cfg.data_dir = home / ".local/share/autobrane";
   cfg.state_dir = home / ".local/state/autobrane";
   cfg.xenobrane_dir = cfg.data_dir / "xenobrane";
+  cfg.lora_dir = cfg.data_dir / "loras";
   cfg.probe_dir = first_existing({
       cfg.data_dir / "probes",
       home / "Code/Autobrane/data/probes",
@@ -366,6 +368,8 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
   if (root["state_dir"]) cfg.state_dir = expand_home(root["state_dir"].as<std::string>());
   if (root["probe_dir"]) cfg.probe_dir = expand_home(root["probe_dir"].as<std::string>());
   if (root["xenobrane_dir"]) cfg.xenobrane_dir = expand_home(root["xenobrane_dir"].as<std::string>());
+  if (root["lora_dir"]) cfg.lora_dir = expand_home(root["lora_dir"].as<std::string>());
+  if (cfg.lora_dir.empty()) cfg.lora_dir = cfg.data_dir / "loras";
   if (root["tap_socket"]) cfg.tap_socket = root["tap_socket"].as<std::string>();
 
   if (auto h = root["hermes"]; h && h.IsMap()) {
@@ -400,6 +404,10 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
         m.autobrane_pack_path = expand_home(n["autobrane_pack_path"].as<std::string>());
       if (n["space_pack_path"]) m.space_pack_path = expand_home(n["space_pack_path"].as<std::string>());
       if (n["steering_dir"]) m.steering_dir = expand_home(n["steering_dir"].as<std::string>());
+      if (n["lora_path"]) m.lora_path = expand_home(n["lora_path"].as<std::string>());
+      if (n["lora_scale"]) m.lora_scale = n["lora_scale"].as<float>(1.0f);
+      if (n["lora_mode"]) m.lora_mode = n["lora_mode"].as<std::string>("runtime");
+      if (n["lora_dtype"]) m.lora_dtype = n["lora_dtype"].as<std::string>("auto");
       // Backfill newly discovered default packs/steering dirs if absent in an older config.yaml
       if (def_m) {
         if (m.space_pack_path.empty() || !std::filesystem::exists(m.space_pack_path)) {
@@ -474,6 +482,9 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
   out << YAML::Key << "state_dir" << YAML::Value << cfg.state_dir.string();
   out << YAML::Key << "probe_dir" << YAML::Value << cfg.probe_dir.string();
   out << YAML::Key << "xenobrane_dir" << YAML::Value << cfg.xenobrane_dir.string();
+  if (!cfg.lora_dir.empty()) {
+    out << YAML::Key << "lora_dir" << YAML::Value << cfg.lora_dir.string();
+  }
   out << YAML::Key << "tap_socket" << YAML::Value << cfg.tap_socket;
 
   out << YAML::Key << "hermes" << YAML::Value << YAML::BeginMap;
@@ -508,6 +519,14 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
       out << YAML::Key << "space_pack_path" << YAML::Value << m.space_pack_path.string();
     if (!m.steering_dir.empty())
       out << YAML::Key << "steering_dir" << YAML::Value << m.steering_dir.string();
+    if (!m.lora_path.empty())
+      out << YAML::Key << "lora_path" << YAML::Value << m.lora_path.string();
+    if (!m.lora_path.empty() || std::abs(m.lora_scale - 1.0f) > 1e-5f || m.lora_mode != "runtime" ||
+        m.lora_dtype != "auto") {
+      out << YAML::Key << "lora_scale" << YAML::Value << m.lora_scale;
+      out << YAML::Key << "lora_mode" << YAML::Value << m.lora_mode;
+      out << YAML::Key << "lora_dtype" << YAML::Value << m.lora_dtype;
+    }
     out << YAML::Key << "preferred_primary_gpu" << YAML::Value << m.preferred_primary_gpu;
     out << YAML::Key << "preferred_sidecar_gpu" << YAML::Value << m.preferred_sidecar_gpu;
     out << YAML::Key << "enable_sidecar_kv" << YAML::Value << m.enable_sidecar_kv;

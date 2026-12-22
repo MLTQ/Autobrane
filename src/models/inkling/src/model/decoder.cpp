@@ -11,6 +11,7 @@
 #include "model/crown_tori.h"
 #include "model/deep_crown.h"
 #include "model/kv_field.h"
+#include "model/lora.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -199,8 +200,12 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
     const DeviceBuffer& seg = layer.full ? full_segments_ : segments_[single ? 0 : 1];
     const Tensor& proj_out = layer.full ? b.proj_full : b.proj_sliding;
     const int R = proj_rows(layer.full);
+    const LoraRuntime* lora = st.lora.get();
     dense::proj(bf16m(b.xin), m, matrix(layer.wproj), static_cast<const int*>(seg.p), num_segs(layer.full),
                 f32m(proj_out), pdl, stream);
+    if (lora) {
+      lora->apply_proj_decode(l, bf16m(b.xin), m, layer.full, msgs, f32m(proj_out), R, stream);
+    }
     // b.hist_k/hist_v[v] (K and V segments of proj_out) are copied by the MLP-side mix below
     if (layer.full && st.sidecar) {
       kernels::sidecar::DecodeArgs sa;
@@ -268,8 +273,10 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
       }
       attn::attn_decode(a, stream);
     }
+    const float* wo_lora = lora ? lora->compute_wo_decode(l, bf16m(b.attn_out), m, stream) : nullptr;
     dense::proj_conv(bf16m(b.attn_out), m, matrix(layer.wo), f32p(layer.attn_conv), st.conv_attn_at(v), f32m(b.y),
-                     history ? f32m(b.hist_attn) + std::size_t(v) * m * H : nullptr, pdl, stream, active_tree);
+                     history ? f32m(b.hist_attn) + std::size_t(v) * m * H : nullptr,
+                     wo_lora ? false : pdl, stream, active_tree, wo_lora);
     // ---- MLP read: this visit's attention write, ablated, on top of hid (or a fresh block)
     std::vector<const float*> mlp_blocks = blocks;
     if (boundary) mlp_blocks.push_back(hid);
@@ -291,16 +298,23 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
                            static_cast<const __nv_bfloat16*>(layer.mlp1_gate_down.data), layer.mlp1_gate_forget16.data,
                            layer.mlp1_gate_gain16.data, false, f32p(layer.mlp_norm1), bf16m(b.xm), nullptr, pdl,
                            stream);
+    const float* rt_lora = lora ? lora->compute_router_decode(l, bf16m(b.xm), m, stream) : nullptr;
     dense::router(bf16m(b.xm), m, layer.router_bf16.data, false, f32p(layer.router_bias),
-                  static_cast<int*>(b.idx.data), f32m(b.wts), pdl, stream);
+                  static_cast<int*>(b.idx.data), f32m(b.wts), rt_lora ? false : pdl, stream, rt_lora);
     const Experts& ex = layer.experts;
     const moe::Format fmt = static_cast<moe::Format>(static_cast<int>(ex.fmt));
+    const float* up_lora = lora ? lora->compute_moe_up_decode(l, bf16m(b.xm), static_cast<const int*>(b.idx.data), m, stream)
+                                : nullptr;
     moe::moe_up(bf16m(b.xm), m, static_cast<const int*>(b.idx.data), ex.w13.data, ex.w13_scale.data,
-                f32p(ex.w13_factor), fmt, bf16m(b.act), pdl, stream);
-    // with PDL, moe_down prefetches weights before waiting: valid because moe_up always precedes it
+                f32p(ex.w13_factor), fmt, bf16m(b.act), up_lora ? false : pdl, stream, up_lora);
+    const float* dn_lora =
+        lora ? lora->compute_moe_down_decode(l, bf16m(b.act), static_cast<const int*>(b.idx.data), f32p(b.wts), m, stream)
+             : nullptr;
+    // with PDL, moe_down prefetches weights before waiting: valid only when moe_up directly precedes it
     moe::moe_down(bf16m(b.act), m, static_cast<const int*>(b.idx.data), f32p(b.wts), ex.w2.data, ex.w2_scale.data,
                   f32p(ex.w2_factor), fmt, f32p(layer.mlp_conv), st.conv_mlp_at(v), f32m(b.y2),
-                  history ? f32m(b.hist_mlp) + std::size_t(v) * m * H : nullptr, pdl, stream, active_tree);
+                  history ? f32m(b.hist_mlp) + std::size_t(v) * m * H : nullptr,
+                  dn_lora ? false : pdl, stream, active_tree, dn_lora);
     if (st.steer_flag.data) {
       apply_steering(f32m(b.y2), m, H, f32p(st.steer_bias) + std::size_t(v) * H,
                      f32p(st.steer_gain) + std::size_t(v) * H, static_cast<const std::int32_t*>(st.steer_flag.data),

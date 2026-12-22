@@ -39,7 +39,20 @@ Item {
     readonly property bool liveIsStreaming: engine.liveRunId > 0 && !engine.liveFinished
 
     property bool settingsOpen: false
+    property bool loraOpen: false
+    property string loraSelectedMode: String((info && info.lora_mode) || "runtime")
+    property string loraSelectedDtype: String((info && info.lora_dtype) || "auto")
+    property double loraScaleDraft: Number((info && info.lora && info.lora.loaded) ? info.lora.scale : ((info && info.lora_scale !== undefined) ? info.lora_scale : 1.0))
     property bool setupOpen: !info.files_present
+    readonly property var loraState: {
+        var _dep = engine.loraByModel
+        return engine.loraStateFor(root.modelId)
+    }
+    readonly property var loraActiveInfo: (loraState && loraState.active) ? loraState.active : ((info && info.lora) ? info.lora : ({}))
+    readonly property var loraAvailableList: (loraState && loraState.available) ? loraState.available : []
+    readonly property bool loraSupported: Boolean((loraState && loraState.supported) || (info && info.lora_supported))
+    readonly property bool loraLoaded: Boolean(loraActiveInfo && loraActiveInfo.loaded)
+    readonly property bool loraLiveScale: Boolean(loraActiveInfo && loraActiveInfo.live_scale_supported)
     property bool pullHfEnabled: true
     property bool packNvfp4Enabled: true
     property bool chatThinkEnabled: true
@@ -165,11 +178,41 @@ Item {
         }
     }
 
+    Connections {
+        target: filePicker
+        function onOpenSelected(path, tag) {
+            if (tag === ("lora_" + root.modelId) && path && path.length > 0) {
+                loraPathInput.text = path
+                root.loraOpen = true
+            }
+        }
+    }
+
+    Connections {
+        target: engine
+        function onLoraChanged() {
+            var st = engine.loraStateFor(root.modelId)
+            if (st && st.active && st.active.loaded) {
+                root.loraScaleDraft = Number(st.active.scale)
+                if (st.active.mode) root.loraSelectedMode = String(st.active.mode)
+                if (st.active.dtype) root.loraSelectedDtype = String(st.active.dtype)
+            } else if (st && st.configured) {
+                if (st.configured.scale !== undefined) root.loraScaleDraft = Number(st.configured.scale)
+                if (st.configured.mode) root.loraSelectedMode = String(st.configured.mode)
+                if (st.configured.dtype) root.loraSelectedDtype = String(st.configured.dtype)
+            }
+        }
+        function onSetupJobsChanged() {
+            if (root.isActiveTab) engine.fetchLora(root.modelId)
+        }
+    }
+
     Component.onCompleted: {
         if (engine.liveTokenPpls && engine.liveTokenPpls.length > 0 &&
             (root.liveMatchesModel || root.isLoaded)) {
             pplHist.setTokensFromList(engine.liveTokenPpls, engine.liveGeneratedTokens)
         }
+        engine.fetchLora(root.modelId)
     }
 
     ScrollView {
@@ -744,6 +787,351 @@ Item {
                                 activeColor: root.secondaryCol
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { enable_sidecar_l1b: !on }, false)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── PEFT LoRA ADAPTER & LIVE SCALE CONTROL ────────────────────────────────────────
+            Rectangle {
+                objectName: "loraCard_" + root.modelId
+                Layout.fillWidth: true
+                Layout.preferredHeight: loraCol.implicitHeight + 18
+                radius: Math.min(6, theme.radius)
+                color: root.panelCol
+                border.width: 1
+                border.color: (root.loraLoaded && Boolean(root.loraActiveInfo.active))
+                              ? root.accentCol : root.borderCol
+
+                ColumnLayout {
+                    id: loraCol
+                    anchors.fill: parent
+                    anchors.leftMargin: 16; anchors.rightMargin: 16
+                    anchors.topMargin: 9; anchors.bottomMargin: 9
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 8
+                        Text {
+                            text: qsTr("LoRA adapter")
+                            font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            font.family: "monospace"; font.pixelSize: 11
+                            color: root.loraLoaded ? root.secondaryCol : theme.textMuted
+                            text: {
+                                if (root.loraLoaded) {
+                                    var nm = root.loraActiveInfo.name || "adapter"
+                                    var r = Number(root.loraActiveInfo.rank || 0)
+                                    var sc = Number(root.loraActiveInfo.scale || 0).toFixed(2)
+                                    var md = String(root.loraActiveInfo.mode || "runtime").toUpperCase()
+                                    var mb = Number(root.loraActiveInfo.vram_mb || 0)
+                                    return nm + " · r=" + r + " · " + sc + "× · " + md +
+                                           (mb > 0 ? (" · " + mb + " MB") : " · 0 MB")
+                                }
+                                var cfgPath = String((root.info && root.info.lora_path) || "")
+                                if (cfgPath.length > 0) {
+                                    var parts = cfgPath.split("/")
+                                    return qsTr("Armed: %1 (%2)")
+                                           .arg(parts[parts.length - 1])
+                                           .arg(String((root.info && root.info.lora_mode) || "runtime").toUpperCase())
+                                }
+                                return root.loraSupported
+                                       ? qsTr("None · Base weights")
+                                       : qsTr("Config ready (live runtime active on Inkling-2)")
+                            }
+                        }
+                        StudioButton {
+                            text: qsTr("Refresh")
+                            compact: true
+                            accent: root.secondaryCol
+                            onClicked: engine.fetchLora(root.modelId)
+                        }
+                        StudioButton {
+                            objectName: "toggleLora_" + root.modelId
+                            active: root.loraOpen
+                            accent: root.accentCol
+                            compact: true
+                            text: root.loraOpen ? qsTr("Done") : qsTr("Adapters")
+                            onClicked: {
+                                root.loraOpen = !root.loraOpen
+                                if (root.loraOpen) engine.fetchLora(root.modelId)
+                            }
+                        }
+                    }
+
+                    // Always-visible Live Scale Slider when a Runtime LoRA is active on GPU
+                    RowLayout {
+                        visible: root.loraLoaded && root.loraLiveScale
+                        Layout.fillWidth: true; spacing: 8
+                        Text {
+                            text: qsTr("LIVE SCALE")
+                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                        }
+                        Repeater {
+                            model: [
+                                { lbl: "0.0× Base", val: 0.0 },
+                                { lbl: "0.5×",      val: 0.5 },
+                                { lbl: "1.0× Graft", val: 1.0 },
+                                { lbl: "1.5×",      val: 1.5 }
+                            ]
+                            delegate: OptionChip {
+                                required property var modelData
+                                label: modelData.lbl
+                                active: Math.abs(root.loraScaleDraft - modelData.val) < 0.02
+                                onClicked: {
+                                    root.loraScaleDraft = modelData.val
+                                    engine.setLoraScale(root.modelId, modelData.val, true)
+                                }
+                            }
+                        }
+                        Slider {
+                            id: liveLoraSlider
+                            objectName: "loraScaleSlider_" + root.modelId
+                            Layout.fillWidth: true
+                            from: -2.0; to: 2.0; stepSize: 0.05
+                            value: root.loraScaleDraft
+                            onMoved: {
+                                root.loraScaleDraft = value
+                                engine.setLoraScale(root.modelId, value, false)
+                            }
+                            onPressedChanged: {
+                                if (!pressed) {
+                                    engine.setLoraScale(root.modelId, value, true)
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.loraScaleDraft.toFixed(2) + "×"
+                            font.family: "monospace"; font.pixelSize: 12; font.bold: true
+                            color: Math.abs(root.loraScaleDraft) > 0.01 ? root.accentCol : theme.textMuted
+                            Layout.preferredWidth: 46; horizontalAlignment: Text.AlignRight
+                        }
+                        StudioButton {
+                            text: qsTr("Unload")
+                            compact: true
+                            accent: "#f87171"
+                            enabled: !engine.loraBusy
+                            onClicked: engine.unloadLora(root.modelId)
+                        }
+                    }
+
+                    // Expanded LoRA Browser, Mode/Precision Selector & HuggingFace Downloader
+                    ColumnLayout {
+                        visible: root.loraOpen
+                        Layout.fillWidth: true; spacing: 8
+
+                        // Mode & Storage Precision Chips
+                        Flow {
+                            Layout.fillWidth: true; spacing: 10
+                            Row {
+                                spacing: 4
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("MODE")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                }
+                                OptionChip {
+                                    label: qsTr("Runtime (Live Scale)")
+                                    active: root.loraSelectedMode === "runtime"
+                                    onClicked: root.loraSelectedMode = "runtime"
+                                }
+                                OptionChip {
+                                    label: qsTr("Merge (0 B VRAM)")
+                                    activeColor: root.secondaryCol
+                                    active: root.loraSelectedMode === "merge"
+                                    onClicked: root.loraSelectedMode = "merge"
+                                }
+                            }
+                            Row {
+                                visible: root.loraSelectedMode === "runtime"
+                                spacing: 4
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: qsTr("PRECISION")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                }
+                                OptionChip {
+                                    label: qsTr("Auto (FP8 MoE)")
+                                    active: root.loraSelectedDtype === "auto"
+                                    onClicked: root.loraSelectedDtype = "auto"
+                                }
+                                OptionChip {
+                                    label: "FP8"
+                                    active: root.loraSelectedDtype === "fp8"
+                                    onClicked: root.loraSelectedDtype = "fp8"
+                                }
+                                OptionChip {
+                                    label: "BF16"
+                                    active: root.loraSelectedDtype === "bf16"
+                                    onClicked: root.loraSelectedDtype = "bf16"
+                                }
+                            }
+                        }
+
+                        // Manual Path / PortalFilePicker Row
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 6
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 28
+                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                TextInput {
+                                    id: loraPathInput
+                                    objectName: "loraPathInput_" + root.modelId
+                                    clip: true
+                                    anchors.fill: parent; anchors.margins: 5
+                                    text: String((root.info && root.info.lora_path) || "")
+                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
+                                    verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                                }
+                                Text {
+                                    anchors.fill: parent; anchors.margins: 5
+                                    visible: loraPathInput.text.length === 0
+                                    text: qsTr("Local PEFT LoRA directory or adapter_model.safetensors")
+                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            StudioButton {
+                                text: qsTr("Browse")
+                                compact: true
+                                accent: root.secondaryCol
+                                onClicked: filePicker.openFile(qsTr("Select LoRA safetensors"), "lora_" + root.modelId)
+                            }
+                            StudioButton {
+                                objectName: "loraLoadBtn_" + root.modelId
+                                text: engine.loraBusy ? qsTr("Loading...") : qsTr("Load")
+                                compact: true
+                                active: true
+                                accent: root.accentCol
+                                enabled: !engine.loraBusy && loraPathInput.text.trim().length > 0
+                                onClicked: engine.loadLora(root.modelId, loraPathInput.text.trim(),
+                                                           root.loraScaleDraft, root.loraSelectedMode,
+                                                           root.loraSelectedDtype, true)
+                            }
+                            StudioButton {
+                                visible: root.loraLoaded || String((root.info && root.info.lora_path) || "").length > 0
+                                text: qsTr("Clear")
+                                compact: true
+                                accent: "#f87171"
+                                enabled: !engine.loraBusy
+                                onClicked: {
+                                    loraPathInput.text = ""
+                                    engine.unloadLora(root.modelId)
+                                }
+                            }
+                        }
+
+                        // Discovered Local LoRA Adapters List
+                        ColumnLayout {
+                            visible: root.loraAvailableList.length > 0
+                            Layout.fillWidth: true; spacing: 4
+                            Text {
+                                text: qsTr("LOCAL ADAPTERS (%1)").arg(root.loraAvailableList.length)
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: root.loraAvailableList
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool isCurrent: root.loraLoaded &&
+                                        String(root.loraActiveInfo.path || "") === String(modelData.path || "")
+                                    Layout.fillWidth: true; Layout.preferredHeight: 30
+                                    radius: 4
+                                    color: isCurrent
+                                           ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)
+                                           : root.cellCol
+                                    border.width: 1
+                                    border.color: isCurrent ? root.accentCol : root.borderCol
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 8
+                                        Text {
+                                            text: String(modelData.name || modelData.id || "")
+                                            font.pixelSize: 12; font.weight: isCurrent ? Font.DemiBold : Font.Normal
+                                            color: modelData.compatible ? theme.textPrimary : theme.textMuted
+                                            elide: Text.ElideRight; Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            text: "r=" + Number(modelData.rank || 0) +
+                                                  " α=" + Number(modelData.alpha || 0) +
+                                                  (modelData.has_moe_adapters ? " · MoE" : "") +
+                                                  " · " + Number(modelData.file_mb || 0) + " MB"
+                                            font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                        }
+                                        StudioButton {
+                                            text: isCurrent ? qsTr("Active") : qsTr("Apply")
+                                            compact: true
+                                            active: isCurrent
+                                            accent: modelData.compatible ? root.accentCol : theme.textMuted
+                                            enabled: !engine.loraBusy
+                                            onClicked: {
+                                                loraPathInput.text = String(modelData.path || "")
+                                                engine.loadLora(root.modelId, String(modelData.path || ""),
+                                                                root.loraScaleDraft, root.loraSelectedMode,
+                                                                root.loraSelectedDtype, true)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // HuggingFace PEFT LoRA Download Row (supports gated repos via HF_TOKEN or optional token box)
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 6
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.preferredHeight: 28
+                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                TextInput {
+                                    id: loraHfInput
+                                    objectName: "loraHfInput_" + root.modelId
+                                    clip: true
+                                    anchors.fill: parent; anchors.margins: 5
+                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
+                                    verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                                }
+                                Text {
+                                    anchors.fill: parent; anchors.margins: 5
+                                    visible: loraHfInput.text.length === 0
+                                    text: root.modelId === "inkling"
+                                          ? "HF repo or URL (e.g. wassname/inkling-2-mini-4chan-anon-graft)"
+                                          : qsTr("Hugging Face LoRA repo (org/adapter-name)")
+                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 160; Layout.preferredHeight: 28
+                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                TextInput {
+                                    id: loraHfTokenInput
+                                    clip: true
+                                    echoMode: TextInput.Password
+                                    anchors.fill: parent; anchors.margins: 5
+                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
+                                    verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                                }
+                                Text {
+                                    anchors.fill: parent; anchors.margins: 5
+                                    visible: loraHfTokenInput.text.length === 0
+                                    text: qsTr("HF token (optional)")
+                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                            StudioButton {
+                                text: qsTr("Download")
+                                compact: true
+                                accent: root.secondaryCol
+                                enabled: loraHfInput.text.trim().length > 0
+                                onClicked: engine.downloadLora(root.modelId, loraHfInput.text.trim(),
+                                                               loraHfTokenInput.text.trim())
                             }
                         }
                     }

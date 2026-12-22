@@ -343,11 +343,13 @@ struct ForwardWorkspace {
   // (inactive / nullptr during normal decode and CUDA graph capture).
   struct ResidualPatch {
     std::int32_t block_idx = -2;        // -2 = inactive; -1 = post-embed; 0..L-1 = post-layer
+    std::int32_t block_end = -2;        // Inclusive end layer (-2 => same as block_idx)
     std::int32_t tok_slot = 0;          // token index in [0..T-1]
     const float* d_unit_vec = nullptr;  // [H] FP32 vector on GPU
-    float scale = 1.0f;                 // scale multiplier (RMS-matched gain or additive eps)
+    float scale = 1.0f;                 // scale multiplier (RMS-matched gain, additive eps, or ablation beta)
     float blend = 1.0f;                 // 1.0 = full replace; <1.0 = linear blend
     bool additive = false;              // true => exact additive perturbation X += scale * vec
+    bool directional_ablate = false;    // true => project out positive dot(X[slot], vec) * scale * vec
   };
   ResidualPatch active_patch{};
   DeviceBuffer patch_vec_dev;           // FP32 [H] unit-RMS Patchscopes/SelfIE injection vector

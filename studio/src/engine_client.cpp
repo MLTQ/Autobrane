@@ -2926,6 +2926,179 @@ void EngineClient::injectLoomAutobraneFlightForTest(const QString &modelId, cons
     emit loomAutobraneFlightReady(modelId, meta, bf16Taps);
 }
 
+void EngineClient::runSwapPatch(const QString &modelId, const QString &donorPrompt,
+                                const QString &receiverPrompt, const QString &direction,
+                                const QString &subspaceMode, int layerStride) {
+    if (modelId.trimmed().isEmpty() || donorPrompt.trimmed().isEmpty() ||
+        receiverPrompt.trimmed().isEmpty()) {
+        return;
+    }
+    m_swapBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("donor_prompt"), donorPrompt},
+        {QStringLiteral("receiver_prompt"), receiverPrompt},
+        {QStringLiteral("direction"), direction},
+        {QStringLiteral("subspace_mode"), subspaceMode},
+        {QStringLiteral("layer_stride"), layerStride},
+        {QStringLiteral("max_positions"), 32},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/swap"));
+    req.setTransferTimeout(240000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_swapBusy = false;
+        emit lensBusyChanged();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Swap patching failed: %1").arg(err), true);
+            return;
+        }
+        emit swapPatchReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::inspectSwapCell(const QString &modelId, const QString &donorPrompt,
+                                   const QString &receiverPrompt, const QString &direction,
+                                   const QString &subspaceMode, int layer, int pos,
+                                   bool armSculptPin, double pinStrength) {
+    if (modelId.trimmed().isEmpty() || donorPrompt.trimmed().isEmpty() ||
+        receiverPrompt.trimmed().isEmpty()) {
+        return;
+    }
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("donor_prompt"), donorPrompt},
+        {QStringLiteral("receiver_prompt"), receiverPrompt},
+        {QStringLiteral("direction"), direction},
+        {QStringLiteral("subspace_mode"), subspaceMode},
+        {QStringLiteral("layer"), layer},
+        {QStringLiteral("pos"), pos},
+        {QStringLiteral("top_k"), 8},
+        {QStringLiteral("arm_sculpt_pin"), armSculptPin},
+        {QStringLiteral("pin_strength"), pinStrength},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/swap_cell"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, armSculptPin] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Swap cell inspect failed: %1").arg(err), true);
+            return;
+        }
+        emit swapCellInspected(modelId, obj.toVariantMap());
+        if (armSculptPin && obj.value(QStringLiteral("pin_armed")).toBool(false)) {
+            fetchSculptLocks(modelId);
+            emit toast(tr("Armed causal diff pin: %1")
+                           .arg(obj.value(QStringLiteral("pin_label")).toString()),
+                       false);
+        }
+    });
+}
+
+void EngineClient::runLogitRace(const QString &modelId, const QString &prompt, int tokenPos,
+                                const QVariantList &candidateIds) {
+    if (modelId.trimmed().isEmpty() || prompt.trimmed().isEmpty()) return;
+    m_raceBusy = true;
+    emit lensBusyChanged();
+
+    QJsonArray cands;
+    for (const auto &v : candidateIds) cands.append(v.toInt());
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("prompt"), prompt},
+        {QStringLiteral("token_pos"), tokenPos},
+        {QStringLiteral("candidate_ids"), cands},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/race"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_raceBusy = false;
+        emit lensBusyChanged();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Logit Race failed: %1").arg(err), true);
+            return;
+        }
+        emit logitRaceReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::runThoughtChain(const QString &modelId, const QString &prompt, int maxThoughts,
+                                   bool includeXiAtoms, int targetTokenId) {
+    if (modelId.trimmed().isEmpty() || prompt.trimmed().isEmpty()) return;
+    m_thoughtChainBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("prompt"), prompt},
+        {QStringLiteral("max_thoughts"), std::clamp(maxThoughts, 2, 14)},
+        {QStringLiteral("include_xi_atoms"), includeXiAtoms},
+        {QStringLiteral("target_token_id"), targetTokenId},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/thought_chain"));
+    req.setTransferTimeout(240000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_thoughtChainBusy = false;
+        emit lensBusyChanged();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Thought Chain failed: %1").arg(err), true);
+            return;
+        }
+        emit thoughtChainReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::fetchSpaceAtoms(const QString &modelId, int maxAtoms) {
+    if (modelId.trimmed().isEmpty()) return;
+    const QString path = QStringLiteral("/v1/concepts/space_atoms?model=%1&max_atoms=%2")
+                             .arg(modelId)
+                             .arg(std::clamp(maxAtoms, 1, 256));
+    QNetworkRequest req = makeJsonRequest(path);
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (!obj.value(QStringLiteral("ok")).toBool(false)) return;
+        emit spaceAtomsReady(modelId, obj.value(QStringLiteral("atoms")).toArray().toVariantList());
+    });
+}
+
+void EngineClient::injectSwapForTest(const QString &modelId, const QVariantMap &result) {
+    emit swapPatchReady(modelId, result);
+}
+void EngineClient::injectLogitRaceForTest(const QString &modelId, const QVariantMap &result) {
+    emit logitRaceReady(modelId, result);
+}
+void EngineClient::injectThoughtChainForTest(const QString &modelId, const QVariantMap &result) {
+    emit thoughtChainReady(modelId, result);
+}
+void EngineClient::injectSpaceAtomsForTest(const QString &modelId, const QVariantList &atoms) {
+    emit spaceAtomsReady(modelId, atoms);
+}
+
 void EngineClient::fetchBraidState() {
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/state"));
     QNetworkReply *reply = m_net.get(req);
@@ -3048,5 +3221,149 @@ void EngineClient::switchBraidCheckpoint(const QString &revision) {
             emit toast(tr("Switched Braid checkpoint -> %1").arg(revision), false);
             fetchBraidState();
         }
+    });
+}
+
+// ── Universal PEFT LoRA Adapter Management (/v1/lora*) ──────────────────────────────────────────
+
+QVariantMap EngineClient::loraStateFor(const QString &modelId) const {
+    return m_loraByModel.value(modelId).toMap();
+}
+
+void EngineClient::ingestLoraJson(const QString &modelId, const QJsonObject &obj) {
+    if (modelId.isEmpty()) return;
+    m_loraByModel.insert(modelId, obj.toVariantMap());
+    emit loraChanged();
+}
+
+void EngineClient::fetchLora(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lora?model=") + modelId);
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (doc.isObject() && doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestLoraJson(modelId, doc.object());
+        }
+    });
+}
+
+void EngineClient::loadLora(const QString &modelId, const QString &path, double scale,
+                            const QString &mode, const QString &dtype, bool reload) {
+    if (modelId.isEmpty()) return;
+    m_loraBusy = true;
+    emit loraChanged();
+
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("path"), path},
+        {QStringLiteral("scale"), scale},
+        {QStringLiteral("mode"), mode},
+        {QStringLiteral("dtype"), dtype},
+        {QStringLiteral("save_config"), true},
+        {QStringLiteral("reload"), reload},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lora/load"));
+    req.setTransferTimeout(300000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_loraBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("LoRA load failed on %1: %2").arg(modelId, err), true);
+            emit loraChanged();
+            return;
+        }
+        ingestLoraJson(modelId, doc.object());
+        const bool live = doc.object().value(QStringLiteral("applied_live")).toBool(false);
+        const bool rel = doc.object().value(QStringLiteral("reloaded")).toBool(false);
+        const QString nm = doc.object().value(QStringLiteral("active")).toObject()
+                               .value(QStringLiteral("name")).toString();
+        emit toast(tr("LoRA %1 on %2 (%3)")
+                       .arg(nm.isEmpty() ? tr("configured") : nm, modelId,
+                            live ? tr("live") : (rel ? tr("reloaded") : tr("saved"))),
+                   false);
+        pollStatus();
+        pollHardware();
+    });
+}
+
+void EngineClient::setLoraScale(const QString &modelId, double scale, bool saveConfig) {
+    if (modelId.isEmpty()) return;
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("scale"), scale},
+        {QStringLiteral("save_config"), saveConfig},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lora/scale"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError &&
+            doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            ingestLoraJson(modelId, doc.object());
+            pollStatus();
+        }
+    });
+}
+
+void EngineClient::unloadLora(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    m_loraBusy = true;
+    emit loraChanged();
+    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("save_config"), true}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lora/unload"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_loraBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("LoRA unload failed on %1: %2").arg(modelId, err), true);
+            emit loraChanged();
+            return;
+        }
+        ingestLoraJson(modelId, doc.object());
+        emit toast(tr("Cleared LoRA on %1").arg(modelId), false);
+        pollStatus();
+        pollHardware();
+    });
+}
+
+void EngineClient::downloadLora(const QString &modelId, const QString &repoId, const QString &hfToken) {
+    if (modelId.isEmpty() || repoId.trimmed().isEmpty()) return;
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("repo_id"), repoId.trimmed()},
+        {QStringLiteral("auto_select"), true},
+    };
+    if (!hfToken.trimmed().isEmpty()) {
+        body.insert(QStringLiteral("hf_token"), hfToken.trimmed());
+    }
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lora/download"));
+    req.setTransferTimeout(20000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, repoId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError ||
+            !doc.object().value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = doc.object().value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("LoRA download failed: %1").arg(err), true);
+            return;
+        }
+        emit toast(tr("Downloading LoRA %1 for %2").arg(repoId.trimmed(), modelId), false);
+        pollSetupJobs();
     });
 }

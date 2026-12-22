@@ -208,6 +208,11 @@ struct RuntimeOptions {
   std::filesystem::path audio_encoder;
   // Optional Stranded Multi-Filament Euler Crown-Tori overlay (.safetensors created by squidling-crown).
   std::filesystem::path crown_tori;
+  // Optional PEFT LoRA adapter (directory with adapter_config.json + adapter_model.safetensors, or .safetensors file).
+  std::filesystem::path lora_path;
+  float lora_scale = 1.0f;           // Multiplier on top of PEFT alpha/r (0.0 => base model bypass)
+  std::string lora_mode = "runtime"; // "runtime" (FP8/BF16 side-branch + live scale) | "merge" (0 B steady VRAM)
+  std::string lora_dtype = "auto";   // "auto" (BF16 dense + FP8 MoE) | "fp8" | "bf16"
   // Start unloaded (0 B GPU VRAM allocated until Generator::load() is called).
   bool start_unloaded = false;
 };
@@ -421,6 +426,33 @@ struct CrownToriStatus {
   std::string error;
 };
 
+struct LoraLoadRequest {
+  std::filesystem::path path;
+  float scale = 1.0f;
+  std::string mode = "runtime";   // "runtime" | "merge"
+  std::string dtype = "auto";     // "auto" | "fp8" | "bf16"
+};
+
+struct LoraStateInfo {
+  bool loaded = false;
+  bool active = false;
+  std::string path;
+  std::string name;
+  std::string base_model;
+  std::string mode = "runtime";
+  std::string dtype = "auto";
+  int rank = 0;
+  float alpha = 0.0f;
+  float peft_scaling = 1.0f;
+  float scale = 1.0f;
+  int num_attn_adapters = 0;
+  int num_moe_adapters = 0;
+  std::size_t vram_bytes = 0;
+  double load_ms = 0.0;
+  bool live_scale_supported = false;
+  std::string error;
+};
+
 struct DecisionQuestionTokens {
   std::vector<std::int32_t> suffix_tokens;
   std::vector<std::vector<std::int32_t>> option_token_ids;
@@ -554,6 +586,21 @@ class Generator {
     s.error = "crown tori not supported by this generator";
     return s;
   }
+  // Hot-swap runtime PEFT LoRA adapters and live scale slider (<0.05ms scale update, ~0.5-1.5s hot-swap).
+  virtual LoraStateInfo get_lora() const { return {}; }
+  virtual LoraStateInfo set_lora(const LoraLoadRequest& req) {
+    (void)req;
+    LoraStateInfo s;
+    s.error = "lora not supported by this generator";
+    return s;
+  }
+  virtual LoraStateInfo set_lora_scale(float scale) {
+    (void)scale;
+    LoraStateInfo s;
+    s.error = "lora not supported by this generator";
+    return s;
+  }
+  virtual LoraStateInfo clear_lora() { return {}; }
   // GPU residency lifecycle (serialized with generate() by Scheduler; default: always resident).
   virtual bool is_loaded() const { return true; }
   virtual void load() {}

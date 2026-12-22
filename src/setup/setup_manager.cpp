@@ -94,6 +94,14 @@ std::string SetupManager::start_prepare(const SetupPrepareReq& req) {
         });
       }
 
+      if (req.on_complete) {
+        try {
+          req.on_complete(req.target_dir);
+        } catch (const std::exception& cb_ex) {
+          spdlog::warn("Setup job {} on_complete hook error: {}", raw_job->status.job_id, cb_ex.what());
+        }
+      }
+
       update([&](SetupJobStatus& st) {
         st.state = "done";
         st.progress = 1.0;

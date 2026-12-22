@@ -1352,6 +1352,120 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     return res;
   }
 
+  std::string decode_token_text(int32_t token_id) const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    return engine_.isLoaded() ? engine_.tokenizer().decodeOne(token_id) : std::string{};
+  }
+
+  std::vector<float> project_residuals_to_logits(std::span<const float> vecs_f32,
+                                                 int count) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    require_loaded_locked();
+    if (count <= 0 || vecs_f32.empty()) return {};
+    std::vector<float> lg;
+    std::string err;
+    if (!engine_.projectHiddenToLogits(vecs_f32.data(), count, /*applyFinalNorm=*/true, lg, &err)) {
+      return {};
+    }
+    return lg;
+  }
+
+  PatchedForwardResult eval_patched_forward(const PatchedForwardReq& req) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    require_loaded_locked();
+    PatchedForwardResult out;
+    if (req.token_ids.empty()) return out;
+
+    const auto& mcfg = engine_.config();
+    const int L = mcfg.numLayers;
+    const int D = mcfg.hiddenSize;
+    const int V = mcfg.vocabSize;
+    const int S = static_cast<int>(req.token_ids.size());
+    const int K = mcfg.strandK;
+    const bool fronted = (K > 0);
+    const int B_in = fronted ? K : 1;
+    const int slot = (req.patch_pos < 0) ? (S - 1) : std::clamp(req.patch_pos, 0, S - 1);
+    const int src_l = (req.patch_layer < 0) ? -1 : std::clamp(req.patch_layer, 0, L - 1);
+    const int l_pos = (req.logits_pos < 0) ? (S - 1) : std::clamp(req.logits_pos, 0, S - 1);
+
+    std::vector<int32_t> batch_ids;
+    batch_ids.reserve(static_cast<std::size_t>(B_in) * S);
+    for (int r = 0; r < B_in; ++r) batch_ids.insert(batch_ids.end(), req.token_ids.begin(), req.token_ids.end());
+
+    std::vector<float> delta = req.delta_vec;
+    float sc = req.scale;
+    if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == D) {
+      engine_.clearKvCache();
+      braid::ForwardOptions fo;
+      fo.useStrands = fronted;
+      fo.mergeMid = fronted;
+      fo.useKvCache = false;
+      fo.applyExternalSteer = false;
+      fo.captureLayers = {src_l};
+      braid::ForwardOutput base_out;
+      std::string err;
+      if (engine_.forward(batch_ids, B_in, S, {}, {}, fo, base_out, &err) &&
+          base_out.captured.count(src_l)) {
+        const auto pooled = pool_strands_to_single(base_out.captured[src_l], S, D);
+        double dot = 0.0;
+        for (int i = 0; i < D; ++i) dot += static_cast<double>(pooled[static_cast<std::size_t>(slot) * D + i]) * delta[i];
+        sc = (dot > 0.0) ? static_cast<float>(-req.scale * dot) : 0.0f;
+      }
+    }
+
+    std::vector<int> cap_layers = req.capture_layers;
+    for (int& l : cap_layers) l = std::clamp(l, 0, L - 1);
+
+    engine_.clearKvCache();
+    braid::ForwardOptions fo;
+    fo.useStrands = fronted;
+    fo.mergeMid = fronted;
+    fo.useKvCache = false;
+    fo.applyExternalSteer = false;
+    fo.captureLayers = cap_layers;
+    if (src_l >= 0 && static_cast<int>(delta.size()) == D && sc != 0.0f) {
+      fo.patch.layer = src_l;
+      fo.patch.tokenPos = slot;
+      fo.patch.scale = sc;
+      fo.patch.replaceRmsMatched = false;
+      fo.patch.vecHost = delta.data();
+    }
+    braid::ForwardOutput fwd_out;
+    std::string err;
+    if (!engine_.forward(batch_ids, B_in, S, {}, {}, fo, fwd_out, &err)) {
+      return out;
+    }
+
+    out.supported = true;
+    out.hidden_dim = D;
+    out.vocab_size = V;
+    out.num_tokens = S;
+    out.captured_layers = cap_layers;
+    out.captured_residuals.resize(cap_layers.size() * static_cast<std::size_t>(S) * D, 0.0f);
+    for (std::size_t ci = 0; ci < cap_layers.size(); ++ci) {
+      const int cl = cap_layers[ci];
+      std::vector<float> pooled;
+      if (fwd_out.captured.count(cl)) {
+        pooled = pool_strands_to_single(fwd_out.captured[cl], S, D);
+      } else if (cl == L - 1) {
+        pooled = pool_strands_to_single(fwd_out.hiddenLast, S, D);
+      }
+      if (pooled.size() >= static_cast<std::size_t>(S) * D) {
+        std::copy_n(pooled.data(), static_cast<std::size_t>(S) * D,
+                    out.captured_residuals.data() + ci * static_cast<std::size_t>(S) * D);
+      }
+    }
+    if (req.return_logits) {
+      const auto last_pooled = pool_strands_to_single(fwd_out.hiddenLast, S, D);
+      if (last_pooled.size() >= static_cast<std::size_t>(l_pos + 1) * D) {
+        engine_.projectHiddenToLogits(
+            last_pooled.data() + static_cast<std::size_t>(l_pos) * D, 1,
+            /*applyFinalNorm=*/true, out.logits, &err);
+      }
+    }
+    return out;
+  }
+
   // ── Optional Extensions ─────────────────────────────────────────────────────────────────────
 
   BraidExtension* braid_ext() override { return this; }

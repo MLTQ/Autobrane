@@ -6,6 +6,7 @@
 #include "kernels/common/field.cuh"
 
 #include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cstddef>
@@ -171,10 +172,11 @@ struct MoeExperts {
 // Upload codebooks into constant memory for VQ2 ([256, 4] FP32) and OQ3 ([8] FP32).
 void set_vq2_codebook(const float* h_cb_256x4);
 void set_oq3_codebook(const float* h_cb_8);
-// act[pair] = bf16(softcap(g, 4) * sigmoid(g) * softcap(u, 25)), g/u = bf16(W13_e . x[token]) (experts decoded
-// exactly as model.decode_experts). x bf16 [T, H], act bf16 [T * 8, 1152] by sorted pair.
+// act[pair] = bf16(softcap(g, 4) * sigmoid(g) * softcap(u, 25)), g/u = bf16(W13_e . x[token] + optional lora_up_delta)
+// (experts decoded exactly as model.decode_experts). x bf16 [T, H], act bf16 [T * 8, 1152] by sorted pair.
+// Optional lora_up_delta: fp16 [T * 8, 2 * 1152] interleaved (gate, up) per sorted pair, or nullptr.
 void moe_gate_up(const MoeExperts& e, const __nv_bfloat16* x, int T, const MoeWork& w, __nv_bfloat16* act,
-                 cudaStream_t stream);
+                 cudaStream_t stream, const __half* lora_up_delta = nullptr);
 // down[t * 8 + slot] = bf16(W2_e . act[pair]), bf16 [T * 8, H].
 void moe_down(const MoeExperts& e, const __nv_bfloat16* act, int T, const MoeWork& w, __nv_bfloat16* down,
               cudaStream_t stream);
