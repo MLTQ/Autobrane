@@ -757,7 +757,8 @@ Item {
                                         selectByMouse: true
                                         font.family: "monospace"; font.pixelSize: 11
                                         color: theme.textPrimary
-                                        padding: 6
+                                        topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                        leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
                                         text: "The 2024 field audit measured a 14.2% reduction in compressor power draw across 18 substations after replacing fixed-speed drives with variable-frequency units. Peak summer load dropped by 3.1 MW; winter savings were not measured."
                                         background: Rectangle {
                                             color: root.groundCol
@@ -873,12 +874,13 @@ Item {
                                             // Prompt input (clean wrapped 2-line box so full question text is readable)
                                             TextArea {
                                                 Layout.fillWidth: true
-                                                Layout.preferredHeight: 42
+                                                Layout.preferredHeight: 46
                                                 wrapMode: TextArea.Wrap
                                                 selectByMouse: true
                                                 clip: true
                                                 font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                                leftPadding: 8; rightPadding: 8; topPadding: 5; bottomPadding: 5
+                                                topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                                leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
                                                 text: qCard.modelData.prompt
                                                 onEditingFinished: root.updateQuestionField(qCard.index, "prompt", text)
                                                 background: Rectangle {
@@ -897,10 +899,11 @@ Item {
                                                     font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
                                                 }
                                                 TextArea {
-                                                    Layout.fillWidth: true; Layout.preferredHeight: 74
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 78
                                                     wrapMode: TextArea.NoWrap; selectByMouse: true; clip: true
                                                     font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
-                                                    leftPadding: 8; rightPadding: 8; topPadding: 6; bottomPadding: 6
+                                                    topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                                    leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
                                                     text: qCard.modelData.choicesText
                                                     onEditingFinished: root.updateQuestionField(qCard.index, "choicesText", text)
                                                     background: Rectangle {
@@ -920,10 +923,11 @@ Item {
                                                     font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
                                                 }
                                                 TextArea {
-                                                    Layout.fillWidth: true; Layout.preferredHeight: 88
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 94
                                                     wrapMode: TextArea.NoWrap; selectByMouse: true; clip: true
                                                     font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
-                                                    leftPadding: 8; rightPadding: 8; topPadding: 6; bottomPadding: 6
+                                                    topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                                    leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
                                                     text: qCard.modelData.levelsText
                                                     onEditingFinished: root.updateQuestionField(qCard.index, "levelsText", text)
                                                     background: Rectangle {
@@ -1613,7 +1617,8 @@ Item {
                                             objectName: "decAutoThinkPrompt"
                                             wrapMode: TextArea.Wrap; selectByMouse: true
                                             font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                            padding: 6
+                                            topInset: 0; bottomInset: 0; leftInset: 0; rightInset: 0
+                                            leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
                                             text: "Write a lock-free SPSC ring buffer in C++20 with acquire/release atomics and explain false sharing mitigation."
                                             background: Rectangle {
                                                 color: root.cellCol; radius: 3; border.width: 1
