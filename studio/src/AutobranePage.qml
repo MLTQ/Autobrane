@@ -508,8 +508,8 @@ Item {
                                 pillEnabled: engine.connected && !root.buildRunning
                                 tip: root.buildRunning
                                      ? String(root.autobraneJob.stage || qsTr("Building native XBRN v1 Autobrane pack…"))
-                                     : qsTr("Extract FHK concepts from %1 and fit a 256D Plato's Key XBRN v1 Autobrane pack natively via C++/cuSOLVER").arg(root.displayName)
-                                onClicked: engine.startAutobraneBuild(root.modelId, 1000, 256)
+                                     : qsTr("Extract FHK-10K concepts (10,000) from %1 and fit a 256D Plato's Key XBRN v1 Autobrane pack natively via C++/cuSOLVER").arg(root.displayName)
+                                onClicked: engine.startAutobraneBuild(root.modelId, 10000, 256)
                             }
 
                             // Subspace K-DIM Telemetry Pill
@@ -1167,6 +1167,13 @@ Item {
 
 
         SelfiePanel { surface: flight; workspace: root }
+
+        Connections {
+            target: flight
+            function onPresentationChanged() {
+                if (flight.probing) tools.showInspector = true
+            }
+        }
 
         // Scrollable flight inspector
         Rectangle {

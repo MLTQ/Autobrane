@@ -3356,7 +3356,6 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
     };
 
     std::vector<float> hEma = computeTapEma(dIdx);
-    if (static_cast<int>(hEma.size()) != H) return {};
 
     const int dAnchor = semanticAnchorTap();
     const int srcBlock = (dIdx < static_cast<int>(pk.tapBlocks.size()))
@@ -3365,6 +3364,7 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
 
     // Primary peak on early/mid semantic layers (L <= 28): exact full H-D native residual!
     if (!isSubPeak || cluster.empty()) {
+        if (static_cast<int>(hEma.size()) != H) return {};
         if (srcBlock <= 28 || dIdx == dAnchor) {
             return hEma;
         }
@@ -3392,10 +3392,10 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
         return hEma;
     }
 
-    // Secondary sub-peak: lift hovered local cluster's K-D Xenobrane direction into semantic anchor via W_PK^+
+    // Secondary sub-peak / arbitrary brane coordinate: lift local cluster's K-D direction via W_PK^+
     std::vector<float> zLoc(static_cast<std::size_t>(K), 0.f);
     float wSum = 0.f;
-    const int nUse = std::min(4, static_cast<int>(cluster.size()));
+    const int nUse = std::min(6, static_cast<int>(cluster.size()));
     for (int m = 0; m < nUse; ++m) {
         const int cid = cluster[static_cast<std::size_t>(m)].conceptId;
         if (cid < 0 || cid >= pk.numConcepts) continue;
@@ -3416,7 +3416,10 @@ std::vector<float> AutobraneFlightItem::buildPeakResidualVector(
     if (static_cast<int>(hLift.size()) != H) return hEma;
 
     std::vector<float> hCtx = (liftTap == dIdx) ? hEma : computeTapEma(liftTap);
-    if (static_cast<int>(hCtx.size()) != H) return hLift;
+    if (static_cast<int>(hCtx.size()) != H) {
+        if (outBridged && liftTap != dIdx) *outBridged = true;
+        return hLift;
+    }
 
     // Blend lifted sub-peak residual with semantic-basis live context so distinct mountains decode distinct concepts
     std::vector<float> out(static_cast<std::size_t>(H));
@@ -5155,8 +5158,13 @@ void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
             const float fv = pk.layoutFidelity[static_cast<std::size_t>(top.conceptId)];
             fidSuffix = QString("  ·  15-NN fid %1%").arg(int(std::round(clampf(fv, 0.f, 1.f) * 100.f)));
         }
-        if (hasLive) {
-            m_hoverText = QString("%1  ·  %2  ·  cos %3%4  ·  spike %5%%6")
+        if (probing()) {
+            m_hoverText = tr("SelfIE probe (%1, %2)  ·  near %3  ·  Click to sample point")
+                              .arg(m_hoverLon, 0, 'f', 2)
+                              .arg(m_hoverLat, 0, 'f', 2)
+                              .arg(c.name);
+        } else if (hasLive) {
+            m_hoverText = QString("%1  ·  %2  ·  cos %3%4  ·  spike %5%%6  ·  Alt+Click: SelfIE")
                               .arg(c.fullName, c.domain, top.cosVal >= 0.f ? "+" : "")
                               .arg(top.cosVal, 0, 'f', 3)
                               .arg(int(std::round(clampf(localPeakH, 0.f, 1.f) * 100.f)))
@@ -6101,6 +6109,40 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         drawFocusInspectorCard(painter, W, H, peak0Pt, cid0, m_hoverSpikes,
                                std::max(m_hoverH, m_hoverSpikes[0].height), true);
     }
+
+    // PASS 7: 3D Numbered SelfIE Probe Pins anchored on the active brane surface
+    if (!probes()->markers().empty()) {
+        int probeNum = 0;
+        QFont pf(QStringLiteral("monospace"), 9, QFont::Bold);
+        painter->setFont(pf);
+        for (const auto &mark : probes()->markers()) {
+            ++probeNum;
+            const float plon = float(mark.location.x());
+            const float plat = float(mark.location.y());
+            const float hS = sampleGrid(m_curZAct, plon, plat);
+            float wx0, wy0, wz0, rx0, ry0, rz0, sx0, sy0, zd0;
+            mapWorldPos(plon, plat, hS + 0.01f, 0.f, kActiveHScale, wEase, wx0, wy0, wz0);
+            rotWorld(wx0, wy0, wz0, rx0, ry0, rz0);
+            if ((wEase > 0.55f && rz0 < -0.05f) ||
+                !projectPt(rx0, ry0, rz0, float(W), float(H), wEase, sx0, sy0, zd0))
+                continue;
+            const QPointF basePt(sx0, sy0);
+            const QPointF headPt(sx0, sy0 - 26.0);
+            painter->setPen(QPen(QColor(8, 12, 22, 210), 3.4, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(basePt, headPt);
+            painter->setPen(QPen(m_accent, 1.8, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(basePt, headPt);
+            painter->setBrush(m_accent);
+            painter->setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1.2));
+            painter->drawEllipse(basePt, 3.2, 3.2);
+            const QRectF badge(headPt.x() - 11.0, headPt.y() - 10.0, 22.0, 20.0);
+            painter->setBrush(m_accent);
+            painter->setPen(QPen(QColor(QStringLiteral("#0B1320")), 1.4));
+            painter->drawRoundedRect(badge, 5.0, 5.0);
+            painter->setPen(QColor(QStringLiteral("#0B1320")));
+            painter->drawText(badge, Qt::AlignCenter, QString::number(probeNum));
+        }
+    }
 }
 
 void AutobraneFlightItem::hoverMoveEvent(QHoverEvent *event) {
@@ -6185,7 +6227,7 @@ void AutobraneFlightItem::mouseMoveEvent(QMouseEvent *event) {
         m_dragMoved = true;
     }
     if (m_dragging) {
-        m_yaw += delta.x() * 0.007;
+        m_yaw -= delta.x() * 0.007;
         const double minP = m_wrapAmt > 0.3 ? -1.45 : -0.35;
         m_pitch = std::clamp(m_pitch + delta.y() * 0.007, minP, 1.53);
     } else if (m_rightDragging) {
@@ -6225,7 +6267,13 @@ void AutobraneFlightItem::mouseReleaseEvent(QMouseEvent *event) {
                     return;
                 }
             }
-            // 2. Click on a hovered active-brane spike -> Shift+Click drops 3D sculpt handle; plain click pins ★ beacon
+            // 2. SelfIE probe drop: active SelfIE mode OR Alt+Click anywhere on the 3D brane
+            if (m_hoverSurfaceValid && (probing() || (event->modifiers() & Qt::AltModifier))) {
+                if (!probing()) setProbing(true);
+                captureProbe(-1, QPointF(m_hoverLon, m_hoverLat));
+                return;
+            }
+            // 3. Click on a hovered active-brane spike -> Shift+Click drops 3D sculpt handle; plain click pins ★ beacon
             if (m_hoverSurfaceValid && !m_hoverSpikes.empty()) {
                 const int cid = m_hoverSpikes[0].conceptId;
                 if (event->modifiers() & Qt::ShiftModifier) {
@@ -6309,40 +6357,117 @@ FlightCanvas::Frame AutobraneFlightItem::readoutFrame() const {
 }
 
 void AutobraneFlightItem::captureProbe(int id, QPointF location) {
-    if (!m_pack || m_steps.empty()) return;
+    if (!m_pack || m_pack->numConcepts <= 0) return;
     const auto &pk = *m_pack;
-    auto at = [&](int i) { return QPointF(pk.lon[i], pk.lat[i]); };
-    if (id < 0) id = nearestConcept(location, pk.numConcepts, at);
-    if (id < 0 || id >= pk.numConcepts) return;
-    const int step = std::clamp(qRound(m_playT), 0, int(m_steps.size())-1);
-    const int depth = std::clamp(qRound(m_depthT), 0, pk.numTaps-1);
+    const int C = pk.numConcepts;
+    const int K = pk.kDim;
+    auto at = [&](int i) { return QPointF(pk.lon[static_cast<std::size_t>(i)], pk.lat[static_cast<std::size_t>(i)]); };
+
+    std::vector<LocalSpikeHit> cluster;
+    std::vector<float> zTarget(static_cast<std::size_t>(K), 0.f);
+    QString pointName;
+    QPointF pointLoc = location;
+    QString keyTag;
+    int primaryId = id;
+
+    if (id >= 0 && id < C) {
+        pointLoc = at(id);
+        pointName = pk.concepts[static_cast<std::size_t>(id)].name;
+        const float *u = pk.uXeno.data() + static_cast<std::size_t>(id) * K;
+        std::copy_n(u, K, zTarget.data());
+        cluster.push_back(LocalSpikeHit{id, 1.f, 1.f, 1.f});
+        keyTag = QString::number(id);
+    } else {
+        // True continuous arbitrary-point interpolation on the atlas sphere (no forced snapping!)
+        const float lonR = float(location.x()) * kPi;
+        const float latR = float(location.y()) * kLatScale;
+        const float cl = std::cos(latR);
+        const float hx = cl * std::cos(lonR);
+        const float hy = cl * std::sin(lonR);
+        const float hz = std::sin(latR);
+
+        constexpr int kInterpN = 6;
+        int bestIds[kInterpN];
+        float bestDots[kInterpN];
+        int nBest = 0;
+        const float *u3 = pk.cU3.data();
+        for (int i = 0; i < C; ++i) {
+            const float d = hx * u3[i * 3 + 0] + hy * u3[i * 3 + 1] + hz * u3[i * 3 + 2];
+            if (nBest < kInterpN || d > bestDots[nBest - 1]) {
+                int pos = std::min(nBest, kInterpN - 1);
+                if (nBest < kInterpN) ++nBest;
+                while (pos > 0 && d > bestDots[pos - 1]) {
+                    bestDots[pos] = bestDots[pos - 1];
+                    bestIds[pos] = bestIds[pos - 1];
+                    --pos;
+                }
+                bestDots[pos] = d;
+                bestIds[pos] = i;
+            }
+        }
+        if (nBest == 0) return;
+        primaryId = bestIds[0];
+        const float closestAng = std::acos(clampf(bestDots[0], -1.f, 1.f));
+        const float sigma = std::max(0.06f, closestAng * 1.6f);
+        const float invTwoSig2 = 1.f / std::max(1e-5f, sigma * sigma);
+        for (int m = 0; m < nBest; ++m) {
+            const int cid = bestIds[m];
+            const float w = std::exp((bestDots[m] - 1.f) * invTwoSig2);
+            cluster.push_back(LocalSpikeHit{cid, bestDots[m], w, 1.f});
+            const float *u = pk.uXeno.data() + static_cast<std::size_t>(cid) * K;
+            for (int k = 0; k < K; ++k) zTarget[static_cast<std::size_t>(k)] += w * u[k];
+        }
+        float zSq = 0.f;
+        for (int k = 0; k < K; ++k) zSq += zTarget[static_cast<std::size_t>(k)] * zTarget[static_cast<std::size_t>(k)];
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        for (int k = 0; k < K; ++k) zTarget[static_cast<std::size_t>(k)] *= invZ;
+
+        if (closestAng < 0.018f) {
+            pointName = pk.concepts[static_cast<std::size_t>(primaryId)].name;
+        } else {
+            pointName = tr("Point (%1, %2) · near %3")
+                            .arg(location.x(), 0, 'f', 2)
+                            .arg(location.y(), 0, 'f', 2)
+                            .arg(pk.concepts[static_cast<std::size_t>(primaryId)].name);
+        }
+        keyTag = QString("pt:%1:%2").arg(qRound(location.x() * 200.0)).arg(qRound(location.y() * 200.0));
+    }
+
+    const bool hasLiveSteps = !m_steps.empty() && !m_hasPreviewSteps;
+    const int step = m_steps.empty() ? 0 : std::clamp(qRound(m_playT), 0, int(m_steps.size()) - 1);
+    const int depth = std::clamp(qRound(m_depthT), 0, std::max(0, pk.numTaps - 1));
     SelfieComparison::Point p;
-    p.id = id;
-    p.location = at(id);
-    p.name = pk.concepts[id].name;
-    p.context = m_stepLabel;
-    p.key = QString("%1/%2/%3").arg(id).arg(m_steps[step].seq).arg(depth);
+    p.id = primaryId;
+    p.location = pointLoc;
+    p.name = pointName;
+    p.context = hasLiveSteps ? m_stepLabel : tr("Atlas coordinate · %1").arg(tapLabels().value(depth));
+    p.key = QString("%1/%2/%3").arg(keyTag).arg(hasLiveSteps ? m_steps[step].seq : -1).arg(depth);
+
     SelfieComparison::Reading r;
     r.name = r.model = m_modelKey;
-    r.token = m_steps[step].tokText;
+    r.token = hasLiveSteps ? m_steps[step].tokText : tr("Atlas point");
     r.depth = tapLabels().value(depth);
     r.block = depth < int(pk.tapBlocks.size()) ? pk.tapBlocks[depth] : depth;
-    if (m_hasPreviewSteps || m_isPreviewAtlas || m_modelKey.isEmpty()) {
-        r.error = tr("Open a fitted pack and capture live tokens");
+
+    if (m_isPreviewAtlas || m_modelKey.isEmpty()) {
+        r.error = tr("Open a fitted pack to run SelfIE");
     } else {
-        std::vector<float> z;
-        sampleZ(step, depth, z);
-        r.cosine = std::inner_product(z.begin(), z.end(), pk.uXeno.data() + size_t(id)*pk.kDim, 0.);
+        if (hasLiveSteps) {
+            std::vector<float> z;
+            sampleZ(step, depth, z);
+            r.cosine = std::inner_product(z.begin(), z.end(), zTarget.begin(), 0.);
+        } else {
+            r.conceptOnly = true;
+            r.cosine = 1.0;
+        }
         bool bridged = false;
-        // Select a one-concept cluster even for the leading peak. Two different
-        // probes at one token must not both decode the same whole-token state.
-        const auto residual = buildPeakResidualVector(step, depth, true,
-                                                     {{id, float(r.cosine), 1.f, 1.f}}, &bridged);
+        const auto residual = buildPeakResidualVector(step, depth, true, cluster, &bridged);
         if (bridged) r.depth += tr(" · via %1").arg(tapLabels().value(semanticAnchorTap()));
         if (residual.size() != size_t(pk.hiddenDim) ||
-            !std::all_of(residual.begin(), residual.end(), [](float v) {return std::isfinite(v);}))
+            !std::all_of(residual.begin(), residual.end(), [](float v) { return std::isfinite(v); }))
             r.error = tr("No residual at this depth");
-        else r.residual = QByteArray(reinterpret_cast<const char *>(residual.data()), 4 * pk.hiddenDim);
+        else
+            r.residual = QByteArray(reinterpret_cast<const char *>(residual.data()), 4 * pk.hiddenDim);
     }
     p.readings.push_back(std::move(r));
     probes()->add(std::move(p));

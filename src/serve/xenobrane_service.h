@@ -47,7 +47,7 @@ struct XenobraneBundleSummary {
 struct AutobranePackBuildReq {
   std::string model_id;
   std::filesystem::path probe_json;
-  int max_concepts = 1000;
+  int max_concepts = 10000;
   int k_dim = 0;  // 0 = auto (256 if >= 5000 concepts else 64), else explicit in [8, 1024]
   std::filesystem::path output_path;
   bool reuse_cached_npz = true;

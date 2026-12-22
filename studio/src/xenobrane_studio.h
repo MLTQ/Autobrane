@@ -316,7 +316,8 @@ private:
     QString m_projectionFile;
     qint64 m_projectionStart = 0;
     qint64 m_projectionTime = 0;
-    void prepareProbe(SelfieComparison::Reading &reading, int tap, int id,
+    void prepareProbe(SelfieComparison::Reading &reading, int tap,
+                      const std::vector<float> &targetZ,
                       const std::vector<float> &context) const;
     static constexpr int kNLon = BraneAtlas::kNLon;
     static constexpr int kNLat = BraneAtlas::kNLat;

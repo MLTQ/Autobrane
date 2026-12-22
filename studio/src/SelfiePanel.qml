@@ -6,6 +6,7 @@ Rectangle {
     id: panel
     required property var surface
     required property var workspace
+    property bool multiModel: false
     readonly property var probes: surface.probes
     readonly property int count: probes.points.length
     readonly property bool available: engine.connected && !engine.chatBusy && !engine.swapping &&
@@ -36,7 +37,7 @@ Rectangle {
         spacing: 9
         RowLayout {
             Copy {
-                text: qsTr("SelfIE probes")
+                text: panel.multiModel ? qsTr("Group SelfIE") : qsTr("SelfIE probes")
                 color: panel.ink
                 font.pixelSize: 17
                 font.weight: Font.DemiBold
@@ -59,8 +60,10 @@ Rectangle {
         }
         Copy {
             text: panel.count
-                ? qsTr("Each point saves its token and depth. Similar responses fold together within a point.")
-                : qsTr("Click a concept label or a spot on the map. The marker snaps to the nearest concept. Add more points before running SelfIE.")
+                ? qsTr("Each point samples that exact brane coordinate (lifted via Plato's Key). Similar model responses fold together.")
+                : (panel.multiModel
+                   ? qsTr("Click any point on the 3D Xenobrane or 2D map (or Alt+Click anytime) to compare how each visible model interprets that spot.")
+                   : qsTr("Click any point on the 3D Autobrane or 2D map (or Alt+Click anytime) to interpret that exact coordinate via SelfIE."))
         }
         Copy {
             color: panel.accent
@@ -115,7 +118,7 @@ Rectangle {
                         Copy { text: point.modelData.context; font.pixelSize: 11 }
                         Copy {
                             visible: point.modelData.conceptOnly
-                            text: qsTr("Layer mismatch. Affected models decode the concept alone, without token context.")
+                            text: qsTr("Direct brane coordinate decode (lifted via Plato's Key without live token context).")
                             color: "#efb672"
                         }
                         Repeater {

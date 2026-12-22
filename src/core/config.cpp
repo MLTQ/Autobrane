@@ -96,6 +96,9 @@ AutobraneConfig build_default_config() {
         home / "Code/Qwunner/results/neuron_lens/qwen4_35b_rs_lens.safetensors",
     });
     m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/qwen4-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/qwen4-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/qwen4-frontier_xenobrane_10k-autobrane.bin",
         home / "Code/Qwunner/results/xenobrane/qwen4-35b-fhk-10k-6L-xenobrane.bin",
         home / "Code/Qwunner/results/xenobrane/qwen4-35b-fhk-xenobrane.bin",
     });
@@ -125,6 +128,9 @@ AutobraneConfig build_default_config() {
         home / "Code/LeChatonFat/models/NemoChonk-Nano-95B-A7B-Preview",
     });
     m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/nemochonk-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/nemochonk-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/nemochonk-frontier_xenobrane_10k-autobrane.bin",
         home / "Code/LeChatonFat/results/xenobrane/nemochonk-nano-95b-fhk-10k-xenobrane.bin",
         home / "Code/LeChatonFat/results/xenobrane/nemochonk-nano-95b-fhk-xenobrane.bin",
     });
@@ -161,6 +167,9 @@ AutobraneConfig build_default_config() {
         home / "Code/Whalord/models/deepseek-v41-hot-mxfp4/hot_mxfp4_overlay.json",
     });
     m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/deepseek-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/deepseek-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/deepseek-frontier_xenobrane_10k-autobrane.bin",
         home / "Code/Whalord/results/xenobrane/deepseek-v41-fhk-10k-xenobrane.bin",
         home / "Code/Whalord/results/xenobrane/deepseek-v41-fhk-1k-xenobrane.bin",
     });
@@ -196,6 +205,9 @@ AutobraneConfig build_default_config() {
         home / "Code/Mask/models/Muse-Glimmer-1.5-30B-INT4-assistant",
     });
     m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/muse-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/muse-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/muse-frontier_xenobrane_10k-autobrane.bin",
         home / "Code/Mask/results/xenobrane/muse-glimmer-1-5-fhk-10k-xenobrane.bin",
     });
     m.space_pack_path = first_existing({
@@ -232,6 +244,10 @@ AutobraneConfig build_default_config() {
         home / "Code/Squidling/es_runs/rsi_v3/squidling_rsi_v3_best.safetensors",
     });
     m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/inkling-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/inkling-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/inkling-frontier_xenobrane_10k-autobrane.bin",
+        home / "Code/Squidling/results/xenobrane/inkling-2-mini-fhk-10k-xenobrane.bin",
         home / "Code/Squidling/results/xenobrane/inkling-2-mini-fhk-1k-xenobrane.bin",
     });
     m.space_pack_path = first_existing({
@@ -269,6 +285,9 @@ AutobraneConfig build_default_config() {
         home / "Code/Braid/checkpoints/braid-520m-base-80k",
     });
     m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/braid-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k-autobrane.bin",
         home / "Code/Braid/results/xenobrane/braid-520m-chat-fhk-10k-xenobrane.bin",
         home / "Code/Braid/results/xenobrane/braid-520m-fhk-10k-xenobrane.bin",
     });
@@ -298,7 +317,14 @@ AutobraneConfig build_default_config() {
     m.hf_repo_id = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B";
     m.model_dir = cfg.data_dir / "models/Nemotron-Labs-Cascade-3-30B-A3B";
     m.expert_pack_path = m.model_dir / "experts_nvfp4.safetensors";
-    m.autobrane_pack_path = cfg.data_dir / "autobrane/cascade-3-30b-fhk-10k-autobrane.bin";
+    m.autobrane_pack_path = first_existing({
+        cfg.data_dir / "xenobrane/autobrane_packs/cascade-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "autobrane/cascade-fhk-10000-autobrane.bin",
+        cfg.data_dir / "autobrane/cascade-3-30b-fhk-10k-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/cascade-frontier_xenobrane_10k-autobrane.bin",
+    });
+    if (m.autobrane_pack_path.empty())
+      m.autobrane_pack_path = cfg.data_dir / "autobrane/cascade-fhk-10000-autobrane.bin";
     m.space_pack_path = cfg.data_dir / "space/cascade-3-30b-space.bin";
     m.steering_dir = cfg.data_dir / "steering/cascade";
     m.max_ctx = 131072;

@@ -25,6 +25,162 @@ Item {
     property int dstLayerVal: -1
     property int jacRankVal: 8
 
+    // Unified Lens Lab Prompt & Sequential Multi-Lens Sweep
+    property string sharedPrompt: "The country shaped like a boot uses the currency called the"
+    property string analyzedPrompt: ""
+    property bool swapDonorCustom: false
+    property bool sweepRunning: false
+    property bool sweepAwaitingIdle: false
+    property string sweepActiveKey: ""
+    property var sweepQueue: []
+    property int sweepTotal: 0
+    property int sweepCompleted: 0
+    property var lensPromptMap: ({ logit: "", jacobian: "", race: "", chain: "" })
+    property int pendingRacePos: -1
+    property var pendingRaceCands: []
+
+    readonly property bool anySingleLensBusy: engine.logitLensBusy || engine.jacobianLensBusy ||
+                                              engine.raceBusy || engine.thoughtChainBusy
+    readonly property bool isSinglePromptTab: root.activeLensTab === 0 || root.activeLensTab === 1 ||
+                                              root.activeLensTab === 3 || root.activeLensTab === 4
+
+    function isLensBusy(key) {
+        if (key === "logit") return engine.logitLensBusy
+        if (key === "jacobian") return engine.jacobianLensBusy
+        if (key === "race") return engine.raceBusy
+        if (key === "chain") return engine.thoughtChainBusy
+        return false
+    }
+
+    function lensStatusForTab(tabIdx) {
+        var key = tabIdx === 0 ? "logit"
+                : tabIdx === 1 ? "jacobian"
+                : tabIdx === 3 ? "race"
+                : tabIdx === 4 ? "chain"
+                : ""
+        if (!key) return "none"
+        if (root.isLensBusy(key) || (root.sweepRunning && (root.sweepActiveKey === key || root.sweepQueue.indexOf(key) >= 0)))
+            return "running"
+        var p = root.sharedPrompt.trim()
+        if (p.length > 0 && root.lensPromptMap[key] === p)
+            return "ready"
+        return "idle"
+    }
+
+    function markLensPromptReady(key, promptText) {
+        var next = {
+            logit: root.lensPromptMap.logit || "",
+            jacobian: root.lensPromptMap.jacobian || "",
+            race: root.lensPromptMap.race || "",
+            chain: root.lensPromptMap.chain || ""
+        }
+        next[key] = String(promptText || root.analyzedPrompt || root.sharedPrompt || "").trim()
+        root.lensPromptMap = next
+    }
+
+    function runSingleLens(key, promptText, racePos, raceCands) {
+        var p = String(promptText !== undefined ? promptText : root.sharedPrompt).trim()
+        if (p.length === 0) return false
+        root.sharedPrompt = p
+        if (sharedPromptInput.text !== p) sharedPromptInput.text = p
+        if (!root.swapDonorCustom && swapDonorPrompt.text !== p) swapDonorPrompt.text = p
+        root.analyzedPrompt = p
+        if (key === "logit") {
+            if (engine.logitLensBusy) return false
+            engine.runLogitLens(root.modelId, p, root.logitTopKVal, 48, [])
+            return true
+        }
+        if (key === "jacobian") {
+            if (engine.jacobianLensBusy) return false
+            jacCanvas.displayMode = root.jacMode
+            engine.runJacobianLens(root.modelId, p, root.jacMode,
+                                   root.srcLayerVal, root.dstLayerVal, -1,
+                                   root.jacRankVal, 8, 1e-3, true)
+            return true
+        }
+        if (key === "race") {
+            if (engine.raceBusy) return false
+            var pos = (racePos !== undefined && racePos !== null) ? Number(racePos) : -1
+            var cands = (raceCands !== undefined && raceCands !== null) ? raceCands : []
+            engine.runLogitRace(root.modelId, p, pos, cands)
+            return true
+        }
+        if (key === "chain") {
+            if (engine.thoughtChainBusy) return false
+            engine.runThoughtChain(root.modelId, p, root.chainMaxThoughts, root.chainIncludeXi, -1)
+            return true
+        }
+        return false
+    }
+
+    function stopLensSweep() {
+        root.sweepRunning = false
+        root.sweepAwaitingIdle = false
+        root.sweepActiveKey = ""
+        root.sweepQueue = []
+        root.pendingRacePos = -1
+        root.pendingRaceCands = []
+    }
+
+    function dispatchNextSweepLens() {
+        if (!root.sweepRunning) return
+        if (!root.sweepQueue || root.sweepQueue.length === 0) {
+            root.stopLensSweep()
+            return
+        }
+        var key = root.sweepQueue[0]
+        root.sweepQueue = root.sweepQueue.slice(1)
+        root.sweepActiveKey = key
+        root.sweepAwaitingIdle = false
+        var started = false
+        if (key === "race") {
+            started = root.runSingleLens("race", root.analyzedPrompt, root.pendingRacePos, root.pendingRaceCands)
+            root.pendingRacePos = -1
+            root.pendingRaceCands = []
+        } else {
+            started = root.runSingleLens(key, root.analyzedPrompt)
+        }
+        if (started && root.isLensBusy(key)) {
+            root.sweepAwaitingIdle = true
+        } else {
+            root.sweepCompleted = Math.min(root.sweepTotal, root.sweepCompleted + 1)
+            root.sweepActiveKey = ""
+            if (root.sweepQueue.length > 0) Qt.callLater(root.dispatchNextSweepLens)
+            else root.stopLensSweep()
+        }
+    }
+
+    function runAllLenses(promptText, firstKey, racePos, raceCands) {
+        var p = String(promptText !== undefined ? promptText : root.sharedPrompt).trim()
+        if (p.length === 0) return
+        root.sharedPrompt = p
+        if (sharedPromptInput.text !== p) sharedPromptInput.text = p
+        if (!root.swapDonorCustom && swapDonorPrompt.text !== p) swapDonorPrompt.text = p
+
+        var activeKey = firstKey || (
+            root.activeLensTab === 0 ? "logit"
+            : root.activeLensTab === 1 ? "jacobian"
+            : root.activeLensTab === 3 ? "race"
+            : root.activeLensTab === 4 ? "chain"
+            : "logit"
+        )
+        var baseOrder = ["logit", "race", "jacobian", "chain"]
+        var order = [activeKey]
+        for (var i = 0; i < baseOrder.length; ++i) {
+            if (baseOrder[i] !== activeKey) order.push(baseOrder[i])
+        }
+        root.analyzedPrompt = p
+        root.pendingRacePos = (racePos !== undefined && racePos !== null) ? Number(racePos) : -1
+        root.pendingRaceCands = (raceCands !== undefined && raceCands !== null) ? raceCands : []
+        root.sweepQueue = order
+        root.sweepTotal = order.length
+        root.sweepCompleted = 0
+        root.sweepRunning = true
+        root.sweepAwaitingIdle = false
+        root.sweepActiveKey = ""
+        root.dispatchNextSweepLens()
+    }
+
     // Outbound signals for cross-page orchestration (e.g., ModelWorkspace -> Autobrane)
     signal overlayThoughtChainOnAutobrane(var chainResult)
     signal jumpAutobraneToLayer(int modelLayer)
@@ -129,19 +285,19 @@ Item {
     }
 
     function launchLogitRace(promptText, tokenPos, candidateIds) {
-        if (promptText !== undefined && promptText !== null && String(promptText).length > 0)
-            racePrompt.text = String(promptText)
+        var p = (promptText !== undefined && promptText !== null && String(promptText).trim().length > 0)
+                ? String(promptText).trim()
+                : root.sharedPrompt
         root.activeLensTab = 3
-        var pos = (tokenPos !== undefined && tokenPos !== null) ? Number(tokenPos) : -1
-        var cands = (candidateIds !== undefined && candidateIds !== null) ? candidateIds : []
-        engine.runLogitRace(root.modelId, racePrompt.text, pos, cands)
+        root.runAllLenses(p, "race", tokenPos, candidateIds)
     }
 
     function launchThoughtChain(promptText) {
-        if (promptText !== undefined && promptText !== null && String(promptText).length > 0)
-            chainPrompt.text = String(promptText)
+        var p = (promptText !== undefined && promptText !== null && String(promptText).trim().length > 0)
+                ? String(promptText).trim()
+                : root.sharedPrompt
         root.activeLensTab = 4
-        engine.runThoughtChain(root.modelId, chainPrompt.text, root.chainMaxThoughts, root.chainIncludeXi, -1)
+        root.runAllLenses(p, "chain", -1, [])
     }
 
     function cleanTok(t) {
@@ -380,13 +536,27 @@ Item {
 
     Connections {
         target: engine
+        function onLensBusyChanged() {
+            if (root.sweepRunning && root.sweepAwaitingIdle && root.sweepActiveKey.length > 0 &&
+                !root.isLensBusy(root.sweepActiveKey)) {
+                root.sweepAwaitingIdle = false
+                root.sweepCompleted = Math.min(root.sweepTotal, root.sweepCompleted + 1)
+                root.sweepActiveKey = ""
+                if (root.sweepQueue.length > 0) Qt.callLater(root.dispatchNextSweepLens)
+                else root.stopLensSweep()
+            }
+        }
         function onLogitLensReady(mid, result) {
-            if (mid === root.modelId)
+            if (mid === root.modelId) {
                 logitCanvas.setResult(result)
+                root.markLensPromptReady("logit", result && result.prompt ? result.prompt : root.analyzedPrompt)
+            }
         }
         function onJacobianLensReady(mid, result) {
-            if (mid === root.modelId)
+            if (mid === root.modelId) {
                 jacCanvas.setResult(result)
+                root.markLensPromptReady("jacobian", result && result.prompt ? result.prompt : root.analyzedPrompt)
+            }
         }
         function onSwapPatchReady(mid, result) {
             if (mid !== root.modelId) return
@@ -437,6 +607,7 @@ Item {
             if (mid !== root.modelId) return
             root.racePlaying = false
             root.raceData = result
+            root.markLensPromptReady("race", result && result.prompt ? result.prompt : root.analyzedPrompt)
             var steps = (result && result.steps) ? result.steps : []
             root.activeRaceStep = steps.length > 0 ? steps.length - 1 : 0
             raceWalkCanvas.requestPaint()
@@ -445,6 +616,7 @@ Item {
         function onThoughtChainReady(mid, result) {
             if (mid !== root.modelId) return
             root.chainData = result
+            root.markLensPromptReady("chain", result && result.prompt ? result.prompt : root.analyzedPrompt)
             root.hoverChainNodeId = ""
             var nodes = (result && result.nodes) ? result.nodes : []
             var pickId = ""
@@ -485,18 +657,87 @@ Item {
                     delegate: StudioButton {
                         required property var modelData
                         required property int index
+                        readonly property string lensState: root.lensStatusForTab(index)
                         objectName: modelData.obj
                         text: modelData.label
                         active: root.activeLensTab === index
                         accent: root.accentCol
                         compact: true
                         onClicked: root.activeLensTab = index
+
+                        Rectangle {
+                            visible: parent.lensState === "ready" || parent.lensState === "running"
+                            width: 6; height: 6; radius: 3
+                            anchors.top: parent.top; anchors.right: parent.right
+                            anchors.topMargin: 3; anchors.rightMargin: 3
+                            color: parent.lensState === "running" ? "#FBBF24" : "#34D399"
+                        }
                     }
                 }
                 Item { Layout.fillWidth: true }
                 Text {
                     text: root.displayName
                     font.pixelSize: 12; color: theme.textMuted
+                }
+            }
+        }
+
+        // ── UNIFIED LENS LAB PROMPT BAR (SHARED ACROSS LOGIT, JACOBIAN, RACE & THOUGHT CHAIN) ──
+        Rectangle {
+            visible: root.isSinglePromptTab
+            Layout.fillWidth: true
+            Layout.preferredHeight: 46
+            color: root.panelCol
+            Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12; anchors.rightMargin: 12
+                spacing: 8
+
+                Text {
+                    text: qsTr("PROMPT")
+                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                    color: root.secondaryCol
+                }
+                Rectangle {
+                    Layout.fillWidth: true; Layout.preferredHeight: 32; clip: true
+                    radius: 4; color: root.cellCol
+                    border.width: 1
+                    border.color: sharedPromptInput.activeFocus ? root.accentCol : root.borderCol
+                    TextInput {
+                        id: sharedPromptInput
+                        objectName: "sharedLensPrompt"
+                        anchors.fill: parent; anchors.margins: 6
+                        text: root.sharedPrompt
+                        font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
+                        verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                        onTextEdited: {
+                            root.sharedPrompt = text
+                            if (!root.swapDonorCustom) swapDonorPrompt.text = text
+                        }
+                        onAccepted: if (!root.anySingleLensBusy && !root.sweepRunning) root.runAllLenses(text)
+                    }
+                }
+                StudioButton {
+                    objectName: "runAllLensesBtn"
+                    Layout.preferredWidth: 162
+                    text: root.sweepRunning
+                          ? qsTr("Analyzing (%1/%2)…").arg(Math.min(root.sweepTotal, root.sweepCompleted + 1)).arg(root.sweepTotal)
+                          : qsTr("Analyze all lenses")
+                    primary: true; compact: true
+                    accent: root.accentCol
+                    enabled: !root.sweepRunning && !root.anySingleLensBusy && root.sharedPrompt.trim().length > 0
+                    tip: qsTr("Run this prompt once across Logit Lens, Logit Race, Jacobian Lens, and Thought Chain")
+                    onClicked: root.runAllLenses(sharedPromptInput.text)
+                }
+                StudioButton {
+                    visible: root.sweepRunning
+                    compact: true
+                    text: qsTr("Stop")
+                    accent: "#F59E0B"
+                    tip: qsTr("Stop queued lenses after the active pass finishes")
+                    onClicked: root.stopLensSweep()
                 }
             }
         }
@@ -514,23 +755,11 @@ Item {
                     Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
 
                     Rectangle {
-                        Layout.fillWidth: true; Layout.preferredHeight: 54
+                        Layout.fillWidth: true; Layout.preferredHeight: 40
                         color: root.panelCol
                         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
                         RowLayout {
-                            anchors.fill: parent; anchors.margins: 8; spacing: 8
-                            Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 36; clip: true
-                                radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                TextInput {
-                                    id: logitPrompt
-                                    anchors.fill: parent; anchors.margins: 6
-                                    text: "The capital of France is"
-                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                    verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                    onAccepted: if (!engine.logitLensBusy) engine.runLogitLens(root.modelId, logitPrompt.text, root.logitTopKVal, 48, [])
-                                }
-                            }
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
                             Row {
                                 spacing: 4
                                 TechPill {
@@ -573,20 +802,14 @@ Item {
                                 value: root.logitTopKVal; minVal: 3; maxVal: 16
                                 onStepped: function(v) { root.logitTopKVal = v }
                             }
-                            Rectangle {
-                                Layout.preferredWidth: 132; Layout.preferredHeight: 32
-                                radius: 4; color: engine.logitLensBusy ? root.cellCol : root.accentCol
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: engine.logitLensBusy ? qsTr("Running…") : qsTr("Run logit lens")
-                                    font.family: "monospace"; font.pixelSize: 12; font.bold: true
-                                    color: engine.logitLensBusy ? theme.textMuted : root.accentFgCol
-                                }
-                                MouseArea {
-                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    enabled: !engine.logitLensBusy
-                                    onClicked: engine.runLogitLens(root.modelId, logitPrompt.text, root.logitTopKVal, 48, [])
-                                }
+                            Item { Layout.fillWidth: true }
+                            StudioButton {
+                                objectName: "runLogitBtn"
+                                compact: true; quiet: true
+                                accent: root.accentCol
+                                enabled: !engine.logitLensBusy && !root.sweepRunning
+                                text: engine.logitLensBusy ? qsTr("Running…") : qsTr("Re-run logit lens")
+                                onClicked: root.runSingleLens("logit")
                             }
                         }
                     }
@@ -695,84 +918,54 @@ Item {
                     Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
 
                     Rectangle {
-                        Layout.fillWidth: true; Layout.preferredHeight: 96
+                        Layout.fillWidth: true; Layout.preferredHeight: 40
                         color: root.panelCol
                         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
 
-                        ColumnLayout {
-                            anchors.fill: parent; anchors.margins: 8; spacing: 6
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 30
-                                    radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                    TextInput {
-                                        id: jacPrompt
-                                        anchors.fill: parent; anchors.margins: 6
-                                        text: "When the bridge collapsed, the engineer immediately"
-                                        font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                        verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                    }
-                                }
-                                Rectangle {
-                                    Layout.preferredWidth: 158; Layout.preferredHeight: 30
-                                    radius: 4; color: engine.jacobianLensBusy ? root.cellCol : root.accentCol
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: engine.jacobianLensBusy ? qsTr("Computing JVP…") : qsTr("Run Jacobian lens")
-                                        font.family: "monospace"; font.pixelSize: 12; font.bold: true
-                                        color: engine.jacobianLensBusy ? theme.textMuted : root.accentFgCol
-                                    }
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                            Text { text: qsTr("Mode:"); font.pixelSize: 12; color: theme.textMuted }
+                            Repeater {
+                                model: [
+                                    { id: "spectrum",     label: qsTr("Spectrum") },
+                                    { id: "token_causal", label: qsTr("Token causal") },
+                                    { id: "rs_lens",      label: qsTr("R-S lens") }
+                                ]
+                                delegate: Rectangle {
+                                    readonly property bool on: root.jacMode === modelData.id
+                                    height: 24; width: jmTxt.implicitWidth + 14; radius: 3
+                                    color: on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
+                                    border.width: 1; border.color: on ? root.secondaryCol : root.borderCol
+                                    Text { id: jmTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 11; color: on ? theme.textPrimary : theme.textMuted }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        enabled: !engine.jacobianLensBusy
-                                        onClicked: {
-                                            jacCanvas.displayMode = root.jacMode
-                                            engine.runJacobianLens(root.modelId, jacPrompt.text, root.jacMode,
-                                                                   root.srcLayerVal, root.dstLayerVal, -1,
-                                                                   root.jacRankVal, 8, 1e-3, true)
-                                        }
+                                        onClicked: { root.jacMode = modelData.id; jacCanvas.displayMode = modelData.id }
                                     }
                                 }
                             }
-
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Text { text: qsTr("Mode:"); font.pixelSize: 12; color: theme.textMuted }
-                                Repeater {
-                                    model: [
-                                        { id: "spectrum",     label: qsTr("Spectrum") },
-                                        { id: "token_causal", label: qsTr("Token causal") },
-                                        { id: "rs_lens",      label: qsTr("R-S lens") }
-                                    ]
-                                    delegate: Rectangle {
-                                        readonly property bool on: root.jacMode === modelData.id
-                                        height: 24; width: jmTxt.implicitWidth + 14; radius: 3
-                                        color: on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
-                                        border.width: 1; border.color: on ? root.secondaryCol : root.borderCol
-                                        Text { id: jmTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 11; color: on ? theme.textPrimary : theme.textMuted }
-                                        MouseArea {
-                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                            onClicked: { root.jacMode = modelData.id; jacCanvas.displayMode = modelData.id }
-                                        }
-                                    }
-                                }
-                                TechStepper {
-                                    prefix: "SRC L"
-                                    value: root.srcLayerVal; minVal: 0; maxVal: 63
-                                    onStepped: function(v) { root.srcLayerVal = v }
-                                }
-                                TechStepper {
-                                    prefix: "→ DST L"
-                                    value: root.dstLayerVal; minVal: -1; maxVal: 63; specialMinText: "END"
-                                    onStepped: function(v) { root.dstLayerVal = v }
-                                }
-                                TechStepper {
-                                    prefix: "RANK"
-                                    value: root.jacRankVal; minVal: 2; maxVal: 24
-                                    onStepped: function(v) { root.jacRankVal = v }
-                                }
-                                Item { Layout.fillWidth: true }
+                            TechStepper {
+                                prefix: "SRC L"
+                                value: root.srcLayerVal; minVal: 0; maxVal: 63
+                                onStepped: function(v) { root.srcLayerVal = v }
+                            }
+                            TechStepper {
+                                prefix: "→ DST L"
+                                value: root.dstLayerVal; minVal: -1; maxVal: 63; specialMinText: "END"
+                                onStepped: function(v) { root.dstLayerVal = v }
+                            }
+                            TechStepper {
+                                prefix: "RANK"
+                                value: root.jacRankVal; minVal: 2; maxVal: 24
+                                onStepped: function(v) { root.jacRankVal = v }
+                            }
+                            Item { Layout.fillWidth: true }
+                            StudioButton {
+                                objectName: "runJacBtn"
+                                compact: true; quiet: true
+                                accent: root.accentCol
+                                enabled: !engine.jacobianLensBusy && !root.sweepRunning
+                                text: engine.jacobianLensBusy ? qsTr("Computing JVP…") : qsTr("Re-run Jacobian")
+                                onClicked: root.runSingleLens("jacobian")
                             }
                         }
                     }
@@ -890,9 +1083,19 @@ Item {
                                     TextInput {
                                         id: swapDonorPrompt
                                         anchors.fill: parent; anchors.margins: 5
-                                        text: "The country shaped like a boot uses the currency called the"
+                                        text: root.sharedPrompt
                                         font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter; selectByMouse: true
+                                        onTextEdited: root.swapDonorCustom = true
+                                    }
+                                }
+                                TechPill {
+                                    text: qsTr("← Shared")
+                                    active: !root.swapDonorCustom && swapDonorPrompt.text === root.sharedPrompt
+                                    activeColor: "#FBBF24"
+                                    onClicked: {
+                                        root.swapDonorCustom = false
+                                        swapDonorPrompt.text = root.sharedPrompt
                                     }
                                 }
                                 Text { text: "B"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#38BDF8" }
@@ -1491,32 +1694,11 @@ Item {
 
                     // Top bar
                     Rectangle {
-                        Layout.fillWidth: true; Layout.preferredHeight: 54
+                        Layout.fillWidth: true; Layout.preferredHeight: 40
                         color: root.panelCol
                         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
                         RowLayout {
-                            anchors.fill: parent; anchors.margins: 8; spacing: 8
-                            Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 34; clip: true
-                                radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                TextInput {
-                                    id: racePrompt
-                                    anchors.fill: parent; anchors.margins: 6
-                                    text: "The country shaped like a boot uses the currency called the"
-                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                    verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                    onAccepted: if (!engine.raceBusy) engine.runLogitRace(root.modelId, racePrompt.text, -1, [])
-                                }
-                            }
-                            StudioButton {
-                                objectName: "runRaceBtn"
-                                Layout.preferredWidth: 108
-                                text: engine.raceBusy ? qsTr("Tracing…") : qsTr("Run race")
-                                primary: true; compact: true
-                                accent: root.accentCol
-                                enabled: !engine.raceBusy
-                                onClicked: engine.runLogitRace(root.modelId, racePrompt.text, -1, [])
-                            }
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
                             TechPill {
                                 text: root.racePlaying ? qsTr("Pause") : qsTr("▶ Play")
                                 active: root.racePlaying
@@ -1551,6 +1733,15 @@ Item {
                                           ? "EXACT ERR —"
                                           : (raceExactBadge.exactErr < 0.001 ? "EXACT ERR < 0.001" : ("EXACT ERR " + raceExactBadge.exactErr.toFixed(4)))
                                 }
+                            }
+                            Item { Layout.fillWidth: true }
+                            StudioButton {
+                                objectName: "runRaceBtn"
+                                compact: true; quiet: true
+                                accent: root.accentCol
+                                enabled: !engine.raceBusy && !root.sweepRunning
+                                text: engine.raceBusy ? qsTr("Tracing…") : qsTr("Re-run race")
+                                onClicked: root.runSingleLens("race")
                             }
                         }
                     }
@@ -2236,107 +2427,86 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
 
-                    // Top bar (2 compact rows: query + honesty badges & Autobrane overlay CTA)
+                    // Top bar (compact single row: params + honesty badges + Re-run + Autobrane overlay CTA)
                     Rectangle {
-                        Layout.fillWidth: true; Layout.preferredHeight: 88
+                        Layout.fillWidth: true; Layout.preferredHeight: 42
                         color: root.panelCol
                         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
 
-                        ColumnLayout {
-                            anchors.fill: parent; anchors.margins: 8; spacing: 6
-
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 30; clip: true
-                                    radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                    TextInput {
-                                        id: chainPrompt
-                                        anchors.fill: parent; anchors.margins: 6
-                                        text: "The country shaped like a boot uses the currency called the"
-                                        font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
-                                        verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                        onAccepted: if (!engine.thoughtChainBusy) engine.runThoughtChain(root.modelId, chainPrompt.text, root.chainMaxThoughts, root.chainIncludeXi, -1)
-                                    }
-                                }
-                                TechStepper {
-                                    prefix: "THOUGHTS"
-                                    value: root.chainMaxThoughts; minVal: 2; maxVal: 14
-                                    onStepped: function(v) { root.chainMaxThoughts = v }
-                                }
-                                TechPill {
-                                    text: "INCLUDE ξ ATOMS"
-                                    active: root.chainIncludeXi
-                                    activeColor: "#34D399"
-                                    onClicked: root.chainIncludeXi = !root.chainIncludeXi
-                                }
-                                StudioButton {
-                                    objectName: "runChainBtn"
-                                    Layout.preferredWidth: 112
-                                    text: engine.thoughtChainBusy ? qsTr("Knocking out…") : qsTr("Run chain")
-                                    primary: true; compact: true
-                                    accent: root.accentCol
-                                    enabled: !engine.thoughtChainBusy
-                                    onClicked: engine.runThoughtChain(root.modelId, chainPrompt.text,
-                                                                      root.chainMaxThoughts, root.chainIncludeXi, -1)
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                            TechStepper {
+                                prefix: "THOUGHTS"
+                                value: root.chainMaxThoughts; minVal: 2; maxVal: 14
+                                onStepped: function(v) { root.chainMaxThoughts = v }
+                            }
+                            TechPill {
+                                text: "INCLUDE ξ ATOMS"
+                                active: root.chainIncludeXi
+                                activeColor: "#34D399"
+                                onClicked: root.chainIncludeXi = !root.chainIncludeXi
+                            }
+                            // Honesty badge: knockout_mode
+                            Rectangle {
+                                id: chainKmBadge
+                                readonly property string km: (root.chainData && root.chainData.knockout_mode) ? String(root.chainData.knockout_mode) : ""
+                                readonly property bool multi: km === "stream_multi_layer"
+                                height: 22; implicitWidth: kmTxt.implicitWidth + 12; radius: 3
+                                color: km.length === 0 ? root.cellCol : (multi ? Qt.rgba(0.20, 0.83, 0.60, 0.15) : Qt.rgba(0.96, 0.62, 0.04, 0.15))
+                                border.width: 1; border.color: km.length === 0 ? root.borderCol : (multi ? "#34D399" : "#F59E0B")
+                                Text {
+                                    id: kmTxt
+                                    anchors.centerIn: parent
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    color: chainKmBadge.km.length === 0 ? theme.textMuted : (chainKmBadge.multi ? "#6EE7B7" : "#FDE68A")
+                                    text: chainKmBadge.km.length === 0
+                                          ? "KNOCKOUT MODE: —"
+                                          : (chainKmBadge.multi ? "STREAM MULTI-LAYER" : "PEAK LAYER")
                                 }
                             }
-
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                // Honesty badge: knockout_mode
-                                Rectangle {
-                                    id: chainKmBadge
-                                    readonly property string km: (root.chainData && root.chainData.knockout_mode) ? String(root.chainData.knockout_mode) : ""
-                                    readonly property bool multi: km === "stream_multi_layer"
-                                    height: 22; implicitWidth: kmTxt.implicitWidth + 12; radius: 3
-                                    color: km.length === 0 ? root.cellCol : (multi ? Qt.rgba(0.20, 0.83, 0.60, 0.15) : Qt.rgba(0.96, 0.62, 0.04, 0.15))
-                                    border.width: 1; border.color: km.length === 0 ? root.borderCol : (multi ? "#34D399" : "#F59E0B")
-                                    Text {
-                                        id: kmTxt
-                                        anchors.centerIn: parent
-                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                        color: chainKmBadge.km.length === 0 ? theme.textMuted : (chainKmBadge.multi ? "#6EE7B7" : "#FDE68A")
-                                        text: chainKmBadge.km.length === 0
-                                              ? "KNOCKOUT MODE: —"
-                                              : (chainKmBadge.multi ? "STREAM MULTI-LAYER" : "PEAK LAYER")
-                                    }
-                                }
-                                // Brane dim badge
-                                Rectangle {
-                                    id: chainBraneBadge
-                                    readonly property bool hasB: Boolean(root.chainData && root.chainData.has_brane)
-                                    height: 22; implicitWidth: cBrTxt.implicitWidth + 12; radius: 3
-                                    color: hasB ? Qt.rgba(0.22, 0.74, 0.97, 0.14) : root.cellCol
-                                    border.width: 1; border.color: hasB ? "#38BDF8" : root.borderCol
-                                    Text {
-                                        id: cBrTxt
-                                        anchors.centerIn: parent
-                                        font.family: "monospace"; font.pixelSize: 10; font.bold: chainBraneBadge.hasB
-                                        color: chainBraneBadge.hasB ? "#7DD3FC" : theme.textMuted
-                                        text: chainBraneBadge.hasB ? (Number(root.chainData.brane_k_dim || 256) + "D BRANE") : "NO BRANE"
-                                    }
-                                }
+                            // Brane dim badge
+                            Rectangle {
+                                id: chainBraneBadge
+                                readonly property bool hasB: Boolean(root.chainData && root.chainData.has_brane)
+                                height: 22; implicitWidth: cBrTxt.implicitWidth + 12; radius: 3
+                                color: hasB ? Qt.rgba(0.22, 0.74, 0.97, 0.14) : root.cellCol
+                                border.width: 1; border.color: hasB ? "#38BDF8" : root.borderCol
                                 Text {
-                                    visible: root.chainData !== null
-                                    text: root.chainData
-                                          ? ("OUT \"" + root.cleanTok(root.chainData.target_token_text) + "\" (" +
-                                             (Number(root.chainData.target_base_prob || 0) * 100).toFixed(1) + "%) · " +
-                                             (root.chainData.nodes ? root.chainData.nodes.length : 0) + "N / " +
-                                             (root.chainData.edges ? root.chainData.edges.length : 0) + "E")
-                                          : ""
-                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                    id: cBrTxt
+                                    anchors.centerIn: parent
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: chainBraneBadge.hasB
+                                    color: chainBraneBadge.hasB ? "#7DD3FC" : theme.textMuted
+                                    text: chainBraneBadge.hasB ? (Number(root.chainData.brane_k_dim || 256) + "D BRANE") : "NO BRANE"
                                 }
-                                Item { Layout.fillWidth: true }
-                                StudioButton {
-                                    objectName: "overlayChainOnAutobraneBtn"
-                                    text: qsTr("OVERLAY ON AUTOBRANE →")
-                                    primary: root.chainHasBraneNodes
-                                    compact: true
-                                    accent: "#FBBF24"
-                                    enabled: root.chainHasBraneNodes
-                                    onClicked: root.overlayThoughtChainOnAutobrane(root.chainData)
-                                }
+                            }
+                            Text {
+                                visible: root.chainData !== null
+                                text: root.chainData
+                                      ? ("OUT \"" + root.cleanTok(root.chainData.target_token_text) + "\" (" +
+                                         (Number(root.chainData.target_base_prob || 0) * 100).toFixed(1) + "%) · " +
+                                         (root.chainData.nodes ? root.chainData.nodes.length : 0) + "N / " +
+                                         (root.chainData.edges ? root.chainData.edges.length : 0) + "E")
+                                      : ""
+                                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                Layout.fillWidth: true; elide: Text.ElideRight
+                            }
+                            Item { visible: root.chainData === null; Layout.fillWidth: true }
+                            StudioButton {
+                                objectName: "runChainBtn"
+                                compact: true; quiet: true
+                                accent: root.accentCol
+                                enabled: !engine.thoughtChainBusy && !root.sweepRunning
+                                text: engine.thoughtChainBusy ? qsTr("Knocking out…") : qsTr("Re-run chain")
+                                onClicked: root.runSingleLens("chain")
+                            }
+                            StudioButton {
+                                objectName: "overlayChainOnAutobraneBtn"
+                                text: qsTr("OVERLAY ON AUTOBRANE →")
+                                primary: root.chainHasBraneNodes
+                                compact: true
+                                accent: "#FBBF24"
+                                enabled: root.chainHasBraneNodes
+                                onClicked: root.overlayThoughtChainOnAutobrane(root.chainData)
                             }
                         }
                     }

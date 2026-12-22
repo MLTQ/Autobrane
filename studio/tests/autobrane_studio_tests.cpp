@@ -2792,6 +2792,71 @@ private slots:
         QVERIFY2(nonBgPixels > 100, qPrintable(QStringLiteral("Expected elevated ξ scene pixels, got %1").arg(nonBgPixels)));
     }
 
+    void arbitraryPointGroupSelfieWithoutFlight() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("arb_probes.xbrn2"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QJsonArray members;
+        for (int i = 0; i < 2; ++i) {
+            members.append(QJsonObject{
+                {"model_id", i ? "second" : "first"},
+                {"display_name", i ? "Second" : "First"},
+                {"hidden_dim", 3 + i},
+                {"num_taps", 1},
+                {"tap_labels", QJsonArray{i ? "L12" : "L9"}},
+            });
+        }
+        QJsonObject meta{
+            {"bundle_id", "arb_probes"},
+            {"members", members},
+            {"concepts", QJsonArray{QJsonObject{{"n", "East"}}, QJsonObject{{"n", "West"}}}},
+        };
+        const QByteArray metaBytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+        const quint32 header[] = {2, 2, 2, 2, quint32(metaBytes.size())};
+        file.write("XBRN", 4);
+        file.write(reinterpret_cast<const char *>(header), sizeof(header));
+        file.write(metaBytes);
+        auto write = [&](const std::vector<float> &values) {
+            file.write(reinterpret_cast<const char *>(values.data()), qint64(values.size() * 4));
+        };
+        write({-.5f, .5f, 0.f, 0.f, .5f, .5f, 1.f, 0.f, 0.f, 1.f}); // lon[2], lat[2], can[2], u_xeno[2x2]
+        write(std::vector<float>(8, 0.f));                           // mnn25 + cka
+        for (int i = 0; i < 2; ++i) {
+            const int h = 3 + i;
+            const qint32 block = i == 0 ? 9 : 12;
+            file.write(reinterpret_cast<const char *>(&block), 4);
+            write(std::vector<float>(1 + h + 2 * h, 0.f));
+            std::vector<float> inverse(2 * h, 0.f);
+            inverse[0] = 1.f;
+            inverse[h + 1] = 1.f;
+            write(inverse);
+            write(std::vector<float>(2 + 4, 0.f));
+        }
+        file.close();
+
+        XenobraneStudioItem xeno;
+        QVERIFY(xeno.loadBundleFile(file.fileName()));
+        // Even BEFORE running a live multi-model flight, clicking an arbitrary midpoint (0.0, 0.0)
+        // in 2D map or 3D stack must interpolate between East & West and prepare Group SelfIE residuals!
+        renderReadout(xeno, "map");
+        xeno.setProbing(true);
+        const QPointF center = xeno.boundingRect().center();
+        xeno.probeAt(center.x(), center.y());
+        QCOMPARE(xeno.probes()->points().size(), 1);
+        QVERIFY2(xeno.probes()->ready(), "Real bundle must support direct Group SelfIE at arbitrary points before live flight");
+        QCOMPARE(xeno.probes()->targets(), QStringList({"first", "second"}));
+        const auto &pt = xeno.probes()->markers().front();
+        // Verify exact coordinate preserved (not snapped to -0.5 or +0.5!)
+        QVERIFY2(std::abs(pt.location.x()) < 0.15, qPrintable(QString("Expected un-snapped midpoint lon, got %1").arg(pt.location.x())));
+        QVERIFY(pt.readings.size() == 2);
+        QVERIFY(pt.readings[0].conceptOnly && pt.readings[1].conceptOnly);
+        float v0[3];
+        std::memcpy(v0, pt.readings[0].residual.data(), sizeof(v0));
+        // Equal midpoint of (1,0) and (0,1) normalized -> (~0.707, ~0.707, 0)
+        QVERIFY2(std::abs(v0[0] - 0.7071f) < 0.08f && std::abs(v0[1] - 0.7071f) < 0.08f,
+                 qPrintable(QString("Expected interpolated residual (~0.707, ~0.707), got (%1, %2)").arg(v0[0]).arg(v0[1])));
+    }
+
 private:
     static void writeFile(const QString &path, const QByteArray &contents) {
         QFile file(path);

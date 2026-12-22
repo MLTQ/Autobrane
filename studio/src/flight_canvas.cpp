@@ -70,7 +70,7 @@ void FlightCanvas::setDisplayMode(const QString &mode) {
     if (mode == m_mode || (mode != "stack" && mode != "map" && mode != "layers" && mode != "models")) return;
     m_mode = mode;
     m_plot = {};
-    m_probing = false;
+    if (mode != "stack" && mode != "map") m_probing = false;
     setAcceptHoverEvents(mode == "stack");
     m_hits.clear();
     emit presentationChanged();
@@ -151,7 +151,7 @@ void FlightCanvas::paintReadout(QPainter *p, const Frame &f) {
     } else {
         if (map) paintMap(p, f, area);
         else paintMatrix(p, f, area);
-        const auto hint = m_probing ? tr("Click a label or the nearest atlas concept  ·  Probes do not steer the model")
+        const auto hint = m_probing ? tr("Click any point on the brane or a concept label to drop a SelfIE probe  ·  Probes do not steer the model")
             : map ? tr("Labels show cosine  ·  Click to track a concept  ·  Shift-click to add a pin")
             : models ? tr("Matched by relative token position and depth  ·  Click a column to focus a model")
                      : tr("Rows follow the active depth  ·  Click a cell to select a layer and track its concept");

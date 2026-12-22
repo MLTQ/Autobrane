@@ -208,6 +208,18 @@ Item {
         return true
     }
 
+    function autoLoadDefaultBundle() {
+        if (!engine.connected || root.openedBundle || xenoCanvas.bundleLoaded)
+            return
+        if (engine.xenoBundles && engine.xenoBundles.length > 0) {
+            const targetId = root.selectedBundleId || String(engine.xenoBundles[0].bundle_id || "")
+            if (targetId.length > 0)
+                root.ensureBundleLoaded(targetId)
+        }
+    }
+
+    Component.onCompleted: Qt.callLater(root.autoLoadDefaultBundle)
+
     function stateLabel(st) {
         if (st === "queued") return qsTr("Queued")
         if (st === "loading") return qsTr("Loading")
@@ -248,6 +260,12 @@ Item {
 
     Connections {
         target: engine
+        function onConnectedChanged() {
+            root.autoLoadDefaultBundle()
+        }
+        function onXenoChanged() {
+            root.autoLoadDefaultBundle()
+        }
         function onXenoFlightReady(result) {
             root.ensureBundleLoaded(result.bundle_id || "")
             xenoCanvas.ingestFlightResult(result)
@@ -1686,7 +1704,14 @@ Item {
                     }
                 }
 
-                SelfiePanel { surface: xenoCanvas; workspace: root }
+                SelfiePanel { surface: xenoCanvas; workspace: root; multiModel: true }
+
+                Connections {
+                    target: xenoCanvas
+                    function onPresentationChanged() {
+                        if (xenoCanvas.probing) tools.showInspector = true
+                    }
+                }
 
                 // Scrollable flight inspector
                 Rectangle {

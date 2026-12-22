@@ -169,8 +169,11 @@ std::vector<XenobraneBundleSummary> XenobraneService::list_bundles() const {
     } catch (...) {
     }
   }
-  std::sort(out.begin(), out.end(),
-            [](const auto& a, const auto& b) { return a.bundle_id < b.bundle_id; });
+  std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    if (a.concept_count != b.concept_count) return a.concept_count > b.concept_count;
+    if (a.k_dim != b.k_dim) return a.k_dim > b.k_dim;
+    return a.bundle_id < b.bundle_id;
+  });
   return out;
 }
 
@@ -209,7 +212,7 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
       std::filesystem::path probe_path = req.probe_json;
       if (probe_path.empty()) {
         std::vector<std::string> cands;
-        if (req.max_concepts > 1000) {
+        if (req.max_concepts <= 0 || req.max_concepts > 1000) {
           cands = {"full_human_knowledge_10000.json", "full_human_knowledge_1000.json",
                    "xenosystem_1000_concepts.json"};
         } else {
@@ -466,7 +469,7 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
     try {
       std::filesystem::path probe_path = req.probe_json;
       if (probe_path.empty()) {
-        const bool want_10k = (req.max_concepts > 1000);
+        const bool want_10k = (req.max_concepts <= 0 || req.max_concepts > 1000);
         std::vector<std::string> cands;
         if (want_10k) {
           cands = {"full_human_knowledge_10000.json", "full_human_knowledge_1000.json",

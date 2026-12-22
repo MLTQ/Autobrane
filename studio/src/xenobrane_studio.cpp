@@ -524,11 +524,13 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
 
     // Parse per-member spectral diagnostics (effective_rank, variance_captured, etc.)
     m_memberStats.clear();
+    QStringList bundleMemberIds;
     for (const auto &mv : meta.value(QStringLiteral("members")).toArray()) {
         if (!mv.isObject()) continue;
         const QJsonObject jm = mv.toObject();
         QVariantMap sm;
         const QString mid = jm.value(QStringLiteral("model_id")).toString();
+        if (!mid.isEmpty()) bundleMemberIds.append(mid);
         sm.insert(QStringLiteral("model_id"), mid);
         sm.insert(QStringLiteral("display_name"),
                   jm.value(QStringLiteral("display_name")).toString(displayNameForModelId(mid)));
@@ -587,8 +589,13 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
                        .arg(C)
                        .arg(M)
                        .arg(K);
+    if (!bundleMemberIds.isEmpty()) {
+        loadPreviewFlight(m_activePrompt.isEmpty() ? tr("Why does gravity bend spacetime?") : m_activePrompt,
+                          bundleMemberIds);
+    } else {
+        recomputeActiveFields(true);
+    }
     refreshSearchResults();
-    recomputeActiveFields(true);
     emit bundleChanged();
     update();
     return true;
@@ -2870,15 +2877,22 @@ void XenobraneStudioItem::updateSurfaceHover(bool triggerRepaint) {
     if (m_hoverSurfaceValid) {
         const auto &top = m_hoverSpikes[0];
         const auto &c = atlas.concepts[static_cast<std::size_t>(top.conceptId)];
-        const float peakPct = clampf(std::max(m_hoverH, top.height), 0.f, 1.f) * 100.f;
-        const QString fidTxt = (atlas.hasLayoutFidelity && c.layoutFidelity >= 0.f)
-                                   ? QStringLiteral("  ·  15-NN fid %1%").arg(int(std::round(clampf(c.layoutFidelity, 0.f, 1.f) * 100.f)))
-                                   : QString();
-        m_hoverText = QStringLiteral("%1  ·  cos %2%3  ·  spike %4%%5  ·  Shift+Click to drop 3D pin")
-                          .arg(c.fullName, top.cosVal >= 0.f ? QStringLiteral("+") : QString())
-                          .arg(top.cosVal, 0, 'f', 3)
-                          .arg(int(std::round(peakPct)))
-                          .arg(fidTxt);
+        if (probing() && m_braneSpace != QLatin1String("autobrane")) {
+            m_hoverText = tr("Group SelfIE probe (%1, %2)  ·  near %3  ·  Click to sample across visible models")
+                              .arg(m_hoverLon, 0, 'f', 2)
+                              .arg(m_hoverLat, 0, 'f', 2)
+                              .arg(c.name);
+        } else {
+            const float peakPct = clampf(std::max(m_hoverH, top.height), 0.f, 1.f) * 100.f;
+            const QString fidTxt = (atlas.hasLayoutFidelity && c.layoutFidelity >= 0.f)
+                                       ? QStringLiteral("  ·  15-NN fid %1%").arg(int(std::round(clampf(c.layoutFidelity, 0.f, 1.f) * 100.f)))
+                                       : QString();
+            m_hoverText = QStringLiteral("%1  ·  cos %2%3  ·  spike %4%%5  ·  Shift+Click: 3D pin  ·  Alt+Click: Group SelfIE")
+                              .arg(c.fullName, top.cosVal >= 0.f ? QStringLiteral("+") : QString())
+                              .arg(top.cosVal, 0, 'f', 3)
+                              .arg(int(std::round(peakPct)))
+                              .arg(fidTxt);
+        }
     } else {
         m_hoverText.clear();
     }
@@ -2958,7 +2972,7 @@ void XenobraneStudioItem::mouseMoveEvent(QMouseEvent *event) {
     }
 
     if (m_dragging) {
-        m_yaw += d.x() * 0.007;
+        m_yaw -= d.x() * 0.007;
         const double minP = m_wrapAmt > 0.3 ? -1.45 : -0.35;
         m_pitch = std::clamp(m_pitch + d.y() * 0.007, minP, 1.53);
         m_fbDirty = true;
@@ -2994,7 +3008,14 @@ void XenobraneStudioItem::mouseReleaseEvent(QMouseEvent *event) {
                     return;
                 }
             }
-            // 2. Click on hovered spike -> Shift+Click drops 3D sculpt pin; plain click pins ★ beacon
+            // 2. Group SelfIE probe drop: active Group SelfIE mode OR Alt+Click anywhere on the 3D Xenobrane
+            if (m_hoverSurfaceValid && m_braneSpace != QLatin1String("autobrane") &&
+                (probing() || (event->modifiers() & Qt::AltModifier))) {
+                if (!probing()) setProbing(true);
+                captureProbe(-1, QPointF(m_hoverLon, m_hoverLat));
+                return;
+            }
+            // 3. Click on hovered spike -> Shift+Click drops 3D sculpt pin; plain click pins ★ beacon
             if (m_hoverSurfaceValid && !m_hoverSpikes.empty()) {
                 const int cid = m_hoverSpikes[0].conceptId;
                 if (event->modifiers() & Qt::ShiftModifier) {
@@ -3613,6 +3634,41 @@ void XenobraneStudioItem::paint(QPainter *painter) {
     // PASS 11: Interactive 3D Draggable Sculpt Pin Orbs
     drawSculptHandles(painter, W, H, wEase);
 
+    // PASS 11B: 3D Numbered Group SelfIE Probe Pins anchored on the Xenobrane surface
+    if (!isAutobrane && !probes()->markers().empty()) {
+        int probeNum = 0;
+        QFont pf(QStringLiteral("monospace"), 9, QFont::Bold);
+        painter->setFont(pf);
+        const QColor probeCol(QStringLiteral("#F59E0B"));
+        for (const auto &mark : probes()->markers()) {
+            ++probeNum;
+            const float plon = float(mark.location.x());
+            const float plat = float(mark.location.y());
+            const float hS = std::max(0.f, sampleGrid(m_curZAct, plon, plat));
+            float wx0, wy0, wz0, rx0, ry0, rz0, sx0, sy0, zd0;
+            mapWorldPos(plon, plat, hS + 0.01f, 0.f, kActiveHScale, wEase, wx0, wy0, wz0);
+            rotWorld(wx0, wy0, wz0, rx0, ry0, rz0);
+            if ((wEase > 0.55f && rz0 < -0.05f) ||
+                !projectPt(rx0, ry0, rz0, float(W), float(H), wEase, sx0, sy0, zd0))
+                continue;
+            const QPointF basePt(sx0, sy0);
+            const QPointF headPt(sx0, sy0 - 26.0);
+            painter->setPen(QPen(QColor(8, 12, 22, 210), 3.4, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(basePt, headPt);
+            painter->setPen(QPen(probeCol, 1.8, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(basePt, headPt);
+            painter->setBrush(probeCol);
+            painter->setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1.2));
+            painter->drawEllipse(basePt, 3.2, 3.2);
+            const QRectF badge(headPt.x() - 11.0, headPt.y() - 10.0, 22.0, 20.0);
+            painter->setBrush(probeCol);
+            painter->setPen(QPen(QColor(QStringLiteral("#0B1320")), 1.4));
+            painter->drawRoundedRect(badge, 5.0, 5.0);
+            painter->setPen(QColor(QStringLiteral("#0B1320")));
+            painter->drawText(badge, Qt::AlignCenter, QString::number(probeNum));
+        }
+    }
+
     // PASS 12: Hover-to-Focus Spike Inspector (either sidebar-hovered concept or live canvas hover!)
     if (m_sidebarHoverId >= 0 && m_sidebarHoverId < static_cast<int>(atlas.concepts.size())) {
         const auto &c = atlas.concepts[static_cast<std::size_t>(m_sidebarHoverId)];
@@ -3744,7 +3800,8 @@ FlightCanvas::Frame XenobraneStudioItem::readoutFrame() const {
 
 // XBRN v2 stores per-member tensors after the consensus and alignment matrices.
 // Seek to a single tap, keeping the full multi-GB bundle off the UI heap.
-void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int tap, int id,
+void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int tap,
+                                        const std::vector<float> &targetZ,
                                         const std::vector<float> &context) const {
     QFile file(m_projectionFile);
     if (!file.open(QIODevice::ReadOnly) ||
@@ -3756,7 +3813,8 @@ void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int t
     qint64 offset = m_projectionStart;
     const qint64 dims = xAtlas.kDim;
     reading.error = tr("No fitted projection for this model and depth");
-    if (dims < 1 || dims > 4096 || int(context.size()) != dims) return;
+    if (dims < 1 || dims > 4096 || int(targetZ.size()) != dims) return;
+    if (!reading.conceptOnly && int(context.size()) != dims) return;
     for (const auto &v : m_memberStats) {
         const auto member = v.toMap();
         const qint64 h = member["hidden_dim"].toInt(), taps = member["num_taps"].toInt();
@@ -3787,15 +3845,17 @@ void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int t
         std::vector<qint32> blocks(taps);
         if (!file.seek(offset) || file.read(reinterpret_cast<char *>(blocks.data()), 4*taps) != 4*taps) return;
         static const QRegularExpression explicitLayer(QStringLiteral(R"(^[LB](\d+)\b)"));
+        bool layerMismatch = false;
         for (int i = 0; i < std::min(taps, qint64(labels.size())); ++i) {
             const auto match = explicitLayer.match(labels[i]);
             if (match.hasMatch() && match.captured(1).toInt() != blocks[i]) {
+                layerMismatch = true;
                 reading.conceptOnly = true;
                 break;
             }
         }
-        reading.block = reading.conceptOnly ? -1 : block;
-        const float *u = xAtlas.uXeno.data() + id*dims;
+        reading.block = layerMismatch ? -1 : block;
+        const float *u = targetZ.data();
         auto lift = [&](const float *z) {
             auto result = x;
             for (int k = 0; k < dims; ++k) {
@@ -3814,7 +3874,7 @@ void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int t
         // from this trace because XBRN flights carry Z, not raw residuals.
         auto value = lift(u);
         if (!normalize(value)) return;
-        if (!reading.conceptOnly) {
+        if (!reading.conceptOnly && int(context.size()) == dims) {
             auto local = lift(context.data());
             if (!normalize(local)) return;
             for (int i = 0; i < h; ++i) value[i] = .85f * value[i] + .15f * local[i];
@@ -3829,39 +3889,154 @@ void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int t
 void XenobraneStudioItem::captureProbe(int id, QPointF location) {
     if (m_braneSpace == QLatin1String("autobrane")) return;
     const auto &xAtlas = *m_xenoAtlas;
+    const int C = xAtlas.conceptCount();
+    const int K = xAtlas.kDim;
+    if (C <= 0 || K <= 0) return;
     auto at = [&](int i) { return QPointF(xAtlas.concepts[static_cast<std::size_t>(i)].lon,
                                           xAtlas.concepts[static_cast<std::size_t>(i)].lat); };
-    if (id < 0) id = nearestConcept(location, xAtlas.conceptCount(), at);
-    if (id < 0 || id >= xAtlas.conceptCount()) return;
-    SelfieComparison::Point p;
-    p.id = id;
-    p.location = at(id);
-    p.name = xAtlas.concepts[static_cast<std::size_t>(id)].name;
-    p.context = m_stepLabel;
-    p.key = QString("%1/%2/%3/%4").arg(id).arg(m_tokenFrac, 0, 'g', 12).arg(m_depthFrac, 0, 'g', 12)
-            .arg(m_visibleModels.join(','));
-    for (const auto &trace : m_traces) {
-        if (!trace.hasXenobrane || !m_visibleModels.contains(trace.modelId) ||
-            trace.numTaps <= 0 || trace.numTokens <= 0) continue;
-        SelfieComparison::Reading reading;
-        reading.model = trace.modelId;
-        reading.name = trace.displayName;
-        reading.depth = trace.activeDepthLabel;
-        reading.token = trace.activeTokenText;
-        const int tap = qRound(m_depthFrac * (trace.numTaps - 1));
-        if (m_previewTrace || !m_bundleLoaded || m_flightBundleId != m_bundleId) {
-            reading.error = tr("Open the matching bundle and run a flight");
-        } else if (trace.kDim != xAtlas.kDim || trace.zEma.size() !=
-                   size_t(trace.numTokens) * trace.numTaps * xAtlas.kDim) {
-            reading.error = tr("Trace dimensions do not match this bundle");
-        } else {
-            std::vector<float> z;
-            sampleTraceZ(trace, m_tokenFrac, double(tap)/std::max(1,trace.numTaps-1), z);
-            reading.cosine = std::inner_product(z.begin(), z.end(),
-                                                xAtlas.uXeno.data() + size_t(id)*xAtlas.kDim, 0.);
-            prepareProbe(reading, tap, id, z);
+
+    std::vector<float> targetZ(static_cast<std::size_t>(K), 0.f);
+    QString pointName;
+    QPointF pointLoc = location;
+    QString keyTag;
+    int primaryId = id;
+
+    if (id >= 0 && id < C) {
+        pointLoc = at(id);
+        pointName = xAtlas.concepts[static_cast<std::size_t>(id)].name;
+        const float *u = xAtlas.uXeno.data() + static_cast<std::size_t>(id) * K;
+        std::copy_n(u, K, targetZ.data());
+        keyTag = QString::number(id);
+    } else {
+        // True continuous arbitrary-point interpolation on the Xenobrane sphere (no forced snapping!)
+        const float lonR = float(location.x()) * kPi;
+        const float latR = float(location.y()) * kLatScale;
+        const float cl = std::cos(latR);
+        const float hx = cl * std::cos(lonR);
+        const float hy = cl * std::sin(lonR);
+        const float hz = std::sin(latR);
+
+        constexpr int kInterpN = 6;
+        int bestIds[kInterpN];
+        float bestDots[kInterpN];
+        int nBest = 0;
+        for (int i = 0; i < C; ++i) {
+            const auto &c = xAtlas.concepts[static_cast<std::size_t>(i)];
+            const float d = hx * c.u3[0] + hy * c.u3[1] + hz * c.u3[2];
+            if (nBest < kInterpN || d > bestDots[nBest - 1]) {
+                int pos = std::min(nBest, kInterpN - 1);
+                if (nBest < kInterpN) ++nBest;
+                while (pos > 0 && d > bestDots[pos - 1]) {
+                    bestDots[pos] = bestDots[pos - 1];
+                    bestIds[pos] = bestIds[pos - 1];
+                    --pos;
+                }
+                bestDots[pos] = d;
+                bestIds[pos] = i;
+            }
         }
-        p.readings.push_back(std::move(reading));
+        if (nBest == 0) return;
+        primaryId = bestIds[0];
+        const float closestAng = std::acos(clampf(bestDots[0], -1.f, 1.f));
+        const float sigma = std::max(0.06f, closestAng * 1.6f);
+        const float invTwoSig2 = 1.f / std::max(1e-5f, sigma * sigma);
+        for (int m = 0; m < nBest; ++m) {
+            const int cid = bestIds[m];
+            const float w = std::exp((bestDots[m] - 1.f) * invTwoSig2);
+            const float *u = xAtlas.uXeno.data() + static_cast<std::size_t>(cid) * K;
+            for (int k = 0; k < K; ++k) targetZ[static_cast<std::size_t>(k)] += w * u[k];
+        }
+        float zSq = 0.f;
+        for (int k = 0; k < K; ++k) zSq += targetZ[static_cast<std::size_t>(k)] * targetZ[static_cast<std::size_t>(k)];
+        const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
+        for (int k = 0; k < K; ++k) targetZ[static_cast<std::size_t>(k)] *= invZ;
+
+        if (closestAng < 0.018f) {
+            pointName = xAtlas.concepts[static_cast<std::size_t>(primaryId)].name;
+        } else {
+            pointName = tr("Point (%1, %2) · near %3")
+                            .arg(location.x(), 0, 'f', 2)
+                            .arg(location.y(), 0, 'f', 2)
+                            .arg(xAtlas.concepts[static_cast<std::size_t>(primaryId)].name);
+        }
+        keyTag = QString("pt:%1:%2").arg(qRound(location.x() * 200.0)).arg(qRound(location.y() * 200.0));
+    }
+
+    const bool hasLiveFlight = !m_previewTrace && m_bundleLoaded && m_flightBundleId == m_bundleId;
+    SelfieComparison::Point p;
+    p.id = primaryId;
+    p.location = pointLoc;
+    p.name = pointName;
+    p.context = hasLiveFlight ? m_stepLabel : tr("Xenobrane coordinate · %1% depth").arg(qRound(m_depthFrac * 100.0));
+    p.key = QString("%1/%2/%3/%4").arg(keyTag)
+                .arg(hasLiveFlight ? m_tokenFrac : -1.0, 0, 'g', 12)
+                .arg(m_depthFrac, 0, 'g', 12)
+                .arg(m_visibleModels.join(','));
+
+    if (!m_bundleLoaded) {
+        // Synthetic preview atlas (offline): populate non-ready readings for UI preview & tests
+        for (const auto &trace : m_traces) {
+            if (!trace.hasXenobrane || !m_visibleModels.contains(trace.modelId) ||
+                trace.numTaps <= 0 || trace.numTokens <= 0) continue;
+            SelfieComparison::Reading reading;
+            reading.model = trace.modelId;
+            reading.name = trace.displayName;
+            reading.depth = trace.activeDepthLabel;
+            reading.token = trace.activeTokenText;
+            reading.error = tr("Open a Xenobrane bundle to run Group SelfIE");
+            p.readings.push_back(std::move(reading));
+        }
+    } else if (hasLiveFlight) {
+        for (const auto &trace : m_traces) {
+            if (!trace.hasXenobrane || !m_visibleModels.contains(trace.modelId) ||
+                trace.numTaps <= 0 || trace.numTokens <= 0) continue;
+            SelfieComparison::Reading reading;
+            reading.model = trace.modelId;
+            reading.name = trace.displayName;
+            reading.depth = trace.activeDepthLabel;
+            reading.token = trace.activeTokenText;
+            const int tap = qRound(m_depthFrac * (trace.numTaps - 1));
+            if (trace.kDim != xAtlas.kDim || trace.zEma.size() !=
+                       size_t(trace.numTokens) * trace.numTaps * xAtlas.kDim) {
+                reading.error = tr("Trace dimensions do not match this bundle");
+            } else {
+                std::vector<float> z;
+                sampleTraceZ(trace, m_tokenFrac, double(tap) / std::max(1, trace.numTaps - 1), z);
+                reading.cosine = std::inner_product(z.begin(), z.end(), targetZ.begin(), 0.);
+                prepareProbe(reading, tap, targetZ, z);
+            }
+            p.readings.push_back(std::move(reading));
+        }
+    } else {
+        // Real bundle loaded, no live flight yet: direct Group SelfIE across all visible bundle members!
+        bool anyVisibleMember = false;
+        for (const auto &v : m_memberStats) {
+            const QString mid = v.toMap()["model_id"].toString();
+            if (!mid.isEmpty() && m_visibleModels.contains(mid)) {
+                anyVisibleMember = true;
+                break;
+            }
+        }
+        for (const auto &v : m_memberStats) {
+            const auto member = v.toMap();
+            const QString mid = member["model_id"].toString();
+            if (mid.isEmpty()) continue;
+            if (anyVisibleMember && !m_visibleModels.contains(mid)) continue;
+            const int taps = member["num_taps"].toInt();
+            if (taps <= 0) continue;
+            const auto labels = member["tap_labels"].toStringList();
+            const int tap = std::clamp(qRound(m_depthFrac * (taps - 1)), 0, taps - 1);
+            SelfieComparison::Reading reading;
+            reading.model = mid;
+            const QString disp = member["display_name"].toString();
+            reading.name = disp.isEmpty() ? mid : disp;
+            reading.depth = (tap < labels.size()) ? labels[tap] : QStringLiteral("D%1").arg(tap);
+            reading.token = tr("Atlas point");
+            reading.conceptOnly = true;
+            reading.cosine = 1.0;
+            prepareProbe(reading, tap, targetZ, {});
+            p.readings.push_back(std::move(reading));
+        }
     }
     probes()->add(std::move(p));
 }

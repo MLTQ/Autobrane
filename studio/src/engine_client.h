@@ -330,7 +330,7 @@ public:
     Q_INVOKABLE void startSpaceBuild(const QString &modelId);
     Q_INVOKABLE void pollSpaceJobs();
     Q_INVOKABLE QVariantMap activeSpaceJob(const QString &modelId) const;
-    Q_INVOKABLE void startAutobraneBuild(const QString &modelId, int maxConcepts = 1000, int kDim = 256);
+    Q_INVOKABLE void startAutobraneBuild(const QString &modelId, int maxConcepts = 10000, int kDim = 256);
     Q_INVOKABLE void pollAutobraneJobs();
     Q_INVOKABLE QVariantMap activeAutobraneJob(const QString &modelId) const;
     Q_INVOKABLE void replayLiveTaps(const QString &modelId, bool notifyIfEmpty = false);

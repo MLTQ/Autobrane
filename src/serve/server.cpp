@@ -2171,7 +2171,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const std::string target = resolve_target_model(req, body, pinned_model_key);
       AutobranePackBuildReq br;
       br.model_id = target;
-      br.max_concepts = std::clamp(body.value("max_concepts", 1000), 128, 10000);
+      br.max_concepts = std::clamp(body.value("max_concepts", 10000), 128, 10000);
       br.k_dim = body.value("k_dim", 0);
       br.reuse_cached_npz = body.value("reuse_cached_npz", true);
       if (body.contains("probe_json") && body["probe_json"].is_string()) {

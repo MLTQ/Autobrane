@@ -86,10 +86,12 @@ Row {
     }
     Tool {
         objectName: "toggleProbes"
-        visible: tools.surface.displayMode === "map" && !tools.distinctAutobrane
-        text: qsTr("SelfIE probes")
+        visible: tools.terrain && !tools.distinctAutobrane
+        text: tools.multiModel ? qsTr("Group SelfIE") : qsTr("SelfIE")
         active: tools.surface.probing
-        tip: qsTr("Mark concepts for SelfIE without applying steering")
+        tip: tools.multiModel
+             ? qsTr("Click any point on the 3D Xenobrane or 2D map to run Group SelfIE across visible models (or Alt+Click anytime)")
+             : qsTr("Click any point on the 3D Autobrane or 2D map to interpret it with SelfIE (or Alt+Click anytime)")
         onClicked: {
             tools.showInspector = true
             tools.surface.probing = !tools.surface.probing
