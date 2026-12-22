@@ -942,6 +942,17 @@ private slots:
         auto *atlas = find(QStringLiteral("atlasBuilder"));
         auto *build = find(QStringLiteral("buildAtlas"));
         QVERIFY(atlas && build && build->isEnabled());
+        const QString detail = QStringLiteral("Missing probe cache for <test> in the selected bundle.");
+        engineClient.ingestBuildJobsJson({{"jobs", QJsonArray{QJsonObject{
+            {"bundle_id", "sample"}, {"stage", "encode"}, {"state", "error"}, {"error", detail},
+            {"progress", .4}}}}});
+        QTRY_VERIFY(find(QStringLiteral("atlasJob_sample")));
+        auto *job = find(QStringLiteral("atlasJob_sample"));
+        QVERIFY(job->property("text").toString().contains(detail));
+        QVERIFY(!job->property("text").toString().contains("encode"));
+        grab(QStringLiteral("31_atlas_build_error.png"));
+        engineClient.ingestBuildJobsJson(QJsonObject{});
+        QTRY_VERIFY(!find(QStringLiteral("atlasJob_sample")));
         click(QStringLiteral("metric_1"));
         QVERIFY(atlas->property("useCka").toBool());
         click(QStringLiteral("metric_0"));

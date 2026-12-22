@@ -79,6 +79,8 @@
   "Quit Autobrane": "Afslut Autobrane",
   "Restart the server": "Genstart serveren",
   "Show keyboard shortcuts": "Vis tastaturgenveje",
+  "Build failed": "Bygning mislykkedes",
+  "Build failed · %1": "Bygning mislykkedes · %1",
   "3D": "3D",
   "Map": "Kort",
   "Layers": "Lag",

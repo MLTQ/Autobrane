@@ -248,11 +248,29 @@ ScrollView {
                 Repeater {
                     model: engine.xenoBuildJobs
                     delegate: ColumnLayout {
+                        id: job
                         required property var modelData
+                        readonly property bool failed: modelData.state === "error"
+                        readonly property string detail: failed && modelData.error
+                            ? qsTr("Build failed · %1").arg(modelData.error)
+                            : (modelData.stage || (failed ? qsTr("Build failed") : ""))
                         Layout.fillWidth: true
                         RowLayout {
-                            Caption { Layout.fillWidth: true; elide: Text.ElideRight; text: (modelData.bundle_id || "") + " · " + (modelData.stage || "") }
-                            Caption { text: page.percent(modelData.progress || 0); color: page.accent }
+                            Caption {
+                                objectName: "atlasJob_" + job.modelData.bundle_id
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                textFormat: Text.PlainText
+                                text: [job.modelData.bundle_id, job.detail].filter(Boolean).join(" · ")
+                                color: job.failed ? "#ff9292" : page.dim
+                                wrapMode: job.failed ? Text.Wrap : Text.NoWrap
+                                elide: job.failed ? Text.ElideNone : Text.ElideRight
+                            }
+                            Caption {
+                                Layout.alignment: Qt.AlignTop
+                                text: page.percent(job.modelData.progress || 0)
+                                color: job.failed ? "#ff9292" : page.accent
+                            }
                         }
                         ProgressBar { Layout.fillWidth: true; value: modelData.progress || 0 }
                     }
