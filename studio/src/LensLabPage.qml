@@ -44,13 +44,13 @@ Item {
             Text {
                 visible: stp.prefix.length > 0
                 text: stp.prefix
-                font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
+                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
                 anchors.verticalCenter: parent.verticalCenter
             }
             Rectangle {
                 width: 18; height: 18; radius: 2
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
-                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
+                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary }
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     onClicked: stp.stepped(Math.max(stp.minVal, stp.value - 1))
@@ -58,14 +58,14 @@ Item {
             }
             Text {
                 text: (stp.specialMinText.length > 0 && stp.value === stp.minVal) ? stp.specialMinText : String(stp.value)
-                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textPrimary
+                font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary
                 anchors.verticalCenter: parent.verticalCenter
                 width: 24; horizontalAlignment: Text.AlignHCenter
             }
             Rectangle {
                 width: 18; height: 18; radius: 2
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
-                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
+                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary }
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                     onClicked: stp.stepped(Math.min(stp.maxVal, stp.value + 1))
@@ -108,24 +108,24 @@ Item {
                 anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
                 Repeater {
                     model: [
-                        qsTr("LOGIT LENS"),
-                        qsTr("JACOBIAN LENS (GPU JVP)"),
-                        qsTr("MODULAR LIVE LENS CANVAS")
+                        qsTr("Logit lens"),
+                        qsTr("Jacobian lens (GPU JVP)"),
+                        qsTr("Live lens canvas")
                     ]
-                    delegate: Rectangle {
-                        readonly property bool on: root.activeLensTab === index
-                        height: 26; width: ltTxt.implicitWidth + 18
-                        radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                        color: on ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.cellCol
-                        border.width: 1; border.color: on ? root.accentCol : root.borderCol
-                        Text { id: ltTxt; anchors.centerIn: parent; text: modelData; font.family: "monospace"; font.pixelSize: 10; font.bold: on; color: on ? theme.textPrimary : theme.textMuted }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.activeLensTab = index }
+                    delegate: StudioButton {
+                        required property string modelData
+                        required property int index
+                        text: modelData
+                        active: root.activeLensTab === index
+                        accent: root.accentCol
+                        compact: true
+                        onClicked: root.activeLensTab = index
                     }
                 }
                 Item { Layout.fillWidth: true }
                 Text {
-                    text: qsTr("Universal Mechanistic Interpretability · %1").arg(root.displayName)
-                    font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                    text: root.displayName
+                    font.pixelSize: 12; color: theme.textMuted
                 }
             }
         }
@@ -169,8 +169,8 @@ Item {
                                 radius: 4; color: engine.logitLensBusy ? root.cellCol : root.accentCol
                                 Text {
                                     anchors.centerIn: parent
-                                    text: engine.logitLensBusy ? qsTr("RUNNING…") : qsTr("RUN LOGIT LENS")
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    text: engine.logitLensBusy ? qsTr("Running…") : qsTr("Run logit lens")
+                                    font.family: "monospace"; font.pixelSize: 12; font.bold: true
                                     color: engine.logitLensBusy ? theme.textMuted : root.accentFgCol
                                 }
                                 MouseArea {
@@ -199,7 +199,7 @@ Item {
 
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: 10; spacing: 8
-                        Text { text: qsTr("SELECTED CELL TOP-K"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                        Text { text: qsTr("Top K at selected cell"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                         Text {
                             readonly property var sc: logitCanvas.selectedCell
                             text: logitCanvas.hasData
@@ -210,7 +210,7 @@ Item {
                                     .arg((sc.entropy || 0).toFixed(3))
                                     .arg((sc.klToFinal || 0).toFixed(3))
                                   : qsTr("Click any cell in the heatmap to inspect its full vocabulary distribution.")
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                            font.pixelSize: 12; color: theme.textMuted
                             wrapMode: Text.WordWrap; Layout.fillWidth: true
                         }
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
@@ -230,8 +230,8 @@ Item {
                                 }
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                                    Text { text: JSON.stringify(modelData.text || ""); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
-                                    Text { text: ((modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
+                                    Text { text: JSON.stringify(modelData.text || ""); font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                    Text { text: ((modelData.prob || 0) * 100).toFixed(1) + "%"; font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                                 }
                             }
                         }
@@ -268,12 +268,12 @@ Item {
                                     }
                                 }
                                 Rectangle {
-                                    Layout.preferredWidth: 146; Layout.preferredHeight: 30
+                                    Layout.preferredWidth: 158; Layout.preferredHeight: 30
                                     radius: 4; color: engine.jacobianLensBusy ? root.cellCol : root.accentCol
                                     Text {
                                         anchors.centerIn: parent
-                                        text: engine.jacobianLensBusy ? qsTr("COMPUTING JVP…") : qsTr("RUN JACOBIAN LENS")
-                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                        text: engine.jacobianLensBusy ? qsTr("Computing JVP…") : qsTr("Run Jacobian lens")
+                                        font.family: "monospace"; font.pixelSize: 12; font.bold: true
                                         color: engine.jacobianLensBusy ? theme.textMuted : root.accentFgCol
                                     }
                                     MouseArea {
@@ -291,19 +291,19 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
-                                Text { text: qsTr("Mode:"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                Text { text: qsTr("Mode:"); font.pixelSize: 12; color: theme.textMuted }
                                 Repeater {
                                     model: [
-                                        { id: "spectrum",     label: qsTr("SPECTRUM") },
-                                        { id: "token_causal", label: qsTr("TOKEN CAUSAL") },
-                                        { id: "rs_lens",      label: qsTr("R-S LENS") }
+                                        { id: "spectrum",     label: qsTr("Spectrum") },
+                                        { id: "token_causal", label: qsTr("Token causal") },
+                                        { id: "rs_lens",      label: qsTr("R-S lens") }
                                     ]
                                     delegate: Rectangle {
                                         readonly property bool on: root.jacMode === modelData.id
                                         height: 24; width: jmTxt.implicitWidth + 14; radius: 3
                                         color: on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
                                         border.width: 1; border.color: on ? root.secondaryCol : root.borderCol
-                                        Text { id: jmTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 9; color: on ? theme.textPrimary : theme.textMuted }
+                                        Text { id: jmTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 11; color: on ? theme.textPrimary : theme.textMuted }
                                         MouseArea {
                                             anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                             onClicked: { root.jacMode = modelData.id; jacCanvas.displayMode = modelData.id }
@@ -351,7 +351,7 @@ Item {
                         ColumnLayout {
                             width: parent.width - 20; x: 10; y: 10; spacing: 10
 
-                            Text { text: qsTr("JACOBIAN METRICS"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                            Text { text: qsTr("Jacobian metrics"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
                             GridLayout {
                                 Layout.fillWidth: true; columns: 2; columnSpacing: 6; rowSpacing: 6
@@ -367,7 +367,7 @@ Item {
                                         color: root.cellCol; border.width: 1; border.color: root.borderCol
                                         Column {
                                             anchors.centerIn: parent; spacing: 2
-                                            Text { text: modelData.k; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted; anchors.horizontalCenter: parent.horizontalCenter }
+                                            Text { text: modelData.k; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; anchors.horizontalCenter: parent.horizontalCenter }
                                             Text { text: modelData.v; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.secondaryCol; anchors.horizontalCenter: parent.horizontalCenter }
                                         }
                                     }
@@ -384,10 +384,10 @@ Item {
                                         .arg(Number(sm.sigma).toFixed(3))
                                         .arg(Number(sm.lyapunov || 0).toFixed(4))
                                       : qsTr("SINGULAR MODE VOCAB DECODING")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol
+                                font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
                             }
 
-                            Text { text: qsTr("INPUT RIGHT SINGULAR VECTOR v_i"); font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            Text { text: qsTr("Input  ·  Right singular vector vᵢ"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Flow {
                                 Layout.fillWidth: true; spacing: 4
                                 Repeater {
@@ -395,12 +395,12 @@ Item {
                                     delegate: Rectangle {
                                         height: 22; width: ivTxt.implicitWidth + 10; radius: 3
                                         color: root.cellCol; border.width: 1; border.color: root.accentCol
-                                        Text { id: ivTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                        Text { id: ivTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                     }
                                 }
                             }
 
-                            Text { text: qsTr("OUTPUT LEFT SINGULAR VECTOR u_i"); font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            Text { text: qsTr("Output  ·  Left singular vector uᵢ"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Flow {
                                 Layout.fillWidth: true; spacing: 4
                                 Repeater {
@@ -408,7 +408,7 @@ Item {
                                     delegate: Rectangle {
                                         height: 22; width: ovTxt.implicitWidth + 10; radius: 3
                                         color: root.cellCol; border.width: 1; border.color: root.secondaryCol
-                                        Text { id: ovTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol }
+                                        Text { id: ovTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol }
                                     }
                                 }
                             }
@@ -429,7 +429,7 @@ Item {
                     Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 6
-                        Text { text: qsTr("ADD WIDGET:"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                        Text { text: qsTr("Add widget"); font.pixelSize: 12; color: theme.textMuted }
                         Repeater {
                             model: [
                                 { t: "logit_race", l: "Logit Race" },
@@ -444,7 +444,7 @@ Item {
                             delegate: Rectangle {
                                 height: 22; width: awTxt.implicitWidth + 12; radius: 3
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                Text { id: awTxt; anchors.centerIn: parent; text: "+ " + modelData.l; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                Text { id: awTxt; anchors.centerIn: parent; text: "+ " + modelData.l; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: {
@@ -481,7 +481,7 @@ Item {
                                     color: root.cellCol
                                     RowLayout {
                                         anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6
-                                        Text { text: model.title; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.secondaryCol; Layout.fillWidth: true }
+                                        Text { text: model.title; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.secondaryCol; Layout.fillWidth: true }
                                         Text {
                                             text: "×"; font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: modularWidgets.remove(index) }

@@ -38,6 +38,8 @@ Item {
     }
     readonly property bool liveIsStreaming: engine.liveRunId > 0 && !engine.liveFinished
 
+    property bool settingsOpen: false
+    property bool setupOpen: !info.files_present
     property bool pullHfEnabled: true
     property bool packNvfp4Enabled: true
     property bool chatThinkEnabled: true
@@ -105,30 +107,12 @@ Item {
         }
     }
 
-    component OptionChip: Rectangle {
-        id: optChip
+    component OptionChip: StudioButton {
         property string label: ""
-        property bool active: false
         property color activeColor: root.accentCol
-        signal clicked()
-        height: 22
-        implicitWidth: optLbl.implicitWidth + 12
-        radius: 3
-        color: active ? Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.22) : root.cellCol
-        border.width: 1
-        border.color: active ? activeColor : root.borderCol
-        Text {
-            id: optLbl
-            anchors.centerIn: parent
-            text: optChip.label
-            font.family: "monospace"; font.pixelSize: 9; font.bold: optChip.active
-            color: optChip.active ? theme.textPrimary : theme.textMuted
-        }
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: optChip.clicked()
-        }
+        text: label
+        accent: activeColor
+        compact: true
     }
 
     function runCurrentDecisionProbe() {
@@ -191,12 +175,15 @@ Item {
     ScrollView {
         anchors.fill: parent
         clip: true
+        id: dashboard
         contentWidth: availableWidth
+        contentHeight: sections.implicitHeight + 32
 
         ColumnLayout {
-            width: parent.width - 24
-            x: 12; y: 12
-            spacing: 10
+            id: sections
+            width: dashboard.availableWidth - 32
+            x: 16; y: 16
+            spacing: 12
 
             // ── TOP ROW: DYNAMIC HARDWARE GAUGES + MODEL LIFECYCLE ────────────────────────────
             GridLayout {
@@ -208,28 +195,27 @@ Item {
                 // Dynamic Hardware Inventory Card (ZERO hardcoded GPU/CPU names!)
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(hwCol.implicitHeight + 20, lifeCol.implicitHeight + 20)
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    Layout.preferredHeight: Math.max(hwCol.implicitHeight, lifeCol.implicitHeight) + 32
+                    radius: Math.min(6, theme.radius)
                     color: root.panelCol
                     border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
                         id: hwCol
-                        anchors.fill: parent; anchors.margins: 10
-                        spacing: 7
+                        anchors.fill: parent; anchors.margins: 16
+                        spacing: 8
 
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
-                                text: qsTr("HARDWARE & MEMORY TELEMETRY")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                color: root.accentCol
+                                text: qsTr("Memory & throughput")
+                                font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
                             }
                             Item { Layout.fillWidth: true }
                             Text {
                                 visible: engine.cpuThreads > 0
                                 text: qsTr("%1 CPU threads").arg(engine.cpuThreads)
-                                font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                             }
                         }
 
@@ -242,7 +228,7 @@ Item {
                                     text: engine.primaryGpuName.length > 0
                                           ? qsTr("Primary GPU · %1").arg(engine.primaryGpuName)
                                           : qsTr("Primary GPU · Awaiting /v1/hardware")
-                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                    font.pixelSize: 13; color: theme.textPrimary
                                     Layout.fillWidth: true; elide: Text.ElideRight
                                 }
                                 Text {
@@ -252,7 +238,7 @@ Item {
                                         return (engine.primaryVramUsedMb / 1024.0).toLocaleString(Qt.locale(), 'f', 1) +
                                                " / " + (engine.primaryVramTotalMb / 1024.0).toLocaleString(Qt.locale(), 'f', 1) + " GB"
                                     }
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol
+                                    font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: root.secondaryCol
                                 }
                             }
                             TechBar {
@@ -269,14 +255,14 @@ Item {
                                 Layout.fillWidth: true
                                 Text {
                                     text: qsTr("Sidecar GPU · %1").arg(engine.sidecarGpuName)
-                                    font.family: "monospace"; font.pixelSize: 10; color: root.secondaryCol
+                                    font.family: "monospace"; font.pixelSize: 12; color: root.secondaryCol
                                     Layout.fillWidth: true; elide: Text.ElideRight
                                 }
                                 Text {
                                     text: engine.sidecarVramTotalMb > 0
                                           ? ((engine.sidecarVramUsedMb / 1024.0).toFixed(1) + " / " + (engine.sidecarVramTotalMb / 1024.0).toFixed(1) + " GB")
                                           : "—"
-                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                    font.pixelSize: 13; color: theme.textPrimary
                                 }
                             }
                             TechBar {
@@ -290,13 +276,13 @@ Item {
                             Layout.fillWidth: true; spacing: 3
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text { text: qsTr("Host System RAM"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
+                                Text { text: qsTr("Host System RAM"); font.pixelSize: 13; color: theme.textPrimary }
                                 Item { Layout.fillWidth: true }
                                 Text {
                                     text: engine.hostRamTotalMb > 0
                                           ? ((engine.hostRamUsedMb / 1024.0).toFixed(1) + " / " + (engine.hostRamTotalMb / 1024.0).toFixed(1) + " GB")
                                           : "—"
-                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                    font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                                 }
                             }
                             TechBar {
@@ -310,11 +296,11 @@ Item {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
                                 model: [
-                                    { k: qsTr("PREFILL"), v: (root.tel.last_prefill_tps || 0).toFixed(1) + " t/s" },
-                                    { k: qsTr("DECODE"),  v: (root.tel.last_decode_tps || 0).toFixed(1) + " t/s" },
-                                    { k: qsTr("L1 HIT"),  v: ((root.tel.l1_hit_rate || 0) * 100).toFixed(0) + "%" },
+                                    { k: qsTr("Prefill"), v: (root.tel.last_prefill_tps || 0).toFixed(1) + " t/s" },
+                                    { k: qsTr("Decode"),  v: (root.tel.last_decode_tps || 0).toFixed(1) + " t/s" },
+                                    { k: qsTr("L1 hit"),  v: ((root.tel.l1_hit_rate || 0) * 100).toFixed(0) + "%" },
                                     { k: qsTr("L1+L2"),   v: ((root.tel.l1_plus_l2_hit_rate || 0) * 100).toFixed(0) + "%" },
-                                    { k: qsTr("KV USED"), v: (root.tel.kv_used_tokens || 0) + "/" + (root.tel.kv_max_tokens || 0) }
+                                    { k: qsTr("KV used"), v: (root.tel.kv_used_tokens || 0) + "/" + (root.tel.kv_max_tokens || 0) }
                                 ]
                                 delegate: Rectangle {
                                     height: 22; width: kpiTxt.implicitWidth + 12
@@ -323,7 +309,7 @@ Item {
                                     Text {
                                         id: kpiTxt; anchors.centerIn: parent
                                         text: modelData.k + " " + modelData.v
-                                        font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                        font.pixelSize: 12; color: theme.textPrimary
                                     }
                                 }
                             }
@@ -334,88 +320,72 @@ Item {
                 // Model Lifecycle + First-Time Setup & Native NVFP4 Pack Card
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(hwCol.implicitHeight + 20, lifeCol.implicitHeight + 20)
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    Layout.preferredHeight: Math.max(hwCol.implicitHeight, lifeCol.implicitHeight) + 32
+                    radius: Math.min(6, theme.radius)
                     color: root.panelCol
                     border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
                         id: lifeCol
-                        anchors.fill: parent; anchors.margins: 10
-                        spacing: 7
+                        anchors.fill: parent; anchors.margins: 16
+                        spacing: 8
 
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
-                                text: qsTr("MODEL LOADER & SERVER API")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                color: root.accentCol
+                                text: qsTr("Model & server")
+                                font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
+                            }
+                            StudioButton {
+                                objectName: "toggleSetup_" + root.modelId
+                                text: root.setupOpen ? qsTr("Hide setup") : qsTr("Model setup")
+                                tip: qsTr("Download weights or prepare a native NVFP4 pack")
+                                compact: true
+                                active: root.setupOpen
+                                accent: root.accentCol
+                                onClicked: root.setupOpen = !root.setupOpen
                             }
                             Item { Layout.fillWidth: true }
                             Text {
+                                elide: Text.ElideRight
+                                Layout.minimumWidth: 0
                                 text: (root.info.num_layers || "—") + "L · H=" + (root.info.hidden_dim || "—")
-                                font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                             }
                         }
 
                         Text {
                             text: (root.info.model_id || root.displayName) + "  ·  " +
                                   (root.info.files_present ? qsTr("Weights detected") : qsTr("Weights not local yet"))
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                            font.pixelSize: 13; color: theme.textPrimary
                             elide: Text.ElideRight; Layout.fillWidth: true
                         }
 
                         // Load / Swap / Unload (0 B) / Start Unloaded Buttons
                         RowLayout {
-                            Layout.fillWidth: true; spacing: 6
-                            Rectangle {
-                                visible: !engine.connected
-                                Layout.fillWidth: true; Layout.preferredHeight: 30
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                                color: root.accentCol
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: engine.serverBusy ? qsTr("STARTING SERVER…") : qsTr("START SERVER (UNLOADED · 0 B)")
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentFgCol
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    enabled: !engine.serverBusy
-                                    onClicked: engine.startServerUnloaded()
-                                }
+                            Layout.fillWidth: true
+                            spacing: 6
+                            StudioButton {
+                                Layout.fillWidth: true
+                                text: engine.serverBusy ? qsTr("Switching…")
+                                    : !engine.connected ? qsTr("Start without loading weights")
+                                    : root.isLoaded ? qsTr("Reload model") : qsTr("Load model")
+                                enabled: !engine.serverBusy
+                                accent: root.accentCol
+                                active: true
+                                onClicked: engine.connected ? engine.swapModel(root.modelId) : engine.startServerUnloaded()
                             }
-                            Rectangle {
+                            StudioButton {
                                 visible: engine.connected
-                                Layout.fillWidth: true; Layout.preferredHeight: 30
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                                color: root.accentCol
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: root.isLoaded ? qsTr("RELOAD / KEEP ACTIVE") : qsTr("LOAD / SWAP INTO VRAM")
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentFgCol
-                                }
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.swapModel(root.modelId) }
+                                text: qsTr("Unload")
+                                tip: qsTr("Release all model weights from VRAM")
+                                onClicked: engine.unloadAll()
                             }
-                            Rectangle {
+                            StudioButton {
                                 visible: engine.connected
-                                Layout.preferredWidth: 106; Layout.preferredHeight: 30
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                                color: root.cellCol; border.width: 1; border.color: "#EF4444"
-                                Text { anchors.centerIn: parent; text: qsTr("UNLOAD (0 B)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#FCA5A5" }
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.unloadAll() }
-                            }
-                            Rectangle {
-                                visible: engine.connected
-                                Layout.preferredWidth: 74; Layout.preferredHeight: 30
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                                color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: qsTr("RESTART"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textMuted }
-                                MouseArea {
-                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    enabled: !engine.serverBusy
-                                    onClicked: engine.restartServer("")
-                                }
+                                enabled: !engine.serverBusy
+                                text: qsTr("Restart")
+                                onClicked: engine.restartServer("")
                             }
                         }
 
@@ -426,56 +396,36 @@ Item {
                                 model: [
                                     {
                                         key: "startUnloaded",
-                                        label: qsTr("START UNLOADED"),
+                                        label: qsTr("Start unloaded"),
                                         checked: engine.startUnloaded,
                                         tip: qsTr("Boot HTTP API in 0 B VRAM standby; summon models on demand via LOAD (L) or API")
                                     },
                                     {
                                         key: "autoLoad",
-                                        label: qsTr("AUTO-LOAD"),
+                                        label: qsTr("Auto-load"),
                                         checked: engine.autoLoad,
                                         tip: qsTr("Automatically load model into VRAM when OpenAI / Anthropic / Decisions API requests arrive")
                                     },
                                     {
                                         key: "autoThink",
-                                        label: qsTr("AUTO-THINK"),
+                                        label: qsTr("Auto-think"),
                                         checked: engine.autoThink,
                                         tip: qsTr("0-output-token Decision probe before every turn sets continuous thinking budget (OFF / 128–4096 / ∞) via POST /v1/auto_think")
                                     }
                                 ]
-                                delegate: Rectangle {
+                                delegate: StudioButton {
                                     required property var modelData
-                                    Layout.fillWidth: true; Layout.preferredHeight: 24
-                                    radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                                    color: modelData.checked
-                                           ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.20)
-                                           : root.cellCol
-                                    border.width: 1
-                                    border.color: modelData.checked ? root.accentCol : root.borderCol
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7; spacing: 5
-                                        Rectangle {
-                                            width: 6; height: 6; radius: 3
-                                            color: modelData.checked ? root.accentCol : "#475569"
-                                        }
-                                        Text {
-                                            text: modelData.label
-                                            font.family: "monospace"; font.pixelSize: 9; font.bold: modelData.checked
-                                            color: modelData.checked ? theme.textPrimary : theme.textMuted
-                                            elide: Text.ElideRight; Layout.fillWidth: true
-                                        }
+                                    Layout.fillWidth: true
+                                    text: modelData.label
+                                    compact: true
+                                    tip: modelData.tip
+                                    active: modelData.checked
+                                    accent: root.accentCol
+                                    onClicked: {
+                                        if (modelData.key === "startUnloaded") engine.startUnloaded = !engine.startUnloaded
+                                        else if (modelData.key === "autoLoad") engine.autoLoad = !engine.autoLoad
+                                        else if (modelData.key === "autoThink") engine.autoThink = !engine.autoThink
                                     }
-                                    HoverHandler { id: chipHov }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            if (modelData.key === "startUnloaded") engine.startUnloaded = !engine.startUnloaded
-                                            else if (modelData.key === "autoLoad") engine.autoLoad = !engine.autoLoad
-                                            else if (modelData.key === "autoThink") engine.autoThink = !engine.autoThink
-                                        }
-                                    }
-                                    ToolTip.visible: chipHov.hovered
-                                    ToolTip.text: modelData.tip
                                 }
                             }
                         }
@@ -491,13 +441,13 @@ Item {
                                     text: engine.apiBaseUrl + "/v1" +
                                           ((root.info.legacy_port || 0) > 0 ? ("  ·  :" + root.info.legacy_port + "/v1") : "") +
                                           "  ·  /v1/decisions"
-                                    font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                    font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
                                     elide: Text.ElideRight; Layout.fillWidth: true
                                 }
                                 Rectangle {
                                     Layout.preferredHeight: 18; Layout.preferredWidth: cpUrlTxt.implicitWidth + 10
                                     radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
-                                    Text { id: cpUrlTxt; anchors.centerIn: parent; text: qsTr("COPY URL"); font.family: "monospace"; font.pixelSize: 8; color: theme.textPrimary }
+                                    Text { id: cpUrlTxt; anchors.centerIn: parent; text: qsTr("Copy URL"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: engine.copyToClipboard(engine.apiBaseUrl + "/v1", qsTr("API base URL"))
@@ -506,7 +456,7 @@ Item {
                                 Rectangle {
                                     Layout.preferredHeight: 18; Layout.preferredWidth: cpDecTxt.implicitWidth + 10
                                     radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
-                                    Text { id: cpDecTxt; anchors.centerIn: parent; text: qsTr("CURL"); font.family: "monospace"; font.pixelSize: 8; color: root.accentCol }
+                                    Text { id: cpDecTxt; anchors.centerIn: parent; text: qsTr("cURL"); font.family: "monospace"; font.pixelSize: 10; color: root.accentCol }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
@@ -523,15 +473,8 @@ Item {
                             }
                         }
 
-                        Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
-
-                        // Built-in First-Time Setup & Native NVFP4 Pack Panel
-                        Text {
-                            text: qsTr("FIRST-TIME SETUP & NATIVE NVFP4 PACK")
-                            font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.secondaryCol
-                        }
-
                         RowLayout {
+                            visible: root.setupOpen
                             Layout.fillWidth: true; spacing: 6
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 28
@@ -539,26 +482,27 @@ Item {
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput {
                                     id: hfRepoInput
+                                    clip: true
                                     anchors.fill: parent; anchors.margins: 5
                                     text: root.info.hf_repo_id || ""
-                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                    font.pixelSize: 13; color: theme.textPrimary
                                     verticalAlignment: Text.AlignVCenter; selectByMouse: true
                                 }
                                 Text {
                                     anchors.fill: parent; anchors.margins: 5
                                     visible: hfRepoInput.text.length === 0
-                                    text: qsTr("HuggingFace Repo ID (optional)")
-                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                    text: qsTr("Hugging Face repo (optional)")
+                                    font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                                     verticalAlignment: Text.AlignVCenter
                                 }
                             }
                             OptionChip {
-                                label: root.pullHfEnabled ? "● HF PULL" : "HF PULL"
+                                label: qsTr("HF pull")
                                 active: root.pullHfEnabled
                                 onClicked: root.pullHfEnabled = !root.pullHfEnabled
                             }
                             OptionChip {
-                                label: root.packNvfp4Enabled ? "● NVFP4 PACK" : "NVFP4 PACK"
+                                label: qsTr("NVFP4 pack")
                                 active: root.packNvfp4Enabled
                                 onClicked: root.packNvfp4Enabled = !root.packNvfp4Enabled
                             }
@@ -567,7 +511,7 @@ Item {
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                 color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.22)
                                 border.width: 1; border.color: root.secondaryCol
-                                Text { anchors.centerIn: parent; text: qsTr("PREPARE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textPrimary }
+                                Text { anchors.centerIn: parent; text: qsTr("Prepare"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: engine.startSetupPrepare(root.modelId, hfRepoInput.text, "", root.pullHfEnabled, root.packNvfp4Enabled, true, "")
@@ -589,17 +533,17 @@ Item {
                                         Layout.fillWidth: true
                                         Text {
                                             text: (modelData.model_key || "") + " · " + (modelData.stage || modelData.state || "")
-                                            font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                            font.pixelSize: 12; color: theme.textPrimary
                                             elide: Text.ElideRight; Layout.fillWidth: true
                                         }
                                         Text {
                                             text: Math.round((modelData.progress || 0) * 100) + "%"
-                                            font.family: "monospace"; font.pixelSize: 9; color: root.accentCol
+                                            font.family: "monospace"; font.pixelSize: 11; color: root.accentCol
                                         }
                                         Text {
                                             visible: modelData.state !== "done" && modelData.state !== "error"
                                             text: qsTr("CANCEL")
-                                            font.family: "monospace"; font.pixelSize: 9; color: "#F87171"
+                                            font.family: "monospace"; font.pixelSize: 11; color: "#F87171"
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.cancelSetupJob(modelData.job_id) }
                                         }
                                     }
@@ -615,28 +559,36 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: cfgCol.implicitHeight + 18
-                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                radius: Math.min(6, theme.radius)
                 color: root.panelCol
                 border.width: 1
                 border.color: root.configDirty ? "#f59e0b" : root.borderCol
 
                 ColumnLayout {
                     id: cfgCol
-                    anchors.fill: parent; anchors.margins: 9; spacing: 7
+                    anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 16; anchors.topMargin: 9; anchors.bottomMargin: 9; spacing: 7
 
                     RowLayout {
                         Layout.fillWidth: true; spacing: 8
                         Text {
-                            text: qsTr("RUNTIME CONFIGURATION · %1").arg(root.displayName.toUpperCase())
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
+                            text: qsTr("Runtime")
+                            font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
                         }
                         Text {
                             text: "CTX " + Math.round(Number(root.info.max_ctx || 65536) / 1024) + "K" +
                                   (root.isTieredMoE ? (" · L2 " + (Number(root.info.l2_ram_gb || 0) > 0 ? (Number(root.info.l2_ram_gb).toFixed(0) + " GB") : "AUTO")) : "") +
                                   " · KV " + String(root.info.kv_format || "auto").toUpperCase()
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                            font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                         }
                         Item { Layout.fillWidth: true }
+                        StudioButton {
+                            objectName: "toggleSettings_" + root.modelId
+                            active: root.settingsOpen
+                            accent: root.accentCol
+                            compact: true
+                            text: root.settingsOpen ? qsTr("Done") : qsTr("Configure")
+                            onClicked: root.settingsOpen = !root.settingsOpen
+                        }
                         Rectangle {
                             visible: root.configDirty && root.isLoaded
                             implicitHeight: 22; implicitWidth: applyRelTxt.implicitWidth + 16; radius: 3
@@ -644,8 +596,8 @@ Item {
                             border.width: 1; border.color: "#f59e0b"
                             Text {
                                 id: applyRelTxt; anchors.centerIn: parent
-                                text: qsTr("APPLY & RELOAD MODEL")
-                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#fde68a"
+                                text: qsTr("Apply & reload")
+                                font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#fde68a"
                             }
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -655,6 +607,7 @@ Item {
                     }
 
                     Flow {
+                        visible: root.settingsOpen
                         Layout.fillWidth: true
                         spacing: 10
 
@@ -663,8 +616,8 @@ Item {
                             spacing: 4
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "CONTEXT"
-                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                                text: "Context"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                             }
                             Repeater {
                                 model: root.ctxPresets()
@@ -684,7 +637,7 @@ Item {
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: "L2 RAM"
-                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                             }
                             Repeater {
                                 model: [
@@ -711,8 +664,8 @@ Item {
                             spacing: 4
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "KV CACHE"
-                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                                text: "KV cache"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                             }
                             Repeater {
                                 model: root.kvPresets()
@@ -732,7 +685,7 @@ Item {
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: "LOOP PASSES"
-                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                             }
                             Repeater {
                                 model: root.loopPresets()
@@ -752,34 +705,34 @@ Item {
                             OptionChip {
                                 visible: root.isTieredMoE
                                 readonly property bool on: Boolean(root.info.spine_fp8)
-                                label: on ? "● SPINE FP8" : "SPINE FP8"
+                                label: qsTr("Spine FP8")
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { spine_fp8: !on }, false)
                             }
                             OptionChip {
                                 readonly property bool on: root.info.embed_cpu !== false
-                                label: on ? "● EMBED CPU" : "EMBED CPU"
+                                label: qsTr("CPU embed")
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { embed_cpu: !on }, false)
                             }
                             OptionChip {
                                 visible: root.supportsSpec
                                 readonly property bool on: root.info.enable_spec !== false
-                                label: on ? "● SPEC DECODE" : "SPEC DECODE"
+                                label: qsTr("Speculative decode")
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { enable_spec: !on }, false)
                             }
                             OptionChip {
                                 visible: root.supportsVision
                                 readonly property bool on: root.info.enable_vision !== false
-                                label: on ? "● VISION" : "VISION"
+                                label: qsTr("Vision")
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { enable_vision: !on }, false)
                             }
                             OptionChip {
                                 visible: engine.hasSidecarGpu
                                 readonly property bool on: Boolean(root.info.enable_sidecar_kv)
-                                label: on ? "● SIDECAR KV" : "SIDECAR KV"
+                                label: qsTr("Sidecar KV")
                                 activeColor: root.secondaryCol
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { enable_sidecar_kv: !on }, false)
@@ -787,7 +740,7 @@ Item {
                             OptionChip {
                                 visible: engine.hasSidecarGpu && root.isTieredMoE
                                 readonly property bool on: Boolean(root.info.enable_sidecar_l1b)
-                                label: on ? "● SIDECAR L1B" : "SIDECAR L1B"
+                                label: qsTr("Sidecar L1B")
                                 activeColor: root.secondaryCol
                                 active: on
                                 onClicked: engine.updateModelConfig(root.modelId, { enable_sidecar_l1b: !on }, false)
@@ -800,8 +753,8 @@ Item {
             // ── WIDE PER-TOKEN PERPLEXITY HISTOGRAM (ENTIRE LAST OUTPUT, LATEST ≤ 1000 TOKENS) ─
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 196
-                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                Layout.preferredHeight: Math.max(184, Math.min(270, root.height * 0.245))
+                radius: Math.min(6, theme.radius)
                 color: root.panelCol
                 border.width: 1; border.color: root.borderCol
 
@@ -811,13 +764,15 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true; spacing: 10
                         Text {
-                            text: qsTr("OUTPUT PERPLEXITY HISTOGRAM · PER TOKEN (LATEST %1)").arg(pplHist.maxTokens)
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
+                            text: qsTr("Perplexity by token")
+                            font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
                         }
                         Text {
                             visible: pplHist.hoverInfo.length > 0
+                            Layout.minimumWidth: 0
+                            Layout.fillWidth: true
                             text: pplHist.hoverInfo
-                            font.family: "monospace"; font.pixelSize: 9; color: "#FDE68A"
+                            font.family: "monospace"; font.pixelSize: 11; color: "#FDE68A"
                             elide: Text.ElideRight
                         }
                         Item { Layout.fillWidth: true }
@@ -825,18 +780,18 @@ Item {
                             spacing: 6
                             Repeater {
                                 model: [
-                                    { k: qsTr("TOK"),  v: pplHist.tokenCount + "/" + pplHist.maxTokens, col: theme.textPrimary },
-                                    { k: qsTr("MEAN"), v: pplHist.tokenCount > 0 ? pplHist.meanPpl.toFixed(2) : "—", col: root.secondaryCol },
-                                    { k: qsTr("MAX"),  v: pplHist.tokenCount > 0 ? pplHist.maxPpl.toFixed(1) : "—", col: pplHist.maxPpl > 6.0 ? "#FB7185" : theme.textPrimary },
-                                    { k: qsTr("LAST"), v: pplHist.tokenCount > 0 ? pplHist.lastPpl.toFixed(2) : "—", col: theme.textMuted }
+                                    { k: qsTr("Tokens"),  v: pplHist.tokenCount + "/" + pplHist.maxTokens, col: theme.textPrimary },
+                                    { k: qsTr("Mean"), v: pplHist.tokenCount > 0 ? pplHist.meanPpl.toFixed(2) : "—", col: root.secondaryCol },
+                                    { k: qsTr("Max"),  v: pplHist.tokenCount > 0 ? pplHist.maxPpl.toFixed(1) : "—", col: pplHist.maxPpl > 6.0 ? "#FB7185" : theme.textPrimary },
+                                    { k: qsTr("Last"), v: pplHist.tokenCount > 0 ? pplHist.lastPpl.toFixed(2) : "—", col: theme.textMuted }
                                 ]
                                 delegate: Rectangle {
-                                    height: 20; width: pChip.implicitWidth + 10
+                                    height: 22; width: pChip.implicitWidth + 12
                                     radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     Text {
                                         id: pChip; anchors.centerIn: parent
                                         text: modelData.k + " " + modelData.v
-                                        font.family: "monospace"; font.pixelSize: 9; color: modelData.col
+                                        font.family: "monospace"; font.pixelSize: 11; color: modelData.col
                                     }
                                 }
                             }
@@ -844,7 +799,7 @@ Item {
                         Rectangle {
                             Layout.preferredWidth: 50; Layout.preferredHeight: 20
                             radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                            Text { anchors.centerIn: parent; text: qsTr("CLEAR"); font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pplHist.clear() }
                         }
                     }
@@ -872,8 +827,8 @@ Item {
                 // LEFT: Contracted Test-Inference / Calibrated Zero-Token Decision Probe Card
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 360
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    Layout.preferredHeight: Math.max(300, root.height - 500)
+                    radius: Math.min(6, theme.radius)
                     color: root.panelCol
                     border.width: 1; border.color: root.borderCol
 
@@ -887,35 +842,28 @@ Item {
                                 spacing: 4
                                 Repeater {
                                     model: [
-                                        { idx: 0, label: qsTr("CHAT") },
-                                        { idx: 1, label: qsTr("DECISION (0-TOK)") }
+                                        { idx: 0, label: qsTr("Chat") },
+                                        { idx: 1, label: qsTr("Decision (0 tokens)") }
                                     ]
-                                    delegate: Rectangle {
+                                    delegate: StudioButton {
                                         required property var modelData
-                                        readonly property bool sel: root.probeTab === modelData.idx
-                                        height: 22; width: modeLbl.implicitWidth + 12
-                                        radius: 3
-                                        color: sel ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.cellCol
-                                        border.width: 1; border.color: sel ? root.accentCol : root.borderCol
-                                        Text {
-                                            id: modeLbl; anchors.centerIn: parent
-                                            text: modelData.label
-                                            font.family: "monospace"; font.pixelSize: 9; font.bold: sel
-                                            color: sel ? theme.textPrimary : theme.textMuted
-                                        }
-                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.probeTab = modelData.idx }
+                                        text: modelData.label
+                                        compact: true
+                                        accent: root.accentCol
+                                        active: root.probeTab === modelData.idx
+                                        onClicked: root.probeTab = modelData.idx
                                     }
                                 }
                             }
 
                             OptionChip {
                                 visible: root.probeTab === 0
-                                label: root.chatThinkEnabled ? "● THINK" : "THINK"
+                                label: qsTr("Think")
                                 active: root.chatThinkEnabled
                                 activeColor: root.secondaryCol
                                 onClicked: root.chatThinkEnabled = !root.chatThinkEnabled
                             }
-                            Text { visible: root.probeTab === 0; text: qsTr("T %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                            Text { visible: root.probeTab === 0; text: qsTr("T %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
                             Slider { visible: root.probeTab === 0; id: tempSlider; Layout.preferredWidth: 68; from: 0.0; to: 1.5; value: 0.7 }
 
                             // Decision type & PMI toggles (when Decision mode selected)
@@ -934,7 +882,7 @@ Item {
                                         height: 20; width: dkLbl.implicitWidth + 10; radius: 3
                                         color: sel ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
                                         border.width: 1; border.color: sel ? root.secondaryCol : root.borderCol
-                                        Text { id: dkLbl; anchors.centerIn: parent; text: modelData.lbl; font.family: "monospace"; font.pixelSize: 8; font.bold: sel; color: sel ? theme.textPrimary : theme.textMuted }
+                                        Text { id: dkLbl; anchors.centerIn: parent; text: modelData.lbl; font.family: "monospace"; font.pixelSize: 10; font.bold: sel; color: sel ? theme.textPrimary : theme.textMuted }
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.decisionKind = modelData.k }
                                     }
                                 }
@@ -942,7 +890,7 @@ Item {
                                     height: 20; width: pmiLbl.implicitWidth + 10; radius: 3
                                     color: root.decisionPmi ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.cellCol
                                     border.width: 1; border.color: root.decisionPmi ? root.accentCol : root.borderCol
-                                    Text { id: pmiLbl; anchors.centerIn: parent; text: qsTr("PMI"); font.family: "monospace"; font.pixelSize: 8; font.bold: root.decisionPmi; color: root.decisionPmi ? theme.textPrimary : theme.textMuted }
+                                    Text { id: pmiLbl; anchors.centerIn: parent; text: qsTr("PMI"); font.family: "monospace"; font.pixelSize: 10; font.bold: root.decisionPmi; color: root.decisionPmi ? theme.textPrimary : theme.textMuted }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.decisionPmi = !root.decisionPmi }
                                 }
                             }
@@ -951,7 +899,7 @@ Item {
                             Text {
                                 visible: root.probeTab === 0
                                 text: engine.chatStats
-                                font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
                                 elide: Text.ElideRight; Layout.maximumWidth: 165
                             }
                             Text {
@@ -961,7 +909,7 @@ Item {
                                     if (!t) return ""
                                     return "0 tok · " + Math.round(t.total_ms || 0) + " ms"
                                 }
-                                font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
                             }
                         }
 
@@ -980,7 +928,7 @@ Item {
                                         id: promptInput
                                         anchors.fill: parent; anchors.margins: 6
                                         text: "Briefly explain how orthogonal Procrustes aligns concept manifolds across models."
-                                        font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                        font.pixelSize: 13; color: theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter; selectByMouse: true
                                         onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, root.chatThinkEnabled)
                                     }
@@ -991,8 +939,8 @@ Item {
                                     color: engine.chatBusy ? "#991B1B" : root.accentCol
                                     Text {
                                         anchors.centerIn: parent
-                                        text: engine.chatBusy ? qsTr("STOP") : qsTr("SEND")
-                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                        text: engine.chatBusy ? qsTr("Stop") : qsTr("Send")
+                                        font.family: "monospace"; font.pixelSize: 12; font.bold: true
                                         color: engine.chatBusy ? "#FEE2E2" : root.accentFgCol
                                     }
                                     MouseArea {
@@ -1007,7 +955,7 @@ Item {
                                     Layout.preferredWidth: 54; Layout.preferredHeight: 32
                                     radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                    Text { anchors.centerIn: parent; text: qsTr("CLR"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                    Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.clearChat() }
                                 }
                             }
@@ -1030,26 +978,27 @@ Item {
                                         Rectangle {
                                             visible: engine.chatReasoning.length > 0
                                             Layout.fillWidth: true
-                                            Layout.preferredHeight: thinkText.implicitHeight + 14
+                                            Layout.preferredHeight: chatReasoningColumn.implicitHeight + 14
                                             radius: 4
                                             color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
                                             border.width: 1
                                             border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
 
                                             ColumnLayout {
+                                                id: chatReasoningColumn
                                                 anchors.fill: parent; anchors.margins: 7; spacing: 3
                                                 Text {
-                                                    text: qsTr("THINKING")
-                                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                                    text: qsTr("Reasoning")
+                                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
                                                     color: root.secondaryCol
                                                 }
                                                 TextEdit {
-                                                    id: thinkText
+                                                    objectName: "chatReasoning_" + root.modelId
                                                     Layout.fillWidth: true
                                                     readOnly: true; selectByMouse: true
                                                     wrapMode: TextEdit.Wrap
                                                     text: engine.chatReasoning
-                                                    font.family: "monospace"; font.pixelSize: 10
+                                                    font.family: "monospace"; font.pixelSize: 12
                                                     color: "#94A3B8"
                                                 }
                                             }
@@ -1062,9 +1011,9 @@ Item {
                                             text: engine.chatContent.length > 0
                                                   ? engine.chatContent
                                                   : (engine.chatReasoning.length > 0
-                                                     ? qsTr("(Generating final response…)")
-                                                     : qsTr("(Send a prompt to stream reasoning + response here and plot per-token perplexity above)"))
-                                            font.family: "monospace"; font.pixelSize: 11
+                                                     ? qsTr("Generating the response…")
+                                                     : qsTr("Send a prompt to see the response and track perplexity by token."))
+                                            font.pixelSize: 14
                                             color: engine.chatContent.length > 0 ? theme.textPrimary : theme.textMuted
                                         }
                                     }
@@ -1085,7 +1034,7 @@ Item {
                                     id: decContextInput
                                     anchors.fill: parent; anchors.margins: 6
                                     text: "The patch passes all unit tests, reduces peak VRAM by 4.2 GiB, and introduces zero regressions."
-                                    font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                    font.pixelSize: 12; color: theme.textPrimary
                                     verticalAlignment: Text.AlignVCenter; selectByMouse: true
                                 }
                             }
@@ -1104,7 +1053,7 @@ Item {
                                               : (root.decisionKind === "choice"
                                                  ? "Which review action fits best?"
                                                  : "Rate the readiness of this patch for release.")
-                                        font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                        font.pixelSize: 12; color: theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter; selectByMouse: true
                                         onAccepted: if (!engine.decisionBusy) root.runCurrentDecisionProbe()
                                     }
@@ -1115,7 +1064,7 @@ Item {
                                     Text {
                                         anchors.centerIn: parent
                                         text: engine.decisionBusy ? qsTr("SCORING…") : qsTr("SCORE (0 TOK)")
-                                        font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                        font.family: "monospace"; font.pixelSize: 11; font.bold: true
                                         color: engine.decisionBusy ? "#FEF3C7" : root.accentFgCol
                                     }
                                     MouseArea {
@@ -1134,7 +1083,7 @@ Item {
                                     id: decOptionsInput
                                     anchors.fill: parent; anchors.margins: 5
                                     text: "Approve, Request Changes, Reject"
-                                    font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary
+                                    font.pixelSize: 12; color: theme.textPrimary
                                     verticalAlignment: Text.AlignVCenter; selectByMouse: true
                                 }
                             }
@@ -1160,7 +1109,7 @@ Item {
                                             Layout.fillWidth: true
                                             wrapMode: Text.Wrap
                                             text: qsTr("Click SCORE (0 TOK) to run a calibrated zero-output-token decision via POST /v1/decisions (supports yes_no, choice, rubric, surface-variant logsumexp pooling & PMI debiasing).")
-                                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                            font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                                         }
 
                                         RowLayout {
@@ -1173,7 +1122,7 @@ Item {
                                                     var ans = fr.type === "yes_no" ? (fr.label || String(fr.answer)) : String(fr.answer)
                                                     return qsTr("ANSWER: %1").arg(ans)
                                                 }
-                                                font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#86EFAC"
+                                                font.pixelSize: 14; font.bold: true; color: "#86EFAC"
                                             }
                                             Item { Layout.fillWidth: true }
                                             Text {
@@ -1184,7 +1133,7 @@ Item {
                                                     if (fr.expected_value !== undefined) s += " · E=" + Number(fr.expected_value).toFixed(2)
                                                     return s
                                                 }
-                                                font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                                font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
                                             }
                                         }
 
@@ -1215,8 +1164,8 @@ Item {
                                                 Layout.fillWidth: true; spacing: 2
                                                 RowLayout {
                                                     Layout.fillWidth: true
-                                                    Text { text: modelData.label; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
-                                                    Text { text: (modelData.prob * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.accentCol }
+                                                    Text { text: modelData.label; font.pixelSize: 12; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                                    Text { text: (modelData.prob * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentCol }
                                                 }
                                                 Rectangle {
                                                     Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: root.panelCol
@@ -1237,11 +1186,11 @@ Item {
                 // RIGHT: Live Server Readout (/v1/live/snapshot — monitors Studio, Hermes, CLI & legacy ports)
                 Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 360
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    Layout.preferredHeight: Math.max(300, root.height - 500)
+                    radius: Math.min(6, theme.radius)
                     color: root.panelCol
                     border.width: 1
-                    border.color: root.liveIsStreaming ? root.accentCol : root.borderCol
+                    border.color: root.borderCol
 
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: 10; spacing: 7
@@ -1253,8 +1202,8 @@ Item {
                                 color: root.liveIsStreaming ? "#22C55E" : (engine.liveRunId > 0 ? root.secondaryCol : "#475569")
                             }
                             Text {
-                                text: qsTr("LIVE READOUT")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol
+                                text: qsTr("Live output")
+                                font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
                             }
                             Rectangle {
                                 visible: engine.liveRunId > 0
@@ -1265,8 +1214,8 @@ Item {
                                 border.color: root.liveIsStreaming ? "#22C55E" : root.borderCol
                                 Text {
                                     id: liveBadgeTxt; anchors.centerIn: parent
-                                    text: root.liveIsStreaming ? qsTr("STREAMING") : qsTr("LAST RUN #%1").arg(engine.liveRunId)
-                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                    text: root.liveIsStreaming ? qsTr("Streaming") : qsTr("Run #%1").arg(engine.liveRunId)
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
                                     color: root.liveIsStreaming ? "#86EFAC" : theme.textMuted
                                 }
                             }
@@ -1278,7 +1227,7 @@ Item {
                                       .arg(engine.liveGeneratedTokens)
                                       .arg(engine.liveDecodeTps.toFixed(1))
                                       .arg(engine.liveMeanPpl > 0 ? engine.liveMeanPpl.toFixed(2) : "—")
-                                font.family: "monospace"; font.pixelSize: 9; color: root.secondaryCol
+                                font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
                                 elide: Text.ElideLeft
                             }
                         }
@@ -1292,7 +1241,7 @@ Item {
                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
                                 Text {
                                     text: engine.liveEndpoint.length > 0 ? engine.liveEndpoint : "/v1/live/snapshot"
-                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.secondaryCol
+                                    font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.secondaryCol
                                 }
                                 Rectangle { width: 1; height: 14; color: root.borderCol }
                                 Text {
@@ -1300,7 +1249,7 @@ Item {
                                     text: engine.livePromptPreview.length > 0
                                           ? engine.livePromptPreview
                                           : qsTr("Listening for live completions across Studio, Hermes, and local API clients…")
-                                    font.family: "monospace"; font.pixelSize: 9
+                                    font.family: "monospace"; font.pixelSize: 11
                                     color: engine.livePromptPreview.length > 0 ? theme.textPrimary : theme.textMuted
                                     elide: Text.ElideRight
                                 }
@@ -1325,26 +1274,28 @@ Item {
                                     Rectangle {
                                         visible: engine.liveReasoning.length > 0
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: liveThinkTxt.implicitHeight + 14
+                                        objectName: "liveReasoningBox_" + root.modelId
+                                        Layout.preferredHeight: liveReasoningColumn.implicitHeight + 14
                                         radius: 4
                                         color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
                                         border.width: 1
                                         border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
 
                                         ColumnLayout {
+                                            id: liveReasoningColumn
                                             anchors.fill: parent; anchors.margins: 7; spacing: 3
                                             Text {
-                                                text: qsTr("LIVE THINKING")
-                                                font.family: "monospace"; font.pixelSize: 8; font.bold: true
+                                                text: qsTr("Reasoning")
+                                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
                                                 color: root.secondaryCol
                                             }
                                             TextEdit {
-                                                id: liveThinkTxt
+                                                objectName: "liveReasoning_" + root.modelId
                                                 Layout.fillWidth: true
                                                 readOnly: true; selectByMouse: true
                                                 wrapMode: TextEdit.Wrap
                                                 text: engine.liveReasoning
-                                                font.family: "monospace"; font.pixelSize: 10
+                                                font.family: "monospace"; font.pixelSize: 12
                                                 color: "#94A3B8"
                                             }
                                         }
@@ -1354,12 +1305,13 @@ Item {
                                         Layout.fillWidth: true
                                         readOnly: true; selectByMouse: true
                                         wrapMode: TextEdit.Wrap
+                                        objectName: "liveAnswer_" + root.modelId
                                         text: engine.liveContent.length > 0
                                               ? engine.liveContent
                                               : (engine.liveReasoning.length > 0
-                                                 ? qsTr("(Streaming live reasoning…)")
-                                                 : qsTr("(No active server generation yet — completions from any client appear here in real time)"))
-                                        font.family: "monospace"; font.pixelSize: 11
+                                                 ? qsTr("Generating the response…")
+                                                 : qsTr("Waiting for a response from any connected client."))
+                                        font.pixelSize: 14
                                         color: engine.liveContent.length > 0 ? theme.textPrimary : theme.textMuted
                                     }
                                 }

@@ -13,6 +13,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegularExpression>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -204,7 +205,8 @@ QString shortDomainLabel(const QString &name) {
 
 }  // namespace
 
-XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
+XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : FlightCanvas(parent) {
+    connect(this, &FlightCanvas::presentationChanged, this, [this] { m_fbDirty = true; });
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setAcceptHoverEvents(true);
     setAntialiasing(true);
@@ -588,9 +590,54 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         return false;
     }
 
+    // XBRN v2 stores the two alignment matrices directly after the consensus
+    // vectors, before the per-model projections. Match the server summary
+    // format so a file opened offline never inherits another bundle's scores.
+    const auto members = meta.value(QStringLiteral("members")).toArray();
+    const auto remaining = f.bytesAvailable();
+    if (members.size() != M || (M && M > remaining / (2 * sizeof(float)) / M)) {
+        m_statusText = tr("Invalid Xenobrane member count or truncated alignment matrices");
+        emit bundleChanged();
+        return false;
+    }
+    const auto cells = static_cast<std::size_t>(M) * M;
+    std::vector<float> mnn(cells), cka(cells);
+    if (cells && (!readFloats(mnn) || !readFloats(cka))) {
+        m_statusText = tr("Could not read Xenobrane alignment matrices");
+        emit bundleChanged();
+        return false;
+    }
+    QStringList displayNames;
+    for (const auto &member : members) {
+        const auto entry = member.toObject();
+        const auto id = entry.value(QStringLiteral("model_id")).toString();
+        displayNames.append(entry.value(QStringLiteral("display_name")).toString(id));
+    }
+    const auto asList = [](const std::vector<float> &scores) {
+        QVariantList result;
+        result.reserve(scores.size());
+        for (float score : scores)
+            result.append(score);
+        return result;
+    };
+
+    probes()->reset();
+    m_projectionStart = f.pos();
+    m_projectionFile = path;
+    m_projectionTime = QFileInfo(f).lastModified().toMSecsSinceEpoch();
+    m_previewTrace = true;
     m_bundlePath = path;
     m_bundleId = meta.value(QStringLiteral("bundle_id")).toString(QFileInfo(path).baseName());
     m_bundleName = meta.value(QStringLiteral("name")).toString(m_bundleId);
+    m_bundleSummary = {
+        {QStringLiteral("bundle_id"), m_bundleId},
+        {QStringLiteral("name"), m_bundleName},
+        {QStringLiteral("concept_count"), C},
+        {QStringLiteral("k_dim"), K},
+        {QStringLiteral("member_names"), displayNames},
+        {QStringLiteral("mnn25_matrix"), asList(mnn)},
+        {QStringLiteral("cka_matrix"), asList(cka)}
+    };
     m_famTag = QStringLiteral("XBRN-v2 · %1C · %2D · %3M").arg(C).arg(K).arg(M);
     m_kDim = static_cast<int>(K);
     m_uXeno = std::move(uXeno);
@@ -657,6 +704,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         sm.insert(QStringLiteral("variance_captured"), jm.value(QStringLiteral("variance_captured")).toDouble(-1.0));
         sm.insert(QStringLiteral("effective_rank"), jm.value(QStringLiteral("effective_rank")).toDouble(-1.0));
         sm.insert(QStringLiteral("participation_ratio"), jm.value(QStringLiteral("participation_ratio")).toDouble(-1.0));
+        sm.insert(QStringLiteral("tap_labels"), jm["tap_labels"].toVariant());
         m_memberStats.append(sm);
     }
 
@@ -865,6 +913,9 @@ void XenobraneStudioItem::evalZToCoarse(const float *z, int kDim, std::vector<fl
 }
 
 void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
+    probes()->reset();
+    m_flightBundleId = result.value("bundle_id").toString();
+    m_previewTrace = false;
     m_traces.clear();
     m_visibleModels.clear();
     const int kDim = result.value(QStringLiteral("k_dim"), m_kDim > 0 ? m_kDim : 64).toInt();
@@ -947,6 +998,8 @@ void XenobraneStudioItem::ingestFlightResult(const QVariantMap &result) {
 }
 
 void XenobraneStudioItem::loadPreviewFlight(const QString &prompt, const QStringList &modelIds) {
+    probes()->reset();
+    m_previewTrace = true;
     m_traces.clear();
     m_visibleModels.clear();
     QStringList words = prompt.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -1563,6 +1616,7 @@ void XenobraneStudioItem::togglePlayOrbit() {
 }
 
 void XenobraneStudioItem::clearFlight() {
+    probes()->reset();
     m_playingFlight = false;
     m_playingOrbit = false;
     m_sweepingLayers = false;
@@ -2234,7 +2288,10 @@ void XenobraneStudioItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
     if (static_cast<int>(coarseGrid.size()) < kCoarseGrid || baseAlpha <= 2) return;
     auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
     const float boldFactor = float(std::clamp(0.45 + 0.45 * m_wireBoldness * double(widthScale), 0.25, 2.2));
-    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor), 14, 225);
+    const bool dense = detailedMesh();
+    const float crowding = std::min(1.f, 8.f / float(std::max<std::size_t>(1, m_activeGhosts.size())));
+    const float opacity = dense ? 1.f : .56f * crowding;
+    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor * opacity), dense ? 14 : 6, 225);
     const bool thick = (m_wireBoldness * double(widthScale)) >= 1.85;
     const int xRayAlpha = xRayWhenOccluded
                               ? std::clamp(int(float(alpha) * (0.14f + 0.26f * wEase)), 0, 110)
@@ -2288,8 +2345,8 @@ void XenobraneStudioItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
     for (int jw = 0; jw < kWLat; ++jw) {
         for (int iw = 0; iw < kWLon; ++iw) {
             const int idx = jw * kWLon + iw;
-            if (iw + 1 < kWLon) drawEdge(wv[idx], wv[idx + 1]);
-            if (jw + 1 < kWLat) drawEdge(wv[idx], wv[idx + kWLon]);
+            if (iw + 1 < kWLon && (dense || jw % 2 == 0 || jw == kWLat - 1)) drawEdge(wv[idx], wv[idx + 1]);
+            if (jw + 1 < kWLat && (dense || iw % 2 == 0 || iw == kWLon - 1)) drawEdge(wv[idx], wv[idx + kWLon]);
         }
     }
 }
@@ -2796,6 +2853,10 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 }
 
 void XenobraneStudioItem::paint(QPainter *painter) {
+    if (displayMode() != "stack") {
+        paintReadout(painter, readoutFrame());
+        return;
+    }
     const int W = std::max(1, int(std::round(width())));
     const int H = std::max(1, int(std::round(height())));
     if (W < 32 || H < 32) return;
@@ -2840,7 +2901,7 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             for (const auto &tr : m_traces) {
                 if (!m_visibleModels.contains(tr.modelId) || tr.activeCoarse.size() != kCoarseGrid) continue;
                 rasterizeWireMesh(tr.activeCoarse, 0.025f + mi * 0.022f, kActiveHScale * 0.94f,
-                                  tr.color.red(), tr.color.green(), tr.color.blue(), 128,
+                                  tr.color.red(), tr.color.green(), tr.color.blue(), detailedMesh() ? 128 : 92,
                                   1.0f, false, 0.035f, W, H, wEase);
                 ++mi;
             }
@@ -2891,7 +2952,7 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                                               : ((lIdx >= 0 && lIdx < labels.size()) ? labels[lIdx]
                                                                                      : QStringLiteral("D%1").arg(lIdx));
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
-            const QRectF r(sx - tw - 4.0, sy - 8.0, tw, 16.0);
+            const QRectF r(std::max(4.0, sx - tw - 4.0), sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
             const QColor col = isActive ? QColor(QStringLiteral("#FDE047"))
                                         : (isUp ? QColor(QStringLiteral("#38BDF8"))
@@ -3108,12 +3169,14 @@ void XenobraneStudioItem::paint(QPainter *painter) {
     }
 
     // PASS 10: Optional Top-5 Static Peak Labels + ★ Pinned Concept Beacon
-    if (m_showPeakLabels && !m_top10.empty()) {
+    const bool spotlight = !detailedMesh() && !m_showPeakLabels && m_pinnedConceptId < 0 &&
+                           !m_hoverSurfaceValid && m_sidebarHoverId < 0 && m_pins.empty() && !m_curTerrainDiverging;
+    if ((m_showPeakLabels || spotlight) && !m_top10.empty()) {
         QFont lblFont(QStringLiteral("monospace"), 8, QFont::DemiBold);
         painter->setFont(lblFont);
         QFontMetrics fm(lblFont);
         std::vector<QRectF> placed;
-        for (int rank = 0; rank < std::min(5, static_cast<int>(m_top10.size())); ++rank) {
+        for (int rank = 0; rank < std::min(spotlight ? 1 : 5, static_cast<int>(m_top10.size())); ++rank) {
             const int id = m_top10[static_cast<std::size_t>(rank)];
             const auto &c = m_concepts[static_cast<std::size_t>(id)];
             const float hS = std::max(0.f, sampleGrid(m_curZAct, c.lon, c.lat));
@@ -3122,6 +3185,10 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             rotWorld(wx, wy, wz, rx, ry, rz);
             if (wEase > 0.55f && rz < 0.05f) continue;
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (spotlight) {
+                drawPeakCallout(painter, {sx, sy}, c.name, m_rawSims[id], QColor("#f4b75b"));
+                break;
+            }
             if (sx < 14 || sx > W - 150 || sy < 56 || sy > H - 46) continue;
 
             const QColor col = (c.domainId >= 0 && std::size_t(c.domainId) < m_domains.size())
@@ -3207,4 +3274,188 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                                    std::max(m_hoverH, top.height), true);
         }
     }
+}
+
+FlightCanvas::Frame XenobraneStudioItem::readoutFrame() const {
+    Frame f;
+    f.accent = QColor("#ffc36c");
+    f.ground = QColor("#0b101d");
+    f.context = (m_previewTrace ? tr("Preview  ·  ") : QString()) + m_stepLabel;
+    if (m_traces.empty() || m_topConcepts.isEmpty() || (m_visibleModels.empty() && m_focusModel.isEmpty()))
+        return f;
+    f.selected = m_sidebarHoverId >= 0 ? m_sidebarHoverId : m_pinnedConceptId;
+    f.nx = kNLon;
+    f.ny = kNLat;
+    f.terrain = m_curZAct;
+    auto add = [&](int id, QColor color) {
+        auto &c = m_concepts[id];
+        f.rows.push_back({id, c.name, {c.lon, c.lat}, color, m_rawSims[id], {}});
+    };
+    for (const auto &v : m_topConcepts) {
+        const auto m = v.toMap();
+        add(m["id"].toInt(), QColor(m["color"].toString()));
+    }
+    if (m_pinnedConceptId >= 0 && m_pinnedConceptId < conceptCount() &&
+        std::find(m_top10.begin(), m_top10.end(), m_pinnedConceptId) == m_top10.end())
+        add(m_pinnedConceptId, f.accent);
+
+    if (displayMode() == "map") {
+        f.diverging = m_curTerrainDiverging;
+        f.positive = m_divPosCol;
+        f.negative = m_divNegCol;
+        f.difference = m_modelA + " − " + (m_compareMode == "diff" ? m_modelB :
+                       (m_focusModel.isEmpty() ? tr("Consensus") : m_focusModel));
+        if (!m_pins.empty()) f.context += tr("  ·  Sculpt preview");
+        return f;
+    }
+
+    if (!m_pins.empty()) f.context += tr("  ·  Scores before sculpting");
+    std::vector<float> z;
+    if (displayMode() == "models") {
+        for (const auto &trace : m_traces) {
+            if (!m_visibleModels.contains(trace.modelId)) continue;
+            if (trace.modelId == m_focusModel) f.activeColumn = double(f.columns.size());
+            sampleTraceZ(trace, m_tokenFrac, m_depthFrac, z);
+            const QString detail = trace.displayName + "  ·  " + trace.activeDepthLabel +
+                                   "  ·  " + trace.activeTokenText;
+            f.addColumn({trace.displayName, trace.modelId, detail, trace.color}, z, m_uXeno, m_kDim);
+        }
+    } else {
+        f.activeColumn = m_depthT;
+        // Each model has its own tap count. Reuse the stack's relative-depth
+        // interpolation and normalize the sum before computing cosine.
+        for (int d = 0; d < numTaps(); ++d) {
+            const double frac = double(d) / std::max(1, numTaps() - 1);
+            std::vector<float> sum(m_kDim);
+            for (const auto &trace : m_traces) {
+                if (m_focusModel.isEmpty() ? !m_visibleModels.contains(trace.modelId)
+                                           : m_focusModel != trace.modelId) continue;
+                sampleTraceZ(trace, m_tokenFrac, frac, z);
+                for (int k = 0; k < std::min(int(z.size()), m_kDim); ++k) sum[k] += z[k];
+            }
+            const float norm = std::sqrt(std::inner_product(sum.begin(), sum.end(), sum.begin(), 0.f));
+            for (auto &v : sum) v /= std::max(1.e-8f, norm);
+            const QString lbl = QString::number(qRound(100 * frac)) + "%";
+            f.addColumn({lbl, {}, tr("Relative depth %1").arg(lbl), {}}, sum, m_uXeno, m_kDim);
+        }
+    }
+    return f;
+}
+
+// XBRN v2 stores per-member tensors after the consensus and alignment matrices.
+// Seek to a single tap, keeping the full multi-GB bundle off the UI heap.
+void XenobraneStudioItem::prepareProbe(SelfieComparison::Reading &reading, int tap, int id,
+                                        const std::vector<float> &context) const {
+    QFile file(m_projectionFile);
+    if (!file.open(QIODevice::ReadOnly) ||
+        QFileInfo(file).lastModified().toMSecsSinceEpoch() != m_projectionTime) {
+        reading.error = tr("Bundle changed or missing. Reopen it and run a flight.");
+        return;
+    }
+    qint64 offset = m_projectionStart;
+    const qint64 dims = m_kDim;
+    reading.error = tr("No fitted projection for this model and depth");
+    if (dims < 1 || dims > 4096 || int(context.size()) != dims) return;
+    for (const auto &v : m_memberStats) {
+        const auto member = v.toMap();
+        const qint64 h = member["hidden_dim"].toInt(), taps = member["num_taps"].toInt();
+        if (h <= 0 || h > 131072 || taps <= 0 || taps > 4096) return;
+        const qint64 size = 4 * (taps * (2 + h + 2*h*dims + dims) + conceptCount()*dims);
+        if (offset > file.size() || size > file.size() - offset) return;
+        if (member["model_id"].toString() != reading.model) {
+            offset += size;
+            continue;
+        }
+        if (tap < 0 || tap >= taps || h*dims > 32*1024*1024) return;
+        const qint64 muX = offset + 8*taps;
+        const qint64 pinv = muX + 4*taps*h*(1+dims);
+        const qint64 muT = pinv + 4*taps*dims*h;
+        std::vector<float> x(h), inverse(dims*h), target(dims);
+        auto read = [&](qint64 at, std::vector<float> &vec) {
+            const qint64 bytes = 4 * qint64(vec.size());
+            return file.seek(at) && file.read(reinterpret_cast<char *>(vec.data()), bytes) == bytes;
+        };
+        qint32 block = -1;
+        if (!file.seek(offset + 4*tap) || file.read(reinterpret_cast<char *>(&block), 4) != 4 ||
+            !read(muX + 4*tap*h, x) || !read(pinv + 4*tap*dims*h, inverse) ||
+            !read(muT + 4*tap*dims, target)) return;
+        // Old NPZ builds stored ordinal tap numbers in place of block IDs.
+        // In that case the server may have sampled a different layer from
+        // the one used to fit this tap. Never mix that trace into the probe.
+        const auto labels = member["tap_labels"].toStringList();
+        std::vector<qint32> blocks(taps);
+        if (!file.seek(offset) || file.read(reinterpret_cast<char *>(blocks.data()), 4*taps) != 4*taps) return;
+        static const QRegularExpression explicitLayer(QStringLiteral(R"(^[LB](\d+)\b)"));
+        for (int i = 0; i < std::min(taps, qint64(labels.size())); ++i) {
+            const auto match = explicitLayer.match(labels[i]);
+            if (match.hasMatch() && match.captured(1).toInt() != blocks[i]) {
+                reading.conceptOnly = true;
+                break;
+            }
+        }
+        reading.block = reading.conceptOnly ? -1 : block;
+        const float *u = m_uXeno.data() + id*dims;
+        auto lift = [&](const float *z) {
+            auto result = x;
+            for (int k = 0; k < dims; ++k) {
+                const float value = z[k] - target[k];
+                for (int i = 0; i < h; ++i) result[i] += value * inverse[k*h + i];
+            }
+            return result;
+        };
+        auto normalize = [](std::vector<float> &vec) {
+            const double norm = std::sqrt(std::inner_product(vec.begin(), vec.end(), vec.begin(), 0.));
+            if (!std::isfinite(norm) || norm < 1.e-8) return false;
+            for (float &x : vec) x /= norm;
+            return true;
+        };
+        // Match the sub-peak decoder's 85/15 mix, reconstructing the context
+        // from this trace because XBRN flights carry Z, not raw residuals.
+        auto value = lift(u);
+        if (!normalize(value)) return;
+        if (!reading.conceptOnly) {
+            auto local = lift(context.data());
+            if (!normalize(local)) return;
+            for (int i = 0; i < h; ++i) value[i] = .85f * value[i] + .15f * local[i];
+            if (!normalize(value)) return;
+        }
+        reading.residual = QByteArray(reinterpret_cast<const char *>(value.data()), h * 4);
+        reading.error.clear();
+        return;
+    }
+}
+
+void XenobraneStudioItem::captureProbe(int id, QPointF location) {
+    auto at = [&](int i) { return QPointF(m_concepts[i].lon, m_concepts[i].lat); };
+    if (id < 0) id = nearestConcept(location, conceptCount(), at);
+    if (id < 0 || id >= conceptCount()) return;
+    SelfieComparison::Point p;
+    p.id = id;
+    p.location = at(id);
+    p.name = m_concepts[id].name;
+    p.context = m_stepLabel;
+    p.key = QString("%1/%2/%3/%4").arg(id).arg(m_tokenFrac, 0, 'g', 12).arg(m_depthFrac, 0, 'g', 12)
+            .arg(m_visibleModels.join(','));
+    for (const auto &trace : m_traces) {
+        if (!m_visibleModels.contains(trace.modelId) || trace.numTaps <= 0 || trace.numTokens <= 0) continue;
+        SelfieComparison::Reading reading;
+        reading.model = trace.modelId;
+        reading.name = trace.displayName;
+        reading.depth = trace.activeDepthLabel;
+        reading.token = trace.activeTokenText;
+        const int tap = qRound(m_depthFrac * (trace.numTaps - 1));
+        if (m_previewTrace || !m_bundleLoaded || m_flightBundleId != m_bundleId) {
+            reading.error = tr("Open the matching bundle and run a flight");
+        } else if (trace.kDim != m_kDim || trace.zEma.size() !=
+                   size_t(trace.numTokens) * trace.numTaps * m_kDim) {
+            reading.error = tr("Trace dimensions do not match this bundle");
+        } else {
+            std::vector<float> z;
+            sampleTraceZ(trace, m_tokenFrac, double(tap)/std::max(1,trace.numTaps-1), z);
+            reading.cosine = std::inner_product(z.begin(), z.end(), m_uXeno.data() + size_t(id)*m_kDim, 0.);
+            prepareProbe(reading, tap, id, z);
+        }
+        p.readings.push_back(std::move(reading));
+    }
+    probes()->add(std::move(p));
 }

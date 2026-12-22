@@ -61,17 +61,17 @@ Item {
 
     readonly property var subPages: {
         var list = [
-            { id: "telemetry", label: qsTr("TELEMETRY & LOADER") },
-            { id: "autobrane", label: qsTr("AUTOBRANE") },
-            { id: "affect",    label: qsTr("AFFECT LAB") },
-            { id: "lens",      label: qsTr("LENS LAB") },
-            { id: "space",     label: qsTr("SPACE") },
-            { id: "console",   label: qsTr("CONSOLE") },
-            { id: "loom",      label: qsTr("LOOM") }
+            { id: "telemetry", label: qsTr("Telemetry") },
+            { id: "autobrane", label: qsTr("Autobrane") },
+            { id: "affect",    label: qsTr("Affect lab") },
+            { id: "lens",      label: qsTr("Lens lab") },
+            { id: "space",     label: qsTr("Space") },
+            { id: "console",   label: qsTr("Console") },
+            { id: "loom",      label: qsTr("Loom") }
         ]
         if (isBraid) {
-            list.push({ id: "selves", label: qsTr("SELVES") })
-            list.push({ id: "links",  label: qsTr("LINKS") })
+            list.push({ id: "selves", label: qsTr("Selves") })
+            list.push({ id: "links",  label: qsTr("Links") })
         }
         return list
     }
@@ -80,142 +80,54 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // ── SUB-NAVIGATION BAR ───────────────────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 40
+            Layout.preferredHeight: 46
             color: ws.panelCol
-
-            Rectangle {
-                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                height: 1; color: ws.borderCol
-            }
-
+            Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: ws.borderCol }
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 14
-                spacing: 10
-
-                // Active Model identity badge
-                Row {
-                    spacing: 7
-                    Layout.alignment: Qt.AlignVCenter
-                    Image {
-                        width: 18; height: 18
-                        source: ws.logoPath
-                        sourceSize: Qt.size(36, 36)
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        text: ws.displayName
-                        font.family: "monospace"
-                        font.pixelSize: 12
-                        font.bold: true
-                        color: theme.textPrimary
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
+                spacing: 0
+                Text {
+                    text: ws.displayName
+                    color: theme.textPrimary
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    Layout.maximumWidth: ws.width < 1120 ? 170 : 275
+                    elide: Text.ElideRight
+                    Layout.rightMargin: ws.width < 1120 ? 12 : 24
                 }
-
-                Rectangle { width: 1; height: 18; color: ws.borderCol }
-
-                // Sub-page pills
-                Row {
-                    spacing: 4
-                    Layout.alignment: Qt.AlignVCenter
-                    Repeater {
-                        model: ws.subPages
-                        delegate: Rectangle {
-                            id: subPill
-                            readonly property bool active: ws.currentSubPage === index
-                            readonly property string badgeText: {
-                                if (modelData.id === "autobrane" && ws.armedPins > 0) return String(ws.armedPins)
-                                if (modelData.id === "affect" && ws.activeSteeringCount > 0) return ws.activeSteeringCount + " ON"
-                                if (modelData.id === "affect" && ws.steeringCount > 0) return String(ws.steeringCount)
-                                if (modelData.id === "space" && spacePage.loaded) return Math.round(spacePage.tokenCount / 1000) + "K"
-                                if (modelData.id === "loom" && loomPage.nodeCount > 0) return loomPage.nodeCount + "N"
-                                return ""
-                            }
-                            readonly property color badgeCol: {
-                                if (modelData.id === "autobrane") return "#F59E0B"
-                                if (modelData.id === "affect" && ws.activeSteeringCount > 0) return "#34D399"
-                                return ws.cellCol
-                            }
-                            height: 26
-                            width: subRow.implicitWidth + 16
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                            color: active
-                                   ? Qt.rgba(ws.accentCol.r, ws.accentCol.g, ws.accentCol.b, 0.24)
-                                   : (subHov.hovered ? Qt.rgba(1, 1, 1, 0.05) : "transparent")
-                            border.width: active ? 1 : 0
-                            border.color: ws.accentCol
-
-                            Row {
-                                id: subRow
-                                anchors.centerIn: parent
-                                spacing: 5
-                                Text {
-                                    id: subTxt
-                                    text: modelData.label
-                                    font.family: "monospace"
-                                    font.pixelSize: 10
-                                    font.bold: subPill.active
-                                    color: subPill.active ? theme.textPrimary : theme.textMuted
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                                Rectangle {
-                                    visible: subPill.badgeText.length > 0
-                                    height: 14
-                                    width: Math.max(16, bTxt.implicitWidth + 7)
-                                    radius: 3
-                                    color: subPill.badgeCol
-                                    border.width: subPill.badgeCol === ws.cellCol ? 1 : 0
-                                    border.color: ws.borderCol
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    Text {
-                                        id: bTxt
-                                        anchors.centerIn: parent
-                                        text: subPill.badgeText
-                                        font.family: "monospace"
-                                        font.pixelSize: 8
-                                        font.bold: true
-                                        color: subPill.badgeCol === ws.cellCol ? ws.secondaryCol : "#070912"
-                                    }
-                                }
-                            }
-
-                            HoverHandler { id: subHov }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: ws.currentSubPage = index
-                            }
+                Repeater {
+                    model: ws.subPages
+                    delegate: StudioTab {
+                        required property var modelData
+                        required property int index
+                        objectName: "workspace_" + ws.modelId + "_" + modelData.id
+                        text: modelData.label
+                        selected: ws.currentSubPage === index
+                        compact: ws.width < 1160
+                        Layout.fillHeight: true
+                        accent: ws.accentCol
+                        badge: {
+                            if (modelData.id === "autobrane" && ws.armedPins > 0) return String(ws.armedPins)
+                            if (modelData.id === "affect" && ws.activeSteeringCount > 0) return qsTr("%1 on").arg(ws.activeSteeringCount)
+                            if (modelData.id === "affect" && ws.steeringCount > 0) return String(ws.steeringCount)
+                            if (modelData.id === "space" && spacePage.loaded) return Math.round(spacePage.tokenCount / 1000) + "K"
+                            if (modelData.id === "loom" && loomPage.nodeCount > 0) return loomPage.nodeCount + "N"
+                            return ""
                         }
+                        badgeColor: modelData.id === "autobrane" ? "#f1b461" : modelData.id === "affect" && ws.activeSteeringCount ? "#63ceae" : ws.secondaryCol
+                        onClicked: ws.currentSubPage = index
                     }
                 }
-
                 Item { Layout.fillWidth: true }
-
-                // Quick Load / Swap indicator
-                Rectangle {
-                    Layout.preferredHeight: 24
-                    Layout.preferredWidth: stTxt.implicitWidth + 16
-                    radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                    color: ws.loadedNow
-                           ? Qt.rgba(0.13, 0.77, 0.37, 0.16)
-                           : ws.cellCol
-                    border.width: 1
-                    border.color: ws.loadedNow ? "#22C55E" : ws.borderCol
-
-                    Text {
-                        id: stTxt
-                        anchors.centerIn: parent
-                        text: ws.loadedNow ? qsTr("ACTIVE IN VRAM") : qsTr("STANDBY")
-                        font.family: "monospace"
-                        font.pixelSize: 9
-                        font.bold: true
-                        color: ws.loadedNow ? "#86EFAC" : theme.textMuted
-                    }
+                Text {
+                    visible: ws.width >= 1080
+                    text: ws.loadedNow ? qsTr("In VRAM") : qsTr("Standby")
+                    font.pixelSize: 12
+                    color: ws.loadedNow ? "#71d5ad" : theme.textMuted
                 }
             }
         }

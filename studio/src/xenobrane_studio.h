@@ -3,7 +3,7 @@
 #include <QColor>
 #include <QImage>
 #include <QPointF>
-#include <QQuickPaintedItem>
+#include "flight_canvas.h"
 #include <QRectF>
 #include <QString>
 #include <QStringList>
@@ -25,11 +25,12 @@
 //   - Pixel-exact Hover-to-Focus Spike Inspector, Top-10 Live Neuralese Mind Reader, Clickable Token Filmstrip
 //   - Live Optics (stackGap, emaBeta, flightSpeed, fmriSharpness, wireBoldness), Depth Sweep & Orbit playback
 //   - Interactive 3D Draggable Sculpt Pin Orbs (+beta excite / -beta ablate), Lock, Locate & Cross-Model Porting
-class XenobraneStudioItem : public QQuickPaintedItem {
+class XenobraneStudioItem : public FlightCanvas {
     Q_OBJECT
     Q_PROPERTY(QString bundlePath READ bundlePath WRITE setBundlePath NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleId READ bundleId NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleName READ bundleName NOTIFY bundleChanged)
+    Q_PROPERTY(QVariantMap bundleSummary READ bundleSummary NOTIFY bundleChanged)
     Q_PROPERTY(QString famTag READ famTag NOTIFY bundleChanged)
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY bundleChanged)
     Q_PROPERTY(int kDim READ kDim NOTIFY bundleChanged)
@@ -103,6 +104,7 @@ public:
 
     QString bundleId() const { return m_bundleId; }
     QString bundleName() const { return m_bundleName; }
+    QVariantMap bundleSummary() const { return m_bundleSummary; }
     QString famTag() const { return m_famTag; }
     int conceptCount() const { return static_cast<int>(m_concepts.size()); }
     int kDim() const { return m_kDim; }
@@ -258,6 +260,15 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
+    Frame readoutFrame() const;
+    void captureProbe(int id, QPointF mapLocation) override;
+    bool m_previewTrace = true;
+    QString m_flightBundleId;
+    QString m_projectionFile;
+    qint64 m_projectionStart = 0;
+    qint64 m_projectionTime = 0;
+    void prepareProbe(SelfieComparison::Reading &reading, int tap, int id,
+                      const std::vector<float> &context) const;
     static constexpr int kNLon = 120;
     static constexpr int kNLat = 60;
     static constexpr int kNGrid = kNLon * kNLat;
@@ -390,6 +401,7 @@ private:
     QString m_bundleName = QStringLiteral("Canonical Concept Atlas (Preview)");
     QString m_famTag = QStringLiteral("XBRN-v2 · Shared Consensus");
     bool m_bundleLoaded = false;
+    QVariantMap m_bundleSummary;
     QString m_statusText =
         QStringLiteral("Shared Xenobrane Cortical Stack · Hover spikes, drag 3D orbs, or port pins to models");
 

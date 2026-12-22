@@ -344,7 +344,8 @@ inline float f16BitsToF32(std::uint16_t h) {
 }  // namespace
 
 AutobraneFlightItem::AutobraneFlightItem(QQuickItem *parent)
-    : QQuickPaintedItem(parent) {
+    : FlightCanvas(parent) {
+    connect(this, &FlightCanvas::presentationChanged, this, [this] { m_fbDirty = true; });
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setAcceptHoverEvents(true);
     setRenderTarget(QQuickPaintedItem::Image);
@@ -550,6 +551,7 @@ void AutobraneFlightItem::setGenerationBusy(bool v) {
 void AutobraneFlightItem::setModelKey(const QString &key) {
     const QString k = key.trimmed();
     if (m_modelKey == k) return;
+    probes()->reset();
     m_modelKey = k;
     emit modelKeyChanged();
 }
@@ -767,6 +769,7 @@ void AutobraneFlightItem::buildPreviewAtlas() {
     rebuildFidelityGrid();
 
     // Seed a rich 16-token preview cortical trajectory so solid terrain, L±1 ghosts, full stack, pillar & mind reader are live!
+    probes()->reset();
     m_steps.clear();
     static const char *kPreviewToks[16] = {
         "[THINK]", "Consider", "orthogonal", "Procrustes", "manifolds", "across",
@@ -1052,6 +1055,7 @@ void AutobraneFlightItem::loadPackFile() {
     m_tapPinv.assign(T, {});
     m_liveFrameDirty = false;
     m_tokenListDirty = false;
+    probes()->reset();
     m_steps.clear();
     m_flightTokens.clear();
     m_lastIngestedPos = -1;
@@ -1522,6 +1526,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
     // Drop synthetic preview trajectory the instant the first genuine live tap arrives!
     if (m_hasPreviewSteps) {
         clearPeakDecodeState();
+        probes()->reset();
         m_steps.clear();
         m_hasPreviewSteps = false;
         m_lastIngestedPos = -1;
@@ -1543,6 +1548,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         (pos <= m_lastIngestedPos || (isPrefill && !m_steps.back().isPrefill));
     if (newGenReset) {
         clearPeakDecodeState();
+        probes()->reset();
         m_steps.clear();
         m_playT = 0.0;
         if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
@@ -2374,6 +2380,7 @@ void AutobraneFlightItem::clearFlight() {
     m_liveFrameDirty = false;
     m_tokenListDirty = false;
     m_hasPreviewSteps = false;
+    probes()->reset();
     m_steps.clear();
     m_lastIngestedPos = -1;
     m_playingFlight = false;
@@ -2711,7 +2718,10 @@ void AutobraneFlightItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
     if (!m_pack || static_cast<int>(coarseGrid.size()) < kCoarseGrid || baseAlpha <= 2) return;
     auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
     const float boldFactor = float(std::clamp(0.45 + 0.45 * m_wireBoldness * double(widthScale), 0.25, 2.2));
-    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor), 14, 225);
+    const bool dense = detailedMesh();
+    const float crowding = std::min(1.f, 8.f / float(std::max<std::size_t>(1, m_activeGhosts.size())));
+    const float opacity = dense ? 1.f : .56f * crowding;
+    const int alpha = std::clamp(int(float(baseAlpha) * boldFactor * opacity), dense ? 14 : 6, 225);
     const bool thick = (m_wireBoldness * double(widthScale)) >= 1.85;
     const int xRayAlpha = xRayWhenOccluded
                               ? std::clamp(int(float(alpha) * (0.12f + 0.28f * wEase)), 0, 110)
@@ -2764,6 +2774,7 @@ void AutobraneFlightItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
     };
 
     for (int jw = 0; jw < kWLat; ++jw) {
+        if (!dense && jw % 2 && jw != kWLat - 1) continue;
         const int row = jw * kWLon;
         for (int iw = 0; iw < kWLon - 1; ++iw) {
             drawEdge(wv[static_cast<std::size_t>(row + iw)],
@@ -2771,6 +2782,7 @@ void AutobraneFlightItem::rasterizeWireMesh(const std::vector<float> &coarseGrid
         }
     }
     for (int iw = 0; iw < kWLon; ++iw) {
+        if (!dense && iw % 2 && iw != kWLon - 1) continue;
         for (int jw = 0; jw < kWLat - 1; ++jw) {
             drawEdge(wv[static_cast<std::size_t>(jw * kWLon + iw)],
                      wv[static_cast<std::size_t>((jw + 1) * kWLon + iw)]);
@@ -4754,6 +4766,10 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         m_liveFrameDirty = false;
         syncFrame(false);
     }
+    if (displayMode() != "stack") {
+        paintReadout(painter, readoutFrame());
+        return;
+    }
     const int W = std::max(1, int(std::round(width())));
     const int H = std::max(1, int(std::round(height())));
     if (m_fb.width() != W || m_fb.height() != H) {
@@ -4846,7 +4862,7 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                                            ? pk.tapLabels[lIdx]
                                            : QString("L%1").arg(lIdx));
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
-            const QRectF r(sx - tw - 4.0, sy - 8.0, tw, 16.0);
+            const QRectF r(std::max(4.0, sx - tw - 4.0), sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
             const QColor col = isActive ? QColor("#FDE047")
                                         : (isUp ? QColor("#38BDF8") : QColor("#FA7A6B"));
@@ -5174,12 +5190,14 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         }
     }
 
-    if (m_showPeakLabels && !m_top10.empty()) {
+    const bool spotlight = !detailedMesh() && !m_showPeakLabels && m_pinnedConceptId < 0 &&
+                           !m_hoverSurfaceValid && m_sidebarHoverId < 0 && m_sculptPins.empty();
+    if ((m_showPeakLabels || spotlight) && !m_top10.empty()) {
         QFont lblFont("monospace", 8, QFont::DemiBold);
         painter->setFont(lblFont);
         QFontMetrics fm(lblFont);
 
-        for (int rank = 0; rank < std::min(5, static_cast<int>(m_top10.size())); ++rank) {
+        for (int rank = 0; rank < std::min(spotlight ? 1 : 5, static_cast<int>(m_top10.size())); ++rank) {
             const int id = m_top10[rank];
             const float hS = sampleGrid(m_curZAct, pk.lon[id], pk.lat[id]);
             float wx, wy, wz, rx, ry, rz, sx, sy, zd;
@@ -5187,6 +5205,10 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             rotWorld(wx, wy, wz, rx, ry, rz);
             if (wEase > 0.55f && rz < 0.05f) continue;
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (spotlight) {
+                drawPeakCallout(painter, {sx, sy}, pk.concepts[id].name, m_rawSims[id], m_accent);
+                break;
+            }
 
             QColor pinCol = rank < 3 ? QColor("#FFFFFF") : QColor("#60B8FF");
             const int di = pk.concepts[id].domainIdx;
@@ -5503,4 +5525,81 @@ void AutobraneFlightItem::wheelEvent(QWheelEvent *event) {
     m_fbDirty = true;
     update();
     event->accept();
+}
+
+FlightCanvas::Frame AutobraneFlightItem::readoutFrame() const {
+    Frame f;
+    f.accent = m_accent;
+    f.ground = m_bgColor;
+    f.context = (m_hasPreviewSteps ? tr("Preview  ·  ") : QString()) + m_stepLabel;
+    if (!m_pack || m_steps.empty() || m_top10.empty()) return f;
+    f.selected = m_sidebarHoverId >= 0 ? m_sidebarHoverId : m_pinnedConceptId;
+    f.nx = kNLon;
+    f.ny = kNLat;
+    f.terrain = m_curZAct;
+    const auto &pk = *m_pack;
+    auto add = [&](int id, QColor color) {
+        f.rows.push_back({id, pk.concepts[id].name, {pk.lon[id], pk.lat[id]}, color, m_rawSims[id], {}});
+    };
+    for (const auto &v : m_topConcepts) {
+        const auto m = v.toMap();
+        add(m["id"].toInt(), QColor(m["color"].toString()));
+    }
+    if (m_pinnedConceptId >= 0 && m_pinnedConceptId < pk.numConcepts &&
+        std::find(m_top10.begin(), m_top10.end(), m_pinnedConceptId) == m_top10.end())
+        add(m_pinnedConceptId, f.accent);
+
+    if (displayMode() == "map") {
+        if (m_sculptPreviewActive) f.context += tr("  ·  Sculpt preview");
+        return f;
+    }
+    if (m_sculptPreviewActive && !m_sculptPins.empty()) f.context += tr("  ·  Scores before sculpting");
+    f.activeColumn = m_depthT;
+    const auto labels = tapLabels();
+    for (int d = 0; d < numTaps(); ++d) {
+        std::vector<float> z;
+        sampleZ(m_playT, d, z);
+        f.addColumn({labels.value(d, QString("D%1").arg(d)), {}, {}, {}}, z, pk.uXeno, pk.kDim);
+    }
+    return f;
+}
+
+void AutobraneFlightItem::captureProbe(int id, QPointF location) {
+    if (!m_pack || m_steps.empty()) return;
+    const auto &pk = *m_pack;
+    auto at = [&](int i) { return QPointF(pk.lon[i], pk.lat[i]); };
+    if (id < 0) id = nearestConcept(location, pk.numConcepts, at);
+    if (id < 0 || id >= pk.numConcepts) return;
+    const int step = std::clamp(qRound(m_playT), 0, int(m_steps.size())-1);
+    const int depth = std::clamp(qRound(m_depthT), 0, pk.numTaps-1);
+    SelfieComparison::Point p;
+    p.id = id;
+    p.location = at(id);
+    p.name = pk.concepts[id].name;
+    p.context = m_stepLabel;
+    p.key = QString("%1/%2/%3").arg(id).arg(m_steps[step].seq).arg(depth);
+    SelfieComparison::Reading r;
+    r.name = r.model = m_modelKey;
+    r.token = m_steps[step].tokText;
+    r.depth = tapLabels().value(depth);
+    r.block = depth < int(pk.tapBlocks.size()) ? pk.tapBlocks[depth] : depth;
+    if (m_hasPreviewSteps || m_isPreviewAtlas || m_modelKey.isEmpty()) {
+        r.error = tr("Open a fitted pack and capture live tokens");
+    } else {
+        std::vector<float> z;
+        sampleZ(step, depth, z);
+        r.cosine = std::inner_product(z.begin(), z.end(), pk.uXeno.data() + size_t(id)*pk.kDim, 0.);
+        bool bridged = false;
+        // Select a one-concept cluster even for the leading peak. Two different
+        // probes at one token must not both decode the same whole-token state.
+        const auto residual = buildPeakResidualVector(step, depth, true,
+                                                     {{id, float(r.cosine), 1.f, 1.f}}, &bridged);
+        if (bridged) r.depth += tr(" · via %1").arg(tapLabels().value(semanticAnchorTap()));
+        if (residual.size() != size_t(pk.hiddenDim) ||
+            !std::all_of(residual.begin(), residual.end(), [](float v) {return std::isfinite(v);}))
+            r.error = tr("No residual at this depth");
+        else r.residual = QByteArray(reinterpret_cast<const char *>(residual.data()), 4 * pk.hiddenDim);
+    }
+    p.readings.push_back(std::move(r));
+    probes()->add(std::move(p));
 }

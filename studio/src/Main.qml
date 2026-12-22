@@ -18,21 +18,13 @@ ApplicationWindow {
     Material.accent: win.accentCol
     Material.roundedScale: theme.radius
 
-    // Smoothly animated active-tab runner theme palette
-    property color groundCol: theme.ground
-    property color panelCol: theme.panel
-    property color cellCol: theme.cell
-    property color borderCol: theme.border
-    property color accentCol: theme.tabAccent
-    property color secondaryCol: theme.tabSecondary
-    property color accentFgCol: theme.tabAccentForeground
-
-    Behavior on groundCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on panelCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on cellCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on borderCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on accentCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
-    Behavior on secondaryCol { ColorAnimation { duration: 220; easing.type: Easing.OutCubic } }
+    readonly property color groundCol: theme.studio.ground
+    readonly property color panelCol: theme.studio.panel
+    readonly property color cellCol: theme.studio.cell
+    readonly property color borderCol: theme.studio.border
+    readonly property color accentCol: theme.studio.accent
+    readonly property color secondaryCol: theme.studio.secondary
+    readonly property color accentFgCol: "#0d1119"
 
     property bool helpVisible: false
     property bool liveDrawerExpanded: false
@@ -127,7 +119,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputFocused
+        enabled: !win.textInputFocused && !(win.activeFocusItem instanceof AbstractButton) && !win.helpVisible
         onActivated: engine.toggleServer(win.activeModelTabId)
     }
     Shortcut {
@@ -184,374 +176,12 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // ── TOP-LEVEL LOGO-ONLY TAB BAR ───────────────────────────────────────────────────────
-            Rectangle {
-                id: topBar
+            StudioBar {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 54
-                color: win.panelCol
-                border.width: 0
-
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    height: 1
-                    color: win.borderCol
-                }
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 8
-
-                    // 8 Model Logo-Only Tabs (Tab 0 = Xenobrane, Tabs 1..7 = 7 Frontier Models)
-                    Row {
-                        spacing: 6
-                        Layout.alignment: Qt.AlignVCenter
-
-                        Repeater {
-                            model: theme.tabs
-                            delegate: Item {
-                                id: tabBtn
-                                width: 52
-                                height: 42
-                                readonly property bool selected: theme.activeTab === modelData.index
-                                readonly property bool isXeno: modelData.isXenobrane
-                                readonly property var mInfo: (!isXeno && engine.backends && engine.backends[modelData.id]) ? engine.backends[modelData.id] : null
-                                readonly property bool isLoaded: !isXeno && (engine.activeModel === modelData.id || Boolean(mInfo && mInfo.telemetry && mInfo.telemetry.loaded))
-                                readonly property bool isSwappingTarget: !isXeno && engine.swapping && engine.activeOperation.indexOf(modelData.id) >= 0
-                                readonly property int armedPins: isXeno ? 0 : Number((mInfo && mInfo.armed_sculpt_locks) || 0)
-                                readonly property color tabAcc: modelData.accent
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
-                                    color: tabBtn.selected
-                                           ? Qt.rgba(tabBtn.tabAcc.r, tabBtn.tabAcc.g, tabBtn.tabAcc.b, 0.20)
-                                           : (tabHover.hovered ? Qt.rgba(1, 1, 1, 0.06) : "transparent")
-                                    border.width: tabBtn.selected ? 1.5 : 1
-                                    border.color: tabBtn.selected
-                                                  ? tabBtn.tabAcc
-                                                  : (tabHover.hovered ? win.borderCol : "transparent")
-
-                                    Behavior on color { ColorAnimation { duration: 150 } }
-                                    Behavior on border.color { ColorAnimation { duration: 150 } }
-
-                                    // Active bottom accent bar
-                                    Rectangle {
-                                        visible: tabBtn.selected
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        anchors.bottom: parent.bottom
-                                        anchors.bottomMargin: 2
-                                        width: 24
-                                        height: 2.5
-                                        radius: 1.5
-                                        color: tabBtn.tabAcc
-                                    }
-
-                                    // Crisp SVG Model Logo ONLY (never runner nicknames!)
-                                    Image {
-                                        anchors.centerIn: parent
-                                        width: 28
-                                        height: 28
-                                        source: modelData.logo
-                                        sourceSize: Qt.size(56, 56)
-                                        smooth: true
-                                        mipmap: true
-                                        opacity: tabBtn.selected || tabHover.hovered ? 1.0 : 0.78
-                                        Behavior on opacity { NumberAnimation { duration: 140 } }
-                                    }
-
-                                    // Live status dot (top-right): loaded (bright emerald) or swapping (amber)
-                                    Rectangle {
-                                        visible: tabBtn.isLoaded || tabBtn.isSwappingTarget
-                                        width: 8
-                                        height: 8
-                                        radius: 4
-                                        anchors.top: parent.top
-                                        anchors.right: parent.right
-                                        anchors.topMargin: 4
-                                        anchors.rightMargin: 4
-                                        color: tabBtn.isSwappingTarget ? "#F59E0B" : "#22C55E"
-                                        border.width: 1
-                                        border.color: win.panelCol
-                                    }
-
-                                    // Armed sculpt pins badge (bottom-right)
-                                    Rectangle {
-                                        visible: tabBtn.armedPins > 0
-                                        height: 14
-                                        width: Math.max(14, pinBadgeTxt.implicitWidth + 6)
-                                        radius: 7
-                                        anchors.bottom: parent.bottom
-                                        anchors.right: parent.right
-                                        anchors.bottomMargin: 3
-                                        anchors.rightMargin: 3
-                                        color: "#F59E0B"
-                                        Text {
-                                            id: pinBadgeTxt
-                                            anchors.centerIn: parent
-                                            text: tabBtn.armedPins
-                                            font.family: "monospace"
-                                            font.pixelSize: 9
-                                            font.bold: true
-                                            color: "#070912"
-                                        }
-                                    }
-                                }
-
-                                // Separator line right after Tab 0 (Xenobrane)
-                                Rectangle {
-                                    visible: tabBtn.isXeno
-                                    width: 1
-                                    height: 24
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    anchors.left: parent.right
-                                    anchors.leftMargin: 3
-                                    color: win.borderCol
-                                }
-
-                                HoverHandler { id: tabHover }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: theme.activeTab = modelData.index
-                                }
-
-                                ToolTip.visible: tabHover.hovered
-                                ToolTip.delay: 220
-                                ToolTip.text: {
-                                    var tip = modelData.displayName
-                                    if (tabBtn.isLoaded) tip += " · " + qsTr("Loaded")
-                                    else if (tabBtn.isSwappingTarget) tip += " · " + qsTr("Swapping…")
-                                    if (tabBtn.armedPins > 0) tip += " · " + qsTr("%n pins", "", tabBtn.armedPins)
-                                    return tip
-                                }
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    // Dynamic Hardware Summary Pill (zero hardcoded GPU/CPU names!)
-                    Rectangle {
-                        Layout.preferredHeight: 30
-                        Layout.preferredWidth: hwRow.implicitWidth + 18
-                        radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                        color: win.cellCol
-                        border.width: 1
-                        border.color: win.borderCol
-
-                        Row {
-                            id: hwRow
-                            anchors.centerIn: parent
-                            spacing: 10
-
-                            Row {
-                                spacing: 5
-                                anchors.verticalCenter: parent.verticalCenter
-                                Rectangle {
-                                    width: 7; height: 7; radius: 3.5
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    color: engine.serverBusy || engine.swapping
-                                           ? "#F59E0B"
-                                           : (engine.connected
-                                              ? (engine.activeModel.length > 0 ? "#22C55E" : "#38BDF8")
-                                              : "#EF4444")
-                                }
-                                Text {
-                                    text: engine.serverBusy
-                                          ? qsTr("Switching…")
-                                          : (engine.connected
-                                             ? (engine.swapping
-                                                ? qsTr("Swapping")
-                                                : (engine.activeModel.length > 0
-                                                   ? qsTr("API :8010 · %1").arg(engine.activeModel)
-                                                   : qsTr("API :8010 · Unloaded")))
-                                             : qsTr("Server Offline"))
-                                    font.family: "monospace"
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: engine.connected ? theme.textPrimary : "#F87171"
-                                }
-                            }
-
-                            Text {
-                                visible: engine.primaryGpuName.length > 0
-                                text: {
-                                    var _l = translator.language
-                                    var usedGb = (engine.primaryVramUsedMb / 1024.0).toLocaleString(Qt.locale(), 'f', 1)
-                                    var totGb = (engine.primaryVramTotalMb / 1024.0).toLocaleString(Qt.locale(), 'f', 1)
-                                    return engine.primaryGpuName + " " + usedGb + "/" + totGb + " GB"
-                                }
-                                font.family: "monospace"
-                                font.pixelSize: 10
-                                color: theme.textMuted
-                            }
-
-                            Text {
-                                visible: engine.hasSidecarGpu && engine.sidecarGpuName.length > 0
-                                text: "+ " + engine.sidecarGpuName
-                                font.family: "monospace"
-                                font.pixelSize: 10
-                                color: win.secondaryCol
-                            }
-
-                            Text {
-                                visible: engine.hostRamTotalMb > 0
-                                text: {
-                                    var _l = translator.language
-                                    var usedGb = (engine.hostRamUsedMb / 1024.0).toLocaleString(Qt.locale(), 'f', 0)
-                                    var totGb = (engine.hostRamTotalMb / 1024.0).toLocaleString(Qt.locale(), 'f', 0)
-                                    return qsTr("RAM %1/%2 GB").arg(usedGb).arg(totGb)
-                                }
-                                font.family: "monospace"
-                                font.pixelSize: 10
-                                color: theme.textMuted
-                            }
-                        }
-                    }
-
-                    // Active-Model LOAD (L) / UNLOAD (L) quick action (visible on model tabs when server online)
-                    Rectangle {
-                        id: loadBtn
-                        visible: engine.connected && win.activeModelTabId.length > 0
-                        readonly property var curInfo: (win.activeModelTabId.length > 0 && engine.backends) ? engine.backends[win.activeModelTabId] : null
-                        readonly property bool tabLoaded: win.activeModelTabId.length > 0 &&
-                                                          (engine.activeModel === win.activeModelTabId || Boolean(curInfo && curInfo.telemetry && curInfo.telemetry.loaded))
-                        Layout.preferredHeight: 30
-                        Layout.preferredWidth: loadBtnLbl.implicitWidth + 16
-                        radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                        color: engine.swapping
-                               ? Qt.rgba(0.96, 0.62, 0.04, 0.18)
-                               : (loadBtn.tabLoaded ? win.cellCol : Qt.rgba(0.13, 0.77, 0.37, 0.18))
-                        border.width: 1
-                        border.color: engine.swapping ? "#F59E0B" : (loadBtn.tabLoaded ? win.borderCol : "#22C55E")
-
-                        Text {
-                            id: loadBtnLbl
-                            anchors.centerIn: parent
-                            text: engine.swapping
-                                  ? qsTr("LOADING…")
-                                  : (loadBtn.tabLoaded ? qsTr("UNLOAD (L)") : qsTr("LOAD (L)"))
-                            font.family: "monospace"
-                            font.pixelSize: 10
-                            font.bold: true
-                            color: engine.swapping ? "#FDE68A" : (loadBtn.tabLoaded ? theme.textPrimary : "#86EFAC")
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: engine.swapping ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            enabled: !engine.swapping
-                            onClicked: engine.toggleModelLoaded(win.activeModelTabId)
-                        }
-                        HoverHandler { id: loadBtnHover }
-                        ToolTip.visible: loadBtnHover.hovered
-                        ToolTip.text: loadBtn.tabLoaded
-                                      ? qsTr("Unload active model to 0 B GPU VRAM (L)")
-                                      : qsTr("Load %1 into VRAM while keeping server running (L)").arg(win.activeModelTabId)
-                    }
-
-                    // Unload All (0 B VRAM) quick action (visible whenever a model holds VRAM or on Xenobrane tab)
-                    Rectangle {
-                        visible: engine.connected && (engine.activeModel.length > 0 || win.activeModelTabId.length === 0)
-                        Layout.preferredHeight: 30
-                        Layout.preferredWidth: unloadLbl.implicitWidth + 14
-                        radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                        color: engine.activeModel.length > 0 ? Qt.rgba(0.94, 0.27, 0.27, 0.16) : win.cellCol
-                        border.width: 1
-                        border.color: engine.activeModel.length > 0 ? "#EF4444" : win.borderCol
-
-                        Text {
-                            id: unloadLbl
-                            anchors.centerIn: parent
-                            text: qsTr("0 B VRAM")
-                            font.family: "monospace"
-                            font.pixelSize: 10
-                            font.bold: true
-                            color: engine.activeModel.length > 0 ? "#FCA5A5" : theme.textMuted
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: engine.unloadAll()
-                        }
-                        ToolTip.visible: unloadHover.hovered
-                        ToolTip.text: qsTr("Unload active model and keep API online at 0 B GPU VRAM")
-                        HoverHandler { id: unloadHover }
-                    }
-
-                    // Start Server (Unloaded) / Stop Server (Space) master daemon button
-                    Rectangle {
-                        Layout.preferredHeight: 30
-                        Layout.preferredWidth: srvBtnLbl.implicitWidth + 18
-                        radius: Math.min(5, theme.radius > 0 ? theme.radius : 5)
-                        color: engine.serverBusy
-                               ? Qt.rgba(0.96, 0.62, 0.04, 0.20)
-                               : (engine.connected ? Qt.rgba(0.94, 0.27, 0.27, 0.14) : win.accentCol)
-                        border.width: 1
-                        border.color: engine.serverBusy
-                                      ? "#F59E0B"
-                                      : (engine.connected ? "#EF4444" : win.accentCol)
-
-                        Text {
-                            id: srvBtnLbl
-                            anchors.centerIn: parent
-                            text: engine.serverBusy
-                                  ? qsTr("WAIT…")
-                                  : (engine.connected
-                                     ? qsTr("STOP (Space)")
-                                     : (engine.startUnloaded ? qsTr("START UNLOADED") : qsTr("START (Space)")))
-                            font.family: "monospace"
-                            font.pixelSize: 10
-                            font.bold: true
-                            color: engine.serverBusy
-                                   ? "#FDE68A"
-                                   : (engine.connected ? "#FECACA" : win.accentFgCol)
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: engine.serverBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            enabled: !engine.serverBusy
-                            onClicked: engine.toggleServer(win.activeModelTabId)
-                        }
-                        HoverHandler { id: srvBtnHover }
-                        ToolTip.visible: srvBtnHover.hovered
-                        ToolTip.text: engine.connected
-                                      ? qsTr("Stop autobrane-serve daemon and free all GPU VRAM (Space) · Press R to restart")
-                                      : (engine.startUnloaded
-                                         ? qsTr("Start autobrane-serve API (:8010 + legacy ports) with all models unloaded / 0 B VRAM (Space)")
-                                         : qsTr("Start autobrane-serve and load active tab model (Space)"))
-                    }
-
-                    // Keyboard Shortcuts (?) trigger
-                    Rectangle {
-                        Layout.preferredHeight: 30
-                        Layout.preferredWidth: 30
-                        radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
-                        color: win.helpVisible ? win.accentCol : win.cellCol
-                        border.width: 1
-                        border.color: win.helpVisible ? win.accentCol : win.borderCol
-                        Text {
-                            anchors.centerIn: parent
-                            text: "?"
-                            font.family: "monospace"
-                            font.pixelSize: 12
-                            font.bold: true
-                            color: win.helpVisible ? win.accentFgCol : theme.textPrimary
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: win.helpVisible = !win.helpVisible
-                        }
-                        HoverHandler { id: helpHover }
-                        ToolTip.visible: helpHover.hovered
-                        ToolTip.text: qsTr("Keyboard Shortcuts (?)")
-                    }
-                }
+                accent: win.accentCol
+                modelId: win.activeModelTabId
+                helpOpen: win.helpVisible
+                onToggleHelp: win.helpVisible = !win.helpVisible
             }
 
             // ── MAIN WORKSPACE STACK (Tab 0 = Xenobrane, Tabs 1..7 = Model Workspaces) ───────────
@@ -585,13 +215,13 @@ ApplicationWindow {
                         tabIndex: modelData.index
                         isActive: theme.activeTab === modelData.index
                         tapSource: globalTapScope
-                        groundCol: modelData.ground
-                        panelCol: modelData.panel
-                        cellCol: modelData.cell
-                        borderCol: modelData.border
-                        accentCol: modelData.accent
-                        secondaryCol: modelData.secondary
-                        accentFgCol: modelData.accentForeground
+                        groundCol: modelData.studio.ground
+                        panelCol: modelData.studio.panel
+                        cellCol: modelData.studio.cell
+                        borderCol: modelData.studio.border
+                        accentCol: modelData.studio.accent
+                        secondaryCol: modelData.studio.secondary
+                        accentFgCol: win.accentFgCol
                     }
                 }
             }
@@ -629,8 +259,8 @@ ApplicationWindow {
                 id: toastTxt
                 anchors.centerIn: parent
                 text: win.toastMessage
-                font.family: "monospace"
-                font.pixelSize: 11
+                font.family: "sans-serif"
+                font.pixelSize: 13
                 color: win.toastIsError ? "#FECACA" : theme.textPrimary
                 elide: Text.ElideRight
                 width: Math.min(implicitWidth, parent.width - 20)

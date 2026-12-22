@@ -6,6 +6,8 @@ TEMPLATE = app
 INCLUDEPATH += ../src
 
 HEADERS += \
+    ../src/selfie_comparison.h \
+    ../src/flight_canvas.h \
     ../src/autobrane_flight.h \
     ../src/engine_client.h \
     ../src/filepicker.h \
@@ -23,6 +25,8 @@ HEADERS += \
 
 SOURCES += \
     autobrane_studio_tests.cpp \
+    ../src/selfie_comparison.cpp \
+    ../src/flight_canvas.cpp \
     ../src/autobrane_flight.cpp \
     ../src/engine_client.cpp \
     ../src/jacobian_lens_canvas.cpp \

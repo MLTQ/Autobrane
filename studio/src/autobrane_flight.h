@@ -9,7 +9,7 @@
 #include <QNetworkReply>
 #include <QPointF>
 #include <QPointer>
-#include <QQuickPaintedItem>
+#include "flight_canvas.h"
 #include <QRectF>
 #include <QString>
 #include <QStringList>
@@ -36,7 +36,7 @@
 //   - 3D Vertical Depth-Evolution Pillar across all layers + Token Flight Ribbon & Counterfactual Ghost Fork
 //   - Interactive Concept Sculpting (0 ms W_PK^+ lift, live /v1/autobrane/extract, draggable 3D handles,
 //     persistent global GPU excitation/ablation locks including Xenobrane-ported pins)
-class AutobraneFlightItem : public QQuickPaintedItem {
+class AutobraneFlightItem : public FlightCanvas {
     Q_OBJECT
 #ifndef DIRECT_XENOBRANE_SOURCE
     Q_PROPERTY(TapScopeItem *source READ source WRITE setSource NOTIFY sourceChanged)
@@ -328,6 +328,8 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
+    Frame readoutFrame() const;
+    void captureProbe(int id, QPointF mapLocation) override;
     static constexpr int kNLon = 120;
     static constexpr int kNLat = 60;
     static constexpr int kNGrid = kNLon * kNLat;

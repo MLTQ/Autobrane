@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 // Live Affect Lab (Full LeChatonFat Technical Parity, Runner-Themed Across All 7 Models):
 // - Auto-loads persisted steering vector banks (GET /v1/steering?model=<id>)
-// - One-click "+ DISCOVER" contrastive extraction (POST /v1/steering/extract) + "+ SEED 8 CORE AFFECTS"
+// - One-click "+ Discover" contrastive extraction (POST /v1/steering/extract) + "+ SEED 8 CORE AFFECTS"
 // - Custom center-zero bipolar sliders (- Opposite <-> + Affect) with live GPU hot-swap
 // - Layer-band presets + crisp -/+ layer bounds + multi-stream bitmasks (e.g. NemoChonk 3-stream)
 // - Live 3-Way (-1.0 / 0.0 / +1.0) side-by-side comparison probe
@@ -121,51 +121,30 @@ Item {
                 color: root.activeCount > 0 ? "#34d399" : theme.textMuted
             }
             Text {
-                text: "AFFECT LAB · " + root.displayName.toUpperCase() + " · " + root.modelLayers + "L" +
-                      (root.modelStreams > 1 ? (" / " + root.modelStreams + "-STREAM WIDE RESID") : "") +
-                      (root.allVectors.length > 0 ? (" · " + root.allVectors.length + " VEC") : "")
-                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textPrimary
+                text: qsTr("Steering") + "  ·  " + root.modelLayers + "L"
+                      + (root.modelStreams > 1 ? qsTr("  ·  %1 streams").arg(root.modelStreams) : "")
+                      + qsTr("  ·  %1 vectors").arg(root.allVectors.length)
+                font.pixelSize: 15; font.weight: Font.DemiBold; color: theme.textPrimary
             }
 
-            // + SEED 8 CORE AFFECTS
-            Rectangle {
-                readonly property bool ready: engine.connected && !engine.steeringBusy
-                implicitHeight: 24; implicitWidth: seedLbl.implicitWidth + 16; radius: 4
-                color: ready ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16) : root.cellCol
-                border.width: 1
-                border.color: ready ? root.accentCol : root.borderCol
-                Text {
-                    id: seedLbl
-                    anchors.centerIn: parent
-                    text: "+ SEED 8 CORE AFFECTS"
-                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                    color: parent.ready ? root.secondaryCol : theme.textMuted
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: parent.ready ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    enabled: parent.ready
-                    onClicked: engine.seedCoreAffects(root.modelId)
-                }
+            StudioButton {
+                enabled: engine.connected && !engine.steeringBusy
+                text: qsTr("Seed 8 core affects")
+                compact: true
+                accent: root.accentCol
+                onClicked: engine.seedCoreAffects(root.modelId)
             }
-
-            // REFRESH BANK
-            Rectangle {
-                implicitHeight: 24; implicitWidth: refLbl.implicitWidth + 14; radius: 4
-                color: root.cellCol; border.width: 1; border.color: root.borderCol
-                Text { id: refLbl; anchors.centerIn: parent; text: "SYNC BANK"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
-                MouseArea {
-                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                    onClicked: engine.fetchSteering(root.modelId)
-                }
+            StudioButton {
+                text: qsTr("Sync bank")
+                compact: true
+                onClicked: engine.fetchSteering(root.modelId)
             }
-
             Item { Layout.fillWidth: true }
 
             Text {
                 visible: engine.steeringApplyMs >= 0
-                font.family: "monospace"; font.pixelSize: 10; color: "#6ee7b7"
-                text: "HOT-SWAP " + engine.steeringApplyMs.toFixed(2) + " ms"
+                font.family: "monospace"; font.pixelSize: 12; color: "#6ee7b7"
+                text: "Applied in " + engine.steeringApplyMs.toFixed(2) + " ms"
             }
 
             // RESET [0]
@@ -175,8 +154,8 @@ Item {
                 border.width: 1; border.color: "#7f1d1d"
                 Text {
                     anchors.centerIn: parent
-                    text: "RESET [0]"
-                    font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#fca5a5"
+                    text: "Reset [0]"
+                    font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#fca5a5"
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -217,7 +196,7 @@ Item {
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
                             verticalAlignment: Text.AlignVCenter
                             enabled: engine.connected && !engine.steeringBusy
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                            font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
                             onAccepted: if (text.trim().length > 0) engine.discoverAffect(root.modelId, text, discoverCueInput.text)
                         }
@@ -226,7 +205,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             visible: discoverLabelInput.text.length === 0
                             text: "New affect (e.g. Nostalgia / Modern)..."
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                            font.pixelSize: 12; color: theme.textMuted
                             elide: Text.ElideRight
                         }
                     }
@@ -244,7 +223,7 @@ Item {
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
                             verticalAlignment: Text.AlignVCenter
                             enabled: engine.connected && !engine.steeringBusy
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                            font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
                             onAccepted: if (discoverLabelInput.text.trim().length > 0) engine.discoverAffect(root.modelId, discoverLabelInput.text, text)
                         }
@@ -253,7 +232,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             visible: discoverCueInput.text.length === 0
                             text: "Behavioral cue (optional, e.g. 'wistful memory vs sharp present')"
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                            font.pixelSize: 12; color: theme.textMuted
                             elide: Text.ElideRight
                         }
                     }
@@ -267,9 +246,9 @@ Item {
                         border.width: 1; border.color: ready ? root.accentCol : root.borderCol
                         Text {
                             anchors.centerIn: parent
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                            font.family: "monospace"; font.pixelSize: 12; font.bold: true
                             color: discBtn.ready ? root.accentFgCol : theme.textMuted
-                            text: engine.steeringBusy ? "WORKING..." : "+ DISCOVER"
+                            text: engine.steeringBusy ? "Working…" : "+ Discover"
                         }
                         MouseArea {
                             anchors.fill: parent
@@ -293,7 +272,7 @@ Item {
                             id: filterInput
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
                             verticalAlignment: Text.AlignVCenter
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                            font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
                             onTextChanged: root.filterText = text
                         }
@@ -302,7 +281,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             visible: filterInput.text.length === 0
                             text: "Filter affects..."
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                            font.pixelSize: 12; color: theme.textMuted
                         }
                     }
                 }
@@ -319,14 +298,14 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: engine.steeringStatus
-                        font.family: "monospace"; font.pixelSize: 9
+                        font.family: "monospace"; font.pixelSize: 11
                         color: engine.steeringBusy ? theme.textPrimary : "#6ee7b7"
                         elide: Text.ElideRight
                     }
                     Text {
                         visible: !engine.steeringBusy
                         text: "×"
-                        font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
+                        font.pixelSize: 12; color: theme.textMuted
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.clearSteeringStatus() }
                     }
                 }
@@ -348,7 +327,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 font.family: "monospace"; font.pixelSize: 11
                 color: theme.textMuted
-                text: qsTr("No steering vectors loaded for %1 yet.\nClick '+ SEED 8 CORE AFFECTS' above or type any concept into '+ DISCOVER' to extract live residual directions.").arg(root.displayName)
+                text: qsTr("No steering vectors loaded for %1 yet.\nClick 'Seed 8 core affects' above or type any concept into 'Discover' to extract live residual directions.").arg(root.displayName)
             }
 
             ListView {
@@ -376,11 +355,11 @@ Item {
                     readonly property int sMask: Number(modelData.stream_mask !== undefined ? modelData.stream_mask : 7)
 
                     width: ListView.view.width
-                    height: isSel ? 114 : 84
+                    height: isSel ? 132 : 96
                     radius: 5
                     color: isSel ? Qt.tint(root.cellCol, Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.08)) : root.cellCol
                     border.width: 1
-                    border.color: Math.abs(strengthVal) >= 0.02 ? root.accentCol
+                    border.color: Math.abs(strengthVal) >= 0.02 ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, .42)
                                 : (isSel ? Qt.lighter(root.borderCol, 1.45) : root.borderCol)
 
                     Behavior on height { NumberAnimation { duration: 120 } }
@@ -404,20 +383,22 @@ Item {
 
                             Text {
                                 text: affectCard.modelData.label || affectCard.modelData.slug
-                                font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: theme.textPrimary
+                                Layout.maximumWidth: root.width * 0.35
+                                elide: Text.ElideRight
+                                font.pixelSize: 15; font.weight: Font.DemiBold; color: theme.textPrimary
                             }
                             Rectangle {
                                 visible: affectCard.modelData.rms_distributed === true
                                 implicitWidth: rmsBadge.implicitWidth + 8; implicitHeight: 16; radius: 3
                                 color: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)
                                 border.width: 1; border.color: root.accentCol
-                                Text { id: rmsBadge; anchors.centerIn: parent; text: "RMS-DIST"; font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textPrimary }
+                                Text { id: rmsBadge; anchors.centerIn: parent; text: "RMS-DIST"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textPrimary }
                             }
                             Text {
                                 text: "L" + affectCard.lStart + "–L" + affectCard.lEnd +
                                       (Number(affectCard.modelData.snr || 0) > 0 ? ("  ·  SNR " + Number(affectCard.modelData.snr).toFixed(2)) : "") +
                                       (affectCard.modelData.description ? ("  ·  " + affectCard.modelData.description) : "")
-                                font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                font.pixelSize: 12; color: theme.textMuted
                                 elide: Text.ElideRight; Layout.fillWidth: true
                             }
                             Text {
@@ -468,7 +449,7 @@ Item {
                                 return "RESIDUAL: L" + affectCard.lStart + "–L" + affectCard.lEnd +
                                        " (" + (affectCard.modelData.hidden_dim || root.hiddenDim || "—") + "D)"
                             }
-                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted; opacity: 0.85
+                            font.pixelSize: 12; color: theme.textMuted; opacity: 0.85
                             elide: Text.ElideRight
                         }
 
@@ -479,7 +460,7 @@ Item {
 
                             Text {
                                 text: "− " + (affectCard.modelData.opposite || "Opposite").split('/')[0].trim()
-                                font.family: "monospace"; font.pixelSize: 9; color: "#f59e0b"
+                                font.family: "monospace"; font.pixelSize: 11; color: "#f59e0b"
                                 Layout.preferredWidth: 136; elide: Text.ElideRight
                             }
 
@@ -553,7 +534,7 @@ Item {
 
                             Text {
                                 text: "+ " + (affectCard.modelData.label || "").split('/')[0].trim()
-                                font.family: "monospace"; font.pixelSize: 9; color: "#34d399"
+                                font.family: "monospace"; font.pixelSize: 11; color: "#34d399"
                                 Layout.preferredWidth: 136; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
                             }
                         }
@@ -567,8 +548,8 @@ Item {
                             // Multi-stream selector (shown when model has >1 residual stream, e.g. NemoChonk S0/S1/S2)
                             Text {
                                 visible: root.modelStreams > 1
-                                text: "STREAMS:"
-                                font.family: "monospace"; font.pixelSize: 8; font.bold: true; color: theme.textMuted
+                                text: "Streams"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                             }
                             Repeater {
                                 model: root.modelStreams > 1 ? root.modelStreams : 0
@@ -580,7 +561,7 @@ Item {
                                     border.width: 1; border.color: streamPill.on ? root.accentCol : root.borderCol
                                     Text {
                                         anchors.centerIn: parent; text: "S" + index
-                                        font.family: "monospace"; font.pixelSize: 8; font.bold: streamPill.on
+                                        font.family: "monospace"; font.pixelSize: 10; font.bold: streamPill.on
                                         color: streamPill.on ? theme.textPrimary : theme.textMuted
                                     }
                                     MouseArea {
@@ -603,7 +584,7 @@ Item {
                                 implicitWidth: rmsTogTxt.implicitWidth + 10; height: 18; radius: 3
                                 color: rmsPill.on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.22) : root.panelCol
                                 border.width: 1; border.color: rmsPill.on ? root.secondaryCol : root.borderCol
-                                Text { id: rmsTogTxt; anchors.centerIn: parent; text: rmsPill.on ? "RMS:ON" : "RMS:OFF"; font.family: "monospace"; font.pixelSize: 8; color: rmsPill.on ? theme.textPrimary : theme.textMuted }
+                                Text { id: rmsTogTxt; anchors.centerIn: parent; text: rmsPill.on ? "RMS:ON" : "RMS:OFF"; font.family: "monospace"; font.pixelSize: 10; color: rmsPill.on ? theme.textPrimary : theme.textMuted }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
@@ -613,10 +594,10 @@ Item {
                             }
 
                             // Compact layer bounds steppers (no bloated Material SpinBox!)
-                            Text { text: "L0:"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            Text { text: "L0:"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Rectangle {
                                 width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
@@ -624,10 +605,10 @@ Item {
                                                                          affectCard.sMask, affectCard.modelData.rms_distributed === true)
                                 }
                             }
-                            Text { text: String(affectCard.lStart); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textPrimary }
+                            Text { text: String(affectCard.lStart); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
                             Rectangle {
                                 width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
@@ -636,10 +617,10 @@ Item {
                                 }
                             }
 
-                            Text { text: "L1:"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            Text { text: "L1:"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Rectangle {
                                 width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
@@ -647,10 +628,10 @@ Item {
                                                                          affectCard.sMask, affectCard.modelData.rms_distributed === true)
                                 }
                             }
-                            Text { text: String(affectCard.lEnd); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textPrimary }
+                            Text { text: String(affectCard.lEnd); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
                             Rectangle {
                                 width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
@@ -662,7 +643,7 @@ Item {
                             Item { Layout.fillWidth: true }
 
                             // Layer Band Presets
-                            Text { text: "BAND:"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
+                            Text { text: "Band"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Repeater {
                                 model: root.bandPresets()
                                 delegate: Rectangle {
@@ -673,7 +654,7 @@ Item {
                                     border.width: 1; border.color: activeBand ? root.accentCol : root.borderCol
                                     Text {
                                         id: bandLbl; anchors.centerIn: parent; text: modelData.tag
-                                        font.family: "monospace"; font.pixelSize: 8; font.bold: activeBand
+                                        font.family: "monospace"; font.pixelSize: 10; font.bold: activeBand
                                         color: activeBand ? theme.textPrimary : theme.textMuted
                                     }
                                     MouseArea {
@@ -716,7 +697,7 @@ Item {
                             id: probePromptInput
                             anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
                             verticalAlignment: Text.AlignVCenter
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                            font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
                             text: "Your tea spilled right before a video call. Two sentences."
                         }
@@ -730,7 +711,7 @@ Item {
                         border.width: 1; border.color: canProbe ? root.accentCol : root.borderCol
                         Text {
                             anchors.centerIn: parent
-                            font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                            font.family: "monospace"; font.pixelSize: 11; font.bold: true
                             color: probeBtn.canProbe ? root.accentFgCol : theme.textMuted
                             text: engine.threeWayBusy ? "PROBING -1/0/+1..."
                                 : ("PROBE " + (root.selectedSlug || "AFFECT").toUpperCase())
@@ -770,7 +751,7 @@ Item {
                                 spacing: 3
                                 Text {
                                     text: modelData.tag
-                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
+                                    font.family: "monospace"; font.pixelSize: 11; font.bold: true
                                     color: modelData.col
                                 }
                                 ScrollView {

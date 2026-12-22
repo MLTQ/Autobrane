@@ -80,25 +80,25 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("INTER-SELF HEARING MATRIX (strand_hear)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                            Text { text: qsTr("Inter-self hearing"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
-                            Text { text: qsTr("row = reader, col = source"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                            Text { text: qsTr("row = reader, col = source"); font.pixelSize: 12; color: theme.textMuted }
                         }
 
                         Flow {
                             Layout.fillWidth: true; spacing: 5
                             Repeater {
                                 model: [
-                                    { id: "all",        label: qsTr("ALL HEAR ALL") },
-                                    { id: "ring",       label: qsTr("RING") },
-                                    { id: "broadcast0", label: qsTr("S0 BROADCAST") },
-                                    { id: "mute0",      label: qsTr("MUTE S0") },
-                                    { id: "none",       label: qsTr("ISOLATE ALL") }
+                                    { id: "all",        label: qsTr("All hear all") },
+                                    { id: "ring",       label: qsTr("Ring") },
+                                    { id: "broadcast0", label: qsTr("S0 broadcast") },
+                                    { id: "mute0",      label: qsTr("Mute S0") },
+                                    { id: "none",       label: qsTr("Isolate all") }
                                 ]
                                 delegate: Rectangle {
                                     height: 22; width: pTxt.implicitWidth + 12; radius: 3
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                    Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                    Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; font.pixelSize: 12; color: theme.textMuted }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.applyHearPreset(modelData.id) }
                                 }
                             }
@@ -109,10 +109,10 @@ Item {
                             columns: root.strandK + 1
                             columnSpacing: 4; rowSpacing: 4
 
-                            Text { text: "R \\ S"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                            Text { text: "R \\ S"; Layout.preferredWidth: 50; Layout.maximumWidth: 60; font.pixelSize: 12; color: theme.textMuted; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
                             Repeater {
                                 model: root.strandK
-                                delegate: Text { text: "S" + index; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.sCol(index); horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                                delegate: Text { text: "S" + index; font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: root.sCol(index); horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
                             }
 
                             Repeater {
@@ -130,7 +130,7 @@ Item {
                                             return root.hearMatrix[r][src] > 0.5
                                         return true
                                     }
-                                    Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 3
+                                    Layout.fillWidth: true; Layout.preferredWidth: isRowHdr ? 50 : 100; Layout.preferredHeight: 28; radius: 3
                                     color: isRowHdr ? "transparent"
                                            : (diag ? "#141824"
                                               : (canHear ? Qt.rgba(Qt.color(root.sCol(src)).r, Qt.color(root.sCol(src)).g, Qt.color(root.sCol(src)).b, 0.22) : "#1D1419"))
@@ -140,7 +140,7 @@ Item {
                                     Text {
                                         anchors.centerIn: parent
                                         text: isRowHdr ? ("S" + r) : (diag ? "·" : (canHear ? "ON" : "MUTE"))
-                                        font.family: "monospace"; font.pixelSize: 9; font.bold: isRowHdr || !diag
+                                        font.family: "monospace"; font.pixelSize: 11; font.bold: isRowHdr || !diag
                                         color: isRowHdr ? root.sCol(r) : (diag ? "#475569" : (canHear ? theme.textPrimary : "#F87171"))
                                     }
                                     MouseArea {
@@ -164,11 +164,11 @@ Item {
                         id: egvCol
                         anchors.fill: parent; anchors.margins: 11; spacing: 8
 
-                        Text { text: qsTr("VALUE-OFF ABLATION & EGV LEVERS"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
+                        Text { text: qsTr("Value-off ablation & EGV"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
-                            Text { text: qsTr("value_off:"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                            Text { text: qsTr("value_off:"); font.pixelSize: 12; color: theme.textMuted }
                             Repeater {
                                 model: root.strandK
                                 delegate: Rectangle {
@@ -176,7 +176,7 @@ Item {
                                     height: 24; Layout.fillWidth: true; radius: 3
                                     color: off ? "#3B1219" : root.cellCol
                                     border.width: 1; border.color: off ? "#EF4444" : root.sCol(index)
-                                    Text { anchors.centerIn: parent; text: "S" + index + (off ? " OFF" : " ON"); font.family: "monospace"; font.pixelSize: 9; color: off ? "#FCA5A5" : theme.textPrimary }
+                                    Text { anchors.centerIn: parent; text: "S" + index + (off ? " OFF" : " ON"); font.family: "monospace"; font.pixelSize: 11; color: off ? "#FCA5A5" : theme.textPrimary }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
@@ -204,7 +204,7 @@ Item {
                                     Text {
                                         id: swLbl; anchors.centerIn: parent
                                         text: (modelData.on ? "● " : "○ ") + modelData.lbl
-                                        font.family: "monospace"; font.pixelSize: 9; font.bold: modelData.on
+                                        font.family: "monospace"; font.pixelSize: 11; font.bold: modelData.on
                                         color: modelData.on ? theme.textPrimary : theme.textMuted
                                     }
                                     MouseArea {
@@ -234,9 +234,9 @@ Item {
                                     Layout.fillWidth: true; spacing: 1
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Text { text: modelData.label; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                        Text { text: modelData.label; font.pixelSize: 12; color: theme.textMuted }
                                         Item { Layout.fillWidth: true }
-                                        Text { text: Number(engine.braidState[modelData.key] || 0).toFixed(2); font.family: "monospace"; font.pixelSize: 9; color: root.accentCol }
+                                        Text { text: Number(engine.braidState[modelData.key] || 0).toFixed(2); font.family: "monospace"; font.pixelSize: 11; color: root.accentCol }
                                     }
                                     Slider {
                                         Layout.fillWidth: true; from: -2.0; to: 2.0
@@ -262,7 +262,7 @@ Item {
 
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
-                    Text { text: qsTr("LIVE STRANDLINK ATTENTION MASS (READER → PARTNER + NULL SLOT)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.accentCol }
+                    Text { text: qsTr("StrandLink attention mass  ·  Reader → partner + null slot"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                     LinkMassCanvas {
                         Layout.fillWidth: true; Layout.fillHeight: true
                         linkMass: engine.braidLinkMass
