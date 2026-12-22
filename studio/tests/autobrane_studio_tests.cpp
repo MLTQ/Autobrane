@@ -2554,6 +2554,117 @@ private slots:
             grab(QStringLiteral("42_qwen4_space_xi_elevation.png"));
         }
 
+        // 8i. Qwen 4 Decision Lab (Zero-Output-Token Batch Calibrator Raw vs. PMI + Auto-Think Router)
+        {
+            click(QStringLiteral("workspace_qwen4_decisions"));
+            QTest::qWait(100);
+            QVERIFY(find(QStringLiteral("decRunBatchBtn")) != nullptr);
+            QVERIFY(find(QStringLiteral("decPmiToggle")) != nullptr);
+            QVERIFY(find(QStringLiteral("decContextInput")) != nullptr);
+
+            const QVariantMap decSample{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("id"), QStringLiteral("dec-42")},
+                {QStringLiteral("debias"), QStringLiteral("pmi")},
+                {QStringLiteral("usage"), QVariantMap{
+                    {QStringLiteral("prefix_tokens"), 48},
+                    {QStringLiteral("reused_prefix_tokens"), 48},
+                    {QStringLiteral("question_tokens"), 64},
+                    {QStringLiteral("output_tokens"), 0},
+                }},
+                {QStringLiteral("timings"), QVariantMap{
+                    {QStringLiteral("prefix_ms"), 11.4},
+                    {QStringLiteral("questions_ms"), 18.2},
+                    {QStringLiteral("debias_ms"), 4.1},
+                    {QStringLiteral("total_ms"), 33.7},
+                }},
+                {QStringLiteral("results"), QVariantList{
+                    QVariantMap{
+                        {QStringLiteral("id"), QStringLiteral("grounded")},
+                        {QStringLiteral("type"), QStringLiteral("yes_no")},
+                        {QStringLiteral("answer"), true},
+                        {QStringLiteral("valid_mass"), 0.964},
+                        {QStringLiteral("confidence"), 0.61},
+                        {QStringLiteral("entropy_nats"), 0.27},
+                        {QStringLiteral("probabilities"), QVariantMap{{QStringLiteral("Yes"), 0.89}, {QStringLiteral("No"), 0.11}}},
+                        // Raw had Yes bias (+1.35 vs +0.10 -> 77.7% raw Yes), null had strong Yes bias (+1.10 vs +0.05 -> 74.1% null Yes),
+                        // while debiased flips/calibrates cleanly!
+                        {QStringLiteral("raw_logits"), QVariantList{1.65, 0.20}},
+                        {QStringLiteral("null_logits"), QVariantList{1.15, 0.10}},
+                    },
+                    QVariantMap{
+                        {QStringLiteral("id"), QStringLiteral("stance")},
+                        {QStringLiteral("type"), QStringLiteral("choice")},
+                        {QStringLiteral("answer"), QStringLiteral("Empirical report")},
+                        {QStringLiteral("valid_mass"), 0.941},
+                        {QStringLiteral("confidence"), 0.78},
+                        {QStringLiteral("entropy_nats"), 0.30},
+                        {QStringLiteral("probabilities"), QVariantList{
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("A")}, {QStringLiteral("choice"), QStringLiteral("Empirical report")}, {QStringLiteral("probability"), 0.86}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("B")}, {QStringLiteral("choice"), QStringLiteral("Opinion or editorial")}, {QStringLiteral("probability"), 0.08}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("C")}, {QStringLiteral("choice"), QStringLiteral("Marketing copy")}, {QStringLiteral("probability"), 0.04}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("D")}, {QStringLiteral("choice"), QStringLiteral("Speculative fiction")}, {QStringLiteral("probability"), 0.02}},
+                        }},
+                        {QStringLiteral("raw_logits"), QVariantList{2.8, 0.7, 0.3, -0.5}},
+                        {QStringLiteral("null_logits"), QVariantList{0.9, 0.6, 0.5, 0.1}},
+                    },
+                    QVariantMap{
+                        {QStringLiteral("id"), QStringLiteral("rigor")},
+                        {QStringLiteral("type"), QStringLiteral("score")},
+                        {QStringLiteral("answer"), QStringLiteral("Strong")},
+                        {QStringLiteral("expected_value"), 0.742},
+                        {QStringLiteral("valid_mass"), 0.918},
+                        {QStringLiteral("confidence"), 0.58},
+                        {QStringLiteral("entropy_nats"), 0.68},
+                        {QStringLiteral("probabilities"), QVariantList{
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("A")}, {QStringLiteral("label"), QStringLiteral("Unsupported")}, {QStringLiteral("value"), 0.0}, {QStringLiteral("probability"), 0.02}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("B")}, {QStringLiteral("label"), QStringLiteral("Weak")}, {QStringLiteral("value"), 0.25}, {QStringLiteral("probability"), 0.06}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("C")}, {QStringLiteral("label"), QStringLiteral("Mixed")}, {QStringLiteral("value"), 0.50}, {QStringLiteral("probability"), 0.19}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("D")}, {QStringLiteral("label"), QStringLiteral("Strong")}, {QStringLiteral("value"), 0.75}, {QStringLiteral("probability"), 0.52}},
+                            QVariantMap{{QStringLiteral("symbol"), QStringLiteral("E")}, {QStringLiteral("label"), QStringLiteral("Verified")}, {QStringLiteral("value"), 1.00}, {QStringLiteral("probability"), 0.21}},
+                        }},
+                        {QStringLiteral("raw_logits"), QVariantList{-1.4, -0.2, 1.1, 2.2, 1.3}},
+                        {QStringLiteral("null_logits"), QVariantList{-0.3, 0.1, 0.8, 0.7, 0.2}},
+                    },
+                }},
+            };
+            emit engineClient.decisionReady(QStringLiteral("qwen4"), decSample);
+            QTest::qWait(120);
+            grab(QStringLiteral("43_qwen4_decision_lab.png"));
+            click(QStringLiteral("decPreviewModeBtn"));
+            QTest::qWait(60);
+            click(QStringLiteral("decPreviewModeBtn"));
+            QTest::qWait(60);
+
+            click(QStringLiteral("decTab_autothink"));
+            QTest::qWait(100);
+            const QVariantMap atSample{
+                {QStringLiteral("ok"), true},
+                {QStringLiteral("model"), QStringLiteral("qwen4")},
+                {QStringLiteral("decision"), QVariantMap{
+                    {QStringLiteral("enabled"), true},
+                    {QStringLiteral("tier"), QStringLiteral("high")},
+                    {QStringLiteral("effort"), 0.684},
+                    {QStringLiteral("think_budget"), 1842},
+                    {QStringLiteral("confidence"), 0.64},
+                    {QStringLiteral("valid_mass"), 0.952},
+                    {QStringLiteral("decision_ms"), 14.3},
+                    {QStringLiteral("probs"), QVariantMap{
+                        {QStringLiteral("A_none"), 0.02},
+                        {QStringLiteral("B_brief"), 0.06},
+                        {QStringLiteral("C_moderate"), 0.22},
+                        {QStringLiteral("D_deep"), 0.54},
+                        {QStringLiteral("E_maximum"), 0.16},
+                    }},
+                }},
+                {QStringLiteral("raw_logits"), QVariantList{-1.8, -0.5, 0.9, 1.9, 0.7}},
+                {QStringLiteral("null_logits"), QVariantList{-0.2, 0.3, 0.7, 0.4, -0.1}},
+            };
+            emit engineClient.autoThinkProbeReady(QStringLiteral("qwen4"), atSample);
+            QTest::qWait(120);
+            grab(QStringLiteral("44_qwen4_autothink_router.png"));
+        }
+
         // 9. Keyboard Shortcuts (?) overlay
         win->setProperty("helpVisible", true);
         grab(QStringLiteral("11_shortcuts_overlay.png"));

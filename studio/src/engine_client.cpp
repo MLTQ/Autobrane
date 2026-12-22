@@ -942,6 +942,14 @@ void EngineClient::clearDecisionResult() {
 void EngineClient::runDecisionProbe(const QString &modelId, const QString &inputText,
                                     const QVariantList &questions, const QString &debias,
                                     double temperature, bool returnLogits) {
+    runDecisionBatch(modelId, inputText, questions, debias, temperature, true, true, QString());
+    Q_UNUSED(returnLogits);
+}
+
+void EngineClient::runDecisionBatch(const QString &modelId, const QString &inputText,
+                                    const QVariantList &questions, const QString &debias,
+                                    double temperature, bool poolVariants, bool reusePrefix,
+                                    const QString &systemPrompt) {
     if (m_decisionBusy)
         return;
     m_decisionBusy = true;
@@ -950,12 +958,14 @@ void EngineClient::runDecisionProbe(const QString &modelId, const QString &input
     QJsonObject body;
     body.insert(QStringLiteral("model"), modelId);
     body.insert(QStringLiteral("input"), inputText);
+    if (!systemPrompt.trimmed().isEmpty())
+        body.insert(QStringLiteral("system"), systemPrompt.trimmed());
     body.insert(QStringLiteral("questions"), QJsonArray::fromVariantList(questions));
     body.insert(QStringLiteral("debias"), debias);
     body.insert(QStringLiteral("temperature"), std::max(0.05, temperature));
-    body.insert(QStringLiteral("return_logits"), returnLogits);
-    body.insert(QStringLiteral("reuse_prefix"), true);
-    body.insert(QStringLiteral("pool_variants"), true);
+    body.insert(QStringLiteral("return_logits"), true);
+    body.insert(QStringLiteral("reuse_prefix"), reusePrefix);
+    body.insert(QStringLiteral("pool_variants"), poolVariants);
 
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/decisions"));
     req.setTransferTimeout(180000);
@@ -974,13 +984,90 @@ void EngineClient::runDecisionProbe(const QString &modelId, const QString &input
                 else
                     err = obj.value(QStringLiteral("error")).toString(err);
             }
-            emit toast(tr("Decision probe failed: %1").arg(err), true);
+            emit toast(tr("Decision batch failed: %1").arg(err), true);
             emit decisionChanged();
             return;
         }
         m_decisionResult = obj.toVariantMap();
         emit decisionChanged();
         emit decisionReady(modelId, m_decisionResult);
+        pollStatus();
+    });
+}
+
+void EngineClient::clearDecisionPmiCache() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/decisions/clear_cache"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QByteArray("{}"));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            emit toast(tr("Failed to clear PMI cache: %1").arg(reply->errorString()), true);
+            return;
+        }
+        emit toast(tr("Cleared server PMI null-context baseline cache"), false);
+    });
+}
+
+void EngineClient::updateAutoThinkConfig(const QVariantMap &patch) {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/auto_think"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(patch)).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            QString err = reply->errorString();
+            if (obj.value(QStringLiteral("error")).isObject())
+                err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(err);
+            emit toast(tr("Auto-Think update failed: %1").arg(err), true);
+            return;
+        }
+        m_autoThink = obj.value(QStringLiteral("enabled")).toBool(m_autoThink);
+        m_autoThinkConfig = obj.toVariantMap();
+        emit serverConfigChanged();
+        emit toast(tr("Updated Auto-Think router (enabled=%1, debias=%2)")
+                       .arg(m_autoThink ? tr("ON") : tr("OFF"),
+                            obj.value(QStringLiteral("debias")).toString(QStringLiteral("none")).toUpper()),
+                   false);
+    });
+}
+
+void EngineClient::probeAutoThink(const QString &modelId, const QString &prompt,
+                                  const QVariantMap &overrides) {
+    if (m_autoThinkProbeBusy || prompt.trimmed().isEmpty())
+        return;
+    m_autoThinkProbeBusy = true;
+    emit decisionChanged();
+
+    QJsonObject body = QJsonObject::fromVariantMap(overrides);
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt"), prompt.trimmed());
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/auto_think/probe"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        m_autoThinkProbeBusy = false;
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            QString err = reply->errorString();
+            if (obj.value(QStringLiteral("error")).isObject())
+                err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(err);
+            emit toast(tr("Auto-Think probe failed: %1").arg(err), true);
+            emit decisionChanged();
+            return;
+        }
+        const QVariantMap result = obj.toVariantMap();
+        if (obj.contains(QStringLiteral("decision")) && obj.value(QStringLiteral("decision")).isObject()) {
+            m_lastAutoThink = obj.value(QStringLiteral("decision")).toObject().toVariantMap();
+            emit serverConfigChanged();
+        }
+        emit decisionChanged();
+        emit autoThinkProbeReady(modelId, result);
         pollStatus();
     });
 }

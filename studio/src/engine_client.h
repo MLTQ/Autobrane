@@ -53,6 +53,7 @@ class EngineClient : public QObject {
     Q_PROPERTY(QVariantMap autoThinkConfig READ autoThinkConfig NOTIFY serverConfigChanged)
     Q_PROPERTY(QVariantMap lastAutoThink READ lastAutoThink NOTIFY serverConfigChanged)
     Q_PROPERTY(bool decisionBusy READ decisionBusy NOTIFY decisionChanged)
+    Q_PROPERTY(bool autoThinkProbeBusy READ autoThinkProbeBusy NOTIFY decisionChanged)
     Q_PROPERTY(QVariantMap decisionResult READ decisionResult NOTIFY decisionChanged)
 
     // Streaming Test-Inference
@@ -176,6 +177,7 @@ public:
     QVariantMap autoThinkConfig() const { return m_autoThinkConfig; }
     QVariantMap lastAutoThink() const { return m_lastAutoThink; }
     bool decisionBusy() const { return m_decisionBusy; }
+    bool autoThinkProbeBusy() const { return m_autoThinkProbeBusy; }
     QVariantMap decisionResult() const { return m_decisionResult; }
 
     bool chatBusy() const { return m_chatReply != nullptr; }
@@ -270,11 +272,21 @@ public:
     Q_INVOKABLE void toggleServer(const QString &activeModelId = {});
     Q_INVOKABLE void copyToClipboard(const QString &text, const QString &label = {});
 
-    // Zero-Output-Token Calibrated Decision API (/v1/decisions)
+    // Zero-Output-Token Calibrated Decision API (/v1/decisions) & Auto-Think Router
     Q_INVOKABLE void runDecisionProbe(const QString &modelId, const QString &inputText,
                                       const QVariantList &questions,
                                       const QString &debias = QStringLiteral("none"),
                                       double temperature = 1.0, bool returnLogits = false);
+    Q_INVOKABLE void runDecisionBatch(const QString &modelId, const QString &inputText,
+                                      const QVariantList &questions,
+                                      const QString &debias = QStringLiteral("pmi"),
+                                      double temperature = 1.0, bool poolVariants = true,
+                                      bool reusePrefix = true,
+                                      const QString &systemPrompt = {});
+    Q_INVOKABLE void clearDecisionPmiCache();
+    Q_INVOKABLE void updateAutoThinkConfig(const QVariantMap &patch);
+    Q_INVOKABLE void probeAutoThink(const QString &modelId, const QString &prompt,
+                                    const QVariantMap &overrides = {});
     Q_INVOKABLE void clearDecisionResult();
 
     // First-time setup & native NVFP4 pack
@@ -469,6 +481,7 @@ signals:
     void serverConfigChanged();
     void decisionChanged();
     void decisionReady(const QString &modelId, const QVariantMap &result);
+    void autoThinkProbeReady(const QString &modelId, const QVariantMap &result);
     void chatChanged();
     void liveSnapshotChanged();
     void chatStarted(const QString &modelId);
@@ -546,6 +559,7 @@ private:
     QVariantMap m_autoThinkConfig;
     QVariantMap m_lastAutoThink;
     bool m_decisionBusy = false;
+    bool m_autoThinkProbeBusy = false;
     QVariantMap m_decisionResult;
     QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
     QString m_tapSocketPath = QStringLiteral("/tmp/autobrane-taps.sock");

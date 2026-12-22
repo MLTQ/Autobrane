@@ -20,6 +20,7 @@
         <file alias="SpacePage.qml">SpacePage.qml</file>
         <file alias="ConsolePage.qml">ConsolePage.qml</file>
         <file alias="LoomPage.qml">LoomPage.qml</file>
+        <file alias="DecisionLabPage.qml">DecisionLabPage.qml</file>
         <file alias="BraidSelvesPage.qml">BraidSelvesPage.qml</file>
         <file alias="BraidLinksPage.qml">BraidLinksPage.qml</file>
 

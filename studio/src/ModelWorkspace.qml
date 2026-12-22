@@ -81,7 +81,8 @@ Item {
             { id: "lens",      label: qsTr("Lens lab") },
             { id: "space",     label: qsTr("Space") },
             { id: "console",   label: qsTr("Console") },
-            { id: "loom",      label: qsTr("Loom") }
+            { id: "loom",      label: qsTr("Loom") },
+            { id: "decisions", label: qsTr("Decisions") }
         ]
         if (isBraid) {
             list.push({ id: "selves", label: qsTr("Selves") })
@@ -121,7 +122,7 @@ Item {
                         objectName: "workspace_" + ws.modelId + "_" + modelData.id
                         text: modelData.label
                         selected: ws.currentSubPage === index
-                        compact: ws.width < 1160
+                        compact: ws.isBraid ? ws.width < 1380 : ws.width < 1220
                         Layout.fillHeight: true
                         accent: ws.accentCol
                         badge: {
@@ -130,6 +131,7 @@ Item {
                             if (modelData.id === "affect" && ws.steeringCount > 0) return String(ws.steeringCount)
                             if (modelData.id === "space" && spacePage.loaded) return Math.round(spacePage.tokenCount / 1000) + "K"
                             if (modelData.id === "loom" && loomPage.nodeCount > 0) return loomPage.nodeCount + "N"
+                            if (modelData.id === "decisions" && engine.autoThink) return "AT"
                             return ""
                         }
                         badgeColor: modelData.id === "autobrane" ? "#f1b461" : modelData.id === "affect" && ws.activeSteeringCount ? "#63ceae" : ws.secondaryCol
@@ -289,6 +291,19 @@ Item {
                     ws.currentSubPage = 3
                     lensLabPage.launchLogitRace(promptText, tokenPos, candidateIds)
                 }
+            }
+
+            DecisionLabPage {
+                id: decisionLabPage
+                modelId: ws.modelId
+                displayName: ws.displayName
+                groundCol: ws.groundCol
+                panelCol: ws.panelCol
+                cellCol: ws.cellCol
+                borderCol: ws.borderCol
+                accentCol: ws.accentCol
+                secondaryCol: ws.secondaryCol
+                accentFgCol: ws.accentFgCol
             }
 
             BraidSelvesPage {

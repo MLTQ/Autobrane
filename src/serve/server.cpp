@@ -849,6 +849,102 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  svr.Post("/v1/auto_think/probe", [this, pinned_model_key](const httplib::Request& req,
+                                                            httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const std::string prompt = body.value("prompt", body.value("input", std::string{}));
+      if (prompt.empty()) throw std::invalid_argument("'prompt' is required");
+      const bool allow_load = is_auto_load_allowed(body);
+      if (!allow_load && coord_.active_model_id() != target) {
+        res.status = 503;
+        res.set_content(
+            json({{"ok", false},
+                  {"error",
+                   {{"message", "model '" + target +
+                                    "' is unloaded; load it or pass \"load\": true"}}}})
+                .dump(-1, ' ', false, json::error_handler_t::replace),
+            "application/json");
+        return;
+      }
+
+      decision_api::AutoThinkConfig cfg = auto_think_config_snapshot();
+      if (body.contains("config") && body["config"].is_object()) {
+        decision_api::apply_auto_think_config_patch(cfg, body["config"]);
+      } else {
+        decision_api::apply_auto_think_config_patch(cfg, body);
+      }
+
+      decision_api::AutoThinkDecision dec;
+      decision_api::RawQuestionScore raw_score;
+      std::vector<float> null_logits;
+      bool have_null = false;
+
+      const auto t0 = std::chrono::steady_clock::now();
+      coord_.with_model(target, "auto_think_probe", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+        auto enc_plain = [&](const std::string& s) { return b.encode_plain_text(s); };
+        const auto q = decision_api::build_auto_think_question(enc_plain, true);
+        DecisionBatchReq dbreq;
+        dbreq.system_prompt = decision_api::kDefaultSystemPrompt;
+        dbreq.input_text = prompt;
+        dbreq.enable_thinking = false;
+        dbreq.reuse_prefix = true;
+        dbreq.questions.push_back(DecisionBatchQuestion{q.suffix_text, q.option_token_ids});
+
+        if (cfg.debias == "pmi") {
+          const std::string ckey = target + "|" + q.pmi_cache_key;
+          if (!pmi_cache_.lookup(ckey, null_logits)) {
+            DecisionBatchReq null_req = dbreq;
+            null_req.null_mode = true;
+            const auto null_res = b.score_decision_batch(null_req, cancel);
+            if (!null_res.cancelled && !null_res.questions.empty()) {
+              null_logits = null_res.questions[0].option_logits;
+              pmi_cache_.store(ckey, null_logits);
+            }
+          }
+          have_null = !null_logits.empty();
+        }
+
+        const auto batch_res = b.score_decision_batch(dbreq, cancel);
+        if (batch_res.cancelled || batch_res.questions.empty()) {
+          throw std::runtime_error("auto-think probe cancelled");
+        }
+        raw_score.option_logits = batch_res.questions[0].option_logits;
+        raw_score.full_logsumexp = batch_res.questions[0].full_logsumexp;
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        dec = decision_api::evaluate_auto_think(
+            q, raw_score, have_null ? &null_logits : nullptr, cfg, ms);
+      });
+
+      json out = {
+          {"ok", true},
+          {"model", target},
+          {"prompt", prompt},
+          {"config", decision_api::auto_think_config_to_json(cfg)},
+          {"decision", decision_api::auto_think_to_json(dec)},
+          {"raw_logits", raw_score.option_logits},
+          {"full_logsumexp", raw_score.full_logsumexp},
+      };
+      if (have_null) out["null_logits"] = null_logits;
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/decisions/clear_cache", [this](const httplib::Request&, httplib::Response& res) {
+    pmi_cache_.clear();
+    push_log("Cleared Decision PMI null-context cache");
+    res.set_content(json({{"ok", true}, {"cleared", true}})
+                        .dump(-1, ' ', false, json::error_handler_t::replace),
+                    "application/json");
+  });
+
   // ── VRAM Swap / Load / Unload Lifecycle ──────────────────────────────────────────────────────
   svr.Post(R"(/swap/([A-Za-z0-9_.-]+))",
            [this](const httplib::Request& req, httplib::Response& res) {
