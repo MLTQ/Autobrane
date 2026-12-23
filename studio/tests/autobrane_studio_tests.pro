@@ -9,6 +9,7 @@ HEADERS += \
     ../src/selfie_comparison.h \
     ../src/flight_canvas.h \
     ../src/brane_atlas.h \
+    ../src/brane_palette.h \
     ../src/autobrane_tile.h \
     ../src/autobrane_flight.h \
     ../src/engine_client.h \
@@ -20,6 +21,7 @@ HEADERS += \
     ../src/perplexity_histogram.h \
     ../src/portalfilepicker.h \
     ../src/space_viewer.h \
+    ../src/svg_icon_provider.h \
     ../src/tap_scope.h \
     ../src/theme.h \
     ../src/translator.h \
@@ -40,6 +42,7 @@ SOURCES += \
     ../src/perplexity_histogram.cpp \
     ../src/portalfilepicker.cpp \
     ../src/space_viewer.cpp \
+    ../src/svg_icon_provider.cpp \
     ../src/tap_scope.cpp \
     ../src/theme.cpp \
     ../src/translator.cpp \

@@ -102,7 +102,7 @@ Item {
         source: engine.activeModel === root.modelId ? root.tapSource : null
         spacePath: root.resolvedSpacePath
         accentColor: root.accentCol
-        bgColor: root.groundCol
+        bgColor: theme.well
     }
 
     // ── Top Floating Control HUD Bar ─────────────────────────────────────────────────────────────
@@ -113,7 +113,7 @@ Item {
         anchors.right: parent.right
         anchors.margins: 8
         height: topFlow.implicitHeight + 10
-        radius: 5
+        radius: 0
         color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.90)
         border.width: 1
         border.color: root.borderCol
@@ -127,7 +127,7 @@ Item {
             Rectangle {
                 width: 162
                 height: 22
-                radius: 4
+                radius: 0
                 color: root.cellCol
                 border.width: 1
                 border.color: spaceSearchInput.activeFocus ? root.accentCol : root.borderCol
@@ -188,7 +188,7 @@ Item {
                 visible: spaceView.xiAtomCount > 0
                 height: 22
                 width: xiBadgeTxt.implicitWidth + 12
-                radius: 4
+                radius: 0
                 color: spaceView.viewMode === "xi"
                        ? Qt.rgba(0.75, 0.52, 0.99, 0.24)
                        : root.cellCol
@@ -201,7 +201,7 @@ Item {
                     font.family: "monospace"
                     font.pixelSize: 10
                     font.bold: true
-                    color: "#C084FC"
+                    color: root.accentCol
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -256,7 +256,7 @@ Item {
         anchors.centerIn: parent
         width: Math.min(parent.width - 80, 480)
         height: emptyCol.implicitHeight + 28
-        radius: 6
+        radius: 0
         color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.94)
         border.width: 1
         border.color: root.spaceBuildBusy ? root.accentCol : root.borderCol
@@ -271,7 +271,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 Rectangle {
-                    Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 4
+                    Layout.preferredWidth: 8; Layout.preferredHeight: 8; radius: 0
                     color: root.spaceBuildBusy ? "#f59e0b" : root.accentCol
                 }
                 Text {
@@ -296,10 +296,10 @@ Item {
 
             Rectangle {
                 visible: root.spaceBuildBusy
-                Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3
+                Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 0
                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                 Rectangle {
-                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; radius: 3
+                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; radius: 0
                     width: Math.max(8, parent.width * Math.max(0.02, Math.min(1.0, root.spaceBuildProgress)))
                     color: root.accentCol
                     Behavior on width { NumberAnimation { duration: 180 } }
@@ -312,7 +312,7 @@ Item {
                 spacing: 8
                 Rectangle {
                     visible: root.filesPresent
-                    Layout.preferredHeight: 28; implicitWidth: buildBtnTxt.implicitWidth + 24; radius: 4
+                    Layout.preferredHeight: 28; implicitWidth: buildBtnTxt.implicitWidth + 24; radius: 0
                     color: engine.connected ? root.accentCol : root.cellCol
                     border.width: 1; border.color: root.accentCol
                     Text {
@@ -330,7 +330,7 @@ Item {
                     }
                 }
                 Rectangle {
-                    Layout.preferredHeight: 28; implicitWidth: openBtnTxt.implicitWidth + 20; radius: 4
+                    Layout.preferredHeight: 28; implicitWidth: openBtnTxt.implicitWidth + 20; radius: 0
                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                     Text {
                         id: openBtnTxt
@@ -358,7 +358,7 @@ Item {
         anchors.rightMargin: 8
         width: 212
         height: Math.min(parent.height - topBar.height - (playbackDock.visible ? 104 : 44), legList.contentHeight + 28)
-        radius: 5
+        radius: 0
         color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.88)
         border.width: 1
         border.color: root.borderCol
@@ -400,7 +400,7 @@ Item {
                         anchors.fill: parent
                         spacing: 5
                         Rectangle {
-                            Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4
+                            Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 0
                             color: modelData.color
                         }
                         Text {
@@ -434,7 +434,7 @@ Item {
         anchors.margins: 8
         width: Math.min(parent.width - 208, selRow.implicitWidth + 20)
         height: 26
-        radius: 4
+        radius: 0
         color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.94)
         border.width: 1
         border.color: root.accentCol
@@ -469,7 +469,7 @@ Item {
         anchors.rightMargin: 8
         anchors.bottomMargin: 6
         height: 58
-        radius: 5
+        radius: 0
         color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.92)
         border.width: 1
         border.color: root.borderCol
@@ -522,7 +522,7 @@ Item {
                     readonly property bool isFut: spaceView.playbackActive && modelData.step > spaceView.playStep
                     height: 18
                     width: tokChipTxt.implicitWidth + 8
-                    radius: 3
+                    radius: 0
                     opacity: isFut ? 0.25 : 1.0
                     color: isCur
                            ? modelData.color

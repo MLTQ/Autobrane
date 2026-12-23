@@ -228,12 +228,17 @@ void PerplexityHistogramItem::paint(QPainter *p) {
     const double H = height();
     if (W < 32.0 || H < 32.0) return;
 
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor gridCol = light ? QColor(20, 20, 22, 42) : QColor(242, 242, 245, 36);
+
     p->setRenderHint(QPainter::Antialiasing, true);
 
-    // Recessed plot background
+    // Sharp 0px recessed plot background
     p->setPen(QPen(m_borderColor, 1.0));
     p->setBrush(m_bgColor);
-    p->drawRoundedRect(QRectF(0.5, 0.5, W - 1.0, H - 1.0), 4.0, 4.0);
+    p->drawRect(QRectF(0.5, 0.5, W - 1.0, H - 1.0));
 
     const double plotL = kPadLeft;
     const double plotT = kPadTop;
@@ -253,28 +258,24 @@ void PerplexityHistogramItem::paint(QPainter *p) {
         return plotB - norm * plotH;
     };
 
-    // Subtle log-scale horizontal gridlines & Y ticks
     static constexpr double kTicks[] = {1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 1000.0};
     for (double tk : kTicks) {
         if (tk > yTop * 1.001) break;
         const double y = pplToY(tk);
-        // Skip overly dense ticks
         if (tk > 1.0 && tk < yTop && (plotB - y < 12.0 || y - plotT < 10.0)) continue;
-        p->setPen(QPen(QColor(m_borderColor.red(), m_borderColor.green(), m_borderColor.blue(),
-                              tk == 1.0 ? 140 : 68),
+        p->setPen(QPen(tk == 1.0 ? m_borderColor : gridCol,
                        1.0, tk == 1.0 ? Qt::SolidLine : Qt::DotLine));
         p->drawLine(QPointF(plotL, y), QPointF(plotL + plotW, y));
 
-        p->setPen(QColor(148, 163, 184, 175));
+        p->setPen(inkMuted);
         p->drawText(QRectF(2.0, y - 6.0, kPadLeft - 6.0, 12.0), Qt::AlignRight | Qt::AlignVCenter,
                     QString::number(int(tk)));
     }
 
     if (m_bars.empty()) {
-        p->setPen(QColor(148, 163, 184, 130));
+        p->setPen(inkMuted);
         p->drawText(QRectF(plotL, plotT, plotW, plotH), Qt::AlignCenter,
-                    tr("Awaiting output tokens — per-token perplexity histogram fills live (latest %1 tokens)")
-                        .arg(m_maxTokens));
+                    tr("Awaiting tokens (latest %1)").arg(m_maxTokens));
         return;
     }
 
@@ -282,21 +283,19 @@ void PerplexityHistogramItem::paint(QPainter *p) {
     const double stepW = plotW / static_cast<double>(N);
     const double gap = stepW >= 6.0 ? 1.5 : (stepW >= 2.5 ? 0.6 : 0.0);
     const double drawW = std::max(0.85, stepW - gap);
-    const bool roundCaps = drawW >= 4.0;
 
-    const QColor warnAmber(QStringLiteral("#F59E0B"));
-    const QColor spikeCrimson(QStringLiteral("#F43F5E"));
-    const QColor thinkBase = lerpColor(m_secondaryColor, QColor(QStringLiteral("#64748B")), 0.45);
+    const QColor warnAmber(light ? QStringLiteral("#C97A00") : QStringLiteral("#F59E0B"));
+    const QColor spikeCrimson(light ? QStringLiteral("#B91C1C") : QStringLiteral("#F43F5E"));
+    const QColor thinkBase = light ? QColor(QStringLiteral("#6E6D66")) : QColor(QStringLiteral("#71717A"));
 
     p->setPen(Qt::NoPen);
     for (int i = 0; i < N; ++i) {
         const auto &b = m_bars[static_cast<std::size_t>(i)];
         const double x = plotL + static_cast<double>(i) * stepW + gap * 0.5;
         const double rawY = pplToY(b.ppl);
-        const double y = std::min(plotB - 3.0, rawY);  // Ensure PPL=1.00 baseline stays cleanly visible
+        const double y = std::min(plotB - 3.0, rawY);
         const double bh = std::max(3.0, plotB - y);
 
-        // Color encodes token surprise while matching the active tab's theme
         QColor barCol = b.isThinking ? thinkBase : m_accentColor;
         if (b.ppl > 6.0) {
             const double t = std::clamp((std::log(b.ppl) - std::log(6.0)) / (std::log(40.0) - std::log(6.0)), 0.0, 1.0);
@@ -308,53 +307,46 @@ void PerplexityHistogramItem::paint(QPainter *p) {
 
         const bool isHov = (i == m_hoverIdx);
         if (isHov) {
-            barCol = lerpColor(barCol, QColor(QStringLiteral("#FFFFFF")), 0.35);
+            barCol = inkHi;
         } else {
             barCol.setAlpha(b.isThinking ? 175 : 225);
         }
 
         p->setBrush(barCol);
-        if (roundCaps) {
-            p->drawRoundedRect(QRectF(x, y, drawW, bh), 1.6, 1.6);
-        } else {
-            p->drawRect(QRectF(x, y, drawW, bh));
-        }
+        p->drawRect(QRectF(x, y, drawW, bh));
     }
 
-    // Dashed Mean PPL reference line
     if (m_meanPpl >= 1.0) {
         const double my = std::clamp(pplToY(m_meanPpl), plotT + 2.0, plotB - 2.0);
-        p->setPen(QPen(QColor(248, 250, 252, 145), 1.0, Qt::DashLine));
+        p->setPen(QPen(light ? QColor(20, 20, 22, 165) : QColor(242, 242, 245, 145), 1.0, Qt::DashLine));
         p->drawLine(QPointF(plotL, my), QPointF(plotL + plotW, my));
 
         const QString mLbl = QStringLiteral("μ %1").arg(m_meanPpl, 0, 'f', m_meanPpl < 10.0 ? 2 : 1);
         const QRectF pill(plotL + plotW - 46.0, std::max(plotT + 1.0, my - 13.0), 44.0, 12.0);
         p->setPen(Qt::NoPen);
-        p->setBrush(QColor(10, 14, 24, 190));
-        p->drawRoundedRect(pill, 3.0, 3.0);
-        p->setPen(QColor(226, 232, 240, 220));
+        p->setBrush(QColor(20, 20, 22, 232));
+        p->drawRect(pill);
+        p->setPen(QColor(242, 241, 236));
         p->drawText(pill, Qt::AlignCenter, mLbl);
     }
 
-    // Bottom X-axis token range labels
     const int firstSeq = m_bars.front().seqIndex;
     const int lastSeq = m_bars.back().seqIndex;
-    p->setPen(QColor(148, 163, 184, 165));
+    p->setPen(inkMuted);
     p->drawText(QRectF(plotL, plotB + 3.0, 90.0, 14.0), Qt::AlignLeft | Qt::AlignVCenter,
-                QStringLiteral("tok #%1").arg(firstSeq));
+                QStringLiteral("#%1").arg(firstSeq));
     if (N > 2) {
         const int midSeq = m_bars[static_cast<std::size_t>(N / 2)].seqIndex;
         p->drawText(QRectF(plotL + plotW * 0.5 - 45.0, plotB + 3.0, 90.0, 14.0),
-                    Qt::AlignCenter, QStringLiteral("tok #%1").arg(midSeq));
+                    Qt::AlignCenter, QStringLiteral("#%1").arg(midSeq));
     }
     p->drawText(QRectF(plotL + plotW - 140.0, plotB + 3.0, 140.0, 14.0),
                 Qt::AlignRight | Qt::AlignVCenter,
-                QStringLiteral("tok #%1 (%2/%3)").arg(lastSeq).arg(N).arg(m_maxTokens));
+                QStringLiteral("#%1 (%2/%3)").arg(lastSeq).arg(N).arg(m_maxTokens));
 
-    // Hover hairline & floating token readout pill
     if (m_hoverIdx >= 0 && m_hoverIdx < N) {
         const double hx = plotL + (static_cast<double>(m_hoverIdx) + 0.5) * stepW;
-        p->setPen(QPen(QColor(255, 255, 255, 130), 1.0));
+        p->setPen(QPen(inkHi, 1.0));
         p->drawLine(QPointF(hx, plotT), QPointF(hx, plotB));
 
         const QFontMetricsF fm(mono);
@@ -364,10 +356,11 @@ void PerplexityHistogramItem::paint(QPainter *p) {
             pillX = hx - pillW - 8.0;
         pillX = std::clamp(pillX, plotL + 2.0, std::max(plotL + 2.0, plotL + plotW - pillW));
         const QRectF pillRect(pillX, plotT + 3.0, pillW, 18.0);
-        p->setPen(QPen(m_accentColor, 1.0));
-        p->setBrush(QColor(8, 11, 20, 232));
-        p->drawRoundedRect(pillRect, 4.0, 4.0);
-        p->setPen(QColor(248, 250, 252));
-        p->drawText(pillRect.adjusted(6.0, 0.0, -6.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft, m_hoverInfo);
+        p->setPen(QPen(QColor("#3C3C46"), 1.0));
+        p->setBrush(QColor(20, 20, 22, 244));
+        p->drawRect(pillRect);
+        p->fillRect(QRectF(pillRect.left(), pillRect.top(), pillRect.width(), 2.0), m_accentColor);
+        p->setPen(QColor(242, 241, 236));
+        p->drawText(pillRect.adjusted(6.0, 1.0, -6.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft, m_hoverInfo);
     }
 }

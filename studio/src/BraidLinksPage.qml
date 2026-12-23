@@ -71,7 +71,7 @@ Item {
                 // K x K strand_hear matrix card
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: Math.max(250, hearCol.implicitHeight + 22)
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -96,7 +96,7 @@ Item {
                                     { id: "none",       label: qsTr("Isolate all") }
                                 ]
                                 delegate: Rectangle {
-                                    height: 22; width: pTxt.implicitWidth + 12; radius: 3
+                                    height: 22; width: pTxt.implicitWidth + 12; radius: 0
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     Text { id: pTxt; anchors.centerIn: parent; text: modelData.label; font.pixelSize: 12; color: theme.textMuted }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.applyHearPreset(modelData.id) }
@@ -130,18 +130,19 @@ Item {
                                             return root.hearMatrix[r][src] > 0.5
                                         return true
                                     }
-                                    Layout.fillWidth: true; Layout.preferredWidth: isRowHdr ? 50 : 100; Layout.preferredHeight: 28; radius: 3
+                                    Layout.fillWidth: true; Layout.preferredWidth: isRowHdr ? 50 : 100; Layout.preferredHeight: 28; radius: 0
                                     color: isRowHdr ? "transparent"
-                                           : (diag ? "#141824"
-                                              : (canHear ? Qt.rgba(Qt.color(root.sCol(src)).r, Qt.color(root.sCol(src)).g, Qt.color(root.sCol(src)).b, 0.22) : "#1D1419"))
+                                           : (diag ? theme.well
+                                              : (canHear ? Qt.rgba(Qt.color(root.sCol(src)).r, Qt.color(root.sCol(src)).g, Qt.color(root.sCol(src)).b, theme.lightMode ? 0.16 : 0.22)
+                                                         : Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, theme.lightMode ? 0.14 : 0.22)))
                                     border.width: isRowHdr ? 0 : 1
-                                    border.color: isRowHdr ? "transparent" : (diag ? "#1E2433" : (canHear ? root.sCol(src) : "#7F1D1D"))
+                                    border.color: isRowHdr ? "transparent" : (diag ? theme.border : (canHear ? root.sCol(src) : theme.crimson))
 
                                     Text {
                                         anchors.centerIn: parent
                                         text: isRowHdr ? ("S" + r) : (diag ? "·" : (canHear ? "ON" : "MUTE"))
                                         font.family: "monospace"; font.pixelSize: 11; font.bold: isRowHdr || !diag
-                                        color: isRowHdr ? root.sCol(r) : (diag ? "#475569" : (canHear ? theme.textPrimary : "#F87171"))
+                                        color: isRowHdr ? root.sCol(r) : (diag ? theme.textMuted : (canHear ? theme.textPrimary : theme.crimson))
                                     }
                                     MouseArea {
                                         anchors.fill: parent; enabled: !isRowHdr && !diag
@@ -157,7 +158,7 @@ Item {
                 // value_off switches + EGV Levers card
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: Math.max(250, egvCol.implicitHeight + 22)
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -173,10 +174,10 @@ Item {
                                 model: root.strandK
                                 delegate: Rectangle {
                                     readonly property bool off: index < root.valueOff.length ? (root.valueOff[index] > 0) : false
-                                    height: 24; Layout.fillWidth: true; radius: 3
-                                    color: off ? "#3B1219" : root.cellCol
-                                    border.width: 1; border.color: off ? "#EF4444" : root.sCol(index)
-                                    Text { anchors.centerIn: parent; text: "S" + index + (off ? " OFF" : " ON"); font.family: "monospace"; font.pixelSize: 11; color: off ? "#FCA5A5" : theme.textPrimary }
+                                    height: 24; Layout.fillWidth: true; radius: 0
+                                    color: off ? Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, theme.lightMode ? 0.14 : 0.24) : root.cellCol
+                                    border.width: 1; border.color: off ? theme.crimson : root.sCol(index)
+                                    Text { anchors.centerIn: parent; text: "S" + index + (off ? " OFF" : " ON"); font.family: "monospace"; font.pixelSize: 11; font.bold: off; color: off ? theme.crimson : theme.textPrimary }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
@@ -198,7 +199,7 @@ Item {
                                 ]
                                 delegate: Rectangle {
                                     required property var modelData
-                                    height: 24; implicitWidth: swLbl.implicitWidth + 16; radius: 3
+                                    height: 24; implicitWidth: swLbl.implicitWidth + 16; radius: 0
                                     color: modelData.on ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.cellCol
                                     border.width: 1; border.color: modelData.on ? root.accentCol : root.borderCol
                                     Text {
@@ -238,7 +239,7 @@ Item {
                                         Item { Layout.fillWidth: true }
                                         Text { text: Number(engine.braidState[modelData.key] || 0).toFixed(2); font.family: "monospace"; font.pixelSize: 11; color: root.accentCol }
                                     }
-                                    Slider {
+                                    StudioSlider {
                                         Layout.fillWidth: true; from: -2.0; to: 2.0
                                         value: Number(engine.braidState[modelData.key] || 0)
                                         onMoved: {
@@ -257,14 +258,15 @@ Item {
             // ── LIVE LINK ATTENTION MASS CANVAS ──────────────────────────────────────────────
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: 340
-                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                radius: 0
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
-                    Text { text: qsTr("StrandLink attention mass  ·  Reader → partner + null slot"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                    Text { text: qsTr("StrandLink mass"); font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary }
                     LinkMassCanvas {
                         Layout.fillWidth: true; Layout.fillHeight: true
+                        bgColor: theme.well
                         linkMass: engine.braidLinkMass
                         strandK: root.strandK
                         accent: root.accentCol

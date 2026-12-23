@@ -14,17 +14,18 @@ ApplicationWindow {
     title: qsTr("Autobrane")
     color: win.groundCol
 
-    Material.theme: Material.Dark
+    Material.theme: theme.lightMode ? Material.Light : Material.Dark
     Material.accent: win.accentCol
-    Material.roundedScale: theme.radius
+    Material.roundedScale: Material.NotRounded
 
-    readonly property color groundCol: theme.studio.ground
-    readonly property color panelCol: theme.studio.panel
-    readonly property color cellCol: theme.studio.cell
-    readonly property color borderCol: theme.studio.border
-    readonly property color accentCol: theme.studio.accent
-    readonly property color secondaryCol: theme.studio.secondary
-    readonly property color accentFgCol: "#0d1119"
+    readonly property color groundCol: theme.ground
+    readonly property color wellCol: theme.well
+    readonly property color panelCol: theme.panel
+    readonly property color cellCol: theme.cell
+    readonly property color borderCol: theme.border
+    readonly property color accentCol: theme.tabAccent
+    readonly property color secondaryCol: theme.tabSecondary
+    readonly property color accentFgCol: theme.invertedFg
 
     property bool helpVisible: false
     property bool liveDrawerExpanded: false
@@ -141,6 +142,12 @@ ApplicationWindow {
         onActivated: win.liveDrawerExpanded = !win.liveDrawerExpanded
     }
     Shortcut {
+        sequence: "D"
+        context: Qt.ApplicationShortcut
+        enabled: !win.textInputFocused
+        onActivated: theme.toggleLightMode()
+    }
+    Shortcut {
         sequence: "0"
         context: Qt.ApplicationShortcut
         enabled: !win.textInputFocused && engine.connected && win.activeModelTabId.length > 0
@@ -215,12 +222,12 @@ ApplicationWindow {
                         tabIndex: modelData.index
                         isActive: theme.activeTab === modelData.index
                         tapSource: globalTapScope
-                        groundCol: modelData.studio.ground
-                        panelCol: modelData.studio.panel
-                        cellCol: modelData.studio.cell
-                        borderCol: modelData.studio.border
-                        accentCol: modelData.studio.accent
-                        secondaryCol: modelData.studio.secondary
+                        groundCol: win.groundCol
+                        panelCol: win.panelCol
+                        cellCol: win.cellCol
+                        borderCol: win.borderCol
+                        accentCol: modelData.accent
+                        secondaryCol: modelData.secondary
                         accentFgCol: win.accentFgCol
                     }
                 }
@@ -241,29 +248,37 @@ ApplicationWindow {
             }
         }
 
-        // Toast Notification Pill
+        // Sharp 0px Carbon-Ink Toast Notification
         Rectangle {
             visible: win.toastMessage.length > 0
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 18
-            height: 34
+            anchors.bottomMargin: 36
+            height: 32
             width: Math.min(parent.width - 48, toastTxt.implicitWidth + 28)
-            radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
-            color: win.toastIsError ? "#3B1219" : win.panelCol
+            radius: 0
+            color: theme.tooltipBg
             border.width: 1
-            border.color: win.toastIsError ? "#EF4444" : win.accentCol
+            border.color: win.toastIsError ? theme.crimson : theme.tooltipBorder
             z: 90
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 3
+                color: win.toastIsError ? theme.crimson : win.accentCol
+            }
 
             Text {
                 id: toastTxt
                 anchors.centerIn: parent
                 text: win.toastMessage
-                font.family: "sans-serif"
-                font.pixelSize: 13
-                color: win.toastIsError ? "#FECACA" : theme.textPrimary
+                font.family: "monospace"
+                font.pixelSize: 12
+                color: theme.tooltipFg
                 elide: Text.ElideRight
-                width: Math.min(implicitWidth, parent.width - 20)
+                width: Math.min(implicitWidth, parent.width - 22)
             }
         }
 

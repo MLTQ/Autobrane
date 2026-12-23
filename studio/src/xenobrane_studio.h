@@ -47,6 +47,7 @@ class XenobraneStudioItem : public FlightCanvas {
 
     // Camera, Projection & Cortical Stack Optics
     Q_PROPERTY(QString braneSpace READ braneSpace WRITE setBraneSpace NOTIFY viewChanged)  // "xenobrane" | "autobrane"
+    Q_PROPERTY(QColor bgColor READ bgColor WRITE setBgColor NOTIFY viewChanged)
     Q_PROPERTY(QString activeBraneKind READ activeBraneKind NOTIFY flightChanged)
     Q_PROPERTY(bool wrapGlobe READ wrapGlobe WRITE setWrapGlobe NOTIFY viewChanged)
     Q_PROPERTY(QString compareMode READ compareMode WRITE setCompareMode NOTIFY viewChanged)  // "overlay" | "diff" | "consensus_delta"
@@ -174,6 +175,9 @@ public:
 
     double depthFrac() const { return m_depthFrac; }
     void setDepthFrac(double f);
+
+    QColor bgColor() const { return m_bgColor; }
+    void setBgColor(const QColor &c);
 
     double depthT() const { return m_depthT; }
     void setDepthT(double v);
@@ -473,6 +477,7 @@ private:
     QString m_bundleName = QStringLiteral("Canonical Concept Atlas (Preview)");
     QString m_famTag = QStringLiteral("XBRN-v2 · Shared Consensus");
     QString m_braneSpace = QStringLiteral("xenobrane");
+    QColor m_bgColor{QStringLiteral("#DAD9D2")};
     QString m_activeBraneKind = QStringLiteral("Xenobrane · Consensus");
     bool m_bundleLoaded = false;
     QVariantMap m_bundleSummary;

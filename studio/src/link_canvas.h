@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QQuickPaintedItem>
 #include <QVariantMap>
 
@@ -9,6 +10,7 @@ class LinkMassCanvas : public QQuickPaintedItem {
     Q_PROPERTY(QVariantMap linkMass READ linkMass WRITE setLinkMass NOTIFY dataChanged)
     Q_PROPERTY(int strandK READ strandK WRITE setStrandK NOTIFY dataChanged)
     Q_PROPERTY(QString accent READ accent WRITE setAccent NOTIFY dataChanged)
+    Q_PROPERTY(QColor bgColor READ bgColor WRITE setBgColor NOTIFY dataChanged)
 
 public:
     explicit LinkMassCanvas(QQuickItem *parent = nullptr);
@@ -22,6 +24,9 @@ public:
     QString accent() const { return m_accent; }
     void setAccent(const QString &c);
 
+    QColor bgColor() const { return m_bgColor; }
+    void setBgColor(const QColor &c);
+
     void paint(QPainter *painter) override;
 
 signals:
@@ -31,4 +36,5 @@ private:
     QVariantMap m_linkMass;
     int m_strandK = 5;
     QString m_accent = "#a78bfa";
+    QColor m_bgColor{QStringLiteral("#DAD9D2")};
 };

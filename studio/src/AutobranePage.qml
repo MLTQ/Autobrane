@@ -6,21 +6,21 @@ import Autobrane 1.0
 
 Item {
     id: root
-    Material.theme: Material.Dark
+    Material.theme: theme.lightMode ? Material.Light : Material.Dark
     Material.accent: root.accentCol
-    Material.roundedScale: theme.radius
+    Material.roundedScale: Material.NotRounded
 
     property string modelId: "qwen4"
     property string displayName: "Qwen 4"
     property var tapSource: null
     property bool pageActive: false
-    property color groundCol: "#090512"
-    property color panelCol: "#110B1E"
-    property color cellCol: "#150E25"
-    property color borderCol: "#2A1D47"
-    property color accentCol: "#A855F7"
-    property color secondaryCol: "#C084FC"
-    property color accentFgCol: "white"
+    property color groundCol: theme.ground
+    property color panelCol: theme.panel
+    property color cellCol: theme.cell
+    property color borderCol: theme.border
+    property color accentCol: theme.tabAccent
+    property color secondaryCol: theme.tabSecondary
+    property color accentFgCol: theme.invertedFg
 
     signal returnToLoomRequested()
     signal returnToLensRequested()
@@ -66,7 +66,7 @@ Item {
         return "ROOT"
     }
 
-    readonly property int cornerRadius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+    readonly property int cornerRadius: 0
     readonly property var autobraneJob: {
         var _dep = engine.autobraneJobs
         return engine.activeAutobraneJob(root.modelId)
@@ -138,17 +138,17 @@ Item {
     }
 
     function fidelityBadgeColor(fid) {
-        if (fid < 0) return "#94A3B8"
-        if (fid >= 0.30) return "#10B981"
-        if (fid >= 0.10) return "#F59E0B"
-        return "#EF4444"
+        if (fid < 0) return theme.textMuted
+        if (fid >= 0.30) return theme.emerald
+        if (fid >= 0.10) return theme.amber
+        return theme.crimson
     }
 
     function oobBadgeColor(oob) {
-        if (oob < 0) return "#94A3B8"
-        if (oob < 0.35) return "#34D399"
-        if (oob < 0.60) return "#F59E0B"
-        return "#F87171"
+        if (oob < 0) return theme.textMuted
+        if (oob < 0.35) return theme.emerald
+        if (oob < 0.60) return theme.amber
+        return theme.crimson
     }
 
     function tryAutoHydrateLive() {
@@ -290,9 +290,9 @@ Item {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // ── Far-Left Vertical Cortical Layer Depth Rail (width: 92) ──────────────────────
+                // ── Far-Left Vertical Cortical Layer Depth Rail (width: 76) ──────────────────────
                 Rectangle {
-                    Layout.preferredWidth: 92
+                    Layout.preferredWidth: 76
                     Layout.fillHeight: true
                     color: root.panelCol
 
@@ -317,46 +317,42 @@ Item {
                         anchors.topMargin: 8; anchors.bottomMargin: 8
                         spacing: 6
 
-                        Text {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("Layer")
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                            color: "#7DD3FC"
-                        }
-
-                        // Current Layer Badge
+                        // Current Layer Badge (sharp inverted ink)
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 24
-                            radius: root.cornerRadius
-                            color: root.cellCol
-                            border.width: 1; border.color: root.accentCol
+                            height: 22
+                            radius: 0
+                            color: theme.invertedBg
 
                             Text {
                                 anchors.centerIn: parent
-                                width: parent.width - 6
+                                width: parent.width - 4
                                 horizontalAlignment: Text.AlignHCenter
                                 elide: Text.ElideRight
                                 text: root.layerLabelAt(Math.round(flight.depthT))
-                                font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                                color: "#FDE047"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                color: theme.invertedFg
+                            }
+                            HoverHandler { id: abDepthHov }
+                            StudioTip {
+                                visible: abDepthHov.hovered
+                                heading: qsTr("ACTIVE CORTICAL DEPTH")
+                                text: qsTr("Current layer slice (%1). Scroll wheel or drag vertical slider to scrub depth.").arg(root.layerLabelAt(Math.round(flight.depthT)))
                             }
                         }
 
-                        // Continuous Vertical Slider + Color-Coded Clickable Layer Ticks
+                        // Continuous Vertical Hairline Needle Slider + Clickable Layer Ticks
                         RowLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             spacing: 2
 
-                            Slider {
+                            StudioSlider {
                                 id: depthSlider
                                 orientation: Qt.Vertical
                                 Layout.fillHeight: true
-                                Layout.preferredWidth: 24
-                                topPadding: 8; bottomPadding: 8
-                                leftPadding: 2; rightPadding: 2
+                                Layout.preferredWidth: 20
+                                topPadding: 6; bottomPadding: 6
                                 from: 0.0
                                 to: Math.max(1.0, flight.numTaps - 1)
                                 stepSize: 0.02
@@ -384,15 +380,13 @@ Item {
                                         width: tickColumn.width
                                         height: Math.min(20, Math.max(14, (tickColumn.height - 16) / nL))
                                         y: 8 + frac * Math.max(0, tickColumn.height - 16 - height)
-                                        radius: 3
-                                        color: isCur
-                                               ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.28)
-                                               : (tickMa.containsMouse ? root.cellCol : "transparent")
+                                        radius: 0
+                                        color: isCur ? theme.hover : (tickMa.containsMouse ? theme.hover : "transparent")
 
                                         Rectangle {
                                             visible: isCur
                                             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                            width: 2; radius: 1; color: root.accentCol
+                                            width: 2; color: theme.borderStrong
                                         }
 
                                         Text {
@@ -401,11 +395,9 @@ Item {
                                             elide: Text.ElideRight
                                             text: root.layerLabelAt(layerIdx)
                                             font.family: "monospace"; font.pixelSize: 10
-                                            font.bold: isCur || isUp || isDn
-                                            color: isCur ? "#FDE047"
-                                                         : (isUp ? "#38BDF8"
-                                                                 : (isDn ? "#FA7A6B"
-                                                                         : (tickMa.containsMouse ? theme.textPrimary : theme.textMuted)))
+                                            font.bold: isCur
+                                            color: isCur ? theme.textPrimary
+                                                         : (isUp || isDn ? theme.textPrimary : theme.textMuted)
                                         }
 
                                         MouseArea {
@@ -420,14 +412,15 @@ Item {
                             }
                         }
 
-                        // Vertical Sweep Button
+                        // Vertical Sweep Symbol Button
                         AbPill {
                             Layout.fillWidth: true
-                            text: flight.sweepingLayers ? qsTr("Stop") : qsTr("↕ Sweep")
+                            iconName: flight.sweepingLayers ? "ic_pause" : "ic_sweep"
                             active: flight.sweepingLayers
-                            activeColor: "#38BDF8"
+                            activeColor: theme.borderStrong
                             pillEnabled: flight.numTaps > 1
-                            tip: qsTr("Continuously sweep up and down the cortical layer stack")
+                            tipHeading: qsTr("DEPTH SWEEP")
+                            tip: qsTr("Continuously sweep up and down the cortical layer stack.")
                             onClicked: flight.toggleSweepLayers()
                         }
                     }
@@ -460,10 +453,9 @@ Item {
                         }
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
-                        bgColor: root.groundCol
+                        bgColor: theme.well
                     }
 
-                    // Floating Top Control & Camera Strip
                     ReadoutPointer { surface: flight }
 
                     Rectangle {
@@ -473,8 +465,8 @@ Item {
                         anchors.right: parent.right
                         anchors.margins: 8
                         height: topHudFlow.implicitHeight + 10
-                        radius: root.cornerRadius
-                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.90)
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.92)
                         border.width: 1
                         border.color: root.borderCol
 
@@ -490,128 +482,136 @@ Item {
                                 surface: flight
                                 accent: root.accentCol
                             }
-                            // Open Autobrane Pack Button
+
                             AbPill {
-                                text: qsTr("Open pack")
-                                activeColor: root.secondaryCol
-                                tip: qsTr("Open an Autobrane cortical pack (.bin) for %1").arg(root.displayName)
+                                iconName: "ic_open"
+                                tipHeading: qsTr("OPEN AUTOBRANE PACK")
+                                tip: qsTr("Load a fitted .bin cortical pack for %1.").arg(root.displayName)
                                 onClicked: filePicker.openFile(qsTr("Open Autobrane Pack (.bin)"), "autobrane_pack_" + root.modelId)
                             }
 
-                            // Native C++/cuSOLVER Single-Model Autobrane Pack Builder
                             AbPill {
                                 text: root.buildRunning
-                                      ? qsTr("Building %1%").arg(Math.round(Number(root.autobraneJob.progress || 0) * 100))
-                                      : (flight.loaded ? qsTr("Refit pack") : qsTr("Build pack"))
-                                active: root.buildRunning || !flight.loaded
-                                activeColor: root.buildRunning ? "#F59E0B" : root.accentCol
+                                      ? (Math.round(Number(root.autobraneJob.progress || 0) * 100) + "%")
+                                      : (flight.loaded ? qsTr("Refit") : qsTr("Fit"))
+                                active: root.buildRunning
+                                activeColor: root.buildRunning ? theme.amber : theme.borderStrong
                                 pillEnabled: engine.connected && !root.buildRunning
+                                tipHeading: qsTr("NATIVE C++/CUSOLVER PACK FIT")
                                 tip: root.buildRunning
                                      ? String(root.autobraneJob.stage || qsTr("Building native XBRN v1 Autobrane pack…"))
-                                     : qsTr("Extract FHK-10K concepts (10,000) from %1 and fit a 256D Plato's Key XBRN v1 Autobrane pack natively via C++/cuSOLVER").arg(root.displayName)
+                                     : qsTr("Extract FHK-10K concepts from %1 and fit a 256D Plato's Key XBRN v1 pack natively.").arg(root.displayName)
                                 onClicked: engine.startAutobraneBuild(root.modelId, 10000, 256)
                             }
 
-                            // Subspace K-DIM Telemetry Pill
+                            // Compact Monospace Subspace Telemetry Strip
                             Rectangle {
                                 height: 24
                                 width: kDimBadgeTxt.implicitWidth + 12
-                                radius: root.cornerRadius
-                                color: flight.packKDim >= 256 ? Qt.rgba(0.22, 0.74, 0.97, 0.16) : root.cellCol
+                                radius: 0
+                                color: root.groundCol
                                 border.width: 1
-                                border.color: flight.packKDim >= 256 ? "#38BDF8" : root.borderCol
+                                border.color: root.borderCol
                                 Text {
                                     id: kDimBadgeTxt
                                     anchors.centerIn: parent
-                                    font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                    color: flight.packKDim >= 256 ? "#7DD3FC" : theme.textMuted
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    color: theme.textPrimary
                                     text: flight.packKDim + "D"
                                 }
                                 HoverHandler { id: kDimHov }
-                                ToolTip.visible: kDimHov.hovered
-                                ToolTip.delay: 260
-                                ToolTip.text: qsTr("Active Plato's Key brane subspace dimensionality (%1D)").arg(flight.packKDim)
+                                StudioTip {
+                                    visible: kDimHov.hovered
+                                    heading: qsTr("BRANE SUBSPACE DIMENSIONALITY")
+                                    text: qsTr("Active Plato's Key ridge-projected concept manifold (%1D).").arg(flight.packKDim)
+                                }
                             }
 
-                            // Live Out-of-Brane Energy Ratio Pill (||h_perp|| / ||h_c||)
                             Rectangle {
                                 height: 24
                                 width: oobBadgeTxt.implicitWidth + 12
-                                radius: root.cornerRadius
+                                radius: 0
                                 readonly property color oobCol: root.oobBadgeColor(flight.liveOutOfBrane)
-                                color: flight.liveOutOfBrane >= 0
-                                       ? Qt.rgba(oobCol.r, oobCol.g, oobCol.b, 0.16)
-                                       : root.cellCol
+                                color: root.groundCol
                                 border.width: 1
-                                border.color: flight.liveOutOfBrane >= 0 ? oobCol : root.borderCol
+                                border.color: root.borderCol
                                 Text {
                                     id: oobBadgeTxt
                                     anchors.centerIn: parent
-                                    font.family: "monospace"; font.pixelSize: 9; font.bold: flight.liveOutOfBrane >= 0
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: flight.liveOutOfBrane >= 0
                                     color: flight.liveOutOfBrane >= 0 ? parent.oobCol : theme.textMuted
                                     text: flight.liveOutOfBrane >= 0
-                                          ? qsTr("OOB %1%").arg((flight.liveOutOfBrane * 100.0).toFixed(1))
-                                          : qsTr("OOB —")
+                                          ? ("OOB " + (flight.liveOutOfBrane * 100.0).toFixed(1) + "%")
+                                          : "OOB —"
                                 }
                                 HoverHandler { id: oobHov }
-                                ToolTip.visible: oobHov.hovered
-                                ToolTip.delay: 260
-                                ToolTip.text: qsTr("Out-of-Brane Energy Ratio (||h⊥|| / ||h||): residual energy lying outside the %1D brane subspace").arg(flight.packKDim)
+                                StudioTip {
+                                    visible: oobHov.hovered
+                                    heading: qsTr("OUT-OF-BRANE ENERGY (||h⊥|| / ||h||)")
+                                    text: qsTr("Residual hidden-state energy orthogonal to the %1D concept subspace.").arg(flight.packKDim)
+                                }
                             }
 
-                            // 15-NN Layout Fidelity Readout + Visual Overlay Toggle
                             AbPill {
                                 visible: tools.in3D
                                 text: flight.meanLayoutFidelity >= 0
-                                      ? qsTr("FID %1%").arg(Math.round(flight.meanLayoutFidelity * 100.0))
-                                      : qsTr("FIDELITY")
+                                      ? ("FID " + Math.round(flight.meanLayoutFidelity * 100.0) + "%")
+                                      : "FID"
                                 active: flight.showFidelityOverlay
                                 activeColor: root.fidelityBadgeColor(flight.meanLayoutFidelity)
-                                tip: qsTr("Toggle 15-NN 2.5D Layout Fidelity overlay (emerald = faithful local neighborhood, amber/red = projection distortion)")
+                                tipHeading: qsTr("15-NN LAYOUT FIDELITY")
+                                tip: qsTr("Toggle 2.5D projection fidelity overlay (emerald = faithful local neighborhood, amber/crimson = distortion).")
                                 onClicked: flight.showFidelityOverlay = !flight.showFidelityOverlay
                             }
 
-                            // Plato's Key / Atlas Calibration Status Badge
                             Rectangle {
                                 height: 24
                                 width: Math.min(topHudFlow.width, pkBadgeTxt.implicitWidth + 14)
-                                radius: root.cornerRadius
-                                color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? "#14261C" : root.cellCol
+                                radius: 0
+                                color: root.groundCol
                                 border.width: 1
-                                border.color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? "#22C55E" : "#D49A4C"
+                                border.color: root.borderCol
+                                Rectangle {
+                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                    width: 2
+                                    color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? theme.emerald : theme.amber
+                                }
                                 Text {
                                     id: pkBadgeTxt
                                     width: parent.width - 14
                                     elide: Text.ElideRight
                                     HoverHandler { id: fitHover }
-                                    ToolTip.visible: truncated && fitHover.hovered
-                                    ToolTip.text: text
+                                    StudioTip {
+                                        visible: fitHover.hovered
+                                        heading: qsTr("CALIBRATION STATUS")
+                                        text: pkBadgeTxt.text
+                                    }
                                     anchors.centerIn: parent
-                                    font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                                    color: (flight.isLiveFit || (!flight.loaded && !flight.hasPreviewSteps)) ? "#86EFAC" : "#F5D08E"
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                    color: theme.textPrimary
                                     text: flight.loaded
                                           ? (flight.isLiveFit
-                                             ? ("LIVE PLATO'S KEY · " + flight.probeCosSummary)
-                                             : ("BOOTSTRAP · " + flight.probeCosSummary))
+                                             ? ("LIVE · " + flight.probeCosSummary)
+                                             : ("BOOT · " + flight.probeCosSummary))
                                           : (flight.hasPreviewSteps
-                                             ? qsTr("Preview atlas")
-                                             : qsTr("Live projection · %1 layers").arg(flight.numTaps))
+                                             ? qsTr("Preview")
+                                             : qsTr("Live · %1L").arg(flight.numTaps))
                                 }
                             }
 
-                            // Active Global Locked Excitations / Ablations Pill
                             AbPill {
                                 visible: flight.lockedPinCount > 0
-                                text: qsTr("%1 locked ×").arg(flight.lockedPinCount)
+                                text: String(flight.lockedPinCount) + " ×"
                                 active: true
-                                activeColor: "#FBBF24"
-                                tip: qsTr("Global locked concept excitations/ablations active on every prompt — click to clear all pins & locks")
+                                activeColor: theme.amber
+                                tipHeading: qsTr("CLEAR LOCKED PINS")
+                                tip: qsTr("%1 locked concept excitations/ablations active on every prompt — click to clear all.").arg(flight.lockedPinCount)
                                 onClicked: flight.clearSculptPins()
                             }
                         }
                     }
 
-                    // Live Flight HUD Title Pill (directly under top HUD strip)
+                    // Live Flight HUD Title Strip
                     Rectangle {
                         id: hudTitlePill
                         visible: tools.in3D
@@ -620,24 +620,24 @@ Item {
                         anchors.topMargin: 6
                         anchors.leftMargin: 8
                         height: 22
-                        width: Math.min(parent.width - 24, hudTitleTxt.implicitWidth + 16)
-                        radius: root.cornerRadius
-                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.86)
+                        width: Math.min(parent.width - 24, hudTitleTxt.implicitWidth + 14)
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.90)
                         border.width: 1
                         border.color: root.borderCol
 
                         Text {
                             id: hudTitleTxt
                             anchors.centerIn: parent
-                            width: parent.width - 12
+                            width: parent.width - 10
                             elide: Text.ElideRight
-                            font.family: "monospace"; font.pixelSize: 11
+                            font.family: "monospace"; font.pixelSize: 10
                             color: theme.textPrimary
                             text: flight.hudTitle
                         }
                     }
 
-                    // Loom Single-Chain Lineage Strip (clickable root -> branch breadcrumb synced with flight playback)
+                    // Loom Single-Chain Lineage Strip
                     Rectangle {
                         id: loomChainBanner
                         objectName: "autobraneLoomChainBanner"
@@ -648,23 +648,25 @@ Item {
                         anchors.leftMargin: 8
                         height: 24
                         width: Math.min(parent.width - 16, loomChainRow.implicitWidth + 12)
-                        radius: root.cornerRadius
-                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.92)
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.94)
                         border.width: 1
-                        border.color: root.accentCol
+                        border.color: root.borderCol
                         clip: true
+
+                        Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 2; color: root.accentCol }
 
                         Row {
                             id: loomChainRow
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
-                            anchors.leftMargin: 6
+                            anchors.leftMargin: 7
                             spacing: 4
 
                             Text {
-                                text: qsTr("LOOM CHAIN")
+                                text: "LOOM"
                                 font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                color: root.secondaryCol
+                                color: theme.textMuted
                                 anchors.verticalCenter: parent.verticalCenter
                             }
 
@@ -689,14 +691,10 @@ Item {
                                     Rectangle {
                                         height: 17
                                         width: segPillTxt.implicitWidth + 10
-                                        radius: 3
-                                        color: isActiveSeg
-                                               ? Qt.rgba(segCol.r, segCol.g, segCol.b, 0.34)
-                                               : (segMa.containsMouse
-                                                  ? Qt.rgba(segCol.r, segCol.g, segCol.b, 0.20)
-                                                  : root.cellCol)
+                                        radius: 0
+                                        color: isActiveSeg ? theme.invertedBg : root.cellCol
                                         border.width: 1
-                                        border.color: isActiveSeg ? segCol : (segMa.containsMouse ? segCol : root.borderCol)
+                                        border.color: isActiveSeg ? theme.invertedBg : segCol
                                         anchors.verticalCenter: parent.verticalCenter
 
                                         Text {
@@ -708,10 +706,10 @@ Item {
                                                 var sp = Number(modelData.start_pos || 0)
                                                 var ep = Number(modelData.end_pos || 0)
                                                 var span = ep >= sp ? (" t" + sp + "–" + ep) : (" @t" + sp)
-                                                return (nid === "root" ? "ROOT" : (nid + " · " + tag)) + span
+                                                return (nid === "root" ? "n0" : (nid + " " + tag)) + span
                                             }
                                             font.family: "monospace"; font.pixelSize: 8; font.bold: isActiveSeg
-                                            color: isActiveSeg ? "#FFFFFF" : segCol
+                                            color: isActiveSeg ? theme.invertedFg : theme.textPrimary
                                         }
 
                                         MouseArea {
@@ -730,64 +728,38 @@ Item {
                                             }
                                         }
 
-                                        ToolTip.visible: segMa.containsMouse
-                                        ToolTip.delay: 260
-                                        ToolTip.text: {
-                                            var lbl = String(modelData.label || "")
-                                            var ppl = Number(modelData.mean_perplexity || 0)
-                                            return qsTr("%1 (%2) · Click to jump to token %3%4")
-                                                .arg(String(modelData.node_id || ""))
-                                                .arg(lbl.length > 0 ? lbl : root.loomOpTag(modelData.op))
-                                                .arg(Number(modelData.start_pos || 0))
-                                                .arg(ppl > 0 ? (" · PPL " + ppl.toFixed(1)) : "")
+                                        StudioTip {
+                                            visible: segMa.containsMouse
+                                            stripeColor: segCol
+                                            heading: String(modelData.node_id || "").toUpperCase()
+                                            text: {
+                                                var lbl = String(modelData.label || "")
+                                                var ppl = Number(modelData.mean_perplexity || 0)
+                                                return qsTr("%1 · Click to jump to token %2%3")
+                                                    .arg(lbl.length > 0 ? lbl : root.loomOpTag(modelData.op))
+                                                    .arg(Number(modelData.start_pos || 0))
+                                                    .arg(ppl > 0 ? (" · PPL " + ppl.toFixed(1)) : "")
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            Rectangle {
-                                height: 17; width: backLoomTxt.implicitWidth + 10; radius: 3
-                                color: backLoomMa.containsMouse ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.28) : root.cellCol
-                                border.width: 1; border.color: backLoomMa.containsMouse ? root.accentCol : root.borderCol
-                                anchors.verticalCenter: parent.verticalCenter
-                                Text {
-                                    id: backLoomTxt
-                                    anchors.centerIn: parent
-                                    text: qsTr("← Loom")
-                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                    color: root.secondaryCol
-                                }
-                                MouseArea {
-                                    id: backLoomMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.returnToLoomRequested()
-                                }
+                            StudioButton {
+                                compact: true; implicitHeight: 17
+                                text: "← Loom"
+                                onClicked: root.returnToLoomRequested()
                             }
 
-                            Rectangle {
-                                height: 17; width: 17; radius: 3
-                                color: dismissChainMa.containsMouse ? Qt.rgba(0.97, 0.44, 0.44, 0.24) : "transparent"
-                                anchors.verticalCenter: parent.verticalCenter
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "×"
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: dismissChainMa.containsMouse ? "#FCA5A5" : theme.textMuted
-                                }
-                                MouseArea {
-                                    id: dismissChainMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: flight.clearLoomChain()
-                                }
+                            StudioButton {
+                                compact: true; quiet: true; implicitHeight: 17; implicitWidth: 17
+                                iconName: "ic_close"; iconSize: 10
+                                onClicked: flight.clearLoomChain()
                             }
                         }
                     }
 
-                    // Thought Chain 3D Causal Arc Overlay Banner ("Send to Autobrane")
+                    // Thought Chain 3D Causal Arc Overlay Banner
                     Rectangle {
                         id: causalOverlayBanner
                         objectName: "autobraneCausalOverlayBanner"
@@ -800,11 +772,13 @@ Item {
                         anchors.leftMargin: 8
                         height: 24
                         width: Math.min(parent.width - 16, causalOverlayRow.implicitWidth + 14)
-                        radius: root.cornerRadius
-                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.92)
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.94)
                         border.width: 1
-                        border.color: "#F59E0B"
+                        border.color: root.borderCol
                         clip: true
+
+                        Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 2; color: theme.amber }
 
                         Row {
                             id: causalOverlayRow
@@ -813,59 +787,25 @@ Item {
                             anchors.leftMargin: 7
                             spacing: 6
 
-                            Rectangle {
-                                width: 6; height: 6; radius: 3
-                                color: "#F59E0B"
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-
                             Text {
-                                text: qsTr("CAUSAL OVERLAY · %1 · %2 EDGES")
-                                          .arg(flight.causalOverlaySummary.length > 0 ? flight.causalOverlaySummary : qsTr("ACTIVE"))
+                                text: qsTr("CAUSAL · %1 · %2E")
+                                          .arg(flight.causalOverlaySummary.length > 0 ? flight.causalOverlaySummary : "ON")
                                           .arg(flight.causalEdgeCount)
                                 font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                color: "#FDE68A"
+                                color: theme.textPrimary
                                 anchors.verticalCenter: parent.verticalCenter
                             }
 
-                            Rectangle {
-                                height: 17; width: backLensTxt.implicitWidth + 10; radius: 3
-                                color: backLensMa.containsMouse ? Qt.rgba(0.96, 0.62, 0.04, 0.28) : root.cellCol
-                                border.width: 1; border.color: backLensMa.containsMouse ? "#F59E0B" : root.borderCol
-                                anchors.verticalCenter: parent.verticalCenter
-                                Text {
-                                    id: backLensTxt
-                                    anchors.centerIn: parent
-                                    text: qsTr("← Chain")
-                                    font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                    color: "#FBBF24"
-                                }
-                                MouseArea {
-                                    id: backLensMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.returnToLensRequested()
-                                }
+                            StudioButton {
+                                compact: true; implicitHeight: 17
+                                text: "← Chain"
+                                onClicked: root.returnToLensRequested()
                             }
 
-                            Rectangle {
-                                height: 17; width: 17; radius: 3
-                                color: dismissCausalMa.containsMouse ? Qt.rgba(0.97, 0.44, 0.44, 0.24) : "transparent"
-                                anchors.verticalCenter: parent.verticalCenter
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "×"
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: dismissCausalMa.containsMouse ? "#FCA5A5" : theme.textMuted
-                                }
-                                MouseArea {
-                                    id: dismissCausalMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: flight.clearThoughtChainOverlay()
-                                }
+                            StudioButton {
+                                compact: true; quiet: true; implicitHeight: 17; implicitWidth: 17
+                                iconName: "ic_close"; iconSize: 10
+                                onClicked: flight.clearThoughtChainOverlay()
                             }
                         }
                     }
@@ -878,8 +818,8 @@ Item {
                         anchors.margins: 8
                         width: legendCol.implicitWidth + 16
                         height: legendCol.implicitHeight + 12
-                        radius: root.cornerRadius
-                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.88)
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.94)
                         border.width: 1
                         border.color: root.borderCol
 
@@ -892,60 +832,44 @@ Item {
                                 visible: flight.showFidelityOverlay
                                 spacing: 6
                                 Rectangle {
-                                    width: 18; height: 6; radius: 2
+                                    width: 18; height: 4; radius: 0
                                     gradient: Gradient {
                                         orientation: Gradient.Horizontal
-                                        GradientStop { position: 0.0; color: "#EF4444" }
-                                        GradientStop { position: 0.45; color: "#F59E0B" }
-                                        GradientStop { position: 1.0; color: "#10B981" }
+                                        GradientStop { position: 0.0; color: theme.crimson }
+                                        GradientStop { position: 0.45; color: theme.amber }
+                                        GradientStop { position: 1.0; color: theme.emerald }
                                     }
                                 }
-                                Text { text: qsTr("15-NN Fidelity: <10% distorted · ≥30% faithful"); font.family: "monospace"; font.pixelSize: 8; color: "#6EE7B7" }
+                                Text { text: qsTr("15-NN Fidelity: <10% distorted · ≥30% faithful"); font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
                             }
                             RowLayout {
                                 visible: !flight.showFidelityOverlay
                                 spacing: 6
-                                Rectangle {
-                                    width: 18; height: 6; radius: 2
-                                    gradient: Gradient {
-                                        orientation: Gradient.Horizontal
-                                        GradientStop { position: 0.0; color: root.groundCol }
-                                        GradientStop { position: 0.45; color: root.accentCol }
-                                        GradientStop { position: 0.80; color: root.secondaryCol }
-                                        GradientStop { position: 1.0; color: "#FFF5D6" }
-                                    }
-                                }
-                                Text { text: qsTr("Solid 3D Brane · Active Layer"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
+                                Rectangle { width: 16; height: 2; color: theme.textPrimary }
+                                Text { text: qsTr("Active Wireframe Brane"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
                             }
                             RowLayout {
                                 spacing: 6
-                                Rectangle { width: 18; height: 2; color: "#38BDF8" }
-                                Text { text: qsTr("Upper Ghost Brane (L+1 / Outer Shell)"); font.family: "monospace"; font.pixelSize: 10; color: "#7DD3FC" }
-                            }
-                            RowLayout {
-                                spacing: 6
-                                Rectangle { width: 18; height: 2; color: "#FA7A6B" }
-                                Text { text: qsTr("Lower Ghost Brane (L−1 / Inner Shell)"); font.family: "monospace"; font.pixelSize: 10; color: "#FDA4AF" }
+                                Rectangle { width: 16; height: 1; color: theme.textMuted }
+                                Text { text: qsTr("±1 Depth Ghost Planes"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             }
                             RowLayout {
                                 spacing: 6
                                 Row {
                                     spacing: 2
-                                    Rectangle { width: 8; height: 2; color: "#FDE047" }
-                                    Rectangle { width: 8; height: 2; color: "#F472B6" }
+                                    Rectangle { width: 7; height: 2; color: theme.amber }
+                                    Rectangle { width: 7; height: 2; color: theme.cyan }
                                 }
-                                Text { text: qsTr("Canopy · Ribbon · Depth Pillar"); font.family: "monospace"; font.pixelSize: 10; color: "#F5D08E" }
+                                Text { text: qsTr("+Excite / −Ablate · ξ Emerald"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
                             }
                             Text {
-                                text: flight.fullStack
-                                      ? qsTr("Scroll: Scrub Full Stack · Drag 3D Orb ↑/↓: Sculpt · Shift+Click: Drop Pin")
-                                      : qsTr("Hover: Focus Spike · Shift+Click: Drop Sculpt Pin · Drag 3D Orb ↑/↓")
-                                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                text: qsTr("Scroll: Depth · Shift+Click: +Pin · Alt+Click: SelfIE")
+                                font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
                             }
                         }
                     }
 
-                    // Bottom-Right Floating Hover Concept Callout Pill
+                    // Bottom-Right Floating Hover Concept Callout
                     Rectangle {
                         visible: tools.in3D && flight.hoverText.length > 0
                         anchors.right: parent.right
@@ -953,10 +877,11 @@ Item {
                         anchors.margins: 8
                         height: 24
                         width: Math.min(parent.width - 280, hovTxt.implicitWidth + 16)
-                        radius: root.cornerRadius
-                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.94)
+                        radius: 0
+                        color: theme.tooltipBg
                         border.width: 1
-                        border.color: "#F59E0B"
+                        border.color: theme.tooltipBorder
+                        Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 2; color: theme.amber }
                         Text {
                             id: hovTxt
                             anchors.centerIn: parent
@@ -964,26 +889,25 @@ Item {
                             elide: Text.ElideRight
                             text: flight.hoverText
                             font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                            color: "#FCE8B8"
+                            color: theme.tooltipFg
                         }
                     }
                 }
             }
 
-            // ── Bottom Interactive Token Ribbon & Flight Playback Deck (height: 68) ──────────────
+            // ── Bottom Interactive Token Ribbon & Flight Playback Deck (height: 62) ──────────────
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 68
+                Layout.preferredHeight: 62
                 color: root.panelCol
                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: root.borderCol }
 
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 8; anchors.rightMargin: 8
-                    anchors.topMargin: 5; anchors.bottomMargin: 5
+                    anchors.topMargin: 4; anchors.bottomMargin: 4
                     spacing: 4
 
-                    // Clickable Horizontal Token Filmstrip
                     ListView {
                         id: tokenRibbon
                         Layout.fillWidth: true
@@ -1016,82 +940,75 @@ Item {
                             readonly property color segCol: root.loomOpColor(modelData.segOp)
                             height: 20
                             width: Math.max(20, tChipLbl.implicitWidth + (isSegStart ? 14 : 10))
-                            radius: 3
-                            color: isCur
-                                   ? "#E4B267"
-                                   : (modelData.thinking
-                                      ? Qt.rgba(0.91, 0.47, 0.66, 0.16)
-                                      : (isSegStart
-                                         ? Qt.rgba(segCol.r, segCol.g, segCol.b, 0.24)
-                                         : Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)))
+                            radius: 0
+                            color: isCur ? theme.invertedBg : root.groundCol
                             border.width: 1
-                            border.color: isCur ? "#FFF5F5" : (isSegStart ? segCol : (modelData.thinking ? "#C9628B" : root.borderCol))
+                            border.color: isCur ? theme.invertedBg : (isSegStart ? segCol : root.borderCol)
 
-                            // Colored left branch-boundary indicator when reviewing an imported Loom chain
                             Rectangle {
-                                visible: isSegStart
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                anchors.margins: 1
-                                width: 3
-                                radius: 1
-                                color: isCur ? "#140609" : segCol
+                                visible: isSegStart || (!isCur && modelData.thinking)
+                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                                height: 2
+                                color: isSegStart ? segCol : theme.amber
                             }
 
                             Text {
                                 id: tChipLbl
                                 anchors.centerIn: parent
-                                anchors.horizontalCenterOffset: isSegStart ? 2 : 0
                                 text: modelData.tok
                                 font.family: "monospace"; font.pixelSize: 11; font.bold: isCur || isSegStart
-                                color: isCur ? "#140609" : (modelData.thinking ? "#F7CFE0" : theme.textPrimary)
+                                color: isCur ? theme.invertedFg : theme.textPrimary
                             }
                             MouseArea {
                                 id: tokChipMa
                                 anchors.fill: parent; hoverEnabled: isSegStart; cursorShape: Qt.PointingHandCursor
                                 onClicked: flight.jumpToToken(modelData.idx)
                             }
-                            ToolTip.visible: isSegStart && tokChipMa.containsMouse
-                            ToolTip.delay: 250
-                            ToolTip.text: qsTr("Branch start: %1 · %2").arg(String(modelData.segNodeId || "")).arg(String(modelData.segLabel || root.loomOpTag(modelData.segOp)))
+                            StudioTip {
+                                visible: isSegStart && tokChipMa.containsMouse
+                                stripeColor: segCol
+                                heading: qsTr("BRANCH BOUNDARY")
+                                text: qsTr("%1 · %2").arg(String(modelData.segNodeId || "")).arg(String(modelData.segLabel || root.loomOpTag(modelData.segOp)))
+                            }
                         }
 
                         Text {
                             anchors.centerIn: parent
                             visible: flight.tokenCount === 0
-                            text: qsTr("Live token flight ribbon — send any prompt to watch cortical brane activation flight in real time")
+                            text: qsTr("Send any prompt to stream live cortical activation flight.")
                             font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                         }
                     }
 
-                    // Playback Controls + Scrubber + Counterfactual Branch-Steer
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 5
 
                         AbPill {
-                            text: flight.playingFlight ? qsTr("Pause") : qsTr("▶ Play")
+                            iconName: flight.playingFlight ? "ic_pause" : "ic_play"
                             active: flight.playingFlight
-                            activeColor: "#E4B267"
                             pillEnabled: flight.tokenCount > 1
+                            tipHeading: qsTr("PLAY / PAUSE")
+                            tip: qsTr("Animate token-by-token progression along the activation trajectory.")
                             onClicked: flight.togglePlayFlight()
                         }
                         AbPill {
                             visible: tools.in3D
-                            text: flight.playingOrbit ? qsTr("Pause orbit") : qsTr("Orbit")
+                            iconName: "ic_spin"
                             active: flight.playingOrbit
-                            activeColor: "#E879A8"
                             pillEnabled: flight.tokenCount > 0 && flight.numTaps > 1
+                            tipHeading: qsTr("ORBIT STACK")
+                            tip: qsTr("Continuously orbit camera azimuth around the 3D cortical stack.")
                             onClicked: flight.togglePlayOrbit()
                         }
                         AbPill {
-                            text: flight.hasPreviewSteps ? qsTr("Sync live") : qsTr("Live")
+                            text: "Live"
                             active: flight.liveFollow
-                            activeColor: "#4ADE80"
+                            activeColor: theme.emerald
+                            tipHeading: qsTr("LIVE TAP FOLLOW")
                             tip: flight.hasPreviewSteps
-                                 ? qsTr("Sync latest live generation taps from %1 and lock to live token stream").arg(root.displayName)
-                                 : qsTr("Automatically lock to newest incoming tap token (click again to pause/resume)")
+                                 ? qsTr("Sync latest live generation taps from %1 and lock to live token stream.").arg(root.displayName)
+                                 : qsTr("Automatically follow newest incoming residual tap tokens.")
                             onClicked: {
                                 if (flight.hasPreviewSteps || flight.tokenCount === 0) {
                                     flight.liveFollow = true
@@ -1106,7 +1023,7 @@ Item {
                             }
                         }
 
-                        Slider {
+                        StudioSlider {
                             Layout.fillWidth: true
                             from: 0
                             to: Math.max(1, flight.tokenCount - 1)
@@ -1119,45 +1036,46 @@ Item {
                         }
 
                         Text {
-                            Layout.maximumWidth: Math.max(82, root.width - (tools.showInspector ? 980 : 626))
+                            Layout.maximumWidth: Math.max(82, root.width - (tools.showInspector ? 960 : 620))
                             elide: Text.ElideMiddle
                             text: flight.stepLabel
                             HoverHandler { id: stepHover }
-                            ToolTip.visible: truncated && stepHover.hovered
-                            ToolTip.text: text
+                            StudioTip { visible: stepHover.hovered && flight.stepLabel.length > 0; text: flight.stepLabel }
                             font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                            color: "#F2C57C"
+                            color: theme.textPrimary
                         }
 
-                        Rectangle { width: 1; height: 20; color: root.borderCol }
+                        Rectangle { width: 1; height: 18; color: root.borderCol }
 
                         AbPill {
-                            text: flight.sculptMode === "impulse" ? qsTr("Impulse") : qsTr("Sustained")
+                            text: flight.sculptMode === "impulse" ? qsTr("Impulse") : qsTr("Hold")
                             active: true
-                            activeColor: flight.sculptMode === "impulse" ? "#A78BFA" : "#38BDF8"
-                            tip: qsTr("Toggle branch steering mode: SUSTAINED holds sculpted activation through the forked answer; IMPULSE injects only at the paused token")
+                            tipHeading: qsTr("BRANCH STEERING MODE")
+                            tip: qsTr("HOLD keeps sculpted activations sustained across the entire forked answer; IMPULSE injects only at the paused token.")
                             onClicked: flight.sculptMode = (flight.sculptMode === "impulse" ? "sustained" : "impulse")
                         }
 
                         AbPill {
-                            text: flight.branchBusy ? qsTr("Branching…") : qsTr("Branch here")
+                            iconName: "ic_branch"
                             active: flight.branchBusy || flight.sculptPins.length > 0
-                            activeColor: "#34D399"
+                            activeColor: theme.emerald
                             pillEnabled: flight.tokenCount > 0 && engine.connected && engine.isModelLoaded(root.modelId) && !flight.branchBusy
-                            tip: qsTr("Branch counterfactual inference from paused token with active sculpted excitations/ablations (preserves original path as ghost trail)")
+                            tipHeading: qsTr("COUNTERFACTUAL BRANCH")
+                            tip: qsTr("Branch generation from the paused token using active sculpt pins (keeps original trajectory as ghost trail).")
                             onClicked: flight.runBranchFromCurrentToken()
                         }
 
                         AbPill {
                             visible: flight.hasGhostFork
-                            text: qsTr("Clear fork")
-                            activeColor: "#38BDF8"
+                            text: qsTr("Unfork")
                             onClicked: flight.clearGhostFork()
                         }
 
                         AbPill {
-                            text: qsTr("Clear")
+                            iconName: "ic_close"
                             pillEnabled: flight.tokenCount > 0
+                            tipHeading: qsTr("CLEAR FLIGHT")
+                            tip: qsTr("Clear recorded flight trajectory and token ribbon.")
                             onClicked: flight.clearFlight()
                         }
                     }
@@ -1175,32 +1093,41 @@ Item {
             }
         }
 
-        // Scrollable flight inspector
+        // Scrollable minimal flight inspector
         Rectangle {
             visible: tools.showInspector && !flight.probing
-            Layout.preferredWidth: root.width < 1120 ? 310 : 354
+            Layout.preferredWidth: root.width < 1120 ? 290 : 326
             Layout.fillHeight: true
             color: root.panelCol
             Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: root.borderCol }
 
-            Row {
+            RowLayout {
                 id: modes
-                x: 8; y: 7; spacing: 4
-                StudioButton {
+                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                height: 34; spacing: 0
+                StudioTab {
                     objectName: "showInspector"
-                    text: qsTr("Inspector"); compact: true; active: root.sidebarMode === 0
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    text: qsTr("Inspect"); selected: root.sidebarMode === 0
+                    tipHeading: qsTr("CORTICAL INSPECTOR")
+                    tip: qsTr("Display toggles, optics sliders, sculpt pins, and live concept alignments.")
                     onClicked: root.sidebarMode = 0
                 }
-                StudioButton {
+                StudioTab {
                     objectName: "showLibrary"
-                    text: qsTr("Representations"); compact: true; active: root.sidebarMode === 1
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    text: qsTr("Atoms"); selected: root.sidebarMode === 1
+                    tipHeading: qsTr("LIVING REPRESENTATIONS (ξ ATOMS)")
+                    tip: qsTr("Discover, falsify, and causally verify non-verbal ξ atoms outside the 10k lexical bank.")
                     onClicked: root.sidebarMode = 1
                 }
             }
+            Rectangle { anchors.top: modes.bottom; width: parent.width; height: 1; color: root.borderCol }
+
             Flickable {
                 id: rail
                 visible: root.sidebarMode === 0
-                anchors.topMargin: 32
+                anchors.topMargin: 35
                 anchors.fill: parent
                 clip: true
                 contentWidth: width
@@ -1213,165 +1140,150 @@ Item {
                     height: rail.contentHeight - 16
                     spacing: 8
 
-                    // Display options
+                    // Pure-Icon Display Matrix + Collapsible Hairline Sliders
                     Rectangle {
                         Layout.fillWidth: true
                         id: displayCard
-                        implicitHeight: opticsCol.implicitHeight + 14
-                        radius: root.cornerRadius
-                        color: root.cellCol
-                        border.width: 1
-                        border.color: root.borderCol
+                        implicitHeight: opticsCol.implicitHeight + 10
+                        radius: 0
+                        color: root.panelCol
+                        border.width: 0
+
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.borderCol }
 
                         ColumnLayout {
                             id: opticsCol
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            anchors.margins: 7
-                            spacing: 4
+                            anchors.margins: 4
+                            spacing: 6
 
                             RowLayout {
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Display"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: flight.famTag
-                                    font.pixelSize: 11
-                                    color: theme.textMuted
-                                    elide: Text.ElideRight
+                                Layout.fillWidth: true; spacing: 4
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 3
+                                    AbPill { visible: tools.in3D; iconName: "ic_ghosts"; active: flight.showAdjGhosts; tipHeading: qsTr("GHOST LAYERS (±1 DEPTH)"); tip: qsTr("Render adjacent upper and lower cortical wireframe planes to reveal vertical concept drift."); onClicked: flight.showAdjGhosts = !flight.showAdjGhosts }
+                                    AbPill { visible: tools.in3D; iconName: "ic_canopy"; active: flight.showWire; tipHeading: qsTr("CANOPY WIREFRAME"); tip: qsTr("Overlay the high-contrast cortical canopy wireframe mesh."); onClicked: flight.showWire = !flight.showWire }
+                                    AbPill { visible: tools.in3D; iconName: "ic_ribbon"; active: flight.showRibbon; tipHeading: qsTr("FLIGHT RIBBON"); tip: qsTr("Trace token-to-token peak trajectory across the active surface."); onClicked: flight.showRibbon = !flight.showRibbon }
+                                    AbPill { visible: tools.in3D; iconName: "ic_pillar"; active: flight.showOrbit; tipHeading: qsTr("DEPTH PILLAR"); tip: qsTr("Connect peak coordinates vertically across all depth layers."); onClicked: flight.showOrbit = !flight.showOrbit }
+                                    AbPill { iconName: "ic_selfie"; active: flight.selfIeEnabled; activeColor: theme.amber; tipHeading: qsTr("LIVE SELFIE DECODE"); tip: qsTr("Interpret dominant residual peaks via Patchscopes / SelfIE."); onClicked: flight.selfIeEnabled = !flight.selfIeEnabled }
+                                    AbPill { visible: tools.in3D; iconName: "ic_peaks"; active: flight.showPeakLabels; tipHeading: qsTr("PEAK CALLOUTS"); tip: qsTr("Show text annotations on leading activation peaks."); onClicked: flight.showPeakLabels = !flight.showPeakLabels }
+                                    AbPill { visible: tools.in3D; iconName: "ic_domains"; active: flight.showDomainLabels; tipHeading: qsTr("DOMAIN SECTORS"); tip: qsTr("Label semantic knowledge regions along the atlas floor."); onClicked: flight.showDomainLabels = !flight.showDomainLabels }
+                                    AbPill { visible: tools.in3D; iconName: "ic_spin"; active: flight.autoSpin; tipHeading: qsTr("AUTO-SPIN"); tip: qsTr("Continuously rotate the 3D manifold."); onClicked: flight.autoSpin = !flight.autoSpin }
+                                    AbPill { iconName: "ic_loop"; active: flight.loopPlayback; tipHeading: qsTr("LOOP PLAYBACK"); tip: qsTr("Loop flight playback continuously."); onClicked: flight.loopPlayback = !flight.loopPlayback }
                                 }
                                 StudioButton {
                                     objectName: "adjustOptics"
-                                    text: root.opticsExpanded ? qsTr("Hide sliders") : qsTr("Adjust")
+                                    iconName: "ic_sliders"
                                     compact: true
                                     active: root.opticsExpanded
-                                    accent: root.accentCol
+                                    tipHeading: qsTr("OPTICS SLIDERS")
+                                    tip: qsTr("Adjust layer gap, EMA smoothing, playback speed, terrain sharpness, and wire weight.")
                                     onClicked: root.opticsExpanded = !root.opticsExpanded
                                 }
                             }
 
-                            // STACK GAP
-                            RowLayout {
-                                visible: root.opticsExpanded && tools.in3D
-                                Layout.fillWidth: true; spacing: 6
-                                Text { text: qsTr("Layer gap"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#C084FC"; Layout.preferredWidth: 67 }
-                                Slider { Layout.fillWidth: true; implicitHeight: 20; from: 0.08; to: 0.72; stepSize: 0.02; value: flight.stackGap; onMoved: flight.stackGap = value }
-                                Text { text: flight.stackGap.toFixed(2); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#C084FC"; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
-                            }
-                            // CTX EMA
-                            RowLayout {
+                            ColumnLayout {
                                 visible: root.opticsExpanded
-                                Layout.fillWidth: true; spacing: 6
-                                Text { text: qsTr("Smoothing"); font.pixelSize: 11; color: theme.textMuted; Layout.preferredWidth: 67 }
-                                Slider { Layout.fillWidth: true; implicitHeight: 20; from: 0.0; to: 0.85; stepSize: 0.05; value: flight.emaBeta; onMoved: flight.emaBeta = value }
-                                Text { text: flight.emaBeta.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
-                            }
-                            // SPEED
-                            RowLayout {
-                                visible: root.opticsExpanded
-                                Layout.fillWidth: true; spacing: 6
-                                Text { text: qsTr("Speed"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
-                                Slider { Layout.fillWidth: true; implicitHeight: 20; from: 0.2; to: 3.5; stepSize: 0.1; value: flight.flightSpeed; onMoved: flight.flightSpeed = value }
-                                Text { text: flight.flightSpeed.toFixed(1) + "×"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
-                            }
-                            // SHARP
-                            RowLayout {
-                                visible: root.opticsExpanded && tools.terrain
-                                Layout.fillWidth: true; spacing: 6
-                                Text { text: qsTr("Sharpness"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
-                                Slider { Layout.fillWidth: true; implicitHeight: 20; from: 3.0; to: 24.0; stepSize: 0.5; value: flight.fmriSharpness; onMoved: flight.fmriSharpness = value }
-                                Text { text: flight.fmriSharpness.toFixed(1) + "°"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
-                            }
-                            // WIRE
-                            RowLayout {
-                                visible: root.opticsExpanded && tools.in3D
-                                Layout.fillWidth: true; spacing: 6
-                                Text { text: qsTr("Wire"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 67 }
-                                Slider { Layout.fillWidth: true; implicitHeight: 20; from: 0.3; to: 3.5; stepSize: 0.1; value: flight.wireBoldness; onMoved: flight.wireBoldness = value }
-                                Text { text: flight.wireBoldness.toFixed(1) + "×"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 44; horizontalAlignment: Text.AlignRight }
-                            }
-
-                            Flow {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                AbPill { visible: tools.in3D; text: qsTr("Ghosts ±1"); active: flight.showAdjGhosts; activeColor: "#38BDF8"; onClicked: flight.showAdjGhosts = !flight.showAdjGhosts }
-                                AbPill { visible: tools.in3D; text: qsTr("Canopy");       active: flight.showWire;      activeColor: "#FDE047"; onClicked: flight.showWire = !flight.showWire }
-                                AbPill { visible: tools.in3D; text: qsTr("Ribbon");       active: flight.showRibbon;    activeColor: "#E4B267"; onClicked: flight.showRibbon = !flight.showRibbon }
-                                AbPill { visible: tools.in3D; text: qsTr("Pillar");       active: flight.showOrbit;     activeColor: "#F472B6"; onClicked: flight.showOrbit = !flight.showOrbit }
-                                AbPill { text: flight.peakDecodeBusy ? "SelfIE…" : "SelfIE"; active: flight.selfIeEnabled; activeColor: "#F472B6"; tip: qsTr("Decode active peaks directly from the model via Patchscopes / SelfIE"); onClicked: flight.selfIeEnabled = !flight.selfIeEnabled }
-                                AbPill { visible: tools.in3D; text: qsTr("Peaks");        active: flight.showPeakLabels; activeColor: "#F59E0B"; onClicked: flight.showPeakLabels = !flight.showPeakLabels }
-                                AbPill { visible: tools.in3D; text: qsTr("Domains");      active: flight.showDomainLabels; activeColor: "#34D399"; onClicked: flight.showDomainLabels = !flight.showDomainLabels }
-                                AbPill { visible: tools.in3D; text: qsTr("Spin");         active: flight.autoSpin;      activeColor: "#4ADE80"; onClicked: flight.autoSpin = !flight.autoSpin }
-                                AbPill { text: qsTr("Loop");         active: flight.loopPlayback;  activeColor: root.secondaryCol; onClicked: flight.loopPlayback = !flight.loopPlayback }
+                                Layout.fillWidth: true; spacing: 3
+                                RowLayout {
+                                    visible: tools.in3D
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("Gap"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                    StudioSlider { Layout.fillWidth: true; from: 0.08; to: 0.72; stepSize: 0.02; value: flight.stackGap; onMoved: flight.stackGap = value }
+                                    Text { text: flight.stackGap.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("EMA"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                    StudioSlider { Layout.fillWidth: true; from: 0.0; to: 0.85; stepSize: 0.05; value: flight.emaBeta; onMoved: flight.emaBeta = value }
+                                    Text { text: flight.emaBeta.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("Speed"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                    StudioSlider { Layout.fillWidth: true; from: 0.2; to: 3.5; stepSize: 0.1; value: flight.flightSpeed; onMoved: flight.flightSpeed = value }
+                                    Text { text: flight.flightSpeed.toFixed(1) + "×"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    visible: tools.terrain
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("Sharp"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                    StudioSlider { Layout.fillWidth: true; from: 3.0; to: 24.0; stepSize: 0.5; value: flight.fmriSharpness; onMoved: flight.fmriSharpness = value }
+                                    Text { text: flight.fmriSharpness.toFixed(1) + "°"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    visible: tools.in3D
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("Wire"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                    StudioSlider { Layout.fillWidth: true; from: 0.3; to: 3.5; stepSize: 0.1; value: flight.wireBoldness; onMoved: flight.wireBoldness = value }
+                                    Text { text: flight.wireBoldness.toFixed(1) + "×"; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                }
                             }
                         }
                     }
 
-                    // Search and pinned concepts
+                    // Minimal Search + Symbol-Driven Sculpt Pins
                     Rectangle {
                         Layout.fillWidth: true
                         id: pinCard
-                        implicitHeight: searchCol.implicitHeight + 14
-                        radius: root.cornerRadius
-                        color: root.cellCol
-                        border.width: 1
-                        border.color: flight.lockedPinCount > 0 ? "#B45309" : (flight.sculptPins.length > 0 ? "#25584A" : root.borderCol)
+                        implicitHeight: searchCol.implicitHeight + 10
+                        radius: 0
+                        color: root.panelCol
+                        border.width: 0
+
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.borderCol }
 
                         ColumnLayout {
                             id: searchCol
                             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                            anchors.margins: 7
+                            anchors.margins: 4
                             spacing: 5
 
                             RowLayout {
-                                Layout.fillWidth: true; spacing: 6
-                                Text {
-                                    text: qsTr("Sculpt  ·  %1").arg(flight.conceptCount > 0 ? root.formatCount(flight.conceptCount) : "64")
-                                    font.pixelSize: 14; font.weight: Font.DemiBold
-                                    color: theme.textPrimary
-                                }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    text: qsTr("Sync")
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: flight.refreshSculptLocksFromServer() }
-                                }
-                                Text {
-                                    visible: flight.sculptPins.length > 0
-                                    text: qsTr("Clear pins")
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#fda4a4"
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: flight.clearSculptPins() }
-                                }
-                            }
-
-                            RowLayout {
                                 Layout.fillWidth: true; spacing: 4
-                                TextField {
-                                    id: searchField
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    height: 24; implicitHeight: 24
-                                    topPadding: 2; bottomPadding: 2; leftPadding: 6; rightPadding: 6
-                                    font.pixelSize: 12; color: theme.textPrimary
-                                    placeholderText: qsTr("Any concept/phrase (Enter=extract)…")
-                                    text: flight.searchQuery
-                                    onTextEdited: flight.searchQuery = text
-                                    onAccepted: {
-                                        if (text.trim().length > 0) {
-                                            if (engine.connected && engine.isModelLoaded(root.modelId))
-                                                flight.extractConceptQuery(text)
-                                            else if (flight.searchResults.length > 0)
-                                                flight.addSculptPinFromConcept(flight.searchResults[0].id, 1.0)
+                                    height: 24; radius: 0
+                                    color: root.cellCol
+                                    border.width: 1
+                                    border.color: searchField.activeFocus ? theme.borderStrong : root.borderCol
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 4; spacing: 5
+                                        Image {
+                                            width: 12; height: 12; sourceSize: Qt.size(24, 24)
+                                            source: theme.iconUrl("ic_search", theme.textMuted)
+                                        }
+                                        TextInput {
+                                            id: searchField
+                                            Layout.fillWidth: true; Layout.fillHeight: true
+                                            verticalAlignment: Text.AlignVCenter
+                                            font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; clip: true
+                                            selectByMouse: true
+                                            text: flight.searchQuery
+                                            onTextEdited: flight.searchQuery = text
+                                            onAccepted: {
+                                                if (text.trim().length > 0) {
+                                                    if (engine.connected && engine.isModelLoaded(root.modelId))
+                                                        flight.extractConceptQuery(text)
+                                                    else if (flight.searchResults.length > 0)
+                                                        flight.addSculptPinFromConcept(flight.searchResults[0].id, 1.0)
+                                                }
+                                            }
                                         }
                                     }
-                                    background: Rectangle {
-                                        radius: 3; color: root.groundCol
-                                        border.width: 1; border.color: searchField.activeFocus ? "#34D399" : root.borderCol
+                                    HoverHandler { id: abSrchHov }
+                                    StudioTip {
+                                        visible: abSrchHov.hovered && !searchField.activeFocus
+                                        heading: qsTr("SCULPT SEARCH // %1 CONCEPTS").arg(flight.conceptCount > 0 ? root.formatCount(flight.conceptCount) : "64")
+                                        text: qsTr("Search atlas concepts or press Enter to extract any phrase into a live sculpt pin.")
                                     }
                                 }
                                 AbPill {
-                                    text: flight.extractBusy ? "…" : qsTr("Extract")
+                                    iconName: flight.extractBusy ? "ic_spin" : "ic_plus"
                                     active: flight.extractBusy || searchField.text.trim().length > 0
-                                    activeColor: "#34D399"
                                     pillEnabled: searchField.text.trim().length > 0 && !flight.extractBusy
+                                    tipHeading: qsTr("EXTRACT SCULPT PIN")
+                                    tip: qsTr("Extract phrase direction and pin onto the 256D manifold.")
                                     onClicked: {
                                         if (engine.connected && engine.isModelLoaded(root.modelId))
                                             flight.extractConceptQuery(searchField.text)
@@ -1380,9 +1292,17 @@ Item {
                                     }
                                 }
                                 AbPill {
-                                    text: "×"
-                                    visible: flight.searchQuery.length > 0 || flight.pinnedConceptId >= 0 || flight.extractedMatches.length > 0
-                                    onClicked: { searchField.text = ""; flight.clearSearch() }
+                                    iconName: "ic_close"
+                                    visible: flight.searchQuery.length > 0 || flight.pinnedConceptId >= 0 || flight.extractedMatches.length > 0 || flight.sculptPins.length > 0
+                                    tipHeading: qsTr("CLEAR SEARCH / PINS")
+                                    tip: qsTr("Clear search query or remove all active sculpt pins.")
+                                    onClicked: {
+                                        if (searchField.text.length > 0 || flight.extractedMatches.length > 0) {
+                                            searchField.text = ""; flight.clearSearch()
+                                        } else {
+                                            flight.clearSculptPins()
+                                        }
+                                    }
                                 }
                             }
 
@@ -1396,18 +1316,14 @@ Item {
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool isExact: !!modelData.isExtracted
-                                    width: ListView.view.width; height: 20; radius: 3
-                                    color: isExact ? "#122620" : root.groundCol
-                                    border.width: 1; border.color: isExact ? "#34D399" : root.borderCol
+                                    width: ListView.view.width; height: 20; radius: 0
+                                    color: root.groundCol
+                                    border.width: 1; border.color: isExact ? theme.emerald : root.borderCol
                                     RowLayout {
                                         anchors.fill: parent; anchors.leftMargin: 5; anchors.rightMargin: 3; spacing: 4
-                                        Text { Layout.fillWidth: true; text: (isExact ? "⊕ " : "") + modelData.name; font.family: "monospace"; font.pixelSize: 11; color: isExact ? "#6EE7B7" : theme.textPrimary; elide: Text.ElideRight }
-                                        Text { text: isExact ? "EXACT" : ((Number(modelData.cos) >= 0 ? "+" : "") + Number(modelData.cos).toFixed(2)); font.family: "monospace"; font.pixelSize: 10; color: modelData.color || "#34D399" }
-                                        Rectangle {
-                                            width: 18; height: 15; radius: 3; color: "#162D26"; border.width: 1; border.color: "#34D399"
-                                            Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#6EE7B7" }
-                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: isExact ? flight.addSculptPinFromExtracted(1.0) : flight.addSculptPinFromConcept(modelData.id, 1.0) }
-                                        }
+                                        Text { Layout.fillWidth: true; text: modelData.name; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; elide: Text.ElideRight }
+                                        Text { text: isExact ? "EXACT" : ((Number(modelData.cos) >= 0 ? "+" : "") + Number(modelData.cos).toFixed(2)); font.family: "monospace"; font.pixelSize: 10; color: isExact ? theme.emerald : theme.textMuted }
+                                        StudioButton { text: "+"; compact: true; implicitWidth: 18; implicitHeight: 16; onClicked: isExact ? flight.addSculptPinFromExtracted(1.0) : flight.addSculptPinFromConcept(modelData.id, 1.0) }
                                     }
                                 }
                             }
@@ -1422,18 +1338,14 @@ Item {
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool isPinned: flight.pinnedConceptId === modelData.id
-                                    width: ListView.view.width; height: 20; radius: 3
-                                    color: isPinned ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.22) : root.groundCol
-                                    border.width: 1; border.color: isPinned ? "#FDE047" : root.borderCol
+                                    width: ListView.view.width; height: 20; radius: 0
+                                    color: isPinned ? theme.hover : root.groundCol
+                                    border.width: 1; border.color: isPinned ? theme.borderStrong : root.borderCol
                                     RowLayout {
                                         anchors.fill: parent; anchors.leftMargin: 5; anchors.rightMargin: 3; spacing: 4
-                                        Text { Layout.fillWidth: true; text: (isPinned ? "* " : "") + modelData.name; font.family: "monospace"; font.pixelSize: 11; font.bold: isPinned; color: isPinned ? "#FEF08A" : theme.textPrimary; elide: Text.ElideRight }
-                                        Text { text: modelData.domain || ""; font.family: "monospace"; font.pixelSize: 10; color: modelData.color || theme.textMuted; elide: Text.ElideRight; Layout.maximumWidth: 72 }
-                                        Rectangle {
-                                            width: 18; height: 15; radius: 3; color: "#162D26"; border.width: 1; border.color: "#34D399"
-                                            Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#6EE7B7" }
-                                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: flight.addSculptPinFromConcept(modelData.id, 1.0) }
-                                        }
+                                        Text { Layout.fillWidth: true; text: modelData.name; font.family: "monospace"; font.pixelSize: 11; font.bold: isPinned; color: theme.textPrimary; elide: Text.ElideRight }
+                                        Text { text: modelData.domain || ""; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; elide: Text.ElideRight; Layout.maximumWidth: 68 }
+                                        StudioButton { text: "+"; compact: true; implicitWidth: 18; implicitHeight: 16; onClicked: flight.addSculptPinFromConcept(modelData.id, 1.0) }
                                     }
                                     MouseArea {
                                         anchors.fill: parent; anchors.rightMargin: 22; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -1444,11 +1356,11 @@ Item {
                                 }
                             }
 
-                            // Active 3D Sculpt Pin Handles (clearly badges local vs xenobrane:<bundle>!)
+                            // Active 3D Sculpt Pin Handles (symbol-only locate/lock/delete + hairline needle slider)
                             ListView {
                                 Layout.fillWidth: true
                                 visible: flight.sculptPins.length > 0
-                                Layout.preferredHeight: Math.min(162, flight.sculptPins.length * 54)
+                                Layout.preferredHeight: Math.min(162, flight.sculptPins.length * 48)
                                 clip: true; spacing: 4
                                 model: flight.sculptPins
                                 delegate: Rectangle {
@@ -1458,14 +1370,17 @@ Item {
                                     readonly property bool isNeg: liveStr < -0.04
                                     readonly property bool isLocked: !!modelData.locked
                                     readonly property bool fromXeno: (modelData.origin || "local").indexOf("xenobrane:") === 0
-                                    readonly property color pinCol: isPos
-                                        ? (isLocked ? "#FBBF24" : "#34D399")
-                                        : (isNeg ? (isLocked ? "#C084FC" : "#818CF8") : "#CBD5E1")
+                                    readonly property color pinCol: isPos ? theme.amber : (isNeg ? theme.cyan : theme.textMuted)
 
-                                    width: ListView.view.width; height: 50; radius: 4
-                                    color: isLocked ? Qt.rgba(pinCol.r, pinCol.g, pinCol.b, 0.10) : root.groundCol
+                                    width: ListView.view.width; height: 44; radius: 0
+                                    color: root.groundCol
                                     border.width: 1
-                                    border.color: fromXeno ? "#F59E0B" : (isLocked ? pinCol : root.borderCol)
+                                    border.color: isLocked ? theme.borderStrong : root.borderCol
+
+                                    Rectangle {
+                                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                        width: 2; color: pinCol
+                                    }
 
                                     Connections {
                                         target: flight
@@ -1476,53 +1391,34 @@ Item {
                                     }
 
                                     ColumnLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 5
-                                        anchors.topMargin: 3; anchors.bottomMargin: 2; spacing: 1
+                                        anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 4
+                                        anchors.topMargin: 2; anchors.bottomMargin: 2; spacing: 1
 
                                         RowLayout {
-                                            Layout.fillWidth: true; spacing: 4
-                                            Text { text: isNeg ? "▼" : (isPos ? "▲" : "·"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: pinCol }
-                                            Text { Layout.fillWidth: true; text: modelData.label; font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary; elide: Text.ElideRight }
+                                            Layout.fillWidth: true; spacing: 3
+                                            Text { text: isNeg ? "▼" : (isPos ? "▲" : "·"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: pinCol }
+                                            Text { Layout.fillWidth: true; text: modelData.label; font.pixelSize: 11; font.weight: Font.DemiBold; color: theme.textPrimary; elide: Text.ElideRight }
                                             Rectangle {
                                                 visible: fromXeno
-                                                height: 18; width: origLbl.implicitWidth + 8; radius: 2
+                                                height: 15; width: origLbl.implicitWidth + 6; radius: 0
+                                                color: "transparent"; border.width: 1; border.color: theme.amber
                                                 HoverHandler { id: originHover }
-                                                ToolTip.visible: originHover.hovered
-                                                ToolTip.text: modelData.origin
-                                                color: Qt.rgba(0.96, 0.62, 0.04, 0.25); border.width: 1; border.color: "#F59E0B"
-                                                Text { id: origLbl; anchors.centerIn: parent; text: qsTr("Xeno"); font.pixelSize: 10; font.bold: true; color: "#FDE68A" }
+                                                StudioTip { visible: originHover.hovered; stripeColor: theme.amber; heading: qsTr("PORTED FROM XENOBRANE"); text: String(modelData.origin || "") }
+                                                Text { id: origLbl; anchors.centerIn: parent; text: "X"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.amber }
                                             }
                                             Text { text: (liveStr >= 0 ? "+" : "") + liveStr.toFixed(1); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: pinCol }
-                                            Rectangle {
-                                                height: 20; width: locLbl.implicitWidth + 10; radius: 3
-                                                color: root.cellCol; border.width: 1; border.color: "#38BDF8"
-                                                Text { id: locLbl; anchors.centerIn: parent; text: qsTr("Locate"); font.pixelSize: 10; font.bold: true; color: "#7DD3FC" }
-                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: flight.locateSculptPin(modelData.id) }
-                                            }
-                                            Rectangle {
-                                                height: 20; width: lkTxt.implicitWidth + 10; radius: 3
-                                                color: isLocked ? Qt.rgba(pinCol.r, pinCol.g, pinCol.b, 0.25) : root.panelCol
-                                                border.width: 1; border.color: isLocked ? pinCol : root.borderCol
-                                                Text { id: lkTxt; anchors.centerIn: parent; text: isLocked ? qsTr("Lock") : qsTr("Arm"); font.pixelSize: 10; font.bold: isLocked; color: isLocked ? pinCol : theme.textMuted }
-                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: flight.toggleSculptPinLock(modelData.id) }
-                                            }
-                                            Text {
-                                                text: "×"; font.pixelSize: 15; font.bold: true; color: theme.textMuted
-                                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: flight.removeSculptPin(modelData.id) }
-                                            }
+                                            StudioButton { iconName: "ic_locate"; compact: true; quiet: true; implicitWidth: 20; implicitHeight: 20; tipHeading: qsTr("LOCATE PIN"); tip: qsTr("Focus camera on %1.").arg(modelData.label); onClicked: flight.locateSculptPin(modelData.id) }
+                                            StudioButton { iconName: isLocked ? "ic_lock" : "ic_unlock"; compact: true; quiet: !isLocked; active: isLocked; accent: pinCol; implicitWidth: 20; implicitHeight: 20; tipHeading: isLocked ? qsTr("LOCKED STEERING PIN") : qsTr("UNLOCKED PREVIEW PIN"); tip: qsTr("Lock pin to apply live hidden-state steering on every forward pass."); onClicked: flight.toggleSculptPinLock(modelData.id) }
+                                            StudioButton { iconName: "ic_close"; compact: true; quiet: true; implicitWidth: 20; implicitHeight: 20; tip: qsTr("Remove sculpt pin"); onClicked: flight.removeSculptPin(modelData.id) }
                                         }
 
-                                        RowLayout {
-                                            Layout.fillWidth: true; spacing: 4
-                                            Text { text: "⊘"; font.family: "monospace"; font.pixelSize: 10; color: "#818CF8" }
-                                            Slider {
-                                                id: pinSlider
-                                                Layout.fillWidth: true; implicitHeight: 16
-                                                from: -1.8; to: 2.0; stepSize: 0.1; value: liveStr
-                                                onMoved: { liveStr = value; flight.setSculptPinStrength(modelData.id, value, false) }
-                                                onPressedChanged: { if (!pressed) flight.setSculptPinStrength(modelData.id, liveStr, true) }
-                                            }
-                                            Text { text: "▲"; font.family: "monospace"; font.pixelSize: 10; color: "#34D399" }
+                                        StudioSlider {
+                                            id: pinSlider
+                                            Layout.fillWidth: true; implicitHeight: 14
+                                            from: -1.8; to: 2.0; stepSize: 0.1; value: liveStr
+                                            activeColor: pinCol
+                                            onMoved: { liveStr = value; flight.setSculptPinStrength(modelData.id, value, false) }
+                                            onPressedChanged: { if (!pressed) flight.setSculptPinStrength(modelData.id, liveStr, true) }
                                         }
                                     }
                                 }
@@ -1532,68 +1428,38 @@ Item {
                                 Layout.fillWidth: true
                                 visible: flight.sculptStatus.length > 0
                                 text: flight.sculptStatus
-                                font.family: "monospace"; font.pixelSize: 10; color: "#6EE7B7"
+                                font.family: "monospace"; font.pixelSize: 10; color: theme.emerald
                                 elide: Text.ElideRight
                             }
                         }
                     }
 
-                    // Ranked concepts at the current depth
-                    Rectangle {
+                    // Unlabeled, unnumbered concept alignment rows (details live in ConceptRow hover tooltip!)
+                    Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: root.cornerRadius
-                        color: root.cellCol
-                        border.width: 1
-                        border.color: root.borderCol
                         clip: true
 
-                        ColumnLayout {
+                        ListView {
                             anchors.fill: parent
-                            anchors.margins: 8
-                            spacing: 6
+                            anchors.leftMargin: 2; anchors.rightMargin: 2
+                            clip: true
+                            spacing: 1
+                            model: flight.topConcepts
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text { text: qsTr("Top concepts"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
-                                Item { Layout.fillWidth: true }
-                                Text {
-                                    text: qsTr("Cosine  ·  %1").arg(root.layerLabelAt(Math.round(flight.depthT)))
-                                    font.pixelSize: 11
-                                    color: theme.textMuted
-                                }
-                            }
-
-                            ListView {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-                                spacing: 5
-                                model: flight.topConcepts
-
-                                delegate: ConceptRow {
-                                    surface: flight
-                                    accent: root.accentCol
-                                    onAddPin: flight.addSculptPinFromConcept(modelData.id, 1.0)
-                                }
-
-                                Text {
-                                    anchors.centerIn: parent; width: parent.width - 16
-                                    visible: flight.topConcepts.length === 0
-                                    horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
-                                    font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
-                                    text: qsTr("Waiting for live residual tap stream…\nTop-10 resonating Autobrane concepts at the scrubbed layer will appear here.")
-                                }
+                            delegate: ConceptRow {
+                                surface: flight
+                                accent: root.accentCol
+                                depthContext: root.layerLabelAt(Math.round(flight.depthT))
+                                onAddPin: flight.addSculptPinFromConcept(modelData.id, 1.0)
                             }
 
                             Text {
-                                Layout.fillWidth: true
-                                text: tools.in3D ? flight.statusText : qsTr("Shift-click to excite  ·  Right-click to ablate")
-                                HoverHandler { id: statusHover }
-                                ToolTip.visible: truncated && statusHover.hovered
-                                ToolTip.text: text
-                                font.pixelSize: 11; color: theme.textMuted
-                                elide: Text.ElideRight
+                                anchors.centerIn: parent; width: parent.width - 16
+                                visible: flight.topConcepts.length === 0
+                                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                                font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
+                                text: qsTr("Waiting for live tap stream…")
                             }
                         }
                     }
@@ -1612,7 +1478,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: decompCol.implicitHeight + 14
-                        radius: root.cornerRadius
+                        radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: root.borderCol
@@ -1632,7 +1498,7 @@ Item {
                                 }
                                 Item { Layout.fillWidth: true }
                                 Rectangle {
-                                    height: 16; width: poolBadgeLbl.implicitWidth + 10; radius: 3
+                                    height: 16; width: poolBadgeLbl.implicitWidth + 10; radius: 0
                                     color: root.conceptPoolSize > 0
                                            ? Qt.rgba(0.96, 0.62, 0.04, 0.20)
                                            : root.groundCol
@@ -1657,7 +1523,7 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 height: 10
-                                radius: 3
+                                radius: 0
                                 color: root.groundCol
                                 border.width: 1; border.color: root.borderCol
                                 clip: true
@@ -1668,22 +1534,22 @@ Item {
                                     Rectangle {
                                         height: parent.height
                                         width: parent.width * (root.decompVerbal / root.decompSum)
-                                        color: "#38BDF8"
+                                        color: theme.cyan
                                     }
                                     Rectangle {
                                         height: parent.height
                                         width: parent.width * (root.decompSink / root.decompSum)
-                                        color: "#64748B"
+                                        color: theme.textMuted
                                     }
                                     Rectangle {
                                         height: parent.height
                                         width: parent.width * (root.decompKnown / root.decompSum)
-                                        color: "#10B981"
+                                        color: theme.emerald
                                     }
                                     Rectangle {
                                         height: parent.height
                                         width: Math.max(0, parent.width - (parent.width * ((root.decompVerbal + root.decompSink + root.decompKnown) / root.decompSum)))
-                                        color: "#F59E0B"
+                                        color: theme.amber
                                     }
                                 }
 
@@ -1702,37 +1568,37 @@ Item {
 
                                 Row {
                                     spacing: 4
-                                    Rectangle { width: 6; height: 6; radius: 1; color: "#38BDF8"; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle { width: 6; height: 6; radius: 0; color: theme.cyan; anchors.verticalCenter: parent.verticalCenter }
                                     Text {
                                         text: root.hasDecompShares
                                               ? qsTr("Verbal %1%").arg((root.decompVerbal * 100.0).toFixed(1))
                                               : qsTr("Verbal —")
-                                        font.family: "monospace"; font.pixelSize: 8; color: "#7DD3FC"
+                                        font.family: "monospace"; font.pixelSize: 8; color: theme.cyan
                                     }
                                 }
                                 Row {
                                     spacing: 4
-                                    Rectangle { width: 6; height: 6; radius: 1; color: "#64748B"; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle { width: 6; height: 6; radius: 0; color: theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
                                     Text {
                                         text: root.hasDecompShares
                                               ? qsTr("Sink %1%").arg((root.decompSink * 100.0).toFixed(1))
                                               : qsTr("Sink —")
-                                        font.family: "monospace"; font.pixelSize: 8; color: "#94A3B8"
+                                        font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
                                     }
                                 }
                                 Row {
                                     spacing: 4
-                                    Rectangle { width: 6; height: 6; radius: 1; color: "#10B981"; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle { width: 6; height: 6; radius: 0; color: theme.emerald; anchors.verticalCenter: parent.verticalCenter }
                                     Text {
                                         text: root.hasDecompShares
                                               ? qsTr("Known ξ %1%").arg((root.decompKnown * 100.0).toFixed(1))
                                               : qsTr("Known ξ —")
-                                        font.family: "monospace"; font.pixelSize: 8; color: "#6EE7B7"
+                                        font.family: "monospace"; font.pixelSize: 8; color: theme.emerald
                                     }
                                 }
                                 Row {
                                     spacing: 4
-                                    Rectangle { width: 6; height: 6; radius: 1; color: "#F59E0B"; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle { width: 6; height: 6; radius: 0; color: theme.amber; anchors.verticalCenter: parent.verticalCenter }
                                     Text {
                                         text: root.hasDecompShares
                                               ? qsTr("Unexplained %1%").arg((root.decompUnexplained * 100.0).toFixed(1))
@@ -1748,7 +1614,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         implicitHeight: libCtrlCol.implicitHeight + 14
-                        radius: root.cornerRadius
+                        radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: engine.conceptLibraryBusy ? root.accentCol : root.borderCol
@@ -1771,7 +1637,7 @@ Item {
                                         engine.decomposeConceptPrompt(root.modelId, text.trim(), true)
                                 }
                                 background: Rectangle {
-                                    radius: 3; color: root.groundCol
+                                    radius: 0; color: root.groundCol
                                     border.width: 1; border.color: libPromptField.activeFocus ? root.accentCol : root.borderCol
                                 }
                             }
@@ -1813,7 +1679,7 @@ Item {
                                 visible: root.conceptActionNote.length > 0
                                 text: root.conceptActionNote
                                 font.family: "monospace"; font.pixelSize: 8
-                                color: "#6EE7B7"
+                                color: theme.emerald
                                 elide: Text.ElideRight
                             }
                         }
@@ -1823,7 +1689,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: root.cornerRadius
+                        radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: root.borderCol
@@ -1890,7 +1756,7 @@ Item {
 
                                     width: ListView.view.width
                                     height: atomCardCol.implicitHeight + 12
-                                    radius: 4
+                                    radius: 0
                                     color: root.groundCol
                                     border.width: 1
                                     border.color: isXeno ? "#B45309" : (isVerified ? "#047857" : root.borderCol)
@@ -1910,7 +1776,7 @@ Item {
                                                 color: root.secondaryCol
                                             }
                                             Rectangle {
-                                                height: 15; width: stBadgeLbl.implicitWidth + 8; radius: 3
+                                                height: 15; width: stBadgeLbl.implicitWidth + 8; radius: 0
                                                 color: Qt.rgba(stCol.r, stCol.g, stCol.b, 0.20)
                                                 border.width: 1; border.color: stCol
                                                 Text {
@@ -1922,14 +1788,14 @@ Item {
                                             }
                                             Rectangle {
                                                 visible: isCausal
-                                                height: 15; width: cauLbl.implicitWidth + 8; radius: 3
+                                                height: 15; width: cauLbl.implicitWidth + 8; radius: 0
                                                 color: Qt.rgba(0.06, 0.73, 0.51, 0.22)
-                                                border.width: 1; border.color: "#10B981"
+                                                border.width: 1; border.color: theme.emerald
                                                 Text {
                                                     id: cauLbl; anchors.centerIn: parent
                                                     text: qsTr("CAUSAL")
                                                     font.family: "monospace"; font.pixelSize: 7; font.bold: true
-                                                    color: "#6EE7B7"
+                                                    color: theme.emerald
                                                 }
                                             }
                                             Item { Layout.fillWidth: true }
@@ -1966,7 +1832,7 @@ Item {
                                                 text: ctrlVal >= 0
                                                       ? qsTr("Ctrl %1").arg(ctrlVal.toFixed(2))
                                                       : qsTr("Ctrl —")
-                                                font.family: "monospace"; font.pixelSize: 8; color: "#94A3B8"
+                                                font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
                                             }
                                             Text {
                                                 visible: causalRatio > 0.01
@@ -1986,7 +1852,7 @@ Item {
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 4
                                             Rectangle {
-                                                Layout.fillWidth: true; height: 20; radius: 3
+                                                Layout.fillWidth: true; height: 20; radius: 0
                                                 color: koMa.containsMouse ? Qt.rgba(0.96, 0.25, 0.37, 0.24) : root.cellCol
                                                 border.width: 1; border.color: isCausal ? "#10B981" : "#F43F5E"
                                                 opacity: (engine.connected && !engine.conceptLibraryBusy) ? 1.0 : 0.45
@@ -2005,15 +1871,15 @@ Item {
                                                 }
                                             }
                                             Rectangle {
-                                                Layout.fillWidth: true; height: 20; radius: 3
+                                                Layout.fillWidth: true; height: 20; radius: 0
                                                 color: pxMa.containsMouse ? Qt.rgba(0.22, 0.74, 0.97, 0.24) : root.cellCol
-                                                border.width: 1; border.color: "#38BDF8"
+                                                border.width: 1; border.color: theme.cyan
                                                 opacity: (engine.connected && !engine.conceptLibraryBusy) ? 1.0 : 0.45
                                                 Text {
                                                     anchors.centerIn: parent
                                                     text: qsTr("→ XENOBRANE")
                                                     font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                    color: "#7DD3FC"
+                                                    color: theme.cyan
                                                 }
                                                 MouseArea {
                                                     id: pxMa; anchors.fill: parent; hoverEnabled: true

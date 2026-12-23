@@ -17,7 +17,7 @@ ScrollView {
     readonly property int picked: studio.selectedBuildModels.length
     readonly property bool narrow: availableWidth < 1120
     readonly property bool shortWindow: Window.window && Window.window.height < 750
-    readonly property int inset: shortWindow ? 12 : narrow ? 16 : 24
+    readonly property int inset: shortWindow ? 12 : narrow ? 16 : 22
     readonly property color ink: theme.textPrimary
     readonly property color dim: theme.textMuted
     readonly property color accent: studio.accentCol
@@ -45,13 +45,14 @@ ScrollView {
 
     component Heading: Text {
         color: page.ink
-        font.pixelSize: 20
-        font.weight: Font.DemiBold
-        font.letterSpacing: -.4
+        font.family: "monospace"
+        font.pixelSize: 13
+        font.bold: true
+        font.letterSpacing: 1.0
     }
     component Caption: Text {
         color: page.dim
-        font.pixelSize: 13
+        font.pixelSize: 12
     }
     component Rule: Rectangle {
         color: page.studio.borderCol
@@ -61,18 +62,19 @@ ScrollView {
     component Entry: TextField {
         Layout.fillWidth: true
         Layout.minimumWidth: 60
-        implicitHeight: 36
+        implicitHeight: 32
         color: page.ink
         placeholderTextColor: page.dim
         verticalAlignment: Text.AlignVCenter
         selectByMouse: true
-        leftPadding: 12; rightPadding: 12; topPadding: 0; bottomPadding: 0
-        font.pixelSize: 13
+        leftPadding: 10; rightPadding: 10; topPadding: 0; bottomPadding: 0
+        font.family: "monospace"
+        font.pixelSize: 12
         background: Rectangle {
-            color: page.studio.groundCol
+            color: page.studio.cellCol
             border.width: 1
-            border.color: parent.activeFocus ? page.accent : page.studio.borderCol
-            radius: Math.min(4, theme.radius)
+            border.color: parent.activeFocus ? theme.borderStrong : page.studio.borderCol
+            radius: 0
         }
     }
     component Check: AbstractButton {
@@ -80,19 +82,23 @@ ScrollView {
         checked: true
         focusPolicy: Qt.TabFocus
         implicitWidth: checkRow.implicitWidth
-        implicitHeight: 28
+        implicitHeight: 26
         hoverEnabled: true
         id: check
         contentItem: Row {
             id: checkRow
-            spacing: 8
+            spacing: 7
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
-                width: 16; height: 16
-                color: check.checked ? page.accent : page.studio.groundCol
-                border.width: 1; border.color: check.visualFocus || check.hovered ? page.ink : check.checked ? page.accent : "#536174"
-                radius: Math.min(3, theme.radius)
-                Text { anchors.centerIn: parent; visible: check.checked; text: "✓"; font.pixelSize: 13; font.bold: true; color: "#11161e" }
+                width: 14; height: 14; radius: 0
+                color: check.checked ? theme.invertedBg : page.studio.cellCol
+                border.width: 1; border.color: check.visualFocus || check.hovered || check.checked ? theme.borderStrong : page.studio.borderCol
+                Image {
+                    visible: check.checked
+                    anchors.centerIn: parent
+                    width: 10; height: 10; sourceSize: Qt.size(20, 20)
+                    source: theme.iconUrl("ic_check", theme.invertedFg)
+                }
             }
             Caption { anchors.verticalCenter: parent.verticalCenter; text: check.text; color: check.checked ? page.ink : page.dim }
         }
@@ -102,7 +108,7 @@ ScrollView {
 
     GridLayout {
         id: grid
-        width: Math.min(page.availableWidth - 2 * page.inset, 1560)
+        width: Math.min(page.availableWidth - 2 * page.inset, 1520)
         x: (page.availableWidth - width) / 2
         y: page.inset
         columns: page.availableWidth >= 940 ? 2 : 1
@@ -116,35 +122,39 @@ ScrollView {
             Layout.alignment: Qt.AlignTop
             implicitHeight: build.implicitHeight + 2 * page.inset
             color: studio.panelCol
-            radius: Math.min(8, theme.radius)
+            border.width: 1
+            border.color: studio.borderCol
+            radius: 0
+
             ColumnLayout {
                 id: build
                 x: page.inset; y: page.inset
                 width: parent.width - page.inset * 2
-                spacing: page.shortWindow ? 7 : 14
-                Heading { text: qsTr("Build a Xenobrane") }
-                Caption {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: qsTr("Align two to seven models against the same concept probes.")
-                }
-                Rule {}
+                spacing: page.shortWindow ? 8 : 13
+
                 RowLayout {
                     Layout.fillWidth: true
-                    Text { text: qsTr("Models"); color: page.ink; font.pixelSize: 14; font.weight: Font.DemiBold }
+                    Heading { text: "ATLAS" }
                     Item { Layout.fillWidth: true }
-                    Caption { text: qsTr("%1 selected").arg(page.picked); color: page.picked < 2 ? page.accent : page.dim }
+                    Caption {
+                        text: qsTr("%1 / %2").arg(page.picked).arg(studio.modelTabs.length)
+                        font.family: "monospace"
+                        color: page.picked < 2 ? theme.amber : page.dim
+                    }
                     StudioButton {
                         compact: true; quiet: true
-                        text: qsTr("Select all")
+                        text: qsTr("All")
                         enabled: page.picked < studio.modelTabs.length
+                        tip: qsTr("Select all 7 model families for alignment.")
                         onClicked: studio.selectedBuildModels = studio.modelTabs.map(m => m.id)
                     }
                 }
+                Rule {}
+
                 GridLayout {
                     Layout.fillWidth: true
                     columns: 2
-                    columnSpacing: 8; rowSpacing: page.shortWindow ? 4 : 8
+                    columnSpacing: 6; rowSpacing: page.shortWindow ? 4 : 6
                     Repeater {
                         model: studio.modelTabs
                         delegate: AbstractButton {
@@ -155,123 +165,158 @@ ScrollView {
                             Layout.fillWidth: true
                             Layout.preferredWidth: 1
                             Layout.minimumWidth: 0
-                            Layout.preferredHeight: page.shortWindow ? 32 : page.narrow ? 39 : 44
+                            Layout.preferredHeight: page.shortWindow ? 32 : page.narrow ? 36 : 40
                             text: modelData.displayName
                             Accessible.checkable: true
                             Accessible.checked: chosen
                             hoverEnabled: true
                             focusPolicy: Qt.TabFocus
                             background: Rectangle {
-                                radius: Math.min(5, theme.radius)
-                                color: modelChoice.hovered ? Qt.tint(studio.cellCol, "#13ffffff") : modelChoice.chosen ? studio.cellCol : studio.groundCol
+                                radius: 0
+                                color: modelChoice.hovered ? theme.hover : modelChoice.chosen ? studio.groundCol : "transparent"
                                 border.width: 1
-                                border.color: modelChoice.visualFocus ? page.accent : modelChoice.chosen ? Qt.lighter(studio.borderCol, 1.28) : studio.borderCol
+                                border.color: modelChoice.visualFocus || modelChoice.chosen ? theme.borderStrong : studio.borderCol
+                                Rectangle {
+                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                    width: 2
+                                    color: modelChoice.modelData.accent
+                                    opacity: modelChoice.chosen ? 1.0 : 0.35
+                                }
                             }
                             contentItem: RowLayout {
                                 spacing: 8
-                                Item { implicitWidth: 2 }
+                                Item { implicitWidth: 4 }
                                 Image {
-                                    Layout.preferredWidth: 22; Layout.preferredHeight: 22
-                                    source: modelChoice.modelData.logo
-                                    sourceSize: Qt.size(44,44)
+                                    Layout.preferredWidth: 18; Layout.preferredHeight: 18
+                                    source: theme.iconUrl(modelChoice.modelData.logo, theme.textPrimary)
+                                    sourceSize: Qt.size(36, 36)
                                     fillMode: Image.PreserveAspectFit
-                                    opacity: modelChoice.chosen ? 1 : .72
+                                    opacity: modelChoice.chosen ? 1.0 : 0.45
                                 }
                                 Text {
                                     id: modelName
                                     Layout.fillWidth: true; Layout.minimumWidth: 0
                                     color: modelChoice.chosen ? page.ink : page.dim
                                     text: modelChoice.text
-                                    font.pixelSize: page.narrow ? 12 : 13
+                                    font.pixelSize: page.narrow ? 11 : 12
+                                    font.weight: modelChoice.chosen ? Font.DemiBold : Font.Normal
                                     elide: Text.ElideRight
                                 }
-                                Text { text: modelChoice.chosen ? "✓" : ""; color: page.accent; font.pixelSize: 15; font.bold: true }
-                                Item { implicitWidth: 2 }
+                                Image {
+                                    visible: modelChoice.chosen
+                                    Layout.preferredWidth: 12; Layout.preferredHeight: 12
+                                    sourceSize: Qt.size(24, 24)
+                                    source: theme.iconUrl("ic_check", theme.textPrimary)
+                                }
+                                Item { implicitWidth: 4 }
                             }
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            ToolTip.visible: hovered && modelName.truncated
-                            ToolTip.text: text
+                            StudioTip {
+                                visible: modelChoice.hovered && modelName.truncated
+                                text: modelChoice.text
+                            }
                             onClicked: studio.selectedBuildModels = studio.toggleInList(studio.selectedBuildModels, modelData.id)
                             Keys.onReturnPressed: click()
                         }
                     }
                 }
-                Rule { Layout.topMargin: 4 }
+
+                Rule { Layout.topMargin: 2 }
+
                 GridLayout {
                     columns: 2
-                    columnSpacing: 16; rowSpacing: page.shortWindow ? 6 : 12
+                    columnSpacing: 14; rowSpacing: page.shortWindow ? 6 : 10
                     Layout.fillWidth: true
-                    Caption { text: qsTr("Bundle name") }
+                    Caption { text: qsTr("Name"); font.family: "monospace" }
                     Entry { id: nameField; text: "frontier_xenobrane"; Accessible.name: qsTr("Bundle name") }
-                    RowLayout {
-                    Layout.fillWidth: true
-                    Caption { text: qsTr("Probe bank") }
-                    Item { Layout.fillWidth: true }
-                    Repeater {
-                        model: ["1k", "10k"]
-                        StudioButton {
-                            required property string modelData
-                            compact: true
-                            active: studio.selectedProbeBank === modelData
-                            text: modelData.toUpperCase()
-                            onClicked: studio.applyProbeBankDefaultDim(modelData)
-                        }
-                    }
-                    Rule { Layout.fillWidth: false; implicitWidth: 1; implicitHeight: 16 }
-                    Repeater {
-                        model: [64, 128, 256, 512]
-                        StudioButton {
-                            required property int modelData
-                            compact: true
-                            active: studio.selectedKDim === modelData
-                            text: modelData + "D"
-                            onClicked: studio.selectedKDim = modelData
-                        }
-                    }
-                }
+
                     RowLayout {
                         Layout.fillWidth: true
+                        Caption { text: qsTr("Probes"); font.family: "monospace" }
+                        Item { Layout.fillWidth: true }
+                        Row {
+                            spacing: -1
+                            Repeater {
+                                model: ["1k", "10k"]
+                                StudioButton {
+                                    required property string modelData
+                                    compact: true; solidActive: true
+                                    active: studio.selectedProbeBank === modelData
+                                    text: modelData.toUpperCase()
+                                    onClicked: studio.applyProbeBankDefaultDim(modelData)
+                                }
+                            }
+                        }
+                        Rule { Layout.fillWidth: false; implicitWidth: 1; implicitHeight: 16 }
+                        Row {
+                            spacing: -1
+                            Repeater {
+                                model: [64, 128, 256, 512]
+                                StudioButton {
+                                    required property int modelData
+                                    compact: true; solidActive: true
+                                    active: studio.selectedKDim === modelData
+                                    text: modelData + "D"
+                                    onClicked: studio.selectedKDim = modelData
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 4
                         Entry {
                             id: probes
                             onTextEdited: studio.maybeInferBankFromPath(text)
                             Accessible.name: qsTr("Probe bank JSON")
-                            placeholderText: qsTr("Auto-detect FHK-1K or 10K")
-                            ToolTip.visible: probeHover.hovered
-                            ToolTip.text: text || qsTr("Look for an FHK-1000 or FHK-10K JSON file in probe_dir")
+                            placeholderText: qsTr("Auto-detect FHK-1K / 10K")
                             HoverHandler { id: probeHover }
+                            StudioTip {
+                                visible: probeHover.hovered
+                                heading: qsTr("CONCEPT PROBE BANK")
+                                text: probes.text || qsTr("Auto-discovers full_human_knowledge_10000.json or 1000.json in probe_dir.")
+                            }
                         }
                         StudioButton {
-                            text: qsTr("Browse")
+                            compact: true
+                            iconName: "ic_open"
+                            tipHeading: qsTr("BROWSE PROBE JSON")
+                            tip: qsTr("Select a custom concept probe bank JSON file.")
                             onClicked: filePicker.openFile(qsTr("Select Probe Bank JSON"), "xeno_probe")
                         }
                     }
                 }
+
                 Flow {
                     Layout.fillWidth: true
-                    spacing: 18
-                    Check { id: reuse; text: qsTr("Reuse NPZ cache") }
-                    Check { id: exportPacks; text: qsTr("Export v1 Autobrane packs") }
+                    spacing: 16
+                    Check { id: reuse; text: qsTr("NPZ cache") }
+                    Check { id: exportPacks; text: qsTr("Export v1 packs") }
                 }
+
                 Rule {}
+
                 RowLayout {
                     Layout.fillWidth: true
                     Caption {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: page.picked < 2 ? qsTr("Select another model to build.") : qsTr("GPU Procrustes · %1 dimensions").arg(studio.selectedKDim)
-                        font.pixelSize: 12
+                        font.family: "monospace"
+                        text: page.picked < 2 ? qsTr("Select ≥2 models") : qsTr("LOFO Procrustes · %1D").arg(studio.selectedKDim)
                     }
                     StudioButton {
                         objectName: "buildAtlas"
-                        primary: true; accent: page.accent
-                        implicitHeight: 38
+                        primary: true
+                        implicitHeight: 32
                         enabled: page.picked >= 2
-                        text: qsTr("Build Xenobrane")
+                        text: qsTr("Build")
+                        tipHeading: qsTr("BUILD XENOBRANE MANIFOLD")
+                        tip: qsTr("Run GPU cuSOLVER 2-pass LOFO + Generalized Procrustes alignment across the selected models.")
                         onClicked: engine.startXenobraneBuild(nameField.text, probes.text,
                             studio.selectedBuildModels, studio.selectedKDim, studio.selectedProbeBank === "1k" ? 1000 : 0,
                             10, reuse.checked, exportPacks.checked)
                     }
                 }
+
                 Repeater {
                     model: engine.xenoBuildJobs
                     delegate: ColumnLayout {
@@ -279,31 +324,37 @@ ScrollView {
                         required property var modelData
                         readonly property bool failed: modelData.state === "error"
                         readonly property string detail: failed && modelData.error
-                            ? qsTr("Build failed · %1").arg(modelData.error)
-                            : (modelData.stage || (failed ? qsTr("Build failed") : ""))
+                            ? qsTr("Failed · %1").arg(modelData.error)
+                            : (modelData.stage || (failed ? qsTr("Failed") : ""))
                         Layout.fillWidth: true
                         RowLayout {
                             Caption {
                                 objectName: "atlasJob_" + job.modelData.bundle_id
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
+                                font.family: "monospace"
                                 textFormat: Text.PlainText
                                 text: [job.modelData.bundle_id, job.detail].filter(Boolean).join(" · ")
-                                color: job.failed ? "#ff9292" : page.dim
+                                color: job.failed ? theme.crimson : page.dim
                                 wrapMode: job.failed ? Text.Wrap : Text.NoWrap
                                 elide: job.failed ? Text.ElideNone : Text.ElideRight
                             }
                             Caption {
                                 Layout.alignment: Qt.AlignTop
+                                font.family: "monospace"
                                 text: page.percent(job.modelData.progress || 0)
-                                color: job.failed ? "#ff9292" : page.accent
+                                color: job.failed ? theme.crimson : theme.textPrimary
                             }
                         }
-                        ProgressBar { Layout.fillWidth: true; value: modelData.progress || 0 }
+                        Rectangle {
+                            Layout.fillWidth: true; height: 2; color: studio.borderCol
+                            Rectangle { height: parent.height; width: parent.width * Math.max(0, Math.min(1, Number(modelData.progress || 0))); color: job.failed ? theme.crimson : theme.textPrimary }
+                        }
                     }
                 }
             }
         }
+
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredWidth: 570
@@ -311,41 +362,55 @@ ScrollView {
             Layout.alignment: Qt.AlignTop
             implicitHeight: result.implicitHeight + 2 * page.inset
             color: studio.panelCol
-            radius: Math.min(8, theme.radius)
+            border.width: 1
+            border.color: studio.borderCol
+            radius: 0
+
             ColumnLayout {
                 id: result
                 x: page.inset; y: page.inset
                 width: parent.width - page.inset * 2
-                spacing: page.shortWindow ? 7 : 14
+                spacing: page.shortWindow ? 8 : 13
+
                 RowLayout {
                     Layout.fillWidth: true
-                    Heading { text: qsTr("Model alignment"); font.pixelSize: page.narrow ? 17 : 20 }
+                    Heading { text: "ALIGNMENT" }
                     Item { Layout.fillWidth: true }
-                    Repeater {
-                        model: [qsTr("Mutual 25-NN"), qsTr("Linear CKA")]
-                        delegate: StudioButton {
-                            required property int index
-                            required property string modelData
-                            objectName: "metric_" + index
-                            text: modelData
-                            compact: true
-                            active: page.useCka === (index === 1)
-                            accent: studio.secondaryCol
-                            onClicked: studio.matrixMetric = index === 1 ? "cka" : "mnn25"
+                    Row {
+                        spacing: -1
+                        Repeater {
+                            model: [
+                                { lbl: "MNN25", head: qsTr("MUTUAL 25-NN OVERLAP"), tip: qsTr("Fraction of shared 25-nearest concept neighbors between each model pair.") },
+                                { lbl: "CKA", head: qsTr("LINEAR CKA"), tip: qsTr("Centered Kernel Alignment similarity between model representation geometries.") }
+                            ]
+                            delegate: StudioButton {
+                                required property int index
+                                required property var modelData
+                                objectName: "metric_" + index
+                                text: modelData.lbl
+                                tipHeading: modelData.head
+                                tip: modelData.tip
+                                compact: true; solidActive: true
+                                active: page.useCka === (index === 1)
+                                onClicked: studio.matrixMetric = index === 1 ? "cka" : "mnn25"
+                            }
                         }
                     }
                 }
+
                 Caption {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    color: studio.bundleError ? "#ffaca6" : page.dim
-                    text: studio.bundleError || (page.preview ? qsTr("Preview data. Build or open a bundle to see measured scores.")
+                    font.family: "monospace"
+                    color: studio.bundleError ? theme.crimson : page.dim
+                    text: studio.bundleError || (page.preview ? qsTr("Preview sample · open or build a .xbrn2 bundle")
                                        : qsTr("%1 models · %2 concepts").arg(page.count).arg(studio.formatCount(page.bundle.concept_count || 0)))
                 }
+
                 Flow {
                     Layout.fillWidth: true
                     visible: engine.xenoBundles.length > 0
-                    spacing: 6
+                    spacing: 4
                     Repeater {
                         model: engine.xenoBundles
                         delegate: StudioButton {
@@ -353,41 +418,48 @@ ScrollView {
                             compact: true
                             width: Math.min(implicitWidth, parent.width)
                             active: !studio.openedBundle && modelData.bundle_id === page.bundle.bundle_id
-                            text: (modelData.name || modelData.bundle_id) + "  ·  " + studio.formatCount(modelData.concept_count || 0) + " · " + (modelData.k_dim || 64) + "D"
+                            text: (modelData.name || modelData.bundle_id) + " · " + (modelData.k_dim || 64) + "D"
                             onClicked: page.selectBundle(modelData)
                         }
                     }
                 }
+
                 Rule {}
+
                 RowLayout {
                     Layout.fillWidth: true
-                    Caption { text: qsTr("Mean pairwise similarity") }
+                    Caption { text: qsTr("Mean off-diagonal"); font.family: "monospace" }
                     Item { Layout.fillWidth: true }
                     Text {
-                        font.pixelSize: 22; font.weight: Font.DemiBold
+                        font.family: "monospace"
+                        font.pixelSize: 20; font.bold: true
                         color: page.ink
                         text: page.ready ? page.percent(studio.meanOffDiag(page.scores, page.count)) : "—"
                     }
                 }
+
                 GridLayout {
                     id: matrix
                     visible: page.count > 0
                     Layout.fillWidth: true
-                    Layout.preferredHeight: page.shortWindow ? 212 : Math.min(398, Math.max(280, page.count * 64 + 44))
+                    Layout.preferredHeight: page.shortWindow ? 212 : Math.min(392, Math.max(264, page.count * 62 + 40))
                     columns: page.count + 1
-                    columnSpacing: page.narrow ? 3 : 5; rowSpacing: page.narrow ? 3 : 5
-                    Item { Layout.preferredWidth: page.narrow ? 70 : 94; Layout.maximumWidth: Layout.preferredWidth; Layout.preferredHeight: page.shortWindow ? 20 : 28 }
+                    columnSpacing: 2; rowSpacing: 2
+
+                    Item { Layout.preferredWidth: page.narrow ? 68 : 90; Layout.maximumWidth: Layout.preferredWidth; Layout.preferredHeight: page.shortWindow ? 20 : 26 }
                     Repeater {
                         model: page.count
                         delegate: Caption {
                             required property int index
                             Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
+                            font.family: "monospace"
                             text: width < 54 ? page.shortName(index).slice(0, 4) : page.shortName(index)
-                            font.pixelSize: page.narrow ? 11 : 12
+                            font.pixelSize: 11
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
                         }
                     }
+
                     Repeater {
                         model: page.count * (page.count + 1)
                         delegate: Rectangle {
@@ -399,21 +471,31 @@ ScrollView {
                             readonly property bool header: c < 0
                             readonly property bool diagonal: r === c
                             readonly property real score: page.ready && !header ? Number(page.scores[position]) : 0
+                            readonly property real intensity: Math.max(0, Math.min(1, score))
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            Layout.minimumWidth: 0; Layout.preferredWidth: header ? (page.narrow ? 70 : 94) : 100
+                            Layout.minimumWidth: 0; Layout.preferredWidth: header ? (page.narrow ? 68 : 90) : 100
                             Layout.maximumWidth: header ? Layout.preferredWidth : Infinity
                             objectName: "alignmentCell_" + index
-                            radius: Math.min(5, theme.radius)
-                            color: header ? "transparent" : diagonal || !page.ready ? studio.cellCol
-                                : Qt.tint("#182433", Qt.rgba(.23, .77, .76, .07 + Math.max(0, Math.min(1, score)) ** 2 * .8))
-                            border.width: cellHover.hovered && !header ? 1 : 0
-                            border.color: "#9aeddf"
+                            radius: 0
+                            color: {
+                                if (header) return "transparent"
+                                if (diagonal || !page.ready) return studio.cellCol
+                                var a = 0.08 + intensity * intensity * 0.72
+                                return theme.lightMode
+                                       ? Qt.rgba(0.79, 0.48, 0.0, a)
+                                       : Qt.rgba(0.96, 0.62, 0.04, a * 0.85)
+                            }
+                            border.width: header ? 0 : (cellHover.hovered ? 2 : 1)
+                            border.color: cellHover.hovered ? theme.borderStrong : studio.borderCol
+
                             Text {
                                 anchors.fill: parent
                                 text: cell.header ? page.shortName(cell.r) : !page.ready ? "—" : cell.width < 46 ? Math.round(cell.score * 100) + "%" : page.percent(cell.score)
-                                color: cell.header || cell.diagonal ? page.dim : cell.score > .81 ? "#081e24" : "#f4fffe"
-                                font.pixelSize: cell.header ? 12 : cell.width < 46 ? 10 : cell.width < 60 ? 11 : 14
-                                font.weight: cell.header ? Font.Medium : Font.DemiBold
+                                color: cell.header || cell.diagonal ? page.dim
+                                     : (cell.intensity > 0.78 && !theme.lightMode ? "#050507" : theme.textPrimary)
+                                font.family: "monospace"
+                                font.pixelSize: cell.header ? 11 : cell.width < 46 ? 10 : 12
+                                font.bold: !cell.header && !cell.diagonal
                                 horizontalAlignment: cell.header ? Text.AlignLeft : Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight
@@ -426,13 +508,18 @@ ScrollView {
                                     else if (page.hoveredIndex === cell.position) page.hoveredIndex = -1
                                 }
                             }
-                            ToolTip.visible: cellHover.hovered
-                            ToolTip.delay: 450
-                            ToolTip.text: cellHover.hovered ? page.members[r] + " × " + page.members[c] + "   " + page.percent(score) : ""
+                            StudioTip {
+                                visible: cellHover.hovered
+                                stripeColor: theme.amber
+                                heading: cellHover.hovered ? (page.members[r] + " × " + page.members[c]).toUpperCase() : ""
+                                text: cellHover.hovered ? (page.useCka ? "Linear CKA: " : "Mutual 25-NN: ") + page.percent(score) : ""
+                            }
                         }
                     }
                 }
-                Rule { Layout.topMargin: 8 }
+
+                Rule { Layout.topMargin: 4 }
+
                 Repeater {
                     model: page.preview ? 0 : page.count
                     RowLayout {
@@ -441,24 +528,26 @@ ScrollView {
                         readonly property real variance: studio.memberVarianceCaptured(index)
                         visible: rank >= 0 || variance >= 0
                         Layout.fillWidth: true
-                        Caption { text: page.shortName(parent.index); Layout.fillWidth: true; elide: Text.ElideRight }
-                        Caption { text: parent.rank >= 0 ? qsTr("Rank %1").arg(parent.rank.toFixed(1)) : "—" }
-                        Caption { text: parent.variance >= 0 ? qsTr("Variance %1").arg(page.percent(parent.variance)) : "—" }
+                        Caption { text: page.shortName(parent.index); font.family: "monospace"; Layout.fillWidth: true; elide: Text.ElideRight }
+                        Caption { font.family: "monospace"; text: parent.rank >= 0 ? qsTr("r %1").arg(parent.rank.toFixed(1)) : "—" }
+                        Caption { font.family: "monospace"; text: parent.variance >= 0 ? page.percent(parent.variance) : "—" }
                     }
                 }
-                Caption { visible: page.ready; text: page.hoveredIndex < 0 ? qsTr("Closest pair") : qsTr("Selected pair") }
+
                 RowLayout {
                     Layout.fillWidth: true
                     Text {
                         Layout.fillWidth: true; Layout.minimumWidth: 0
-                        text: page.pair < 0 ? qsTr("Scores unavailable") :
-                            page.members[Math.floor(page.pair / page.count)] + "   ×   " + page.members[page.pair % page.count]
-                        font.pixelSize: 15; font.weight: Font.DemiBold; color: page.ink
+                        font.family: "monospace"
+                        text: page.pair < 0 ? "—" :
+                              page.members[Math.floor(page.pair / page.count)] + " × " + page.members[page.pair % page.count]
+                        font.pixelSize: 12; font.bold: true; color: page.ink
                         elide: Text.ElideRight
                     }
                     Text {
                         text: page.pair < 0 ? "—" : page.percent(page.scores[page.pair])
-                        font.pixelSize: 16; font.weight: Font.DemiBold; color: "#78dacd"
+                        font.family: "monospace"
+                        font.pixelSize: 14; font.bold: true; color: theme.amber
                     }
                 }
             }

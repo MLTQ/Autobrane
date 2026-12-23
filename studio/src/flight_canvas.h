@@ -46,6 +46,7 @@ protected:
     };
     struct Frame {
         QColor accent, ground;
+        QString modelKey;
         QString context, difference;
         bool diverging = false;
         QColor positive, negative;

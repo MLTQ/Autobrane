@@ -468,7 +468,7 @@ Item {
         function click() { if (dp.enabled) dp.clicked() }
         height: 26
         implicitWidth: dpLbl.implicitWidth + 14
-        radius: 3
+        radius: 0
         color: active ? Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.22) : root.cellCol
         border.width: 1
         border.color: active ? activeColor : root.borderCol
@@ -506,7 +506,7 @@ Item {
         signal edited(real nextVal)
         height: 26
         implicitWidth: dfbRow.implicitWidth + 10
-        radius: 3
+        radius: 0
         color: root.cellCol
         border.width: 1
         border.color: dfbInput.activeFocus || dfbDrag.pressed ? root.accentCol : root.borderCol
@@ -708,7 +708,7 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: root.showSystemPrompt ? 188 : 126
-                            radius: 4
+                            radius: 0
                             color: root.cellCol
                             border.width: 1; border.color: root.borderCol
 
@@ -732,7 +732,7 @@ Item {
                                 Rectangle {
                                     visible: root.showSystemPrompt
                                     Layout.fillWidth: true; Layout.preferredHeight: 46; clip: true
-                                    radius: 3; color: root.groundCol; border.width: 1; border.color: root.borderCol
+                                    radius: 0; color: root.groundCol; border.width: 1; border.color: root.borderCol
                                     TextInput {
                                         id: sysPromptInput
                                         objectName: "decSystemInput"
@@ -762,7 +762,7 @@ Item {
                                         text: "The 2024 field audit measured a 14.2% reduction in compressor power draw across 18 substations after replacing fixed-speed drives with variable-frequency units. Peak summer load dropped by 3.1 MW; winter savings were not measured."
                                         background: Rectangle {
                                             color: root.groundCol
-                                            radius: 3
+                                            radius: 0
                                             border.width: 1
                                             border.color: contextInput.activeFocus ? root.accentCol : root.borderCol
                                         }
@@ -818,7 +818,7 @@ Item {
                                         required property int index
                                         Layout.fillWidth: true
                                         implicitHeight: qCol.implicitHeight + 16
-                                        radius: 4
+                                        radius: 0
                                         color: root.cellCol
                                         border.width: 1; border.color: root.borderCol
 
@@ -831,7 +831,7 @@ Item {
                                             RowLayout {
                                                 Layout.fillWidth: true; spacing: 6
                                                 Rectangle {
-                                                    height: 20; implicitWidth: kindLbl.implicitWidth + 10; radius: 3
+                                                    height: 20; implicitWidth: kindLbl.implicitWidth + 10; radius: 0
                                                     color: qCard.modelData.type === "yes_no"
                                                            ? Qt.rgba(0.20, 0.83, 0.60, 0.18)
                                                            : (qCard.modelData.type === "choice"
@@ -852,7 +852,7 @@ Item {
                                                 }
                                                 Rectangle {
                                                     Layout.preferredWidth: 112; Layout.preferredHeight: 22
-                                                    radius: 3; color: root.groundCol; border.width: 1; border.color: root.borderCol
+                                                    radius: 0; color: root.groundCol; border.width: 1; border.color: root.borderCol
                                                     TextInput {
                                                         anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
                                                         text: qCard.modelData.id
@@ -884,7 +884,7 @@ Item {
                                                 text: qCard.modelData.prompt
                                                 onEditingFinished: root.updateQuestionField(qCard.index, "prompt", text)
                                                 background: Rectangle {
-                                                    color: root.groundCol; radius: 3
+                                                    color: root.groundCol; radius: 0
                                                     border.width: 1
                                                     border.color: parent.activeFocus ? root.accentCol : root.borderCol
                                                 }
@@ -907,7 +907,7 @@ Item {
                                                     text: qCard.modelData.choicesText
                                                     onEditingFinished: root.updateQuestionField(qCard.index, "choicesText", text)
                                                     background: Rectangle {
-                                                        color: root.groundCol; radius: 3
+                                                        color: root.groundCol; radius: 0
                                                         border.width: 1
                                                         border.color: parent.activeFocus ? root.accentCol : root.borderCol
                                                     }
@@ -931,7 +931,7 @@ Item {
                                                     text: qCard.modelData.levelsText
                                                     onEditingFinished: root.updateQuestionField(qCard.index, "levelsText", text)
                                                     background: Rectangle {
-                                                        color: root.groundCol; radius: 3
+                                                        color: root.groundCol; radius: 0
                                                         border.width: 1
                                                         border.color: parent.activeFocus ? root.accentCol : root.borderCol
                                                     }
@@ -960,7 +960,7 @@ Item {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 42
-                            radius: 4
+                            radius: 0
                             color: root.panelCol
                             border.width: 1; border.color: root.borderCol
 
@@ -996,7 +996,7 @@ Item {
                         Rectangle {
                             visible: !root.batchResult || !root.batchResult.results || root.batchResult.results.length === 0
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            radius: 4; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                            radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                             ColumnLayout {
                                 anchors.centerIn: parent
                                 width: Math.min(parent.width - 48, 540)
@@ -1025,7 +1025,7 @@ Item {
                                         ]
                                         delegate: Rectangle {
                                             required property var modelData
-                                            width: 158; height: 46; radius: 4
+                                            width: 158; height: 46; radius: 0
                                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                                             Column {
                                                 anchors.centerIn: parent; spacing: 2
@@ -1062,7 +1062,7 @@ Item {
 
                                         Layout.fillWidth: true
                                         implicitHeight: resCol.implicitHeight + 20
-                                        radius: 5
+                                        radius: 0
                                         color: root.panelCol
                                         border.width: 1; border.color: root.borderCol
 
@@ -1081,7 +1081,7 @@ Item {
                                                     color: root.secondaryCol
                                                 }
                                                 Rectangle {
-                                                    height: 22; implicitWidth: winTxt.implicitWidth + 14; radius: 3
+                                                    height: 22; implicitWidth: winTxt.implicitWidth + 14; radius: 0
                                                     color: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24)
                                                     border.width: 1; border.color: root.accentCol
                                                     Text {
@@ -1096,21 +1096,21 @@ Item {
                                                 }
                                                 Rectangle {
                                                     visible: resCard.modelData.type === "score"
-                                                    height: 22; implicitWidth: evTxt.implicitWidth + 12; radius: 3
+                                                    height: 22; implicitWidth: evTxt.implicitWidth + 12; radius: 0
                                                     color: Qt.rgba(0.96, 0.62, 0.04, 0.18)
-                                                    border.width: 1; border.color: "#F59E0B"
+                                                    border.width: 1; border.color: theme.amber
                                                     Text {
                                                         id: evTxt
                                                         anchors.centerIn: parent
                                                         text: "E[v] = " + resCard.m.expectedValue.toFixed(3)
                                                         font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                                        color: "#FDE68A"
+                                                        color: theme.amber
                                                     }
                                                 }
                                                 Item { Layout.fillWidth: true }
                                                 // Valid mass health pill
                                                 Rectangle {
-                                                    height: 22; implicitWidth: vmTxt.implicitWidth + 12; radius: 3
+                                                    height: 22; implicitWidth: vmTxt.implicitWidth + 12; radius: 0
                                                     color: Qt.rgba(resCard.vmCol.r, resCard.vmCol.g, resCard.vmCol.b, 0.16)
                                                     border.width: 1; border.color: resCard.vmCol
                                                     Text {
@@ -1133,14 +1133,14 @@ Item {
                                             // Low valid_mass warning banner
                                             Rectangle {
                                                 visible: resCard.m.validMass < 0.50
-                                                Layout.fillWidth: true; Layout.preferredHeight: 24; radius: 3
+                                                Layout.fillWidth: true; Layout.preferredHeight: 24; radius: 0
                                                 color: Qt.rgba(0.97, 0.44, 0.44, 0.14)
-                                                border.width: 1; border.color: "#F87171"
+                                                border.width: 1; border.color: theme.crimson
                                                 Text {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     anchors.left: parent.left; anchors.leftMargin: 8
                                                     text: qsTr("Warning: low full-vocab valid_mass (<50%) — model placed mass outside the allowed option symbols.")
-                                                    font.family: "monospace"; font.pixelSize: 10; color: "#FCA5A5"
+                                                    font.family: "monospace"; font.pixelSize: 10; color: theme.crimson
                                                 }
                                             }
 
@@ -1178,7 +1178,7 @@ Item {
                                                     required property var modelData
                                                     Layout.fillWidth: true
                                                     Layout.preferredHeight: 34
-                                                    radius: 3
+                                                    radius: 0
                                                     color: optRow.modelData.isWinner
                                                            ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.10)
                                                            : root.cellCol
@@ -1198,7 +1198,7 @@ Item {
                                                             RowLayout {
                                                                 anchors.fill: parent; spacing: 6
                                                                 Rectangle {
-                                                                    Layout.preferredWidth: 26; Layout.preferredHeight: 20; radius: 3
+                                                                    Layout.preferredWidth: 26; Layout.preferredHeight: 20; radius: 0
                                                                     color: optRow.modelData.isWinner ? root.accentCol : root.panelCol
                                                                     border.width: 1; border.color: optRow.modelData.isWinner ? root.accentCol : root.borderCol
                                                                     Text {
@@ -1225,22 +1225,22 @@ Item {
                                                             spacing: 3
                                                             Rectangle {
                                                                 visible: resCard.m.hasNull
-                                                                Layout.fillWidth: true; Layout.preferredHeight: 5; radius: 2
+                                                                Layout.fillWidth: true; Layout.preferredHeight: 5; radius: 0
                                                                 color: root.groundCol
                                                                 Rectangle {
                                                                     anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                                                     width: Math.max(2, parent.width * Math.min(1.0, optRow.modelData.rawProb))
-                                                                    radius: 2
-                                                                    color: "#64748B"
+                                                                    radius: 0
+                                                                    color: theme.textMuted
                                                                 }
                                                             }
                                                             Rectangle {
-                                                                Layout.fillWidth: true; Layout.preferredHeight: resCard.m.hasNull ? 10 : 14; radius: 2
+                                                                Layout.fillWidth: true; Layout.preferredHeight: resCard.m.hasNull ? 10 : 14; radius: 0
                                                                 color: root.groundCol
                                                                 Rectangle {
                                                                     anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                                                     width: Math.max(2, parent.width * Math.min(1.0, optRow.modelData.activeProb))
-                                                                    radius: 2
+                                                                    radius: 0
                                                                     color: optRow.modelData.isWinner
                                                                            ? (resCard.m.usingPmi ? "#34D399" : root.accentCol)
                                                                            : root.secondaryCol
@@ -1271,7 +1271,7 @@ Item {
                                                             Layout.maximumWidth: 68
                                                             horizontalAlignment: Text.AlignRight
                                                             font.family: "monospace"; font.pixelSize: 10
-                                                            color: "#FBBF24"
+                                                            color: theme.amber
                                                             text: optRow.modelData.nullProb >= 0
                                                                   ? ((optRow.modelData.nullProb * 100.0).toFixed(1) + "%")
                                                                   : "—"
@@ -1355,7 +1355,7 @@ Item {
                             Layout.fillWidth: true; columns: 2; columnSpacing: 8; rowSpacing: 8
 
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 8
@@ -1372,7 +1372,7 @@ Item {
                                 }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 8
@@ -1388,7 +1388,7 @@ Item {
                                 }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 8
@@ -1405,7 +1405,7 @@ Item {
                                 }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 8
@@ -1421,7 +1421,7 @@ Item {
                                 }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 8
@@ -1434,7 +1434,7 @@ Item {
                                 }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 48; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 8
@@ -1478,7 +1478,7 @@ Item {
                         // Effort-to-Budget Transfer Curve Canvas
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumHeight: 170
-                            radius: 4; color: root.groundCol; border.width: 1; border.color: root.borderCol
+                            radius: 0; color: root.groundCol; border.width: 1; border.color: root.borderCol
 
                             Canvas {
                                 id: atCurveCanvas
@@ -1486,12 +1486,19 @@ Item {
                                 onWidthChanged: requestPaint()
                                 onHeightChanged: requestPaint()
                                 onVisibleChanged: if (visible) requestPaint()
+                                Connections {
+                                    target: theme
+                                    function onChanged() { atCurveCanvas.requestPaint() }
+                                }
                                 onPaint: {
                                     var ctx = getContext("2d")
                                     if (!ctx) return
                                     var W = width, H = height
                                     if (W < 40 || H < 40) return
                                     ctx.clearRect(0, 0, W, H)
+                                    var isL = theme.lightMode
+                                    var inkCss = String(theme.textPrimary)
+                                    var mutedCss = String(theme.textMuted)
 
                                     var padL = 44, padR = 16, padT = 20, padB = 26
                                     var pw = W - padL - padR
@@ -1502,23 +1509,23 @@ Item {
                                     // Zone shading
                                     var xOff = xOf(root.atOffThresh)
                                     var xUnl = xOf(root.atUnlimThresh)
-                                    ctx.fillStyle = "rgba(100,116,139,0.10)"
+                                    ctx.fillStyle = isL ? "rgba(20,20,22,0.05)" : "rgba(242,242,245,0.04)"
                                     ctx.fillRect(padL, padT, Math.max(0, xOff - padL), ph)
-                                    ctx.fillStyle = "rgba(56,189,248,0.08)"
+                                    ctx.fillStyle = isL ? "rgba(2,132,199,0.07)" : "rgba(56,189,248,0.07)"
                                     ctx.fillRect(xOff, padT, Math.max(0, xUnl - xOff), ph)
-                                    ctx.fillStyle = "rgba(245,158,11,0.12)"
+                                    ctx.fillStyle = isL ? "rgba(201,122,0,0.09)" : "rgba(245,158,11,0.10)"
                                     ctx.fillRect(xUnl, padT, Math.max(0, (padL + pw) - xUnl), ph)
 
                                     // Grid lines
-                                    ctx.strokeStyle = "rgba(148,163,184,0.18)"
+                                    ctx.strokeStyle = String(theme.border)
                                     ctx.lineWidth = 1
                                     ctx.beginPath()
                                     ctx.moveTo(padL, padT); ctx.lineTo(padL, padT + ph); ctx.lineTo(padL + pw, padT + ph)
                                     ctx.stroke()
 
-                                    // Curve
-                                    ctx.strokeStyle = String(root.accentCol)
-                                    ctx.lineWidth = 2.4
+                                    // Transfer Curve
+                                    ctx.strokeStyle = inkCss
+                                    ctx.lineWidth = 2.0
                                     ctx.beginPath()
                                     ctx.moveTo(padL, yOf(0.0))
                                     ctx.lineTo(xOff, yOf(0.0))
@@ -1538,10 +1545,10 @@ Item {
                                     ctx.stroke()
 
                                     // Labels
-                                    ctx.fillStyle = "#94A3B8"
+                                    ctx.fillStyle = mutedCss
                                     ctx.font = "9px monospace"
                                     ctx.textAlign = "left"
-                                    ctx.fillText("EFFORT → THINK BUDGET TRANSFER CURVE", padL, 12)
+                                    ctx.fillText("EFFORT → BUDGET", padL, 12)
                                     ctx.fillText("OFF", padL + 4, padT + ph - 6)
                                     ctx.fillText("∞", Math.min(padL + pw - 12, xUnl + 4), padT + 12)
                                     ctx.textAlign = "right"
@@ -1565,16 +1572,16 @@ Item {
                                                  : (pe >= root.atUnlimThresh
                                                     ? yOf(0.96)
                                                     : yOf(Math.min(0.88, 0.10 + 0.78 * (Number(dec.think_budget || lo) / hi))))
-                                        ctx.strokeStyle = "#34D399"
+                                        ctx.strokeStyle = String(theme.emerald)
                                         ctx.lineWidth = 1.2
                                         ctx.setLineDash([3, 3])
                                         ctx.beginPath()
                                         ctx.moveTo(px, padT); ctx.lineTo(px, padT + ph)
                                         ctx.stroke()
                                         ctx.setLineDash([])
-                                        ctx.fillStyle = "#34D399"
-                                        ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2); ctx.fill()
-                                        ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = 1.5; ctx.stroke()
+                                        ctx.fillStyle = String(theme.emerald)
+                                        ctx.fillRect(px - 4, py - 4, 8, 8)
+                                        ctx.strokeStyle = inkCss; ctx.lineWidth = 1.2; ctx.strokeRect(px - 4, py - 4, 8, 8)
                                     }
                                 }
                             }
@@ -1592,7 +1599,7 @@ Item {
 
                         Rectangle {
                             Layout.fillWidth: true; Layout.preferredHeight: 150
-                            radius: 4; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                            radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                             ColumnLayout {
                                 anchors.fill: parent; anchors.margins: 10; spacing: 8
                                 RowLayout {
@@ -1621,7 +1628,7 @@ Item {
                                             leftPadding: 8; rightPadding: 8; topPadding: 7; bottomPadding: 7
                                             text: "Write a lock-free SPSC ring buffer in C++20 with acquire/release atomics and explain false sharing mitigation."
                                             background: Rectangle {
-                                                color: root.cellCol; radius: 3; border.width: 1
+                                                color: root.cellCol; radius: 0; border.width: 1
                                                 border.color: atProbeInput.activeFocus ? root.accentCol : root.borderCol
                                             }
                                         }
@@ -1650,7 +1657,7 @@ Item {
                         // Live Routing Verdict & 5-Tier Distribution
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            radius: 4; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                            radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                             ColumnLayout {
                                 id: atVerdictCol
@@ -1695,7 +1702,7 @@ Item {
                                         ]
                                         delegate: Rectangle {
                                             required property var modelData
-                                            Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 4
+                                            Layout.fillWidth: true; Layout.preferredHeight: 54; radius: 0
                                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                                             Column {
                                                 anchors.centerIn: parent; spacing: 3
@@ -1726,12 +1733,12 @@ Item {
                                         readonly property var probsObj: (atVerdictCol.dec && atVerdictCol.dec.probs) ? atVerdictCol.dec.probs : ({})
                                         readonly property real pAct: Number(probsObj[modelData.key] || 0)
                                         readonly property real pRaw: (atVerdictCol.rawProbs && modelData.idx < atVerdictCol.rawProbs.length) ? Number(atVerdictCol.rawProbs[modelData.idx]) : pAct
-                                        Layout.fillWidth: true; Layout.preferredHeight: 36; radius: 3
+                                        Layout.fillWidth: true; Layout.preferredHeight: 36; radius: 0
                                         color: root.cellCol; border.width: 1; border.color: root.borderCol
                                         RowLayout {
                                             anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
                                             Rectangle {
-                                                width: 22; height: 20; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                                width: 22; height: 20; radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                                 Text { anchors.centerIn: parent; text: modelData.sym; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
                                             }
                                             Text {
@@ -1742,19 +1749,19 @@ Item {
                                                 Layout.fillWidth: true; spacing: 3
                                                 Rectangle {
                                                     visible: atVerdictCol.nullLogits.length === 5
-                                                    Layout.fillWidth: true; Layout.preferredHeight: 4; radius: 2; color: root.groundCol
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 4; radius: 0; color: root.groundCol
                                                     Rectangle {
                                                         anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                                         width: Math.max(2, parent.width * Math.min(1.0, pRaw))
-                                                        radius: 2; color: "#64748B"
+                                                        radius: 0; color: theme.textMuted
                                                     }
                                                 }
                                                 Rectangle {
-                                                    Layout.fillWidth: true; Layout.preferredHeight: 10; radius: 2; color: root.groundCol
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 10; radius: 0; color: root.groundCol
                                                     Rectangle {
                                                         anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                                                         width: Math.max(2, parent.width * Math.min(1.0, pAct))
-                                                        radius: 2; color: root.accentCol
+                                                        radius: 0; color: root.accentCol
                                                     }
                                                 }
                                             }

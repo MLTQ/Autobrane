@@ -47,13 +47,28 @@ void LinkMassCanvas::setAccent(const QString &c) {
     update();
 }
 
+void LinkMassCanvas::setBgColor(const QColor &c) {
+    if (!c.isValid() || m_bgColor == c)
+        return;
+    m_bgColor = c;
+    emit dataChanged();
+    update();
+}
+
 void LinkMassCanvas::paint(QPainter *p) {
     const int W = int(width());
     const int H = int(height());
     if (W <= 10 || H <= 10)
         return;
 
-    p->fillRect(0, 0, W, H, QColor("#0d1017"));
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor("#141416") : QColor("#F2F2F5");
+    const QColor inkMuted = light ? QColor("#5C5B54") : QColor("#8E8E98");
+    const QColor cardBg = light ? QColor("#E8E7E1") : QColor("#09090C");
+    const QColor borderCol = light ? QColor("#B0AFA7") : QColor("#26262E");
+    const QColor diagBg = light ? QColor("#D5D4CC") : QColor("#121218");
+
+    p->fillRect(0, 0, W, H, m_bgColor);
 
     QList<int> layers;
     for (auto it = m_linkMass.constBegin(); it != m_linkMass.constEnd(); ++it) {
@@ -69,9 +84,9 @@ void LinkMassCanvas::paint(QPainter *p) {
     p->setFont(fMono);
 
     if (layers.isEmpty()) {
-        p->setPen(QColor("#6b7280"));
+        p->setPen(inkMuted);
         p->drawText(QRect(0, 0, W, H), Qt::AlignCenter,
-                    "Run WEAVE or SELVES probe to populate live StrandLink Attention Mass");
+                    "Run WEAVE or SELVES probe to populate StrandLink mass");
         return;
     }
 
@@ -91,10 +106,9 @@ void LinkMassCanvas::paint(QPainter *p) {
         const int cx = pad + col * (cardW + pad);
         const int cy = pad + row * (cardH + pad);
 
-        // Card background
-        p->setPen(QPen(QColor("#1f2636"), 1));
-        p->setBrush(QColor("#111622"));
-        p->drawRoundedRect(cx, cy, cardW, cardH, 4, 4);
+        p->setPen(QPen(borderCol, 1));
+        p->setBrush(cardBg);
+        p->drawRect(cx, cy, cardW, cardH);
 
         const QString key = QString::number(layers[idx]);
         const QVariantMap entry = m_linkMass.value(key).toMap();
@@ -102,20 +116,18 @@ void LinkMassCanvas::paint(QPainter *p) {
         const QVariantList nullList = entry.value("null").toList();
         const double writeSize = entry.value("write_size").toDouble();
 
-        // Header
         QFont fHead("monospace");
         fHead.setPixelSize(10);
         fHead.setBold(true);
         p->setFont(fHead);
-        p->setPen(QColor("#e5e7eb"));
-        p->drawText(cx + 8, cy + 16, QString("LINK L%1").arg(layers[idx]));
+        p->setPen(inkHi);
+        p->drawText(cx + 8, cy + 16, QString("L%1").arg(layers[idx]));
         fHead.setBold(false);
         p->setFont(fHead);
-        p->setPen(QColor("#7b8599"));
+        p->setPen(inkMuted);
         p->drawText(cx + 8, cy + 16, cardW - 16, 14, Qt::AlignRight | Qt::AlignVCenter,
-                    QString("gate %1").arg(writeSize, 0, 'f', 2));
+                    QString("g %1").arg(writeSize, 0, 'f', 2));
 
-        // Grid geometry: K rows (readers) x (K + 1) cols (sources S0..S_{K-1} + NULL)
         const int gx0 = cx + 26;
         const int gy0 = cy + 34;
         const int gw = cardW - 34;
@@ -128,18 +140,20 @@ void LinkMassCanvas::paint(QPainter *p) {
         fSmall.setPixelSize(9);
         p->setFont(fSmall);
 
-        // Column headers
         for (int s = 0; s < nCols; ++s) {
             const int x = gx0 + int(s * cellW);
-            p->setPen(s < K ? kSelfColors[s % 9] : QColor("#9ca3af"));
+            QColor sc = (s < K) ? kSelfColors[s % 9] : inkMuted;
+            if (light && s < K && sc.lightnessF() > 0.48) sc = sc.darker(155);
+            p->setPen(sc);
             const QString lbl = (s < K) ? QString("S%1").arg(s) : QString("Ø");
             p->drawText(QRect(x, cy + 20, int(cellW), 13), Qt::AlignCenter, lbl);
         }
 
-        // Cells
         for (int r = 0; r < K; ++r) {
             const int y = gy0 + int(r * cellH);
-            p->setPen(kSelfColors[r % 9]);
+            QColor rc = kSelfColors[r % 9];
+            if (light && rc.lightnessF() > 0.48) rc = rc.darker(155);
+            p->setPen(rc);
             p->drawText(QRect(cx + 4, y, 20, int(cellH)), Qt::AlignCenter, QString("S%1").arg(r));
 
             const QVariantList rVals = (r < bySource.size()) ? bySource[r].toList() : QVariantList();
@@ -148,9 +162,8 @@ void LinkMassCanvas::paint(QPainter *p) {
                 const QRect cellRect(x + 1, y + 1, std::max(4, int(cellW) - 2), std::max(4, int(cellH) - 2));
 
                 if (s < K && s == r) {
-                    // Self diagonal (links only read partners)
-                    p->fillRect(cellRect, QColor("#181e2c"));
-                    p->setPen(QColor("#374151"));
+                    p->fillRect(cellRect, diagBg);
+                    p->setPen(inkMuted);
                     p->drawText(cellRect, Qt::AlignCenter, "·");
                     continue;
                 }
@@ -164,17 +177,21 @@ void LinkMassCanvas::paint(QPainter *p) {
                 val = std::clamp(val, 0.0, 1.0);
 
                 QColor base = (s < K) ? kSelfColors[s % 9] : QColor("#64748b");
+                if (light && base.lightnessF() > 0.48) base = base.darker(145);
+                const double t = std::min(1.0, val * 1.35);
+                const QColor zeroCol = light ? QColor("#DFDED7") : QColor("#101521");
                 QColor fill(
-                    int(16 + (base.red() - 16) * std::min(1.0, val * 1.35)),
-                    int(21 + (base.green() - 21) * std::min(1.0, val * 1.35)),
-                    int(33 + (base.blue() - 33) * std::min(1.0, val * 1.35))
+                    int(zeroCol.red() + (base.red() - zeroCol.red()) * t),
+                    int(zeroCol.green() + (base.green() - zeroCol.green()) * t),
+                    int(zeroCol.blue() + (base.blue() - zeroCol.blue()) * t)
                 );
                 p->fillRect(cellRect, fill);
-                p->setPen(val > 0.35 ? QColor("#0b0d12") : QColor("#cbd5e1"));
+                p->setPen(qGray(fill.rgb()) > 130 ? QColor("#141416") : QColor("#F2F2F5"));
                 if (cellW >= 26 && cellH >= 14) {
                     p->drawText(cellRect, Qt::AlignCenter, QString::number(int(val * 100.0 + 0.5)));
                 }
             }
         }
     }
+    Q_UNUSED(acc);
 }

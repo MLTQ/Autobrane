@@ -17,6 +17,7 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
     initTabPalettes();
+    rebuildTabsList();
 
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
@@ -24,8 +25,8 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Theme::reload);
 
-    // Corners follow Hyprland's effective rounding, which themes and personal
-    // overrides can both set, so ask hyprctl rather than reading its config.
+    // Keep querying Hyprland rounding for platform metadata; the industrial UI
+    // strictly renders 0px sharp geometry regardless of compositor corner radius.
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl
               : directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")
                   ? QStandardPaths::findExecutable(QStringLiteral("hyprctl"))
@@ -62,91 +63,104 @@ Theme::~Theme() {
 }
 
 void Theme::initTabPalettes() {
+    // Monochrome chrome everywhere; color is reserved strictly for surgical model
+    // identity coding (2px ticks, model markers, multi-model flight traces).
+    // Daylight uses deeper Rotring technical-pen inks; Obsidian uses crisp neon signals.
     m_palettes = {
-        {QStringLiteral("xenobrane"), QStringLiteral("Xenobrane"),
-         QStringLiteral("qrc:/assets/autobrane.svg"),
-         QStringLiteral("#070912"), QStringLiteral("#0F1426"), QStringLiteral("#131A30"),
-         QStringLiteral("#243154"), QStringLiteral("#F59E0B"), QStringLiteral("#38BDF8")},
+        {QStringLiteral("xenobrane"), QStringLiteral("Xenobrane"), QStringLiteral("XBRN"),
+         QStringLiteral("autobrane_mark"),
+         QStringLiteral("#F59E0B"), QStringLiteral("#38BDF8"),
+         QStringLiteral("#C97A00"), QStringLiteral("#0284C7")},
 
-        {QStringLiteral("qwen4"), QStringLiteral("Qwen 4"),
-         QStringLiteral("qrc:/assets/logo_qwen.svg"),
-         QStringLiteral("#090512"), QStringLiteral("#110B1E"), QStringLiteral("#150E25"),
-         QStringLiteral("#2A1D47"), QStringLiteral("#A855F7"), QStringLiteral("#C084FC")},
+        {QStringLiteral("qwen4"), QStringLiteral("Qwen 4"), QStringLiteral("QWN4"),
+         QStringLiteral("logo_qwen"),
+         QStringLiteral("#A855F7"), QStringLiteral("#C084FC"),
+         QStringLiteral("#7E22CE"), QStringLiteral("#9333EA")},
 
-        {QStringLiteral("nemochonk"), QStringLiteral("Mistral NemoChonk"),
-         QStringLiteral("qrc:/assets/logo_mistral.svg"),
-         QStringLiteral("#10080A"), QStringLiteral("#1A0D11"), QStringLiteral("#13090C"),
-         QStringLiteral("#351B22"), QStringLiteral("#CF3C4E"), QStringLiteral("#E4B267")},
+        {QStringLiteral("nemochonk"), QStringLiteral("Mistral NemoChonk"), QStringLiteral("MSTL"),
+         QStringLiteral("logo_mistral"),
+         QStringLiteral("#CF3C4E"), QStringLiteral("#E4B267"),
+         QStringLiteral("#C81E32"), QStringLiteral("#B45309")},
 
-        {QStringLiteral("deepseek"), QStringLiteral("DeepSeek-V4.1"),
-         QStringLiteral("qrc:/assets/logo_deepseek.svg"),
-         QStringLiteral("#050D1C"), QStringLiteral("#0A1A33"), QStringLiteral("#061327"),
-         QStringLiteral("#183761"), QStringLiteral("#38BDF8"), QStringLiteral("#6F94BF")},
+        {QStringLiteral("deepseek"), QStringLiteral("DeepSeek-V4.1"), QStringLiteral("DSK4"),
+         QStringLiteral("logo_deepseek"),
+         QStringLiteral("#38BDF8"), QStringLiteral("#6F94BF"),
+         QStringLiteral("#0284C7"), QStringLiteral("#0369A1")},
 
-        {QStringLiteral("muse"), QStringLiteral("Meta Muse Glimmer 1.5"),
-         QStringLiteral("qrc:/assets/logo_meta.svg"),
-         QStringLiteral("#040A16"), QStringLiteral("#0A162B"), QStringLiteral("#071122"),
-         QStringLiteral("#1A3561"), QStringLiteral("#0866FF"), QStringLiteral("#7CC4FF")},
+        {QStringLiteral("muse"), QStringLiteral("Meta Muse Glimmer 1.5"), QStringLiteral("MUSE"),
+         QStringLiteral("logo_meta"),
+         QStringLiteral("#0866FF"), QStringLiteral("#7CC4FF"),
+         QStringLiteral("#1D4ED8"), QStringLiteral("#2563EB")},
 
-        {QStringLiteral("inkling"), QStringLiteral("Inkling-2"),
-         QStringLiteral("qrc:/assets/logo_inkling.svg"),
-         QStringLiteral("#090611"), QStringLiteral("#120A1F"), QStringLiteral("#180F29"),
-         QStringLiteral("#2E1E4D"), QStringLiteral("#F472B6"), QStringLiteral("#A855F7")},
+        {QStringLiteral("inkling"), QStringLiteral("Inkling-2"), QStringLiteral("INKL"),
+         QStringLiteral("logo_inkling"),
+         QStringLiteral("#F472B6"), QStringLiteral("#A855F7"),
+         QStringLiteral("#BE185D"), QStringLiteral("#7E22CE")},
 
-        {QStringLiteral("braid"), QStringLiteral("Braid Toroid"),
-         QStringLiteral("qrc:/assets/logo_braid.svg"),
-         QStringLiteral("#090C14"), QStringLiteral("#101524"), QStringLiteral("#141B2E"),
-         QStringLiteral("#212B42"), QStringLiteral("#A78BFA"), QStringLiteral("#38BDF8")},
+        {QStringLiteral("braid"), QStringLiteral("Braid Toroid"), QStringLiteral("BRD"),
+         QStringLiteral("logo_braid"),
+         QStringLiteral("#A78BFA"), QStringLiteral("#38BDF8"),
+         QStringLiteral("#4F46E5"), QStringLiteral("#0284C7")},
 
-        {QStringLiteral("cascade"), QStringLiteral("NVIDIA Nemotron Cascade 3"),
-         QStringLiteral("qrc:/assets/logo_nvidia.svg"),
-         QStringLiteral("#060E08"), QStringLiteral("#0C1A10"), QStringLiteral("#102315"),
-         QStringLiteral("#1D3B25"), QStringLiteral("#76B900"), QStringLiteral("#A3E635")},
+        {QStringLiteral("cascade"), QStringLiteral("NVIDIA Nemotron Cascade 3"), QStringLiteral("CSCD"),
+         QStringLiteral("logo_nvidia"),
+         QStringLiteral("#76B900"), QStringLiteral("#A3E635"),
+         QStringLiteral("#4D7C0F"), QStringLiteral("#65A30D")},
     };
+}
 
-    // Keep the exact runner colors for model identities and traces. Large surfaces
-    // need a narrower saturation range and a consistent lightness hierarchy.
-    struct StudioColors {
-        const char *ground, *panel, *cell, *border, *accent, *secondary;
-    };
-    static const QHash<QString, StudioColors> studioColors = {
-        {QStringLiteral("xenobrane"), {"#0b1120", "#131d31", "#1c2941", "#2c405b", "#f4b75b", "#71ccea"}},
-        {QStringLiteral("qwen4"),     {"#140f20", "#211a32", "#302542", "#47375e", "#c198fb", "#b8a1ed"}},
-        {QStringLiteral("nemochonk"), {"#1a1015", "#291b22", "#39252e", "#54343f", "#ed7c86", "#e6ba79"}},
-        {QStringLiteral("deepseek"),  {"#091722", "#102637", "#183548", "#294d64", "#67c9ef", "#96bbda"}},
-        {QStringLiteral("muse"),      {"#0c1327", "#142344", "#1e3154", "#344c77", "#7ca8ff", "#9bd5ff"}},
-        {QStringLiteral("inkling"),   {"#1a1020", "#2b1931", "#3a2543", "#57375e", "#ef95bd", "#c7a2fa"}},
-        {QStringLiteral("braid"),     {"#101326", "#1c213b", "#282e4c", "#3d466b", "#b5a5ff", "#7bc9ec"}},
-        {QStringLiteral("cascade"),   {"#0d1915", "#162920", "#20392d", "#375542", "#a2ce68", "#c3df8c"}},
-    };
-
+void Theme::rebuildTabsList() {
     m_tabsList.clear();
+    const QString g = ground();
+    const QString w = well();
+    const QString pnl = panel();
+    const QString cl = cell();
+    const QString bd = border();
+
     for (int i = 0; i < m_palettes.size(); ++i) {
         const auto &p = m_palettes[i];
+        const QString acc = m_lightMode ? p.accentLight : p.accentDark;
+        const QString sec = m_lightMode ? p.secondaryLight : p.secondaryDark;
+
+        QVariantMap studioMap{
+            {QStringLiteral("ground"), g},
+            {QStringLiteral("well"), w},
+            {QStringLiteral("panel"), pnl},
+            {QStringLiteral("cell"), cl},
+            {QStringLiteral("border"), bd},
+            {QStringLiteral("accent"), acc},
+            {QStringLiteral("secondary"), sec},
+        };
+
         QVariantMap m;
         m.insert(QStringLiteral("index"), i);
         m.insert(QStringLiteral("id"), p.id);
         m.insert(QStringLiteral("displayName"), p.displayName);
+        m.insert(QStringLiteral("shortCode"), p.shortCode);
         m.insert(QStringLiteral("logo"), p.logoPath);
-        m.insert(QStringLiteral("ground"), p.ground);
-        m.insert(QStringLiteral("panel"), p.panel);
-        m.insert(QStringLiteral("cell"), p.cell);
-        m.insert(QStringLiteral("border"), p.border);
-        m.insert(QStringLiteral("accent"), p.accent);
-        m.insert(QStringLiteral("secondary"), p.secondary);
-        m.insert(QStringLiteral("accentForeground"), foregroundForColor(p.accent));
+        m.insert(QStringLiteral("ground"), g);
+        m.insert(QStringLiteral("well"), w);
+        m.insert(QStringLiteral("panel"), pnl);
+        m.insert(QStringLiteral("cell"), cl);
+        m.insert(QStringLiteral("border"), bd);
+        m.insert(QStringLiteral("accent"), acc);
+        m.insert(QStringLiteral("secondary"), sec);
+        m.insert(QStringLiteral("accentDark"), p.accentDark);
+        m.insert(QStringLiteral("accentLight"), p.accentLight);
+        m.insert(QStringLiteral("accentForeground"), foregroundForColor(acc));
         m.insert(QStringLiteral("isXenobrane"), i == 0);
-        const auto t = studioColors.value(p.id, studioColors.value(QStringLiteral("xenobrane")));
-        m.insert(QStringLiteral("studio"), QVariantMap{
-            {QStringLiteral("ground"), QString::fromLatin1(t.ground)},
-            {QStringLiteral("panel"), QString::fromLatin1(t.panel)},
-            {QStringLiteral("cell"), QString::fromLatin1(t.cell)},
-            {QStringLiteral("border"), QString::fromLatin1(t.border)},
-            {QStringLiteral("accent"), QString::fromLatin1(t.accent)},
-            {QStringLiteral("secondary"), QString::fromLatin1(t.secondary)}
-        });
+        m.insert(QStringLiteral("studio"), studioMap);
         m_tabsList.append(m);
     }
+}
+
+void Theme::setLightMode(bool light) {
+    if (m_lightMode == light)
+        return;
+    m_lightMode = light;
+    rebuildTabsList();
+    emit changed();
+    emit tabChanged();
 }
 
 void Theme::setActiveTab(int index) {
@@ -178,14 +192,50 @@ QVariantMap Theme::paletteForId(const QString &id) const {
     return m_tabsList.isEmpty() ? QVariantMap{} : m_tabsList.first().toMap();
 }
 
+QString Theme::modelAccent(const QString &id) const {
+    const int idx = indexForId(id);
+    if (idx < 0 || idx >= m_palettes.size())
+        return amber();
+    const auto &p = m_palettes[idx];
+    return m_lightMode ? p.accentLight : p.accentDark;
+}
+
+QString Theme::iconUrl(const QString &nameOrPath, const QString &hexColor) const {
+    QString name = nameOrPath;
+    if (name.startsWith(QStringLiteral("qrc:/assets/")))
+        name = name.mid(QStringLiteral("qrc:/assets/").size());
+    else if (name.startsWith(QStringLiteral(":/assets/")))
+        name = name.mid(QStringLiteral(":/assets/").size());
+    if (name.endsWith(QStringLiteral(".svg")))
+        name.chop(4);
+
+    QString hex = hexColor.isEmpty() ? textPrimary() : hexColor;
+    if (hex.startsWith(QLatin1Char('#')))
+        hex = hex.mid(1);
+    if (hex.size() == 8)
+        hex = hex.right(6);  // QML QColor.toString() can include alpha prefix #aarrggbb
+    return QStringLiteral("image://mono/") + name + QLatin1Char('/') + hex;
+}
+
 QString Theme::activeTabId() const { return m_palettes[m_activeTab].id; }
-QString Theme::ground() const { return m_palettes[m_activeTab].ground; }
-QString Theme::panel() const { return m_palettes[m_activeTab].panel; }
-QString Theme::cell() const { return m_palettes[m_activeTab].cell; }
-QString Theme::border() const { return m_palettes[m_activeTab].border; }
-QString Theme::tabAccent() const { return m_palettes[m_activeTab].accent; }
-QString Theme::tabSecondary() const { return m_palettes[m_activeTab].secondary; }
-QString Theme::tabAccentForeground() const { return foregroundForColor(m_palettes[m_activeTab].accent); }
+
+QVariantMap Theme::studio() const {
+    return m_tabsList.at(m_activeTab).toMap().value(QStringLiteral("studio")).toMap();
+}
+
+QString Theme::tabAccent() const {
+    const auto &p = m_palettes[m_activeTab];
+    return m_lightMode ? p.accentLight : p.accentDark;
+}
+
+QString Theme::tabSecondary() const {
+    const auto &p = m_palettes[m_activeTab];
+    return m_lightMode ? p.secondaryLight : p.secondaryDark;
+}
+
+QString Theme::tabAccentForeground() const {
+    return foregroundForColor(tabAccent());
+}
 
 void Theme::refreshRounding() {
     if (m_hyprctl.isEmpty() || m_roundingProcess.state() != QProcess::NotRunning)

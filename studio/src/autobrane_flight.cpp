@@ -1,4 +1,5 @@
 #include "autobrane_flight.h"
+#include "brane_palette.h"
 #ifndef DIRECT_XENOBRANE_SOURCE
 #include "tap_scope.h"
 #endif
@@ -133,29 +134,6 @@ inline void fmriColorThemed(float z, const QColor &bg, const QColor &acc, const 
         g = sG + (0.99f - sG) * u;
         b = sB + (1.00f - sB) * u;
     }
-}
-
-inline void shadeVertex(float hAct, float nx, float ny, float nz,
-                        const QColor &bgCol, const QColor &accCol, const QColor &secCol,
-                        float &outR, float &outG, float &outB) {
-    if (nz < 0.f) {
-        nx = -nx; ny = -ny; nz = -nz;
-    }
-    const float invN = 1.f / std::max(1e-6f, std::sqrt(nx * nx + ny * ny + nz * nz));
-    nx *= invN; ny *= invN; nz *= invN;
-
-    const float d1 = std::max(0.f, nx * -0.4259f + ny * 0.7382f + nz * 0.5205f);
-    const float d2 = std::max(0.f, nx * 0.7574f + ny * -0.2705f + nz * -0.5951f);
-    const float nh = std::max(0.f, nx * -0.2512f + ny * 0.4354f + nz * 0.8652f);
-    const float spec = std::pow(nh, 22.f) * 0.26f;
-
-    float br, bg, bb;
-    fmriColorThemed(hAct, bgCol, accCol, secCol, br, bg, bb);
-    const float glow = smoothstepf(0.55f, 1.0f, hAct) * 0.42f;
-    const float lit = 0.34f + 0.74f * d1 + glow;
-    outR = clampf(br * lit + accCol.redF() * 0.16f * d2 + spec * 0.96f, 0.f, 1.f);
-    outG = clampf(bg * lit + accCol.greenF() * 0.16f * d2 + spec * 0.98f, 0.f, 1.f);
-    outB = clampf(bb * lit + accCol.blueF() * 0.18f * d2 + spec * 1.04f, 0.f, 1.f);
 }
 
 // Per-point 15-NN Layout Fidelity colormap: crimson (<0.10 distorted) -> amber (0.10..0.30) -> emerald (>=0.30 faithful)
@@ -554,7 +532,9 @@ void AutobraneFlightItem::setModelKey(const QString &key) {
     if (m_modelKey == k) return;
     probes()->reset();
     m_modelKey = k;
+    m_fbDirty = true;
     emit modelKeyChanged();
+    update();
 }
 
 void AutobraneFlightItem::setAccentColor(const QColor &c) {
@@ -2859,19 +2839,21 @@ bool AutobraneFlightItem::projectPt(float rx, float ry, float rz, float W, float
 }
 
 void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
-    // Blit cached deep-space radial gradient backdrop (recomputed only on resize)
+    // Blit cached matte architectural backdrop (recomputed only on resize or theme change)
     auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
     const std::size_t nPix = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
+    const bool light = (m_bgColor.lightnessF() > 0.5);
     if (m_backdrop.size() != nPix) {
         m_backdrop.resize(nPix);
-        const float cx = W * 0.5f, cy = H * 0.44f;
-        const float invR = 1.f / std::max(1.f, std::min(W, H) * 0.72f);
+        const float cx = W * 0.5f, cy = H * 0.48f;
+        const float invR = 1.f / std::max(1.f, std::min(W, H) * 0.85f);
         const float er = float(m_bgColor.red());
         const float eg = float(m_bgColor.green());
         const float eb = float(m_bgColor.blue());
-        const float cr = std::min(255.f, er + float(m_accent.red()) * 0.14f + 6.f);
-        const float cg = std::min(255.f, eg + float(m_accent.green()) * 0.14f + 6.f);
-        const float cb = std::min(255.f, eb + float(m_accent.blue()) * 0.14f + 10.f);
+        const float lift = 4.f;
+        const float cr = std::min(255.f, er + lift);
+        const float cg = std::min(255.f, eg + lift);
+        const float cb = std::min(255.f, eb + lift);
         for (int y = 0; y < H; ++y) {
             std::uint32_t *row = m_backdrop.data() + static_cast<std::size_t>(y) * W;
             const float dy = (y - cy) * invR;
@@ -2905,6 +2887,7 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
     constexpr float kSphH = kActiveHScale * 0.62f;
     const bool useFidShade = m_showFidelityOverlay && m_pack->hasLayoutFidelity &&
                              static_cast<int>(m_curZFid.size()) == kNGrid;
+    const auto braneProf = BranePalette::profileFor(m_modelKey, light);
 
     for (int j = 0; j < kNLat; ++j) {
         const float latN = -1.f + 2.f * float(j) / float(kNLat - 1);
@@ -2964,7 +2947,7 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
             if (useFidShade) {
                 shadeFidelityVertex(zb, m_curZFid[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
             } else {
-                shadeVertex(zb, nx1, nry, nrz, m_bgColor, m_accent, m_secondary, v.r, v.g, v.b);
+                BranePalette::shadeVertex3D(braneProf, zb, nx1, nry, nrz, light, v.r, v.g, v.b);
             }
         }
     }
@@ -2989,6 +2972,9 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
         const float dw0dy = (c.sx - b.sx) * invArea;
         const float dw1dx = (c.sy - a.sy) * invArea;
         const float dw1dy = (a.sx - c.sx) * invArea;
+        const float dhdx = dw0dx * (a.h - c.h) + dw1dx * (b.h - c.h);
+        const float dhdy = dw0dy * (a.h - c.h) + dw1dy * (b.h - c.h);
+        const float gradH = std::hypot(dhdx, dhdy);
 
         const float px0 = float(x0) + 0.5f;
         const float py0 = float(y0) + 0.5f;
@@ -3017,13 +3003,13 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
                 pvalRow[x] = 1;
 
                 const float ph = w0 * a.h + w1 * b.h + w2 * c.h;
-                const float sPh = ph * 10.f + 0.5f;
-                const float frac = sPh - float(int(sPh));
-                const float cl = 1.f - smoothstepf(0.f, 0.055f, std::abs(frac - 0.5f));
-                const float dark = 1.f - 0.26f * cl;
-                const int cr = int(clampf((w0 * a.r + w1 * b.r + w2 * c.r) * dark, 0.f, 1.f) * 255.f);
-                const int cg = int(clampf((w0 * a.g + w1 * b.g + w2 * c.g) * dark, 0.f, 1.f) * 255.f);
-                const int cb = int(clampf((w0 * a.b + w1 * b.b + w2 * c.b) * dark, 0.f, 1.f) * 255.f);
+                float fr = w0 * a.r + w1 * b.r + w2 * c.r;
+                float fg = w0 * a.g + w1 * b.g + w2 * c.g;
+                float fb = w0 * a.b + w1 * b.b + w2 * c.b;
+                BranePalette::applyFineContour3D(braneProf, ph, gradH, fr, fg, fb);
+                const int cr = int(clampf(fr, 0.f, 1.f) * 255.f);
+                const int cg = int(clampf(fg, 0.f, 1.f) * 255.f);
+                const int cb = int(clampf(fb, 0.f, 1.f) * 255.f);
                 row[x] = 0xFF000000u | (std::uint32_t(cr) << 16) | (std::uint32_t(cg) << 8) | std::uint32_t(cb);
             }
             w0Row += dw0dy;
@@ -4464,6 +4450,9 @@ int AutobraneFlightItem::hitTestSculptHandle(const QPointF &pos) const {
 
 void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, float wEase) {
     if (!m_pack || m_sculptPins.empty()) return;
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor cardBg = light ? QColor(236, 235, 230, 244) : QColor(9, 9, 12, 244);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
     QFont pf("monospace", 8, QFont::Bold);
     QFontMetrics pfm(pf);
 
@@ -4472,7 +4461,6 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         pin.handleVisible = false;
 
         const float hSurf = sampleGrid(m_curZAct, pin.lon, pin.lat);
-        // Orb floats above surface and moves vertically with strength so dragging up/down feels direct!
         const float hOrb = hSurf + 0.20f + 0.12f * clampf(pin.strength, -1.2f, 2.5f);
 
         float bwx, bwy, bwz, brx, bry, brz, bsx, bsy, bzd;
@@ -4492,38 +4480,30 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         const bool isNeg = (pin.strength < -0.04f);
         const bool isActive = (m_draggingPinIdx == i || m_hoveredPinIdx == i);
 
-        QColor col = isPos ? (pin.locked ? QColor("#FBBF24") : QColor("#34D399"))
-                           : (isNeg ? (pin.locked ? QColor("#C084FC") : QColor("#818CF8"))
-                                    : QColor("#CBD5E1"));
+        const QColor col = isPos ? (light ? QColor("#B4690E") : QColor("#F59E0B"))
+                                 : (isNeg ? (light ? QColor("#0369A1") : QColor("#38BDF8"))
+                                          : (light ? QColor("#52514A") : QColor("#A1A1AA")));
 
-        // 1. Base footprint ring on brane terrain
-        const double baseR = isNeg ? 10.5 : 8.5;
+        const double baseR = isNeg ? 10.0 : 8.0;
         painter->setBrush(Qt::NoBrush);
-        painter->setPen(QPen(col, isActive ? 2.2 : 1.5, isNeg ? Qt::DashLine : Qt::SolidLine));
+        painter->setPen(QPen(col, isActive ? 2.0 : 1.4, isNeg ? Qt::DashLine : Qt::SolidLine));
         painter->drawEllipse(basePt, baseR, baseR * 0.62);
 
-        // 2. Vertical glowing sculpt energy stem
-        const double beamW = 2.0 + 1.4 * std::min(2.0, double(std::abs(pin.strength)));
-        QColor glowCol = col;
-        glowCol.setAlpha(95);
-        painter->setPen(QPen(glowCol, beamW + 4.0, Qt::SolidLine, Qt::RoundCap));
-        painter->drawLine(basePt, orbPt);
-        painter->setPen(QPen(col, beamW, Qt::SolidLine, Qt::RoundCap));
+        const double beamW = 1.6 + 1.0 * std::min(2.0, double(std::abs(pin.strength)));
+        painter->setPen(QPen(col, beamW, Qt::SolidLine, Qt::FlatCap));
         painter->drawLine(basePt, orbPt);
 
-        // 3. Draggable 3D orb handle + pulsing lock/hover halo
-        const double orbR = isActive ? 8.8 : 7.4;
+        const double orbR = isActive ? 8.5 : 7.0;
         if (pin.locked || isActive) {
-            const double pulse = orbR + 3.2 + 1.8 * std::sin(m_animSec * 7.0 + i);
+            const double pulse = orbR + 3.0 + 1.5 * std::sin(m_animSec * 7.0 + i);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(col, pin.locked ? 2.0 : 1.5));
-            painter->drawEllipse(orbPt, pulse, pulse);
+            painter->setPen(QPen(col, 1.3));
+            painter->drawRect(QRectF(orbPt.x() - pulse, orbPt.y() - pulse, pulse * 2.0, pulse * 2.0));
         }
-        painter->setBrush(QColor(7, 17, 34, 245));
-        painter->setPen(QPen(col, isActive ? 2.6 : 2.0));
-        painter->drawEllipse(orbPt, orbR, orbR);
+        painter->setBrush(cardBg);
+        painter->setPen(QPen(col, isActive ? 2.2 : 1.6));
+        painter->drawRect(QRectF(orbPt.x() - orbR, orbPt.y() - orbR, orbR * 2.0, orbR * 2.0));
 
-        // Crisp directional glyph inside handle orb
         painter->setFont(pf);
         painter->setPen(col);
         const QString glyph = isPos ? QString::fromUtf8("▲")
@@ -4531,7 +4511,6 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         painter->drawText(QRectF(orbPt.x() - orbR, orbPt.y() - orbR, orbR * 2.0, orbR * 2.0),
                           Qt::AlignCenter, glyph);
 
-        // 4. Floating tag pill beside handle orb
         const QString strTxt = QString("%1%2")
                                    .arg(pin.strength >= 0.f ? "+" : "")
                                    .arg(pin.strength, 0, 'f', 1);
@@ -4539,7 +4518,7 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
                                 .arg(isNeg ? QString::fromUtf8("⊘") : (isPos ? QString::fromUtf8("▲") : QStringLiteral("·")))
                                 .arg(strTxt)
                                 .arg(QStringLiteral(" ") + pin.label.left(20))
-                                .arg(pin.locked ? QStringLiteral(" [LOCK]") : QString());
+                                .arg(pin.locked ? QStringLiteral(" [L]") : QString());
         const double tw = pfm.horizontalAdvance(tag) + 12.0;
         const double th = 18.0;
         double px = orbPt.x() + 13.0;
@@ -4547,10 +4526,10 @@ void AutobraneFlightItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         const QRectF pill(std::clamp(px, 8.0, std::max(8.0, double(W) - tw - 8.0)),
                           std::clamp(orbPt.y() - th * 0.5, 48.0, std::max(48.0, double(H) - th - 10.0)),
                           tw, th);
-        painter->setBrush(QColor(7, 17, 34, 244));
-        painter->setPen(QPen(col, (pin.locked || isActive) ? 1.8 : 1.2));
-        painter->drawRoundedRect(pill, 4.0, 4.0);
-        painter->setPen(isActive ? QColor("#ffffff") : col);
+        painter->setBrush(cardBg);
+        painter->setPen(QPen(col, (pin.locked || isActive) ? 1.6 : 1.1));
+        painter->drawRect(pill);
+        painter->setPen(isActive ? inkHi : col);
         painter->drawText(pill, Qt::AlignCenter, tag);
 
         pin.baseScr = basePt;
@@ -4737,26 +4716,29 @@ void AutobraneFlightItem::drawCausalOverlay(QPainter *painter, int W, int H, flo
         }
         if (validPts < 2) continue;
 
+        const bool light = (m_bgColor.lightnessF() > 0.5);
         const bool isPos = (e.causalEffect >= 0.f);
-        const QColor baseCol = isPos ? QColor(QStringLiteral("#F59E0B")) : QColor(QStringLiteral("#38BDF8"));
+        const QColor baseCol = isPos ? (light ? QColor(QStringLiteral("#C97A00")) : QColor(QStringLiteral("#F59E0B")))
+                                     : (light ? QColor(QStringLiteral("#0284C7")) : QColor(QStringLiteral("#38BDF8")));
 
         painter->setBrush(Qt::NoBrush);
         if (e.clearsControl) {
             const float mag = clampf(std::abs(e.causalEffect), 0.f, 1.f);
-            const double coreW = 2.2 + 1.6 * double(mag);
-            QColor glowCol = baseCol;
-            glowCol.setAlpha(72);
-            painter->setPen(QPen(glowCol, coreW + 4.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter->drawPath(path);
-
+            const double coreW = 2.0 + 1.4 * double(mag);
+            if (!light) {
+                QColor glowCol = baseCol;
+                glowCol.setAlpha(60);
+                painter->setPen(QPen(glowCol, coreW + 3.6, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+                painter->drawPath(path);
+            }
             QColor coreCol = baseCol;
-            coreCol.setAlpha(242);
-            painter->setPen(QPen(coreCol, coreW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            coreCol.setAlpha(245);
+            painter->setPen(QPen(coreCol, coreW, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
             painter->drawPath(path);
         } else {
             QColor subCol = baseCol;
-            subCol.setAlpha(128);
-            QPen dashPen(subCol, 1.1, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
+            subCol.setAlpha(light ? 145 : 128);
+            QPen dashPen(subCol, 1.1, Qt::CustomDashLine, Qt::FlatCap, Qt::MiterJoin);
             dashPen.setDashPattern({4.0, 3.5});
             painter->setPen(dashPen);
             painter->drawPath(path);
@@ -4782,14 +4764,14 @@ void AutobraneFlightItem::drawCausalOverlay(QPainter *painter, int W, int H, flo
                     QPointF(tip.x() - ux * aLen - px * aHalf, tip.y() - uy * aLen - py * aHalf),
                 };
                 QColor arrowCol = baseCol;
-                arrowCol.setAlpha(e.clearsControl ? 248 : 138);
+                arrowCol.setAlpha(e.clearsControl ? 248 : 145);
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(arrowCol);
                 painter->drawPolygon(arrow);
             }
         }
 
-        // Compact causal percentage label at midpoint for verified edges
+        // Compact sharp 0px causal percentage label at midpoint for verified edges
         if (e.clearsControl && hasMid &&
             midPt.x() > 16.0 && midPt.x() < W - 16.0 && midPt.y() > 50.0 && midPt.y() < H - 18.0) {
             const int pct = int(std::round(e.causalEffect * 100.f));
@@ -4809,16 +4791,19 @@ void AutobraneFlightItem::drawCausalOverlay(QPainter *painter, int W, int H, flo
             if (!overlaps) {
                 placedPills.push_back(pRect);
                 painter->setFont(edgeFont);
-                painter->setBrush(QColor(7, 17, 34, 232));
+                painter->setBrush(light ? QColor(236, 235, 230, 242) : QColor(9, 9, 12, 238));
                 painter->setPen(QPen(baseCol, 1.0));
-                painter->drawRoundedRect(pRect, 3.0, 3.0);
-                painter->setPen(isPos ? QColor(QStringLiteral("#FDE68A")) : QColor(QStringLiteral("#BAE6FD")));
+                painter->drawRect(pRect);
+                painter->setPen(baseCol);
                 painter->drawText(pRect, Qt::AlignCenter, pctLbl);
             }
         }
     }
 
-    // 2. Draw glowing Thought Chain node markers & dark-backed monospace pill labels on top
+    // 2. Draw Thought Chain node markers & sharp 0px monospace labels on top
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor nodeBg = light ? QColor(236, 235, 230, 244) : QColor(9, 9, 12, 240);
+    const QColor nodeStroke = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
     QFont nodeFont(QStringLiteral("monospace"), 8, QFont::Bold);
     QFontMetrics nfm(nodeFont);
 
@@ -4829,65 +4814,45 @@ void AutobraneFlightItem::drawCausalOverlay(QPainter *painter, int W, int H, flo
 
         const bool isXi = (node.kind == QLatin1String("xi_atom"));
         const bool isOutput = (node.kind == QLatin1String("output"));
-        const QColor col = isXi ? QColor(QStringLiteral("#34D399"))
-                                : (isOutput ? QColor(QStringLiteral("#FBBF24"))
-                                            : QColor(QStringLiteral("#C084FC")));
+        const QColor col = isXi ? (light ? QColor(QStringLiteral("#047857")) : QColor(QStringLiteral("#34D399")))
+                                : (isOutput ? (light ? QColor(QStringLiteral("#B4690E")) : QColor(QStringLiteral("#FBBF24")))
+                                            : (light ? QColor(QStringLiteral("#6D28D9")) : QColor(QStringLiteral("#C084FC"))));
 
-        // Subtle vertical stem down to the brane surface footprint
         if (pn.surfValid) {
             QColor stemCol = col;
-            stemCol.setAlpha(120);
-            painter->setPen(QPen(stemCol, 1.2, Qt::SolidLine, Qt::RoundCap));
+            stemCol.setAlpha(150);
+            painter->setPen(QPen(stemCol, 1.2, Qt::SolidLine, Qt::FlatCap));
             painter->drawLine(pn.surfScr, pn.scr);
             painter->setPen(Qt::NoPen);
             painter->setBrush(stemCol);
-            painter->drawEllipse(pn.surfScr, 2.2, 2.2);
+            painter->drawRect(QRectF(pn.surfScr.x() - 2.0, pn.surfScr.y() - 2.0, 4.0, 4.0));
         }
 
         const QPointF pt = pn.scr;
-        QColor halo = col;
-        halo.setAlpha(68);
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(halo);
-
         if (isXi) {
-            // Emerald diamond for non-verbal xi_atom thought node
-            painter->drawEllipse(pt, 10.5, 10.5);
             const QPolygonF dia = {
-                QPointF(pt.x(), pt.y() - 7.4),
-                QPointF(pt.x() + 6.4, pt.y()),
-                QPointF(pt.x(), pt.y() + 7.4),
-                QPointF(pt.x() - 6.4, pt.y())
+                QPointF(pt.x(), pt.y() - 7.0),
+                QPointF(pt.x() + 6.0, pt.y()),
+                QPointF(pt.x(), pt.y() + 7.0),
+                QPointF(pt.x() - 6.0, pt.y())
             };
             painter->setBrush(col);
-            painter->setPen(QPen(QColor(QStringLiteral("#ECFDF5")), 1.5));
+            painter->setPen(QPen(nodeStroke, 1.2));
             painter->drawPolygon(dia);
         } else if (isOutput) {
-            // Gold star + pulsing ring for final output target node
-            const double ringR = 11.2 + 2.0 * std::sin(m_animSec * 6.5);
+            const double ringR = 10.5 + 1.8 * std::sin(m_animSec * 6.5);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(col, 1.8));
-            painter->drawEllipse(pt, ringR, ringR);
-
-            QPolygonF star;
-            star.reserve(10);
-            for (int k = 0; k < 10; ++k) {
-                const double ang = -double(kPi) * 0.5 + double(k) * (double(kPi) / 5.0);
-                const double r = (k % 2 == 0) ? 8.4 : 3.8;
-                star.append(QPointF(pt.x() + r * std::cos(ang), pt.y() + r * std::sin(ang)));
-            }
+            painter->setPen(QPen(col, 1.5));
+            painter->drawRect(QRectF(pt.x() - ringR, pt.y() - ringR, ringR * 2.0, ringR * 2.0));
             painter->setBrush(col);
-            painter->setPen(QPen(QColor(QStringLiteral("#FFFBEB")), 1.4));
-            painter->drawPolygon(star);
+            painter->setPen(QPen(nodeStroke, 1.2));
+            painter->drawRect(QRectF(pt.x() - 5.0, pt.y() - 5.0, 10.0, 10.0));
         } else {
-            // Purple orb for verbal thought node
-            painter->drawEllipse(pt, 9.6, 9.6);
             painter->setBrush(col);
-            painter->setPen(QPen(QColor(QStringLiteral("#F5F3FF")), 1.5));
-            painter->drawEllipse(pt, 5.4, 5.4);
+            painter->setPen(QPen(nodeStroke, 1.2));
+            painter->drawRect(QRectF(pt.x() - 4.5, pt.y() - 4.5, 9.0, 9.0));
         }
 
-        // Dark-backed monospace pill label with collision avoidance
         const QString lbl = node.label.left(24);
         if (lbl.isEmpty()) continue;
         const double tw = nfm.horizontalAdvance(lbl) + 10.0;
@@ -4925,12 +4890,10 @@ void AutobraneFlightItem::drawCausalOverlay(QPainter *painter, int W, int H, flo
         placedPills.push_back(chosen);
 
         painter->setFont(nodeFont);
-        painter->setBrush(QColor(7, 17, 34, 238));
-        painter->setPen(QPen(col, isOutput ? 1.5 : 1.1));
-        painter->drawRoundedRect(chosen, 3.5, 3.5);
-        painter->setPen(isOutput ? QColor(QStringLiteral("#FEF3C7"))
-                                 : (isXi ? QColor(QStringLiteral("#D1FAE5"))
-                                         : QColor(QStringLiteral("#F3E8FF"))));
+        painter->setBrush(nodeBg);
+        painter->setPen(QPen(col, isOutput ? 1.4 : 1.0));
+        painter->drawRect(chosen);
+        painter->setPen(light ? nodeStroke : col.lighter(135));
         painter->drawText(chosen, Qt::AlignCenter, lbl);
     }
 }
@@ -5300,68 +5263,63 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
         by = std::clamp(by, 56.0, std::max(56.0, double(H) - cardH - 18.0));
 
         const QRectF card(bx, by, cardW, cardH);
-        painter->setPen(QPen(accentCol, 1.4));
-        painter->setBrush(QColor(7, 17, 34, 244));
-        painter->drawRoundedRect(card, 6.0, 6.0);
-
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(accentCol);
-        painter->drawRoundedRect(QRectF(bx + 1.0, by + 5.0, 3.0, cardH - 10.0), 1.5, 1.5);
+        painter->setPen(QPen(QColor("#3C3C46"), 1.0));
+        painter->setBrush(QColor(20, 20, 22, 246));
+        painter->drawRect(card);
+        painter->fillRect(QRectF(bx, by, cardW, 2.0), accentCol);
 
         // Row 0: Eyebrow + decode latency
         double y = by + 6.0;
         painter->setFont(tinyFont);
         painter->setPen(accentCol);
         painter->drawText(QRectF(bx + 10.0, y, cardW - 72.0, 12.0), Qt::AlignVCenter | Qt::AlignLeft, eyebrow);
-        painter->setPen(QColor("#8AA8D0"));
+        painter->setPen(QColor("#A8A79F"));
         painter->drawText(QRectF(bx + cardW - 60.0, y, 50.0, 12.0), Qt::AlignVCenter | Qt::AlignRight, latTxt);
 
         // Row 1: Exact Model-Decoded Concept Headline
         y += 14.0;
         painter->setFont(heroFont);
-        painter->setPen(QColor("#FFFFFF"));
+        painter->setPen(QColor("#F2F1EC"));
         painter->drawText(QRectF(bx + 10.0, y, cardW - 20.0, heroH),
                           Qt::AlignVCenter | Qt::AlignLeft | Qt::TextWordWrap, conceptRaw);
 
         // Row 2: Layer · Spike % · Residual mode
         y += heroH + 3.0;
         painter->setFont(subFont);
-        painter->setPen(QColor("#A9C6EB"));
+        painter->setPen(QColor("#A8A79F"));
         painter->drawText(QRectF(bx + 10.0, y, cardW - 18.0, 13.0), Qt::AlignVCenter | Qt::AlignLeft, metaTxt);
 
-        // Spike intensity micro-bar
+        // Spike intensity micro-bar (sharp 0px)
         y += 15.0;
         painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor("#102446"));
-        painter->drawRoundedRect(QRectF(bx + 10.0, y, cardW - 20.0, 3.0), 1.5, 1.5);
-        painter->setBrush(QColor("#0866FF"));
-        painter->drawRoundedRect(
-            QRectF(bx + 10.0, y, std::max(4.0, (cardW - 20.0) * clampf(localSpikeH, 0.f, 1.f)), 3.0), 1.5, 1.5);
+        painter->setBrush(QColor("#2A2A32"));
+        painter->drawRect(QRectF(bx + 10.0, y, cardW - 20.0, 2.0));
+        painter->setBrush(accentCol);
+        painter->drawRect(QRectF(bx + 10.0, y, std::max(4.0, (cardW - 20.0) * clampf(localSpikeH, 0.f, 1.f)), 2.0));
 
         // Nearby 10K Atlas context section
         if (nAtlas > 0) {
             y += 8.0;
-            painter->setPen(QPen(QColor("#1A3561"), 1.0));
+            painter->setPen(QPen(QColor("#2C2C34"), 1.0));
             painter->drawLine(QPointF(bx + 10.0, y), QPointF(bx + cardW - 10.0, y));
             y += 3.0;
             painter->setFont(tinyFont);
-            painter->setPen(QColor("#7D9DC7"));
+            painter->setPen(QColor("#8E8D85"));
             painter->drawText(QRectF(bx + 10.0, y, cardW - 20.0, 11.0), Qt::AlignVCenter | Qt::AlignLeft,
-                              "NEARBY 10K ATLAS");
+                              "NEARBY ATLAS");
             y += 12.0;
             painter->setFont(subFont);
             for (int k = 0; k < nAtlas; ++k) {
                 const auto &sh = cluster[static_cast<std::size_t>(k)];
                 const auto &ck = pk.concepts[static_cast<std::size_t>(sh.conceptId)];
-                QColor subCol("#B8D4F5");
+                QColor subCol("#F2F1EC");
                 if (ck.domainIdx >= 0 && std::size_t(ck.domainIdx) < pk.domains.size()) {
                     subCol = pk.domains[static_cast<std::size_t>(ck.domainIdx)].color;
                 }
                 const QString sScore = QString("%1%2").arg(sh.cosVal >= 0.f ? "+" : "").arg(sh.cosVal, 0, 'f', 3);
-                painter->setPen(QColor("#D6E7FF"));
-                const QString rowTxt = QString("%1. %2").arg(k + 1).arg(ck.name);
+                painter->setPen(QColor("#E3E2DC"));
                 painter->drawText(QRectF(bx + 10.0, y, cardW - 64.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft,
-                                  sfm.elidedText(rowTxt, Qt::ElideRight, int(cardW - 64.0)));
+                                  sfm.elidedText(ck.name, Qt::ElideRight, int(cardW - 64.0)));
                 painter->setPen(subCol);
                 painter->drawText(QRectF(bx + cardW - 54.0, y, 46.0, 14.0), Qt::AlignVCenter | Qt::AlignRight, sScore);
                 y += 15.0;
@@ -5369,10 +5327,10 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
         }
 
         painter->setFont(tinyFont);
-        painter->setPen(QColor("#7D9DC7"));
+        painter->setPen(QColor("#8E8D85"));
         const QString hint = (m_pinnedConceptId == primaryId)
-                                 ? QString::fromUtf8("★ Pinned · Shift+Click to sculpt ▲/▼")
-                                 : QString::fromUtf8("Click: pin ★ · Shift+Click: sculpt ▲/▼");
+                                 ? QString::fromUtf8("★ Pinned · Shift+Click: sculpt")
+                                 : QString::fromUtf8("Click: pin ★ · Shift+Click: sculpt");
         painter->drawText(QRectF(bx + 10.0, by + cardH - 14.0, cardW - 20.0, 12.0),
                           Qt::AlignVCenter | Qt::AlignLeft, hint);
         return;
@@ -5411,30 +5369,27 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 
     const QRectF card(bx, by, cardW, cardH);
 
-    // Frosted Meta Navy glass card + crisp Meta Blue/White accent edge
-    painter->setPen(QPen(domCol, 1.3));
-    painter->setBrush(QColor(7, 17, 34, 242));
-    painter->drawRoundedRect(card, 6.0, 6.0);
-
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(domCol);
-    painter->drawRoundedRect(QRectF(bx + 1.0, by + 5.0, 3.0, cardH - 10.0), 1.5, 1.5);
+    // Matte carbon inspector card (matches StudioTip in both Daylight and Obsidian)
+    painter->setPen(QPen(QColor("#3C3C46"), 1.0));
+    painter->setBrush(QColor(20, 20, 22, 246));
+    painter->drawRect(card);
+    painter->fillRect(QRectF(bx, by, cardW, 2.0), domCol);
 
     double y = by + 7.0;
     if (showSelfIeStrip) {
-        QColor stCol = QColor("#FFFFFF");
+        QColor stCol = QColor("#F2F1EC");
         QString stTxt;
         if (m_hasPreviewSteps) {
-            stCol = QColor("#F5D08E");
+            stCol = QColor("#F59E0B");
             stTxt = QStringLiteral("SELFIE · send prompt for live decode");
         } else if (selfIeUnloaded) {
-            stCol = QColor("#94A3B8");
+            stCol = QColor("#A8A79F");
             stTxt = QStringLiteral("SELFIE · load model to decode");
         } else if (selfIeBusy) {
-            stCol = QColor("#93C5FD");
+            stCol = QColor("#38BDF8");
             stTxt = QStringLiteral("SELFIE · GPU busy (click to retry)");
         } else if (selfIeFailed) {
-            stCol = QColor("#FCA5A5");
+            stCol = QColor("#F87171");
             const QString reason = (selfIe && !selfIe->errorMsg.isEmpty())
                                        ? selfIe->errorMsg.left(24)
                                        : QStringLiteral("unavailable");
@@ -5451,47 +5406,46 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 
     // Row 1: Primary concept name + live cosine / density score
     painter->setFont(titleFont);
-    painter->setPen(QColor("#F0F6FF"));
+    painter->setPen(QColor("#F2F1EC"));
     painter->drawText(QRectF(bx + 10.0, y, cardW - 66.0, 15.0), Qt::AlignVCenter | Qt::AlignLeft,
                       tfm.elidedText(titleTxt, Qt::ElideRight, int(cardW - 66.0)));
-    painter->setPen(domCol);
+    painter->setPen(domCol.lighter(115));
     painter->drawText(QRectF(bx + cardW - 56.0, y, 48.0, 15.0), Qt::AlignVCenter | Qt::AlignRight, scoreTxt);
 
     // Row 2: Domain · Active Layer · Spike %
     y += 16.0;
     painter->setFont(subFont);
-    painter->setPen(QColor("#A9C6EB"));
+    painter->setPen(QColor("#A8A79F"));
     painter->drawText(QRectF(bx + 10.0, y, cardW - 18.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft, metaTxt);
 
-    // Spike intensity micro-bar
+    // Spike intensity micro-bar (sharp 0px)
     y += 15.0;
     painter->setPen(Qt::NoPen);
-    painter->setBrush(QColor("#102446"));
-    painter->drawRoundedRect(QRectF(bx + 10.0, y, cardW - 20.0, 3.0), 1.5, 1.5);
+    painter->setBrush(QColor("#2A2A32"));
+    painter->drawRect(QRectF(bx + 10.0, y, cardW - 20.0, 2.0));
     painter->setBrush(domCol);
-    painter->drawRoundedRect(QRectF(bx + 10.0, y, std::max(4.0, (cardW - 20.0) * clampf(localSpikeH, 0.f, 1.f)), 3.0), 1.5, 1.5);
+    painter->drawRect(QRectF(bx + 10.0, y, std::max(4.0, (cardW - 20.0) * clampf(localSpikeH, 0.f, 1.f)), 2.0));
 
     // Runner-up concepts sharing this spike
     if (nSub > 0) {
         y += 8.0;
-        painter->setPen(QPen(QColor("#1A3561"), 1.0));
+        painter->setPen(QPen(QColor("#2C2C34"), 1.0));
         painter->drawLine(QPointF(bx + 10.0, y), QPointF(bx + cardW - 10.0, y));
         y += 4.0;
         painter->setFont(subFont);
         for (int k = 1; k <= nSub; ++k) {
             const auto &sh = cluster[static_cast<std::size_t>(k)];
             const auto &ck = pk.concepts[static_cast<std::size_t>(sh.conceptId)];
-            QColor subCol("#B8D4F5");
+            QColor subCol("#A8A79F");
             if (ck.domainIdx >= 0 && std::size_t(ck.domainIdx) < pk.domains.size()) {
                 subCol = pk.domains[static_cast<std::size_t>(ck.domainIdx)].color;
             }
             const QString sScore = hasLive
                                        ? QString("%1%2").arg(sh.cosVal >= 0.f ? "+" : "").arg(sh.cosVal, 0, 'f', 3)
                                        : QString("%1%").arg(int(std::round(clampf(sh.cosVal, 0.f, 1.f) * 100.f)));
-            painter->setPen(QColor("#D6E7FF"));
-            const QString rowTxt = QString("%1. %2").arg(k + 1).arg(ck.name);
+            painter->setPen(QColor("#E3E2DC"));
             painter->drawText(QRectF(bx + 10.0, y, cardW - 64.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft,
-                              sfm.elidedText(rowTxt, Qt::ElideRight, int(cardW - 64.0)));
+                              sfm.elidedText(ck.name, Qt::ElideRight, int(cardW - 64.0)));
             painter->setPen(subCol);
             painter->drawText(QRectF(bx + cardW - 54.0, y, 46.0, 14.0), Qt::AlignVCenter | Qt::AlignRight, sScore);
             y += 15.0;
@@ -5500,10 +5454,10 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
 
     if (fromCanvas) {
         painter->setFont(tinyFont);
-        painter->setPen(QColor("#7D9DC7"));
+        painter->setPen(QColor("#8E8D85"));
         const QString hint = (m_pinnedConceptId == primaryId)
-                                 ? QString::fromUtf8("★ Pinned · Shift+Click to sculpt ▲/▼")
-                                 : QString::fromUtf8("Click: pin ★ · Shift+Click: sculpt ▲/▼");
+                                 ? QString::fromUtf8("★ Pinned · Shift+Click: sculpt")
+                                 : QString::fromUtf8("Click: pin ★ · Shift+Click: sculpt");
         painter->drawText(QRectF(bx + 10.0, by + cardH - 14.0, cardW - 20.0, 12.0),
                           Qt::AlignVCenter | Qt::AlignLeft, hint);
     }
@@ -5531,13 +5485,39 @@ void AutobraneFlightItem::paint(QPainter *painter) {
     }
 
     const float wEase = float(m_wrapAmt * m_wrapAmt * (3.0 - 2.0 * m_wrapAmt));
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor tagBg = light ? QColor(236, 235, 230, 236) : QColor(9, 9, 12, 234);
+    const QColor activeBg = light ? QColor(20, 20, 22, 245) : QColor(242, 242, 245, 245);
+    const QColor activeFg = light ? QColor(QStringLiteral("#F2F1EC")) : QColor(QStringLiteral("#050507"));
+    const QColor amberCol = light ? QColor(QStringLiteral("#B4690E")) : QColor(QStringLiteral("#F59E0B"));
+    const QColor cyanCol = light ? QColor(QStringLiteral("#0369A1")) : QColor(QStringLiteral("#38BDF8"));
+    QColor modelInk = m_accent;
+    if (light && modelInk.lightnessF() > 0.54) modelInk = modelInk.darker(140);
 
     if (m_fbDirty) {
-        // PASS 2 (writes Z-buffer + Active-Brane Pick Buffer): Active Solid Sculpted 3D Brane
+        // PASS 1 (writes Z-buffer + Active-Brane Pick Buffer): Matte architectural surface
         rasterizeTerrain(W, H, wEase);
 
         if (m_pack) {
-            // PASS 1 (Z-tested + inner-shell X-ray): Lower Ghost Branes (yOff < 0, warm coral/rose)
+            const auto braneProf = BranePalette::profileFor(m_modelKey, light);
+            const QColor wCol = BranePalette::toQColor(braneProf.wire);
+            const QColor glCol = BranePalette::toQColor(braneProf.ghostLower);
+            const QColor guCol = BranePalette::toQColor(braneProf.ghostUpper);
+
+            // PASS 1B: Crisp fine hidden-line wireframe hugging the active on-theme cortical surface
+            const auto &activeWire = m_steps.empty() ? m_coarseCan : m_coarseAct;
+            if (activeWire.size() == kCoarseGrid) {
+                const int wireAlpha = braneProf.darkFloor
+                                          ? (detailedMesh() ? 132 : 92)
+                                          : (detailedMesh() ? 148 : 104);
+                rasterizeWireMesh(activeWire, 0.002f, kActiveHScale,
+                                  wCol.red(), wCol.green(), wCol.blue(),
+                                  wireAlpha, 0.92f, false, 0.025f, W, H, wEase);
+            }
+
+            // PASS 2: Lower & Upper Ghost Branes (architectural stacked wireframe plates)
             std::vector<const GhostLayer *> lowerGhosts;
             std::vector<const GhostLayer *> upperGhosts;
             for (const auto &g : m_activeGhosts) {
@@ -5550,20 +5530,25 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                       [](const GhostLayer *a, const GhostLayer *b) { return a->yOff < b->yOff; });
 
             for (const auto *g : lowerGhosts) {
-                rasterizeWireMesh(g->coarse, g->yOff, g->hScale, g->r, g->g, g->b, g->alpha,
-                                  1.05f, true, 0.015f, W, H, wEase);
+                const int ga = std::clamp(int(g->alpha * (light ? 0.68f : 0.66f)), 22, 114);
+                rasterizeWireMesh(g->coarse, g->yOff, g->hScale,
+                                  glCol.red(), glCol.green(), glCol.blue(), ga,
+                                  0.92f, true, 0.015f, W, H, wEase);
             }
 
-            // PASS 3: Frozen Continent Canopy Wireframe (yOff = +0.12, hScale = 0.44, warm gold)
+            // PASS 3: Frozen Continent Canopy Wireframe
             if (m_showWire) {
-                rasterizeWireMesh(m_coarseCan, kCanopyYOff, kCanopyHScale, 253, 224, 71, 66,
-                                  0.92f, false, 0.03f, W, H, wEase);
+                rasterizeWireMesh(m_coarseCan, kCanopyYOff, kCanopyHScale,
+                                  guCol.red(), guCol.green(), guCol.blue(),
+                                  light ? 64 : 56, 0.85f, false, 0.03f, W, H, wEase);
             }
 
-            // PASS 4: Higher Ghost Branes (yOff > 0, crisp Ice White-Blue)
+            // PASS 4: Higher Ghost Branes
             for (const auto *g : upperGhosts) {
-                rasterizeWireMesh(g->coarse, g->yOff, g->hScale, g->r, g->g, g->b, g->alpha,
-                                  1.05f, false, 0.02f, W, H, wEase);
+                const int ga = std::clamp(int(g->alpha * (light ? 0.66f : 0.64f)), 22, 114);
+                rasterizeWireMesh(g->coarse, g->yOff, g->hScale,
+                                  guCol.red(), guCol.green(), guCol.blue(), ga,
+                                  0.92f, false, 0.02f, W, H, wEase);
             }
         }
         m_fbDirty = false;
@@ -5574,8 +5559,19 @@ void AutobraneFlightItem::paint(QPainter *painter) {
 
     painter->drawImage(0, 0, m_fb);
 
+    // Subtle 10px architectural `+` registration crosshairs in the 4 drafting corners
+    {
+        painter->setPen(QPen(light ? QColor(20, 20, 22, 48) : QColor(242, 242, 245, 42), 1.0));
+        const double m = 12.0, arm = 4.0;
+        const QPointF corners[4] = {{m, m}, {W - m, m}, {m, H - m}, {W - m, H - m}};
+        for (const QPointF &c : corners) {
+            painter->drawLine(QPointF(c.x() - arm, c.y()), QPointF(c.x() + arm, c.y()));
+            painter->drawLine(QPointF(c.x(), c.y() - arm), QPointF(c.x(), c.y() + arm));
+        }
+    }
+
     if (!m_pack) {
-        painter->setPen(QColor("#8AA8D0"));
+        painter->setPen(inkMuted);
         painter->setFont(QFont("monospace", 11));
         painter->drawText(QRectF(0, 0, W, H), Qt::AlignCenter, m_statusText);
         return;
@@ -5590,7 +5586,7 @@ void AutobraneFlightItem::paint(QPainter *painter) {
     const float rawGap = float(m_stackGap);
     const float effGap = (m_fullStack && nL > 8) ? (rawGap * (8.f / float(nL))) : rawGap;
 
-    // PASS 5.0: Clickable Left-Edge Layer Tags on Floating Cortical Wireframe Stack (Flat / Side Stack)
+    // PASS 5.0: Clickable Left-Edge Layer Tags on Floating Cortical Wireframe Stack
     m_layerTagHits.clear();
     if (wEase < 0.35f && !m_activeGhosts.empty()) {
         QFont tagFont("monospace", 8, QFont::Bold);
@@ -5612,13 +5608,13 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
             const QRectF r(std::max(4.0, sx - tw - 4.0), sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
-            const QColor col = isActive ? QColor("#FDE047")
-                                        : (isUp ? QColor("#38BDF8") : QColor("#FA7A6B"));
-            painter->setBrush(isActive ? QColor(34, 24, 10, 232)
-                                       : (isHov ? QColor(28, 20, 32, 235) : QColor(12, 10, 18, 212)));
-            painter->setPen(QPen(col, (isActive || isHov) ? 1.5 : 0.9));
-            painter->drawRoundedRect(r, 3.0, 3.0);
-            painter->setPen(isActive ? QColor("#FEF08A") : col);
+            const QColor col = isActive ? inkHi
+                                        : (isUp ? (light ? QColor("#3B424D") : QColor("#9CA3AF"))
+                                                : (light ? QColor("#6E655D") : QColor("#7A7A86")));
+            painter->setBrush(isActive ? activeBg : (isHov ? (light ? QColor(218, 217, 210, 245) : QColor(24, 24, 30, 245)) : tagBg));
+            painter->setPen(QPen(isActive ? inkHi : (isHov ? inkHi : col), (isActive || isHov) ? 1.2 : 0.9));
+            painter->drawRect(r);
+            painter->setPen(isActive ? activeFg : (isHov ? inkHi : col));
             painter->drawText(r, Qt::AlignCenter, lbl);
             if (!isActive) m_layerTagHits.push_back(LayerTagHit{r, lIdx});
         };
@@ -5627,11 +5623,11 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             drawLayerEdgeTag(g.layerIdx, g.yOff, g.hScale, false, g.yOff > 0.f);
         }
         const bool isFractional = std::abs(m_depthT - std::round(m_depthT)) > 0.15;
-        const QString activeTag = isFractional ? QString("ACTIVE · %1").arg(m_depthT, 0, 'f', 1) : QString();
+        const QString activeTag = isFractional ? QString("L%1").arg(m_depthT, 0, 'f', 1) : QString();
         drawLayerEdgeTag(dIdx, 0.f, kActiveHScale, true, false, activeTag);
     }
 
-    // PASS 5A: Optional 20-Domain Continent Labels (OFF by default for clean active brane)
+    // PASS 5A: Optional 20-Domain Continent Labels
     if (m_showDomainLabels && !pk.domains.empty()) {
         QFont domFont("monospace", 8, QFont::Bold);
         painter->setFont(domFont);
@@ -5661,15 +5657,15 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             if (overlaps) continue;
             domPlaced.push_back(box);
 
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(7, 17, 34, 190));
-            painter->drawRoundedRect(box, 2.5, 2.5);
-            painter->setPen(dm.color);
+            painter->setPen(QPen(light ? QColor(20, 20, 22, 60) : QColor(242, 242, 245, 50), 0.8));
+            painter->setBrush(tagBg);
+            painter->drawRect(box);
+            painter->setPen(light ? dm.color.darker(145) : dm.color);
             painter->drawText(box, Qt::AlignCenter, lbl);
         }
     }
 
-    // PASS 5A-bis: Per-Concept 15-NN Layout Fidelity Markers (crimson=distorted, amber=mixed, emerald=faithful)
+    // PASS 5A-bis: Per-Concept 15-NN Layout Fidelity Markers
     if (m_showFidelityOverlay && pk.hasLayoutFidelity &&
         static_cast<int>(pk.layoutFidelity.size()) == pk.numConcepts) {
         const int C = pk.numConcepts;
@@ -5683,15 +5679,14 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
             if (sx < 8 || sx > W - 8 || sy < 44 || sy > H - 16) continue;
             const QColor fc = fidelityQColor(pk.layoutFidelity[static_cast<std::size_t>(i)]);
-            painter->setPen(QPen(QColor(8, 12, 22, 200), 1.0));
+            painter->setPen(QPen(inkHi, 0.8));
             painter->setBrush(fc);
-            painter->drawEllipse(QPointF(sx, sy), 2.8, 2.8);
+            painter->drawRect(QRectF(sx - 2.2, sy - 2.2, 4.4, 4.4));
         }
     }
 
-    // PASS 5B: Luminous White-Blue Token Flight Ribbon + Counterfactual Ghost Fork Ribbon + Spacecraft Beacon
+    // PASS 5B: Model-Ink Token Flight Ribbon + Counterfactual Ghost Fork Ribbon + Beacon
     if (m_showRibbon && nT > 0) {
-        // 5B-0: Translucent Counterfactual Ghost Tail (pre-branch original trajectory)
         if (!m_ghostRibbon.empty() && m_branchStepIdx >= 0 &&
             m_branchStepIdx < static_cast<int>(m_ghostRibbon.size())) {
             bool hasPrevG = false;
@@ -5699,8 +5694,8 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             float prevLonG = 0.f;
             QPointF lastGhostPt;
             bool hasLastG = false;
-            QPen ghostPen(QColor(160, 200, 240, 132), 1.8, Qt::CustomDashLine, Qt::RoundCap);
-            ghostPen.setDashPattern({4.0, 4.0});
+            QPen ghostPen(light ? QColor(92, 91, 84, 150) : QColor(160, 175, 196, 132), 1.4, Qt::CustomDashLine, Qt::FlatCap);
+            ghostPen.setDashPattern({4.0, 3.0});
             for (int gt = m_branchStepIdx; gt < static_cast<int>(m_ghostRibbon.size()); ++gt) {
                 const auto &gLayers = m_ghostRibbon[static_cast<std::size_t>(gt)];
                 if (dIdx >= static_cast<int>(gLayers.size())) continue;
@@ -5719,8 +5714,8 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                     painter->drawLine(prevG, gp);
                 }
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(QColor(160, 200, 240, 112));
-                painter->drawEllipse(gp, 1.8, 1.8);
+                painter->setBrush(light ? QColor(92, 91, 84, 135) : QColor(160, 175, 196, 120));
+                painter->drawRect(QRectF(gp.x() - 1.5, gp.y() - 1.5, 3.0, 3.0));
                 prevG = gp;
                 prevLonG = ln;
                 hasPrevG = true;
@@ -5732,13 +5727,13 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                 QFont gf("monospace", 7, QFont::Bold);
                 painter->setFont(gf);
                 QFontMetrics gfm(gf);
-                const QString gLbl = QStringLiteral("ORIG TRAIL");
+                const QString gLbl = QStringLiteral("ORIG");
                 const QRectF gRect(lastGhostPt.x() + 6.0, lastGhostPt.y() - 7.0,
                                    gfm.horizontalAdvance(gLbl) + 8.0, 14.0);
-                painter->setBrush(QColor(7, 17, 34, 205));
-                painter->setPen(QPen(QColor(160, 200, 240, 148), 0.9));
-                painter->drawRoundedRect(gRect, 3.0, 3.0);
-                painter->setPen(QColor(214, 232, 255, 220));
+                painter->setBrush(tagBg);
+                painter->setPen(QPen(inkMuted, 0.9));
+                painter->drawRect(gRect);
+                painter->setPen(inkMuted);
                 painter->drawText(gRect, Qt::AlignCenter, gLbl);
             }
         }
@@ -5762,26 +5757,25 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             const bool isBranchedSeg = (hasFork && t > m_branchStepIdx);
             if (hasPrev && (wEase > 0.5f || std::abs(ln - prevLon) < 0.95f)) {
                 const float age = float(t + 1) / float(tCur + 1);
-                QColor col = isBranchedSeg
-                                 ? QColor(56, 189, 255, int((0.46f + 0.54f * age) * 255.f))
-                                 : QColor(240, 248, 255, int((0.26f + 0.74f * age) * 255.f));
-                painter->setPen(QPen(col, (isBranchedSeg ? 2.0 : 1.4) + 2.0 * age, Qt::SolidLine, Qt::RoundCap));
+                QColor col = isBranchedSeg ? cyanCol : modelInk;
+                col.setAlpha(int((0.38f + 0.62f * age) * 255.f));
+                painter->setPen(QPen(col, (isBranchedSeg ? 1.8 : 1.4) + 1.6 * age, Qt::SolidLine, Qt::FlatCap));
                 painter->drawLine(prevP, pp);
             }
             painter->setPen(Qt::NoPen);
-            painter->setBrush(isBranchedSeg ? QColor(8, 102, 255, 235) : QColor(255, 255, 255, 200));
-            painter->drawEllipse(pp, isBranchedSeg ? 2.7 : 2.2, isBranchedSeg ? 2.7 : 2.2);
+            painter->setBrush(isBranchedSeg ? cyanCol : modelInk);
+            const double pr = isBranchedSeg ? 2.4 : 1.9;
+            painter->drawRect(QRectF(pp.x() - pr, pp.y() - pr, pr * 2.0, pr * 2.0));
 
-            // Glowing FORK diamond right at the counterfactual branch point
             if (hasFork && t == m_branchStepIdx) {
                 const QPolygonF dia = {
-                    QPointF(pp.x(), pp.y() - 6.5),
-                    QPointF(pp.x() + 6.5, pp.y()),
-                    QPointF(pp.x(), pp.y() + 6.5),
-                    QPointF(pp.x() - 6.5, pp.y())
+                    QPointF(pp.x(), pp.y() - 6.0),
+                    QPointF(pp.x() + 6.0, pp.y()),
+                    QPointF(pp.x(), pp.y() + 6.0),
+                    QPointF(pp.x() - 6.0, pp.y())
                 };
-                painter->setBrush(QColor("#0866FF"));
-                painter->setPen(QPen(QColor("#FFFFFF"), 1.6));
+                painter->setBrush(cyanCol);
+                painter->setPen(QPen(inkHi, 1.2));
                 painter->drawPolygon(dia);
 
                 QFont ff("monospace", 7, QFont::Bold);
@@ -5789,10 +5783,10 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                 QFontMetrics ffm(ff);
                 const QString fLbl = QString::fromUtf8("⑂ FORK");
                 const QRectF fRect(pp.x() + 8.0, pp.y() - 8.0, ffm.horizontalAdvance(fLbl) + 8.0, 15.0);
-                painter->setBrush(QColor(7, 17, 34, 236));
-                painter->setPen(QPen(QColor("#38A3FF"), 1.1));
-                painter->drawRoundedRect(fRect, 3.0, 3.0);
-                painter->setPen(QColor("#FFFFFF"));
+                painter->setBrush(activeBg);
+                painter->setPen(QPen(cyanCol, 1.1));
+                painter->drawRect(fRect);
+                painter->setPen(activeFg);
                 painter->drawText(fRect, Qt::AlignCenter, fLbl);
             }
             prevP = pp;
@@ -5800,7 +5794,7 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             hasPrev = true;
         }
 
-        // Connect to fractional continuous spacecraft beacon
+        // Connect to fractional continuous beacon
         float bln, blt;
         unitToLonLat(m_curBeaconU3[0], m_curBeaconU3[1], m_curBeaconU3[2], bln, blt);
         const float bhS = sampleGrid(m_curZAct, bln, blt);
@@ -5810,22 +5804,22 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         if ((wEase < 0.55f || rz > -0.05f) && projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
             const QPointF bp(sx, sy);
             const bool beaconBranched = (hasFork && tCur > m_branchStepIdx);
+            const QColor bCol = beaconBranched ? cyanCol : modelInk;
             if (hasPrev && (wEase > 0.5f || std::abs(bln - prevLon) < 0.95f)) {
-                painter->setPen(QPen(beaconBranched ? QColor("#38A3FF") : QColor("#FFFFFF"), 2.8,
-                                     Qt::SolidLine, Qt::RoundCap));
+                painter->setPen(QPen(bCol, 2.2, Qt::SolidLine, Qt::FlatCap));
                 painter->drawLine(prevP, bp);
             }
-            const double pulse = 7.5 + 2.6 * std::sin(m_animSec * 8.0);
+            const double pulse = 7.0 + 2.0 * std::sin(m_animSec * 8.0);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(beaconBranched ? QColor(56, 163, 255, 210) : QColor(255, 255, 255, 195), 2.0));
-            painter->drawEllipse(bp, pulse, pulse);
-            painter->setBrush(Qt::white);
-            painter->setPen(QPen(QColor("#0866FF"), 2.2));
-            painter->drawEllipse(bp, 4.4, 4.4);
+            painter->setPen(QPen(QColor(bCol.red(), bCol.green(), bCol.blue(), 190), 1.4));
+            painter->drawRect(QRectF(bp.x() - pulse, bp.y() - pulse, pulse * 2.0, pulse * 2.0));
+            painter->setBrush(light ? QColor("#ECEBE6") : QColor("#050507"));
+            painter->setPen(QPen(bCol, 2.0));
+            painter->drawRect(QRectF(bp.x() - 4.0, bp.y() - 4.0, 8.0, 8.0));
         }
     }
 
-    // PASS 5C: 3D Vertical Depth-Evolution Pillar connecting ALL layers (L0 .. L_{numTaps-1})
+    // PASS 5C: 3D Vertical Depth-Evolution Pillar connecting ALL layers
     if (m_showOrbit && tCur >= 0 && nL > 0) {
         struct PillarNode {
             QPointF pt;
@@ -5865,34 +5859,30 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             nodes[static_cast<std::size_t>(l)] = PillarNode{QPointF(sx, sy), l, diff, ln, true};
         }
 
-        // Glowing dashed Magenta/Pink vertical depth-evolution spine
-        QPen glowPen(QColor(244, 114, 182, 92), 5.2, Qt::SolidLine, Qt::RoundCap);
-        QPen dashPen(QColor(244, 114, 182, 238), 2.4, Qt::CustomDashLine, Qt::RoundCap);
-        dashPen.setDashPattern({5.0, 3.5});
+        const QColor spineCol = light ? QColor("#9D174D") : QColor("#F472B6");
+        QPen dashPen(spineCol, 1.8, Qt::CustomDashLine, Qt::FlatCap);
+        dashPen.setDashPattern({4.0, 3.0});
         for (int l = 1; l < nL; ++l) {
             const auto &a = nodes[static_cast<std::size_t>(l - 1)];
             const auto &b = nodes[static_cast<std::size_t>(l)];
             if (!a.ok || !b.ok) continue;
             if (wEase <= 0.5f && std::abs(a.lon - b.lon) >= 0.95f) continue;
-            painter->setPen(glowPen);
-            painter->drawLine(a.pt, b.pt);
             painter->setPen(dashPen);
             painter->drawLine(a.pt, b.pt);
         }
 
-        // Layer nodes + badges (Coral below, Gold active, Cyan above)
         for (const auto &nd : nodes) {
             if (!nd.ok) continue;
             const bool isCur = (nd.layer == dIdx);
             const bool isUp = (float(nd.layer) > float(m_depthT));
             if (isCur) {
-                painter->setBrush(QColor("#FDE047"));
-                painter->setPen(QPen(QColor("#FFFFFF"), 1.8));
-                painter->drawEllipse(nd.pt, 5.2, 5.2);
+                painter->setBrush(amberCol);
+                painter->setPen(QPen(inkHi, 1.4));
+                painter->drawRect(QRectF(nd.pt.x() - 4.0, nd.pt.y() - 4.0, 8.0, 8.0));
             } else {
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(isUp ? QColor("#38BDF8") : QColor("#FA7A6B"));
-                painter->drawEllipse(nd.pt, 3.6, 3.6);
+                painter->setBrush(isUp ? cyanCol : spineCol);
+                painter->drawRect(QRectF(nd.pt.x() - 2.6, nd.pt.y() - 2.6, 5.2, 5.2));
             }
 
             if (isCur || (!m_fullStack && std::abs(nd.diff) <= 1.05f) || (m_fullStack && (nd.layer == 0 || nd.layer == nL - 1))) {
@@ -5901,20 +5891,19 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                 const QString lbl = (nd.layer < pk.tapLabels.size())
                                         ? pk.tapLabels[nd.layer]
                                         : QString("L%1").arg(nd.layer);
-                const QColor badgeCol = isCur ? QColor("#FDE047")
-                                              : (isUp ? QColor("#7DD3FC") : QColor("#FDA4AF"));
+                const QColor badgeCol = isCur ? activeFg : (isUp ? cyanCol : spineCol);
                 QFontMetrics nfm(nf);
                 const QRectF bRect(nd.pt.x() + 7.0, nd.pt.y() - 7.0, nfm.horizontalAdvance(lbl) + 8.0, 14.0);
-                painter->setPen(Qt::NoPen);
-                painter->setBrush(QColor(14, 10, 18, 220));
-                painter->drawRoundedRect(bRect, 2.5, 2.5);
+                painter->setPen(QPen(isCur ? inkHi : badgeCol, 0.9));
+                painter->setBrush(isCur ? activeBg : tagBg);
+                painter->drawRect(bRect);
                 painter->setPen(badgeCol);
                 painter->drawText(bRect, Qt::AlignCenter, lbl);
             }
         }
     }
 
-    // PASS 5D: Optional Static Top-5 Peak Callout Badges (OFF by default — hover active brane to inspect spikes cleanly!)
+    // PASS 5D: Optional Static Top-5 Peak Callout Badges
     std::vector<QRectF> placed;
     bool hasPinnedProj = false;
     QPointF pinnedPt;
@@ -5955,21 +5944,23 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             if (wEase > 0.55f && rz < 0.05f) continue;
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
             if (spotlight) {
-                drawPeakCallout(painter, {sx, sy}, pk.concepts[id].name, m_rawSims[id], m_accent);
+                drawPeakCallout(painter, {sx, sy}, pk.concepts[id].name, m_rawSims[id], modelInk);
                 break;
             }
 
-            QColor pinCol = rank < 3 ? QColor("#FFFFFF") : QColor("#60B8FF");
+            QColor pinCol = rank == 0 ? modelInk : inkHi;
             const int di = pk.concepts[id].domainIdx;
             if (di >= 0 && std::size_t(di) < pk.domains.size()) {
                 pinCol = pk.domains[static_cast<std::size_t>(di)].color;
+                if (light && pinCol.lightnessF() > 0.52) pinCol = pinCol.darker(145);
             }
             painter->setPen(QPen(pinCol, 1.4));
-            painter->setBrush(Qt::white);
-            painter->drawEllipse(QPointF(sx, sy), rank == 0 ? 4.2 : 3.2, rank == 0 ? 4.2 : 3.2);
+            painter->setBrush(tagBg);
+            const double sr = rank == 0 ? 3.8 : 2.8;
+            painter->drawRect(QRectF(sx - sr, sy - sr, sr * 2.0, sr * 2.0));
 
             if (sx < 14 || sx > W - 150 || sy < 54 || sy > H - 46) continue;
-            const QString txt = QString("%1. %2").arg(rank + 1).arg(pk.concepts[id].name.left(24));
+            const QString txt = pk.concepts[id].name.left(24);
             const double tw = fm.horizontalAdvance(txt) + 10.0;
             const double th = 16.0;
             const double yOffsets[3] = {-8.0, -26.0, 10.0};
@@ -5993,30 +5984,30 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             if (!okPlace) continue;
             placed.push_back(chosen);
 
-            painter->setBrush(QColor(7, 17, 34, 236));
-            painter->setPen(QPen(pinCol, rank == 0 ? 1.4 : 1.0));
-            painter->drawRoundedRect(chosen, 3.0, 3.0);
-            painter->setPen(QColor("#F0F6FF"));
+            painter->setBrush(tagBg);
+            painter->setPen(QPen(rank == 0 ? inkHi : pinCol, rank == 0 ? 1.2 : 0.9));
+            painter->drawRect(chosen);
+            painter->setPen(inkHi);
             painter->drawText(chosen.adjusted(5, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, txt);
         }
     }
 
     // PASS 5E: Search-Pinned ★ Concept Beacon
     if (hasPinnedProj) {
-        const double ringR = 9.5 + 2.0 * std::sin(m_animSec * 6.5);
+        const double ringR = 8.5 + 1.8 * std::sin(m_animSec * 6.5);
         painter->setBrush(Qt::NoBrush);
-        painter->setPen(QPen(QColor("#FFFFFF"), 2.2));
-        painter->drawEllipse(pinnedPt, ringR, ringR);
-        painter->setBrush(QColor("#38A3FF"));
+        painter->setPen(QPen(modelInk, 1.6));
+        painter->drawRect(QRectF(pinnedPt.x() - ringR, pinnedPt.y() - ringR, ringR * 2.0, ringR * 2.0));
+        painter->setBrush(modelInk);
         painter->setPen(Qt::NoPen);
-        painter->drawEllipse(pinnedPt, 3.6, 3.6);
+        painter->drawRect(QRectF(pinnedPt.x() - 3.2, pinnedPt.y() - 3.2, 6.4, 6.4));
 
         QFont pf("monospace", 9, QFont::Bold);
         painter->setFont(pf);
-        painter->setBrush(QColor(7, 17, 34, 242));
-        painter->setPen(QPen(QColor("#38A3FF"), 1.3));
-        painter->drawRoundedRect(pinnedBox, 3.5, 3.5);
-        painter->setPen(QColor("#FFFFFF"));
+        painter->setBrush(activeBg);
+        painter->setPen(QPen(modelInk, 1.2));
+        painter->drawRect(pinnedBox);
+        painter->setPen(activeFg);
         painter->drawText(pinnedBox, Qt::AlignCenter, pinnedTag);
     }
 
@@ -6026,7 +6017,7 @@ void AutobraneFlightItem::paint(QPainter *painter) {
     // PASS 5E-ter: 3D Thought Chain Causal Arc Overlay
     drawCausalOverlay(painter, W, H, wEase);
 
-    // PASS 5F: Hover-to-Focus Active Brane Spike Inspector (always crisp & on top!)
+    // PASS 5F: Hover-to-Focus Active Brane Spike Inspector
     if (m_sidebarHoverId >= 0 && m_sidebarHoverId < pk.numConcepts) {
         const int sid = m_sidebarHoverId;
         const float hPeak = sampleGrid(m_curZAct, pk.lon[sid], pk.lat[sid]);
@@ -6035,24 +6026,18 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         rotWorld(wx, wy, wz, rx, ry, rz);
         if ((wEase < 0.55f || rz > -0.10f) &&
             projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
-            QColor col("#60B8FF");
-            const int di = pk.concepts[static_cast<std::size_t>(sid)].domainIdx;
-            if (di >= 0 && std::size_t(di) < pk.domains.size()) {
-                col = pk.domains[static_cast<std::size_t>(di)].color;
-            }
             const QPointF pt(sx, sy);
-            const double pulseR = 11.0 + 2.5 * std::sin(m_animSec * 7.5);
+            const double pulseR = 9.0 + 2.0 * std::sin(m_animSec * 7.5);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(col, 2.2));
-            painter->drawEllipse(pt, pulseR, pulseR);
-            painter->setBrush(Qt::white);
-            painter->setPen(QPen(col, 2.0));
-            painter->drawEllipse(pt, 4.6, 4.6);
+            painter->setPen(QPen(cyanCol, 1.6));
+            painter->drawRect(QRectF(pt.x() - pulseR, pt.y() - pulseR, pulseR * 2.0, pulseR * 2.0));
+            painter->setBrush(tagBg);
+            painter->setPen(QPen(cyanCol, 1.8));
+            painter->drawRect(QRectF(pt.x() - 4.0, pt.y() - 4.0, 8.0, 8.0));
 
             drawFocusInspectorCard(painter, W, H, pt, sid, {}, hPeak, false);
         }
     } else if (m_hoverSurfaceValid && !m_hoverSpikes.empty()) {
-        // 1. Focus reticle at exact hovered active-brane surface point
         float wx, wy, wz, rx, ry, rz, hxScr, hyScr, hzd;
         mapWorldPos(m_hoverLon, m_hoverLat, m_hoverH + 0.015f, 0.f, kActiveHScale, wEase, wx, wy, wz);
         rotWorld(wx, wy, wz, rx, ry, rz);
@@ -6060,13 +6045,12 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         const QPointF hitPt = hasHitScr ? QPointF(hxScr, hyScr) : m_hoverPos;
 
         painter->setBrush(Qt::NoBrush);
-        painter->setPen(QPen(QColor(255, 255, 255, 130), 1.2));
-        painter->drawEllipse(hitPt, 6.5, 6.5);
+        painter->setPen(QPen(inkHi, 1.1));
+        painter->drawRect(QRectF(hitPt.x() - 5.5, hitPt.y() - 5.5, 11.0, 11.0));
         painter->setPen(Qt::NoPen);
-        painter->setBrush(QColor(255, 255, 255, 210));
-        painter->drawEllipse(hitPt, 2.0, 2.0);
+        painter->setBrush(inkHi);
+        painter->drawRect(QRectF(hitPt.x() - 1.5, hitPt.y() - 1.5, 3.0, 3.0));
 
-        // 2. Spotlight runner-up & primary concept peaks driving this spike
         QPointF peak0Pt = hitPt;
         const int cid0 = m_hoverSpikes[0].conceptId;
         for (int k = static_cast<int>(m_hoverSpikes.size()) - 1; k >= 0; --k) {
@@ -6077,35 +6061,29 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             rotWorld(cwx, cwy, cwz, crx, cry, crz);
             if (!projectPt(crx, cry, crz, float(W), float(H), wEase, csx, csy, czd)) continue;
 
-            QColor col("#60B8FF");
-            const int di = pk.concepts[static_cast<std::size_t>(cid)].domainIdx;
-            if (di >= 0 && std::size_t(di) < pk.domains.size()) {
-                col = pk.domains[static_cast<std::size_t>(di)].color;
-            }
             const QPointF cpt(csx, csy);
             if (k == 0) {
                 peak0Pt = cpt;
                 const double dist = std::hypot(cpt.x() - hitPt.x(), cpt.y() - hitPt.y());
                 if (dist > 6.0 && dist < 160.0) {
-                    QPen leadPen(col, 1.3, Qt::DashLine);
+                    QPen leadPen(inkHi, 1.1, Qt::DashLine);
                     painter->setPen(leadPen);
                     painter->drawLine(hitPt, cpt);
                 }
-                const double ringR = 10.0 + 2.2 * std::sin(m_animSec * 7.5);
+                const double ringR = 8.5 + 1.8 * std::sin(m_animSec * 7.5);
                 painter->setBrush(Qt::NoBrush);
-                painter->setPen(QPen(col, 2.0));
-                painter->drawEllipse(cpt, ringR, ringR);
-                painter->setBrush(Qt::white);
-                painter->setPen(QPen(col, 2.0));
-                painter->drawEllipse(cpt, 4.4, 4.4);
+                painter->setPen(QPen(modelInk, 1.6));
+                painter->drawRect(QRectF(cpt.x() - ringR, cpt.y() - ringR, ringR * 2.0, ringR * 2.0));
+                painter->setBrush(tagBg);
+                painter->setPen(QPen(modelInk, 1.8));
+                painter->drawRect(QRectF(cpt.x() - 3.8, cpt.y() - 3.8, 7.6, 7.6));
             } else {
-                painter->setPen(QPen(col, 1.0));
-                painter->setBrush(QColor(255, 255, 255, 195));
-                painter->drawEllipse(cpt, 2.6, 2.6);
+                painter->setPen(QPen(inkMuted, 0.9));
+                painter->setBrush(tagBg);
+                painter->drawRect(QRectF(cpt.x() - 2.2, cpt.y() - 2.2, 4.4, 4.4));
             }
         }
 
-        // 3. Floating Spike Inspector Card right beside the hovered spike
         drawFocusInspectorCard(painter, W, H, peak0Pt, cid0, m_hoverSpikes,
                                std::max(m_hoverH, m_hoverSpikes[0].height), true);
     }
@@ -6128,18 +6106,18 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                 continue;
             const QPointF basePt(sx0, sy0);
             const QPointF headPt(sx0, sy0 - 26.0);
-            painter->setPen(QPen(QColor(8, 12, 22, 210), 3.4, Qt::SolidLine, Qt::RoundCap));
+            painter->setPen(QPen(inkHi, 2.8, Qt::SolidLine, Qt::FlatCap));
             painter->drawLine(basePt, headPt);
-            painter->setPen(QPen(m_accent, 1.8, Qt::SolidLine, Qt::RoundCap));
+            painter->setPen(QPen(modelInk, 1.5, Qt::SolidLine, Qt::FlatCap));
             painter->drawLine(basePt, headPt);
-            painter->setBrush(m_accent);
-            painter->setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1.2));
-            painter->drawEllipse(basePt, 3.2, 3.2);
-            const QRectF badge(headPt.x() - 11.0, headPt.y() - 10.0, 22.0, 20.0);
-            painter->setBrush(m_accent);
-            painter->setPen(QPen(QColor(QStringLiteral("#0B1320")), 1.4));
-            painter->drawRoundedRect(badge, 5.0, 5.0);
-            painter->setPen(QColor(QStringLiteral("#0B1320")));
+            painter->setBrush(modelInk);
+            painter->setPen(QPen(inkHi, 1.0));
+            painter->drawRect(QRectF(basePt.x() - 2.6, basePt.y() - 2.6, 5.2, 5.2));
+            const QRectF badge(headPt.x() - 10.0, headPt.y() - 10.0, 20.0, 20.0);
+            painter->setBrush(modelInk);
+            painter->setPen(QPen(inkHi, 1.2));
+            painter->drawRect(badge);
+            painter->setPen(QColor(light ? QStringLiteral("#F2F1EC") : QStringLiteral("#050507")));
             painter->drawText(badge, Qt::AlignCenter, QString::number(probeNum));
         }
     }
@@ -6323,6 +6301,7 @@ FlightCanvas::Frame AutobraneFlightItem::readoutFrame() const {
     Frame f;
     f.accent = m_accent;
     f.ground = m_bgColor;
+    f.modelKey = m_modelKey;
     f.context = (m_hasPreviewSteps ? tr("Preview  ·  ") : QString()) + m_stepLabel;
     if (!m_pack || m_steps.empty() || m_top10.empty()) return f;
     f.selected = m_sidebarHoverId >= 0 ? m_sidebarHoverId : m_pinnedConceptId;

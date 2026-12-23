@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 
-// Each flight owns its camera and panel state, including when switching models.
+// Sharp wireframe segmented view modes + pure-icon viewport toggles with verbose tooltips.
 Row {
     id: tools
     required property var surface
@@ -12,44 +12,57 @@ Row {
     readonly property bool distinctAutobrane: tools.multiModel && tools.surface.braneSpace === "autobrane"
     readonly property bool in3D: surface.displayMode === "stack"
     readonly property bool terrain: in3D || surface.displayMode === "map"
-    spacing: 3
+    spacing: 4
 
-    component Tool: StudioButton {
-        accent: tools.accent
-        compact: true
-        quiet: true
-    }
-
-    Repeater {
-        model: [
-            { id: "stack", title: qsTr("3D"), tip: qsTr("Explore the cortical stack") },
-            { id: "map", title: qsTr("Map"), tip: qsTr("Locate concepts on the active surface") },
-            { id: "layers", title: qsTr("Layers"), tip: qsTr("Follow a concept across depths") },
-            { id: "models", title: qsTr("Models"), tip: qsTr("Compare visible models at the current depth") }
-        ]
-        Tool {
-            required property var modelData
-            visible: modelData.id !== "models" || (tools.multiModel && !tools.distinctAutobrane)
-            objectName: "view_" + modelData.id
-            text: modelData.title
-            tip: modelData.tip
-            active: tools.surface.displayMode === modelData.id
-            onClicked: tools.surface.displayMode = modelData.id
+    // Segmented single-word display mode bar (0px corners, solid inverted active state)
+    Row {
+        spacing: -1
+        Repeater {
+            model: [
+                { id: "stack", title: qsTr("3D"), head: qsTr("3D CORTICAL STACK"),
+                  tip: qsTr("Orbit the 2.5D wireframe manifold across depth layers.") },
+                { id: "map", title: qsTr("Map"), head: qsTr("2D ATLAS MAP"),
+                  tip: qsTr("Top-down concept contour map with cosine readouts.") },
+                { id: "layers", title: qsTr("Layers"), head: qsTr("DEPTH PROFILE"),
+                  tip: qsTr("Track concept alignment across all sampled layers.") },
+                { id: "models", title: qsTr("Models"), head: qsTr("MODEL MATRIX"),
+                  tip: qsTr("Compare visible Xenobrane models at matched relative token & depth.") }
+            ]
+            StudioButton {
+                required property var modelData
+                visible: modelData.id !== "models" || (tools.multiModel && !tools.distinctAutobrane)
+                objectName: "view_" + modelData.id
+                text: modelData.title
+                compact: true
+                solidActive: true
+                active: tools.surface.displayMode === modelData.id
+                tipHeading: modelData.head
+                tip: modelData.tip
+                onClicked: tools.surface.displayMode = modelData.id
+            }
         }
     }
+
     Rectangle {
         visible: tools.in3D
-        width: 1; height: 16; y: 4
-        color: theme.studio.border
+        width: 1
+        height: 18
+        y: 3
+        color: theme.border
     }
-    Tool {
+
+    // Pure-icon architectural camera & viewport toggles (verbose details in StudioTip)
+    StudioButton {
         visible: tools.in3D
         id: camera
-        text: qsTr("Camera ▾")
+        compact: true
+        iconName: "ic_camera"
+        tipHeading: qsTr("CAMERA & MESH")
+        tip: qsTr("Switch projection (Flat / Planet globe), dense wireframe mesh, and viewpoint presets.")
         onClicked: presets.open()
         Menu {
             id: presets
-            y: camera.height + 4
+            y: camera.height + 2
             MenuItem {
                 text: qsTr("Planet")
                 checkable: true
@@ -69,45 +82,62 @@ Row {
             MenuItem { text: qsTr("Horizon"); onTriggered: tools.surface.setCameraPreset("horizon") }
         }
     }
-    Tool {
+
+    StudioButton {
         visible: tools.in3D
         objectName: "toggleStack"
-        text: qsTr("Full stack")
+        compact: true
+        iconName: "ic_stack"
         active: tools.surface.fullStack
-        tip: qsTr("Show all depths together. Scroll to change depth or Ctrl+scroll to zoom.")
+        tipHeading: qsTr("FULL LAYER STACK")
+        tip: qsTr("Render all depth planes simultaneously. Scroll to scrub depth · Ctrl+scroll to zoom.")
         onClicked: tools.surface.fullStack = !tools.surface.fullStack
     }
-    Tool {
+
+    StudioButton {
         visible: tools.in3D
         objectName: "toggleLegend"
-        text: qsTr("Legend")
+        compact: true
+        iconName: "ic_legend"
         active: tools.showLegend
+        tipHeading: qsTr("OVERLAY LEGEND")
+        tip: qsTr("Toggle the viewport key for depth planes, model traces, and sculpt controls.")
         onClicked: tools.showLegend = !tools.showLegend
     }
-    Tool {
+
+    StudioButton {
         objectName: "toggleProbes"
         visible: tools.terrain && !tools.distinctAutobrane
-        text: tools.multiModel ? qsTr("Group SelfIE") : qsTr("SelfIE")
+        compact: true
+        iconName: "ic_selfie"
         active: tools.surface.probing
+        accent: theme.amber
+        tipStripe: theme.amber
+        tipHeading: tools.multiModel ? qsTr("GROUP SELFIE PROBES") : qsTr("SELFIE PROBES")
         tip: tools.multiModel
-             ? qsTr("Click any point on the 3D Xenobrane or 2D map to run Group SelfIE across visible models (or Alt+Click anytime)")
-             : qsTr("Click any point on the 3D Autobrane or 2D map to interpret it with SelfIE (or Alt+Click anytime)")
+             ? qsTr("Click any coordinate on the 3D Xenobrane or 2D map (or Alt+Click anytime) to run Group SelfIE across visible models.")
+             : qsTr("Click any coordinate on the 3D Autobrane or 2D map (or Alt+Click anytime) to interpret that exact vector via SelfIE.")
         onClicked: {
             tools.showInspector = true
             tools.surface.probing = !tools.surface.probing
         }
     }
-    Tool {
+
+    StudioButton {
         objectName: "toggleInspector"
-        text: qsTr("Inspector")
-        tip: qsTr("Show or hide the inspector (Ctrl+I)")
+        compact: true
+        iconName: "ic_inspector"
         active: tools.showInspector
+        tipHeading: qsTr("INSPECTOR [CTRL+I]")
+        tip: qsTr("Show or hide the right-hand optics, sculpt pins, and concept alignment rail.")
         onClicked: tools.toggleInspector()
     }
+
     function toggleInspector() {
         if (surface.probing) surface.probing = false
         else showInspector = !showInspector
     }
+
     Shortcut {
         sequence: "Ctrl+I"
         enabled: tools.visible

@@ -1668,9 +1668,8 @@ void SpaceViewerItem::wheelEvent(QWheelEvent *event) {
 }
 
 void SpaceViewerItem::drawXiFloorGrid(QPainter *p, int W, int H) const {
-    // Subtle perspective grid & outer circle on the flat 2D vocabulary floor (Y = 0)
-    QColor gridCol = m_accent;
-    gridCol.setAlpha(34);
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    QColor gridCol = light ? QColor(20, 20, 22, 42) : QColor(242, 242, 245, 34);
     p->setPen(QPen(gridCol, 1.0));
     p->setBrush(Qt::NoBrush);
 
@@ -1687,9 +1686,8 @@ void SpaceViewerItem::drawXiFloorGrid(QPainter *p, int W, int H) const {
         }
     }
 
-    // Subtle circular perimeter ring on the floor
-    QColor ringCol(192, 132, 252, 52);
-    p->setPen(QPen(ringCol, 1.1, Qt::DashLine));
+    QColor ringCol = light ? QColor(4, 120, 87, 85) : QColor(16, 185, 129, 72);
+    p->setPen(QPen(ringCol, 1.0, Qt::DashLine));
     QPainterPath ring;
     constexpr int kRingSegs = 48;
     bool ringOpen = false;
@@ -1709,18 +1707,17 @@ void SpaceViewerItem::drawXiFloorGrid(QPainter *p, int W, int H) const {
     }
     p->drawPath(ring);
 
-    // Subtle vertical elevation reference gauge on back-left edge (0 -> 0.95)
     float ax0, ay0, ad0, ax1, ay1, ad1;
     if (projectPoint(-1.05f, 0.f, 1.05f, W, H, ax0, ay0, ad0) &&
         projectPoint(-1.05f, 0.95f, 1.05f, W, H, ax1, ay1, ad1)) {
-        p->setPen(QPen(QColor(192, 132, 252, 110), 1.2));
+        p->setPen(QPen(light ? QColor(4, 120, 87, 175) : QColor(52, 211, 153, 150), 1.2));
         p->drawLine(QPointF(ax0, ay0), QPointF(ax1, ay1));
         QFont gf(QStringLiteral("monospace"), 7, QFont::Bold);
         p->setFont(gf);
-        p->setPen(QColor(192, 132, 252, 185));
-        p->drawText(QPointF(ax1 + 5.0, ay1 + 3.0), QString::fromUtf8("ξ ELEV (1 − cos)"));
-        p->setPen(QColor(160, 174, 192, 155));
-        p->drawText(QPointF(ax0 + 5.0, ay0 + 3.0), QStringLiteral("VERBAL FLOOR"));
+        p->setPen(light ? QColor("#047857") : QColor("#34D399"));
+        p->drawText(QPointF(ax1 + 5.0, ay1 + 3.0), QString::fromUtf8("ξ ELEV (1−cos)"));
+        p->setPen(light ? QColor("#5C5B54") : QColor("#8E8E98"));
+        p->drawText(QPointF(ax0 + 5.0, ay0 + 3.0), QStringLiteral("FLOOR"));
     }
 }
 
@@ -1911,14 +1908,14 @@ void SpaceViewerItem::drawXiAtomsLayer(QPainter *p, int W, int H) const {
         return aa.elevation > ab.elevation;
     });
 
+    const bool light = (m_bgColor.lightnessF() > 0.5);
     QFont xf(QStringLiteral("monospace"), 8, QFont::DemiBold);
     QFontMetrics xfm(xf);
     p->setFont(xf);
     std::vector<QRectF> placed;
     placed.reserve(28);
     int labeled = 0;
-    QColor pillBg = m_bgColor.darker(120);
-    pillBg.setAlpha(228);
+    const QColor pillBg = light ? QColor(236, 235, 230, 238) : QColor(9, 9, 12, 236);
 
     for (int i : labelOrder) {
         const bool isActive = (i == m_hoverXiIdx || i == m_selectedXiIdx);
@@ -1946,11 +1943,12 @@ void SpaceViewerItem::drawXiAtomsLayer(QPainter *p, int W, int H) const {
         if (overlap) continue;
         placed.push_back(box);
 
-        const QColor col = pr.fired ? QColor(QStringLiteral("#84CC16")) : xiStatusColor(a.status);
+        QColor col = pr.fired ? QColor(light ? QStringLiteral("#4D7C0F") : QStringLiteral("#84CC16")) : xiStatusColor(a.status);
+        if (light && col.lightnessF() > 0.48) col = col.darker(150);
         p->setBrush(pillBg);
         p->setPen(QPen(col, isActive ? 1.5 : 1.0));
-        p->drawRoundedRect(box, 3.0, 3.0);
-        p->setPen(isActive ? QColor(QStringLiteral("#FFFFFF")) : col.lighter(135));
+        p->drawRect(box);
+        p->setPen(isActive ? (light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"))) : col);
         p->drawText(box, Qt::AlignCenter, lbl);
         ++labeled;
     }
@@ -1959,8 +1957,11 @@ void SpaceViewerItem::drawXiAtomsLayer(QPainter *p, int W, int H) const {
 void SpaceViewerItem::paint(QPainter *p) {
     const int W = std::max(1, int(width()));
     const int H = std::max(1, int(height()));
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
 
-    // 1. Rebuild runner-themed deep-space radial background cache on resize or theme change
+    // 1. Rebuild matte architectural backdrop cache on resize or theme change
     if (W != m_bgW || H != m_bgH || m_bgDirty) {
         m_bgW = W;
         m_bgH = H;
@@ -1968,18 +1969,7 @@ void SpaceViewerItem::paint(QPainter *p) {
         m_bg = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
         m_fb = QImage(W, H, QImage::Format_ARGB32_Premultiplied);
         QPainter bp(&m_bg);
-        QRadialGradient rg(QPointF(W * 0.5, H * 0.5), std::max(W, H) * 0.65);
-        const QColor centerCol(
-            std::min(255, int(m_bgColor.red() * 1.15 + m_accent.red() * 0.08 + 5)),
-            std::min(255, int(m_bgColor.green() * 1.15 + m_accent.green() * 0.06 + 3)),
-            std::min(255, int(m_bgColor.blue() * 1.15 + m_accent.blue() * 0.07 + 4)));
-        const QColor edgeCol(
-            std::max(4, int(m_bgColor.red() * 0.45)),
-            std::max(4, int(m_bgColor.green() * 0.45)),
-            std::max(6, int(m_bgColor.blue() * 0.45)));
-        rg.setColorAt(0.0, centerCol);
-        rg.setColorAt(1.0, edgeCol);
-        bp.fillRect(0, 0, W, H, rg);
+        bp.fillRect(0, 0, W, H, m_bgColor);
     }
 
     const bool is2D = (m_viewMode == "A2");
@@ -1987,7 +1977,7 @@ void SpaceViewerItem::paint(QPainter *p) {
 
     if (!m_bundle && !(isXi && !m_xiAtoms.empty())) {
         p->drawImage(0, 0, m_bg);
-        p->setPen(QColor(200, 192, 198, 195));
+        p->setPen(inkMuted);
         p->setFont(QFont("monospace", 11));
         p->drawText(QRectF(0, 0, W, H), Qt::AlignCenter, m_statusText);
         return;
@@ -2067,13 +2057,19 @@ void SpaceViewerItem::paint(QPainter *p) {
             float r = float((rgb >> 16) & 0xFFu);
             float g = float((rgb >> 8) & 0xFFu);
             float b = float(rgb & 0xFFu);
+            if (light) {
+                // Deepen pastel LUT colors into crisp pigment ink over matte daylight stone
+                r *= 0.60f;
+                g *= 0.60f;
+                b *= 0.60f;
+            }
             if (!is2D && fog > 0.001f) {
                 const float lum = 0.299f * r + 0.587f * g + 0.114f * b;
                 const float sat = fog * 0.60f;
-                const float dim = 1.0f - 0.45f * fog;
-                r = (r + (lum - r) * sat) * dim;
-                g = (g + (lum - g) * sat) * dim;
-                b = (b + (lum - b) * sat) * dim;
+                const float dim = light ? (1.0f + 0.35f * fog) : (1.0f - 0.45f * fog);
+                r = std::min(220.f, (r + (lum - r) * sat) * dim);
+                g = std::min(220.f, (g + (lum - g) * sat) * dim);
+                b = std::min(220.f, (b + (lum - b) * sat) * dim);
             }
             const int a = int(baseAlpha * (1.0f - 0.60f * fog) * 255.0f);
             const int ri = int(r), gi = int(g), bi = int(b);
@@ -2144,14 +2140,13 @@ void SpaceViewerItem::paint(QPainter *p) {
                     }
                     if (!overlap) {
                         placedBoxes.push_back(box);
-                        QColor pillBg = m_bgColor.darker(115);
-                        pillBg.setAlpha(235);
-                        p->setBrush(isFocus ? QColor("#F5F2F3") : pillBg);
+                        const QColor pillBg = light ? QColor(236, 235, 230, 240) : QColor(9, 9, 12, 236);
+                        p->setBrush(isFocus ? inkHi : pillBg);
                         QColor pillBorder = m_accent;
                         pillBorder.setAlpha(210);
-                        p->setPen(QPen(isFocus ? QColor("#FFFFFF") : pillBorder, 1.0));
-                        p->drawRoundedRect(box, 3, 3);
-                        p->setPen(isFocus ? QColor("#0F0A0C") : QColor("#F5F2F3"));
+                        p->setPen(QPen(isFocus ? inkHi : pillBorder, 1.0));
+                        p->drawRect(box);
+                        p->setPen(isFocus ? (light ? QColor("#F2F1EC") : QColor("#050507")) : inkHi);
                         p->drawText(box, Qt::AlignCenter, txt);
                         ++labeled;
                     }
@@ -2197,9 +2192,11 @@ void SpaceViewerItem::paint(QPainter *p) {
                 boxes.push_back(box);
                 const double alphaF = std::clamp((1.0 - double(rd.spread) / 0.24) * 0.72 + 0.20, 0.15, 0.92)
                                       * (traceDim ? 0.30 : (isXi ? 0.55 : 1.0));
-                p->setPen(QColor(8, 11, 16, int(alphaF * 220)));
-                p->drawText(box.translated(1, 1), Qt::AlignCenter, rd.r->label);
-                p->setPen(QColor(224, 234, 246, int(alphaF * 255)));
+                if (!light) {
+                    p->setPen(QColor(8, 11, 16, int(alphaF * 220)));
+                    p->drawText(box.translated(1, 1), Qt::AlignCenter, rd.r->label);
+                }
+                p->setPen(light ? QColor(20, 20, 22, int(alphaF * 235)) : QColor(224, 234, 246, int(alphaF * 255)));
                 p->drawText(box, Qt::AlignCenter, rd.r->label);
                 ++drawn;
             }
@@ -2319,22 +2316,22 @@ void SpaceViewerItem::paint(QPainter *p) {
             QFontMetrics tfm(tf);
             p->setFont(tf);
             std::vector<QRectF> tboxes;
-            QColor nodePillBg = m_bgColor.darker(125);
-            nodePillBg.setAlpha(236);
+            const QColor nodePillBg = light ? QColor(236, 235, 230, 238) : QColor(9, 9, 12, 236);
             for (int t = 0; t < doneCount; ++t) {
                 const auto &s = m_traceSteps[static_cast<std::size_t>(t)];
                 float wx, wy, wz, sx, sy, dp;
                 coordsFor(s.winId, wx, wy, wz);
                 if (!projectPoint(wx, wy, wz, W, H, sx, sy, dp)) continue;
                 const double f = (T > 1) ? double(t) / double(T - 1) : 0.0;
-                const QColor col = posColor(f, m_accent);
+                QColor col = posColor(f, m_accent);
+                if (light && col.lightnessF() > 0.50) col = col.darker(145);
                 const bool isLatest = (t == doneCount - 1);
                 if (s.inThinking) {
                     p->setPen(QPen(QColor(232, 121, 168, 195), 1.2));
                     p->setBrush(Qt::NoBrush);
                     p->drawEllipse(QPointF(sx, sy), isLatest ? 8.5 : 6.2, isLatest ? 8.5 : 6.2);
                 }
-                p->setPen(QPen(m_bgColor.darker(160), 1.2));
+                p->setPen(QPen(inkHi, 1.0));
                 p->setBrush(col);
                 p->drawEllipse(QPointF(sx, sy), isLatest ? 5.5 : 3.8, isLatest ? 5.5 : 3.8);
 
@@ -2350,7 +2347,7 @@ void SpaceViewerItem::paint(QPainter *p) {
                         tboxes.push_back(box);
                         p->setBrush(nodePillBg);
                         p->setPen(QPen(col, 1.0));
-                        p->drawRoundedRect(box, 3, 3);
+                        p->drawRect(box);
                         p->setPen(col);
                         p->drawText(box, Qt::AlignCenter, lbl);
                     }
@@ -2414,17 +2411,16 @@ void SpaceViewerItem::paint(QPainter *p) {
         by = std::max(8.0, by);
 
         const QRectF card(bx, by, bw, bh);
-        QColor cardBg = m_bgColor.darker(120);
-        cardBg.setAlpha(246);
-        p->setBrush(cardBg);
-        p->setPen(QPen(col, 1.2));
-        p->drawRoundedRect(card, 4, 4);
+        p->setBrush(QColor(20, 20, 22, 246));
+        p->setPen(QPen(QColor("#3C3C46"), 1.0));
+        p->drawRect(card);
+        p->fillRect(QRectF(bx, by, bw, 2.0), col);
         p->setFont(f1);
         p->setPen(col.lighter(135));
-        p->drawText(QRectF(bx + 9, by + 4, bw - 18, 15), Qt::AlignLeft | Qt::AlignVCenter, line1);
+        p->drawText(QRectF(bx + 9, by + 5, bw - 18, 15), Qt::AlignLeft | Qt::AlignVCenter, line1);
         p->setFont(f2);
-        p->setPen(QColor("#CBD5E1"));
-        p->drawText(QRectF(bx + 9, by + 20, bw - 18, 14), Qt::AlignLeft | Qt::AlignVCenter,
+        p->setPen(QColor("#A8A79F"));
+        p->drawText(QRectF(bx + 9, by + 21, bw - 18, 14), Qt::AlignLeft | Qt::AlignVCenter,
                     QFontMetrics(f2).elidedText(line2, Qt::ElideRight, int(bw - 18)));
     } else if (m_bundle && m_hoverId >= 0 && std::uint32_t(m_hoverId) < m_bundle->n && m_hoverPos.x() >= 0) {
         const QString tok = cleanTokDisplay(m_bundle->tokenAt(m_hoverId));
@@ -2450,16 +2446,15 @@ void SpaceViewerItem::paint(QPainter *p) {
         if (by + bh > H - 8) by = m_hoverPos.y() - bh - 12;
 
         QRectF card(bx, by, bw, bh);
-        QColor cardBg = m_bgColor.darker(115);
-        cardBg.setAlpha(245);
-        p->setBrush(cardBg);
-        p->setPen(QPen(m_accent, 1.0));
-        p->drawRoundedRect(card, 4, 4);
+        p->setBrush(QColor(20, 20, 22, 246));
+        p->setPen(QPen(QColor("#3C3C46"), 1.0));
+        p->drawRect(card);
+        p->fillRect(QRectF(bx, by, bw, 2.0), m_accent);
         p->setFont(f1);
-        p->setPen(QColor("#F5F2F3"));
-        p->drawText(QRectF(bx + 9, by + 4, bw - 18, 15), Qt::AlignLeft | Qt::AlignVCenter, tok);
+        p->setPen(QColor("#F2F1EC"));
+        p->drawText(QRectF(bx + 9, by + 5, bw - 18, 15), Qt::AlignLeft | Qt::AlignVCenter, tok);
         p->setFont(f2);
-        p->setPen(QColor("#A89AA0"));
-        p->drawText(QRectF(bx + 9, by + 20, bw - 18, 14), Qt::AlignLeft | Qt::AlignVCenter, line2);
+        p->setPen(QColor("#A8A79F"));
+        p->drawText(QRectF(bx + 9, by + 21, bw - 18, 14), Qt::AlignLeft | Qt::AlignVCenter, line2);
     }
 }

@@ -432,6 +432,16 @@ void LogitLensCanvas::paint(QPainter *p) {
     if (W < 40 || H < 40)
         return;
 
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor boxBg = light ? QColor(QStringLiteral("#E8E7E1")) : QColor(QStringLiteral("#09090C"));
+    const QColor boxBorder = light ? QColor(QStringLiteral("#B0AFA7")) : QColor(QStringLiteral("#26262E"));
+    const QColor amberCol = light ? QColor(QStringLiteral("#C97A00")) : QColor(QStringLiteral("#F59E0B"));
+    const QColor emptyCell = light ? QColor(QStringLiteral("#D3D2CA")) : QColor(QStringLiteral("#13151E"));
+    QColor secInk = m_secondary;
+    if (light && secInk.lightnessF() > 0.50) secInk = secInk.darker(150);
+
     p->setRenderHint(QPainter::Antialiasing, true);
     p->fillRect(QRectF(0, 0, W, H), m_bgColor);
 
@@ -440,10 +450,9 @@ void LogitLensCanvas::paint(QPainter *p) {
     p->setFont(mono);
 
     if (!hasData()) {
-        p->setPen(QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(inkMuted);
         p->drawText(QRectF(16, 16, W - 32, H - 32), Qt::AlignCenter | Qt::TextWordWrap,
-                    tr("LOGIT LENS · Enter a prompt and click RUN LOGIT LENS to inspect\n"
-                       "layer × token top-1 probabilities, Top-K distributions, Entropy H(L), and KL-to-Final."));
+                    tr("LOGIT · Enter a prompt and run to inspect layer × token probabilities, Entropy H(L), and KL→Final."));
         return;
     }
 
@@ -467,31 +476,29 @@ void LogitLensCanvas::paint(QPainter *p) {
                         std::max(40.0, H - padT - tokenLabelH - gap - curveH - 12.0));
     m_curveRect = QRectF(padL, m_gridRect.bottom() + tokenLabelH + gap, m_gridRect.width(), curveH);
 
-    // Header strip
     QFont headFont = mono;
     headFont.setBold(true);
     p->setFont(headFont);
     if (pinned) {
-        p->setPen(QColor(QStringLiteral("#FDE68A")));
+        p->setPen(amberCol);
         p->drawText(QRectF(padL, 3, W - padL - padR, 16), Qt::AlignLeft | Qt::AlignVCenter,
-                    tr("PINNED RANK HEATMAP · \"%1\" · %2L × %3 TOKENS")
+                    tr("PINNED · \"%1\" · %2L × %3")
                         .arg(cleanTokenText(m_pinnedTokenText))
                         .arg(nL)
                         .arg(nP));
     } else {
-        p->setPen(QColor(QStringLiteral("#EEF2FF")));
+        p->setPen(inkHi);
         p->drawText(QRectF(padL, 3, W - padL - padR, 16), Qt::AlignLeft | Qt::AlignVCenter,
-                    tr("LOGIT LENS HEATMAP · %1L × %2 TOKENS").arg(nL).arg(nP));
+                    tr("LOGIT · %1L × %2").arg(nL).arg(nP));
     }
     p->setFont(mono);
-    p->setPen(QColor(QStringLiteral("#8E9BB8")));
+    p->setPen(inkMuted);
     p->drawText(QRectF(padL, 3, W - padL - padR, 16), Qt::AlignRight | Qt::AlignVCenter,
-                QStringLiteral("%1 ms · Shift+Click to pin · click for Top-K").arg(m_elapsedMs, 0, 'f', 1));
+                QStringLiteral("%1 ms · Shift+Click pin").arg(m_elapsedMs, 0, 'f', 1));
 
     const double cellW = m_gridRect.width() / nP;
     const double cellH = m_gridRect.height() / nL;
 
-    // Draw Layer x Token heatmap cells
     QFont cellFont = mono;
     cellFont.setPixelSize(cellH >= 16.0 ? 9 : 8);
     p->setFont(cellFont);
@@ -512,12 +519,14 @@ void LogitLensCanvas::paint(QPainter *p) {
         return false;
     };
 
+    const QColor heatBase = light ? QColor(QStringLiteral("#E2E1DA")) : m_bgColor.lighter(120);
+
     for (int lIdx = 0; lIdx < nL; ++lIdx) {
         const int rowFromTop = nL - 1 - lIdx;
         const double y = m_gridRect.top() + rowFromTop * cellH;
 
         if (lIdx % rowStride == 0 || lIdx == nL - 1 || lIdx == m_selLayer) {
-            p->setPen(lIdx == m_selLayer ? m_secondary : QColor(QStringLiteral("#8E9BB8")));
+            p->setPen(lIdx == m_selLayer ? secInk : inkMuted);
             p->drawText(QRectF(4, y, padL - 8, cellH), Qt::AlignRight | Qt::AlignVCenter,
                         m_layerLabels[lIdx]);
         }
@@ -531,19 +540,18 @@ void LogitLensCanvas::paint(QPainter *p) {
                 int pinRank = 0;
                 double pinProb = 0.0;
                 const bool found = findPinned(c, pinRank, pinProb);
-                const QColor fill = found ? pinnedHeatColor(pinProb, pinRank)
-                                          : QColor(QStringLiteral("#13151E"));
+                const QColor fill = found ? pinnedHeatColor(pinProb, pinRank) : emptyCell;
                 p->fillRect(r, fill);
 
                 if (found && pinRank == 1 && cellW >= 8.0 && cellH >= 8.0) {
-                    p->setPen(QPen(QColor(253, 224, 71, 155), 1.0));
+                    p->setPen(QPen(amberCol, 1.0));
                     p->setBrush(Qt::NoBrush);
                     p->drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
                 }
 
                 if (found && cellW >= 26.0 && cellH >= 12.0) {
                     const double lum = 0.2126 * fill.redF() + 0.7152 * fill.greenF() + 0.0722 * fill.blueF();
-                    p->setPen(lum > 0.48 ? QColor(QStringLiteral("#070912")) : QColor(QStringLiteral("#F8FAFC")));
+                    p->setPen(lum > 0.48 ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5")));
                     const QString pct = (pinProb >= 0.095)
                                             ? QStringLiteral("%1%").arg(int(std::round(pinProb * 100.0)))
                                             : QStringLiteral("%1%").arg(pinProb * 100.0, 0, 'f', 1);
@@ -553,17 +561,17 @@ void LogitLensCanvas::paint(QPainter *p) {
                     const QString txt = fm.elidedText(raw, Qt::ElideRight, std::max(4, int(cellW) - 4));
                     p->drawText(r.adjusted(2, 0, -2, 0), Qt::AlignCenter, txt);
                 } else if (!found && cellW >= 24.0 && cellH >= 12.0) {
-                    p->setPen(QColor(255, 255, 255, 34));
+                    p->setPen(light ? QColor(20, 20, 22, 48) : QColor(255, 255, 255, 34));
                     p->drawText(r, Qt::AlignCenter, QStringLiteral("·"));
                 }
             } else {
                 const double topProb = (c && !c->topK.empty()) ? double(c->topK.front().prob) : 0.0;
-                const QColor fill = probHeatColor(topProb, m_bgColor.lighter(120), m_accent, m_secondary);
+                const QColor fill = probHeatColor(topProb, heatBase, m_accent, m_secondary);
                 p->fillRect(r, fill);
 
                 if (c && !c->topK.empty() && cellW >= 32.0 && cellH >= 13.0) {
                     const double lum = 0.2126 * fill.redF() + 0.7152 * fill.greenF() + 0.0722 * fill.blueF();
-                    p->setPen(lum > 0.48 ? QColor(QStringLiteral("#070912")) : QColor(QStringLiteral("#F8FAFC")));
+                    p->setPen(lum > 0.48 ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5")));
                     const QString txt = fm.elidedText(cleanTokenText(c->topK.front().text), Qt::ElideRight,
                                                       std::max(4, int(cellW) - 4));
                     p->drawText(r.adjusted(2, 0, -2, 0), Qt::AlignCenter, txt);
@@ -572,12 +580,11 @@ void LogitLensCanvas::paint(QPainter *p) {
         }
     }
 
-    // Highlight hovered and selected cells
     if (m_hoverLayer >= 0 && m_hoverPos >= 0) {
         const int rowFromTop = nL - 1 - m_hoverLayer;
         const QRectF hr(m_gridRect.left() + m_hoverPos * cellW, m_gridRect.top() + rowFromTop * cellH,
                         cellW, cellH);
-        p->setPen(QPen(QColor(255, 255, 255, 165), 1.2));
+        p->setPen(QPen(inkMuted, 1.2));
         p->setBrush(Qt::NoBrush);
         p->drawRect(hr);
     }
@@ -585,27 +592,25 @@ void LogitLensCanvas::paint(QPainter *p) {
         const int rowFromTop = nL - 1 - m_selLayer;
         const QRectF sr(m_gridRect.left() + m_selPos * cellW, m_gridRect.top() + rowFromTop * cellH,
                         cellW, cellH);
-        p->setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 2.0));
+        p->setPen(QPen(inkHi, 2.0));
         p->setBrush(Qt::NoBrush);
         p->drawRect(sr);
     }
 
-    // Prompt token labels below heatmap
     const int colStride = std::max(1, int(std::ceil(34.0 / std::max(1.0, cellW))));
     for (int pIdx = 0; pIdx < nP; ++pIdx) {
         if (pIdx % colStride != 0 && pIdx != m_selPos && pIdx != nP - 1)
             continue;
         const double x = m_gridRect.left() + pIdx * cellW;
         const QRectF trRect(x - 10, m_gridRect.bottom() + 2, std::max(cellW + 20, 32.0), tokenLabelH - 2);
-        p->setPen(pIdx == m_selPos ? m_secondary : QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(pIdx == m_selPos ? secInk : inkMuted);
         p->drawText(trRect, Qt::AlignHCenter | Qt::AlignTop,
                     fm.elidedText(cleanTokenText(m_promptTokens[pIdx]), Qt::ElideRight, int(trRect.width())));
     }
 
-    // Synchronized Entropy H(L) & KL-to-Final curves across depth for m_selPos
-    p->setPen(QPen(QColor(255, 255, 255, 28), 1.0));
-    p->setBrush(m_bgColor.lighter(115));
-    p->drawRoundedRect(m_curveRect, 4, 4);
+    p->setPen(QPen(boxBorder, 1.0));
+    p->setBrush(boxBg);
+    p->drawRect(m_curveRect);
 
     double maxH = 0.5;
     double maxKL = 0.5;
@@ -629,8 +634,7 @@ void LogitLensCanvas::paint(QPainter *p) {
     const double yMax = std::max(maxH, maxKL) * 1.12;
     const QRectF plot = m_curveRect.adjusted(8, 20, -8, -14);
 
-    // Subtle horizontal gridlines
-    p->setPen(QPen(QColor(255, 255, 255, 18), 1.0, Qt::DotLine));
+    p->setPen(QPen(light ? QColor(20, 20, 22, 32) : QColor(255, 255, 255, 18), 1.0, Qt::DotLine));
     for (int g = 1; g <= 3; ++g) {
         const double gy = plot.bottom() - (plot.height() * g / 4.0);
         p->drawLine(QPointF(plot.left(), gy), QPointF(plot.right(), gy));
@@ -643,7 +647,6 @@ void LogitLensCanvas::paint(QPainter *p) {
         return plot.bottom() - std::clamp(v / std::max(1e-4, yMax), 0.0, 1.0) * plot.height();
     };
 
-    // Entropy, KL-to-Final, and optional Pinned-Token Prob curves
     QPainterPath entPath;
     QPainterPath klPath;
     QPainterPath pinPath;
@@ -663,27 +666,25 @@ void LogitLensCanvas::paint(QPainter *p) {
         }
     }
     p->setBrush(Qt::NoBrush);
-    p->setPen(QPen(m_secondary, 2.0));
+    p->setPen(QPen(secInk, 1.8));
     p->drawPath(entPath);
-    p->setPen(QPen(m_accent, 2.0));
+    p->setPen(QPen(m_accent, 1.8));
     p->drawPath(klPath);
     if (pinned) {
-        p->setPen(QPen(QColor(QStringLiteral("#FBBF24")), 2.0));
+        p->setPen(QPen(amberCol, 1.8));
         p->drawPath(pinPath);
     }
 
-    // Selected layer vertical indicator
     const double selX = xForLayer(m_selLayer);
-    p->setPen(QPen(QColor(255, 255, 255, 140), 1.2, Qt::DashLine));
+    p->setPen(QPen(inkHi, 1.1, Qt::DashLine));
     p->drawLine(QPointF(selX, plot.top()), QPointF(selX, plot.bottom()));
 
-    // Curve header + values at selected cell
     const Cell *sc = cellAt(m_selLayer, m_selPos);
     p->setFont(mono);
-    p->setPen(QColor(QStringLiteral("#EEF2FF")));
+    p->setPen(inkHi);
     p->drawText(QRectF(m_curveRect.left() + 8, m_curveRect.top() + 2, m_curveRect.width() - 16, 16),
                 Qt::AlignLeft | Qt::AlignVCenter,
-                tr("DEPTH CURVES · pos %1 \"%2\" · %3")
+                tr("DEPTH · pos %1 \"%2\" · %3")
                     .arg(m_selPos)
                     .arg(cleanTokenText(m_promptTokens[m_selPos]))
                     .arg(m_layerLabels[m_selLayer]));
@@ -696,7 +697,7 @@ void LogitLensCanvas::paint(QPainter *p) {
             const bool f = findPinned(sc, rk, pr);
             const QString pLbl = f ? QStringLiteral("  ● P(pin)=%1% (#%2)").arg(pr * 100.0, 0, 'f', 1).arg(rk)
                                    : QStringLiteral("  ● P(pin)=—");
-            p->setPen(QColor(QStringLiteral("#FBBF24")));
+            p->setPen(amberCol);
             p->drawText(QRectF(m_curveRect.left() + 8, m_curveRect.top() + 2,
                                m_curveRect.width() - 16, 16),
                         Qt::AlignRight | Qt::AlignVCenter, pLbl);
@@ -709,14 +710,13 @@ void LogitLensCanvas::paint(QPainter *p) {
         p->drawText(QRectF(m_curveRect.left() + 8, m_curveRect.top() + 2,
                            m_curveRect.width() - 16 - rightOffset, 16),
                     Qt::AlignRight | Qt::AlignVCenter, kLbl);
-        p->setPen(m_secondary);
+        p->setPen(secInk);
         p->drawText(QRectF(m_curveRect.left() + 8, m_curveRect.top() + 2,
                            m_curveRect.width() - 16 - rightOffset - klW, 16),
                     Qt::AlignRight | Qt::AlignVCenter, hLbl);
     }
 
-    // Axis ticks at bottom of curve box
-    p->setPen(QColor(QStringLiteral("#8E9BB8")));
+    p->setPen(inkMuted);
     p->drawText(QRectF(plot.left(), plot.bottom() + 1, 52, 12), Qt::AlignLeft, m_layerLabels.first());
     p->drawText(QRectF(plot.right() - 52, plot.bottom() + 1, 52, 12), Qt::AlignRight, m_layerLabels.last());
 }
@@ -789,18 +789,25 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
         return 0.14 + (double(maxRank - 1 - rIdx) / double(maxRank - 1)) * worldH;
     };
 
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor amberCol = light ? QColor(QStringLiteral("#C97A00")) : QColor(QStringLiteral("#F59E0B"));
+    QColor secInk = m_secondary;
+    if (light && secInk.lightnessF() > 0.50) secInk = secInk.darker(150);
+
     // Translucent floor plane at z = 0
     const double hxF = worldW * 0.5;
     const double hyF = worldD * 0.5;
     QPolygonF floorPoly;
     floorPoly << project(-hxF, -hyF, 0.0).pt << project(hxF, -hyF, 0.0).pt
               << project(hxF, hyF, 0.0).pt << project(-hxF, hyF, 0.0).pt;
-    p->setPen(QPen(QColor(255, 255, 255, 42), 1.0));
-    p->setBrush(QColor(255, 255, 255, 11));
+    p->setPen(QPen(light ? QColor(20, 20, 22, 85) : QColor(242, 242, 245, 52), 1.0));
+    p->setBrush(light ? QColor(20, 20, 22, 10) : QColor(255, 255, 255, 11));
     p->drawPolygon(floorPoly);
 
     // Subtle floor gridlines (X positions & Y layers)
-    p->setPen(QPen(QColor(255, 255, 255, 18), 1.0));
+    p->setPen(QPen(light ? QColor(20, 20, 22, 34) : QColor(255, 255, 255, 18), 1.0));
     for (int pIdx = 0; pIdx <= nP; ++pIdx) {
         const double gx = (double(pIdx) / double(nP) - 0.5) * worldW;
         p->drawLine(project(gx, -hyF, 0.0).pt, project(gx, hyF, 0.0).pt);
@@ -821,15 +828,15 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
         QPolygonF trackPoly;
         trackPoly << project(sx0, -hyF, 0.002).pt << project(sx1, -hyF, 0.002).pt
                   << project(sx1, hyF, 0.002).pt << project(sx0, hyF, 0.002).pt;
-        p->setPen(QPen(QColor(251, 191, 36, 95), 1.0));
-        p->setBrush(QColor(251, 191, 36, 20));
+        p->setPen(QPen(amberCol, 1.0));
+        p->setBrush(QColor(amberCol.red(), amberCol.green(), amberCol.blue(), 28));
         p->drawPolygon(trackPoly);
     }
 
-    // Back-corner vertical rank elevation axis (Rank #maxRank near floor -> Rank #1 at top)
+    // Back-corner vertical rank elevation axis
     const double backX = (-sinY >= 0.0) ? -hxF : hxF;
     const double backY = (-cosY >= 0.0) ? -hyF : hyF;
-    p->setPen(QPen(QColor(255, 255, 255, 52), 1.0, Qt::DashLine));
+    p->setPen(QPen(light ? QColor(20, 20, 22, 90) : QColor(255, 255, 255, 52), 1.0, Qt::DashLine));
     p->drawLine(project(backX, backY, 0.0).pt, project(backX, backY, wzForRank(0) + 0.12).pt);
 
     QFont axisFont(QStringLiteral("monospace"));
@@ -837,12 +844,11 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
     p->setFont(axisFont);
     for (int r = 0; r < maxRank; ++r) {
         const QPointF rp = project(backX, backY, wzForRank(r)).pt;
-        p->setPen(r == 0 ? QColor(QStringLiteral("#FDE68A")) : QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(r == 0 ? amberCol : inkMuted);
         p->drawText(QRectF(rp.x() - 28, rp.y() - 7, 24, 14), Qt::AlignRight | Qt::AlignVCenter,
                     QStringLiteral("#%1").arg(r + 1));
     }
 
-    // Floor labels along the camera-facing X edge (tokens) and Y edge (layers)
     const double frontYEdge = (-cosY >= 0.0) ? (hyF + 0.14) : (-hyF - 0.14);
     const double frontXEdge = (-sinY >= 0.0) ? (hxF + 0.16) : (-hxF - 0.16);
     const int tokStride = std::max(1, int(std::ceil(double(nP) / 14.0)));
@@ -851,7 +857,7 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
         if (pIdx % tokStride != 0 && pIdx != spinePos && pIdx != nP - 1)
             continue;
         const QPointF tp = project(wxForPos(pIdx), frontYEdge, 0.0).pt;
-        p->setPen(pIdx == spinePos ? QColor(QStringLiteral("#FDE68A")) : QColor(QStringLiteral("#94A3B8")));
+        p->setPen(pIdx == spinePos ? amberCol : inkMuted);
         const QString lbl = afm.elidedText(cleanTokenText(m_promptTokens[pIdx]), Qt::ElideRight, 58);
         p->drawText(QRectF(tp.x() - 30, tp.y() - 7, 60, 14), Qt::AlignCenter, lbl);
     }
@@ -860,7 +866,7 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
         if (lIdx % layStride != 0 && lIdx != m_selLayer && lIdx != nL - 1)
             continue;
         const QPointF lp = project(frontXEdge, wyForLayer(lIdx), 0.0).pt;
-        p->setPen(lIdx == m_selLayer ? m_secondary : QColor(QStringLiteral("#94A3B8")));
+        p->setPen(lIdx == m_selLayer ? secInk : inkMuted);
         p->drawText(QRectF(lp.x() - 22, lp.y() - 7, 44, 14), Qt::AlignCenter, m_layerLabels[lIdx]);
     }
 
@@ -949,17 +955,18 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
                     vd.border = QColor(253, 224, 71, 180);
                     vd.alpha = 0.35 + 0.58 * std::pow(prob, 0.5);
                 } else if (pinned) {
-                    vd.color = QColor(QStringLiteral("#23273A"));
-                    vd.border = QColor(255, 255, 255, 24);
+                    vd.color = QColor(light ? QStringLiteral("#C5C4BC") : QStringLiteral("#23273A"));
+                    vd.border = light ? QColor(20, 20, 22, 42) : QColor(255, 255, 255, 24);
                     vd.alpha = 0.09 + 0.16 * prob;
                 } else {
-                    const QColor baseHeat = probHeatColor(prob, m_bgColor.lighter(135), m_accent, m_secondary);
+                    const QColor baseHeat = probHeatColor(prob, light ? QColor(QStringLiteral("#DDDCD5")) : m_bgColor.lighter(135), m_accent, m_secondary);
                     const double rankFade = 1.0 - 0.12 * double(r);
                     vd.color = QColor::fromRgbF(baseHeat.redF() * rankFade,
                                                 baseHeat.greenF() * rankFade,
                                                 std::min(1.0, baseHeat.blueF() * (0.94 + 0.06 * rankFade)));
-                    vd.border = isSelected ? QColor(QStringLiteral("#FFFFFF"))
-                                           : QColor(255, 255, 255, r == 0 ? 75 : 35);
+                    vd.border = isSelected ? inkHi
+                                           : (light ? QColor(20, 20, 22, r == 0 ? 115 : 50)
+                                                    : QColor(255, 255, 255, r == 0 ? 75 : 35));
                     vd.alpha = std::clamp(0.14 + 0.78 * std::pow(prob, 0.55) * (r == 0 ? 1.0 : 0.72),
                                           0.12, 0.92);
                 }
@@ -1046,39 +1053,38 @@ void LogitLensCanvas::paintVolume(QPainter *p) {
         const bool isKey = (i == 0 || i + 1 == spineNodes.size() ||
                             (sn.rankIdx == 0 && (i == 0 || spineNodes[i - 1].rankIdx > 0)));
         if (isKey) {
-            p->setPen(QColor(QStringLiteral("#FEF08A")));
+            p->setPen(amberCol);
             p->drawText(QRectF(sn.pt.x() + 6, sn.pt.y() - 12, 72, 14),
                         Qt::AlignLeft | Qt::AlignVCenter,
                         QStringLiteral("%1 #%2").arg(m_layerLabels[sn.lIdx]).arg(sn.rankIdx + 1));
         }
     }
 
-    // HUD Header & Spine Legend
     QFont mono(QStringLiteral("monospace"));
     mono.setPixelSize(10);
     QFont headFont = mono;
     headFont.setBold(true);
     p->setFont(headFont);
-    p->setPen(QColor(QStringLiteral("#EEF2FF")));
+    p->setPen(inkHi);
     p->drawText(QRectF(14, 6, W - 28, 16), Qt::AlignLeft | Qt::AlignVCenter,
-                tr("3D J-VOLUME · %1L × %2 POS × TOP-%3").arg(nL).arg(nP).arg(maxRank));
+                tr("3D VOLUME · %1L × %2 × TOP-%3").arg(nL).arg(nP).arg(maxRank));
 
     p->setFont(mono);
-    p->setPen(QColor(QStringLiteral("#8E9BB8")));
+    p->setPen(inkMuted);
     p->drawText(QRectF(14, 6, W - 28, 16), Qt::AlignRight | Qt::AlignVCenter,
-                tr("Drag to orbit · Wheel to zoom · Click voxel to inspect"));
+                tr("Drag orbit · Wheel zoom · Click voxel"));
 
     if (spineTokenId >= 0) {
-        const QString badge = tr("GOLDEN SPINE (%1): \"%2\" @ pos %3 \"%4\"")
-                                  .arg(pinned ? tr("PINNED") : tr("EMITTED NEXT"))
+        const QString badge = tr("SPINE (%1): \"%2\" @ %3 \"%4\"")
+                                  .arg(pinned ? tr("PIN") : tr("NEXT"))
                                   .arg(cleanTokenText(spineTokenLabel))
                                   .arg(spinePos)
                                   .arg(cleanTokenText(m_promptTokens[spinePos]));
         const int bw = p->fontMetrics().horizontalAdvance(badge) + 18;
         const QRectF bRect(14, H - 28, std::min<double>(bw, W - 28), 20);
-        p->setPen(QPen(QColor(251, 191, 36, 160), 1.0));
-        p->setBrush(QColor(24, 18, 10, 210));
-        p->drawRoundedRect(bRect, 4, 4);
+        p->setPen(QPen(amberCol, 1.0));
+        p->setBrush(QColor(20, 20, 22, 236));
+        p->drawRect(bRect);
         p->setPen(QColor(QStringLiteral("#FDE68A")));
         p->drawText(bRect.adjusted(8, 0, -8, 0), Qt::AlignVCenter | Qt::AlignLeft, badge);
     }

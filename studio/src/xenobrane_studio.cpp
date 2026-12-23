@@ -1,4 +1,5 @@
 #include "xenobrane_studio.h"
+#include "brane_palette.h"
 
 #include <QByteArray>
 #include <QCursor>
@@ -110,56 +111,27 @@ void decodeOobField(const QVariantMap &tm, const QString &b64Key, const QString 
     }
 }
 
-// Luminous Cosmic Xenobrane fMRI terrain palette (Deep Indigo-Slate -> Crimson-Amber -> Molten Gold Summit)
-inline void shadeConsensusVertex(float z, float nx, float ny, float nz,
-                                 float &r, float &g, float &b) {
-    const float t = clampf(z, 0.f, 1.f);
-    float br, bg, bb;
-    if (t < 0.24f) {
-        const float u = t / 0.24f;
-        br = 0.09f + (0.28f - 0.09f) * u;
-        bg = 0.11f + (0.14f - 0.11f) * u;
-        bb = 0.22f + (0.28f - 0.22f) * u;
-    } else if (t < 0.56f) {
-        const float u = (t - 0.24f) / 0.32f;
-        br = 0.28f + (0.76f - 0.28f) * u;
-        bg = 0.14f + (0.22f - 0.14f) * u;
-        bb = 0.28f + (0.26f - 0.28f) * u;
-    } else if (t < 0.82f) {
-        const float u = (t - 0.56f) / 0.26f;
-        br = 0.76f + (0.96f - 0.76f) * u;
-        bg = 0.22f + (0.60f - 0.22f) * u;
-        bb = 0.26f + (0.18f - 0.26f) * u;
-    } else {
-        const float u = (t - 0.82f) / 0.18f;
-        br = 0.96f + (1.00f - 0.96f) * u;
-        bg = 0.60f + (0.92f - 0.60f) * u;
-        bb = 0.18f + (0.64f - 0.18f) * u;
-    }
-    const float l1 = std::max(0.f, nx * 0.42f + ny * 0.74f + nz * 0.52f);
-    const float l2 = std::max(0.f, nx * -0.58f + ny * 0.38f + nz * 0.72f);
-    const float spec = std::pow(std::max(0.f, ny * 0.62f + nz * 0.78f), 14.f) * (0.20f + 0.50f * t);
-    const float shade = 0.38f + 0.62f * l1 + 0.24f * l2 + 0.28f * t;
-    r = clampf(br * shade + spec * 0.95f, 0.f, 1.f);
-    g = clampf(bg * shade + spec * 0.85f, 0.f, 1.f);
-    b = clampf(bb * shade + spec * 0.65f, 0.f, 1.f);
-}
-
-inline void shadeDivergingVertex(float z, float nx, float ny, float nz,
+inline void shadeDivergingVertex(float z, float nx, float ny, float nz, bool light,
                                  const QColor &posCol, const QColor &negCol,
                                  float &r, float &g, float &b) {
     const float mag = clampf(std::abs(z), 0.f, 1.f);
     const QColor &c = (z >= 0.f) ? posCol : negCol;
-    const float br = 0.10f + (float(c.redF()) - 0.10f) * std::pow(mag, 0.72f);
-    const float bg = 0.12f + (float(c.greenF()) - 0.12f) * std::pow(mag, 0.72f);
-    const float bb = 0.20f + (float(c.blueF()) - 0.20f) * std::pow(mag, 0.72f);
     const float l1 = std::max(0.f, nx * 0.42f + ny * 0.74f + nz * 0.52f);
     const float l2 = std::max(0.f, nx * -0.55f + ny * 0.35f + nz * 0.75f);
-    const float spec = std::pow(std::max(0.f, ny * 0.60f + nz * 0.80f), 12.f) * (0.16f + 0.42f * mag);
-    const float shade = 0.42f + 0.58f * l1 + 0.22f * l2 + 0.24f * mag;
-    r = clampf(br * shade + spec, 0.f, 1.f);
-    g = clampf(bg * shade + spec, 0.f, 1.f);
-    b = clampf(bb * shade + spec, 0.f, 1.f);
+    const float mix = std::pow(mag, 0.72f);
+    if (light) {
+        const float baseR = 0.855f, baseG = 0.852f, baseB = 0.824f;
+        const float shade = 0.92f + 0.08f * l1 + 0.03f * l2;
+        r = clampf((baseR + (float(c.redF()) - baseR) * mix * 0.72f) * shade, 0.f, 1.f);
+        g = clampf((baseG + (float(c.greenF()) - baseG) * mix * 0.72f) * shade, 0.f, 1.f);
+        b = clampf((baseB + (float(c.blueF()) - baseB) * mix * 0.72f) * shade, 0.f, 1.f);
+    } else {
+        const float baseR = 0.04f, baseG = 0.04f, baseB = 0.06f;
+        const float shade = 0.48f + 0.52f * l1 + 0.20f * l2 + 0.20f * mag;
+        r = clampf((baseR + (float(c.redF()) - baseR) * mix) * shade, 0.f, 1.f);
+        g = clampf((baseG + (float(c.greenF()) - baseG) * mix) * shade, 0.f, 1.f);
+        b = clampf((baseB + (float(c.blueF()) - baseB) * mix) * shade, 0.f, 1.f);
+    }
 }
 
 inline void fidelityColor(float fid, float &r, float &g, float &b) {
@@ -2456,22 +2428,39 @@ bool XenobraneStudioItem::projectPt(float rx, float ry, float rz, float W, float
     return true;
 }
 
+void XenobraneStudioItem::setBgColor(const QColor &c) {
+    if (!c.isValid() || m_bgColor == c) return;
+    m_bgColor = c;
+    m_backdrop.clear();
+    m_fbDirty = true;
+    emit viewChanged();
+    update();
+}
+
 void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
     auto *bits = reinterpret_cast<std::uint32_t *>(m_fb.bits());
     const std::size_t nPix = static_cast<std::size_t>(W) * static_cast<std::size_t>(H);
+    const bool light = (m_bgColor.lightnessF() > 0.5);
     if (m_backdrop.size() != nPix) {
         m_backdrop.resize(nPix);
-        const float cx = W * 0.5f, cy = H * 0.46f;
-        const float invR = 1.f / std::max(1.f, std::min(W, H) * 0.72f);
+        const float cx = W * 0.5f, cy = H * 0.48f;
+        const float invR = 1.f / std::max(1.f, std::min(W, H) * 0.85f);
+        const float er = float(m_bgColor.red());
+        const float eg = float(m_bgColor.green());
+        const float eb = float(m_bgColor.blue());
+        const float lift = light ? 4.f : 4.f;
+        const float cr = std::min(255.f, er + lift);
+        const float cg = std::min(255.f, eg + lift);
+        const float cb = std::min(255.f, eb + lift);
         for (int y = 0; y < H; ++y) {
             std::uint32_t *row = m_backdrop.data() + static_cast<std::size_t>(y) * W;
             const float dy = (y - cy) * invR;
             for (int x = 0; x < W; ++x) {
                 const float dx = (x - cx) * invR;
                 const float d = std::min(1.f, std::sqrt(dx * dx + dy * dy));
-                const int r = int(20.f + (7.f - 20.f) * d);
-                const int g = int(26.f + (9.f - 26.f) * d);
-                const int b = int(48.f + (18.f - 48.f) * d);
+                const int r = int(cr + (er - cr) * d);
+                const int g = int(cg + (eg - cg) * d);
+                const int b = int(cb + (eb - cb) * d);
                 row[x] = 0xFF000000u | (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(b);
             }
         }
@@ -2497,6 +2486,12 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
     const auto &atlas = activeAtlas();
     const bool useFidShade = m_showFidelityOverlay && atlas.hasLayoutFidelity &&
                              static_cast<int>(atlas.curZFid.size()) == kNGrid;
+    const bool isAutobrane = (m_braneSpace == QLatin1String("autobrane"));
+    const ModelTrace *autoTr = isAutobrane ? activeAutobraneTrace() : nullptr;
+    const QString paletteKey = isAutobrane
+                                   ? (autoTr ? autoTr->modelId : m_focusModel)
+                                   : (!m_focusModel.isEmpty() ? m_focusModel : QStringLiteral("xenobrane"));
+    const auto braneProf = BranePalette::profileFor(paletteKey, light);
 
     for (int j = 0; j < kNLat; ++j) {
         const float latN = -1.f + 2.f * float(j) / float(kNLat - 1);
@@ -2556,9 +2551,9 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
             if (useFidShade) {
                 shadeFidelityVertex(zb, atlas.curZFid[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
             } else if (m_curTerrainDiverging) {
-                shadeDivergingVertex(zb, nx1, nry, nrz, m_divPosCol, m_divNegCol, v.r, v.g, v.b);
+                shadeDivergingVertex(zb, nx1, nry, nrz, light, m_divPosCol, m_divNegCol, v.r, v.g, v.b);
             } else {
-                shadeConsensusVertex(zb, nx1, nry, nrz, v.r, v.g, v.b);
+                BranePalette::shadeVertex3D(braneProf, zb, nx1, nry, nrz, light, v.r, v.g, v.b);
             }
         }
     }
@@ -2579,6 +2574,9 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
         const float dw0dy = (c.sx - b.sx) * invArea;
         const float dw1dx = (c.sy - a.sy) * invArea;
         const float dw1dy = (a.sx - c.sx) * invArea;
+        const float dhdx = dw0dx * (a.h - c.h) + dw1dx * (b.h - c.h);
+        const float dhdy = dw0dy * (a.h - c.h) + dw1dy * (b.h - c.h);
+        const float gradH = std::hypot(dhdx, dhdy);
 
         const float px0 = float(x0) + 0.5f;
         const float py0 = float(y0) + 0.5f;
@@ -2605,14 +2603,14 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
                 platRow[x] = w0 * a.latN + w1 * b.latN + w2 * c.latN;
                 pvalRow[x] = 1;
 
-                const float ph = std::abs(w0 * a.h + w1 * b.h + w2 * c.h);
-                const float sPh = ph * 10.f + 0.5f;
-                const float frac = sPh - float(int(sPh));
-                const float cl = 1.f - smoothstepf(0.f, 0.055f, std::abs(frac - 0.5f));
-                const float dark = 1.f - 0.24f * cl;
-                const int cr = int(clampf((w0 * a.r + w1 * b.r + w2 * c.r) * dark, 0.f, 1.f) * 255.f);
-                const int cg = int(clampf((w0 * a.g + w1 * b.g + w2 * c.g) * dark, 0.f, 1.f) * 255.f);
-                const int cb = int(clampf((w0 * a.b + w1 * b.b + w2 * c.b) * dark, 0.f, 1.f) * 255.f);
+                const float ph = w0 * a.h + w1 * b.h + w2 * c.h;
+                float fr = w0 * a.r + w1 * b.r + w2 * c.r;
+                float fg = w0 * a.g + w1 * b.g + w2 * c.g;
+                float fb = w0 * a.b + w1 * b.b + w2 * c.b;
+                BranePalette::applyFineContour3D(braneProf, ph, gradH, fr, fg, fb);
+                const int cr = int(clampf(fr, 0.f, 1.f) * 255.f);
+                const int cg = int(clampf(fg, 0.f, 1.f) * 255.f);
+                const int cb = int(clampf(fb, 0.f, 1.f) * 255.f);
                 row[x] = 0xFF000000u | (std::uint32_t(cr) << 16) | (std::uint32_t(cg) << 8) | std::uint32_t(cb);
             }
             w0Row += dw0dy;
@@ -3054,6 +3052,9 @@ void XenobraneStudioItem::wheelEvent(QWheelEvent *event) {
 
 void XenobraneStudioItem::drawSculptHandles(QPainter *painter, int W, int H, float wEase) {
     if (m_pins.empty()) return;
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor cardBg = light ? QColor(236, 235, 230, 244) : QColor(9, 9, 12, 244);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
     QFont pf(QStringLiteral("monospace"), 8, QFont::Bold);
     QFontMetrics pfm(pf);
 
@@ -3081,33 +3082,29 @@ void XenobraneStudioItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         const bool isNeg = (pin.deltaBeta < -0.04);
         const bool isActive = (m_draggingPinIdx == i || m_hoveredPinIdx == i);
 
-        const QColor col = isPos ? (pin.locked ? QColor(QStringLiteral("#FBBF24")) : QColor(QStringLiteral("#34D399")))
-                                 : (isNeg ? (pin.locked ? QColor(QStringLiteral("#C084FC")) : QColor(QStringLiteral("#818CF8")))
-                                          : QColor(QStringLiteral("#CBD5E1")));
+        const QColor col = isPos ? (light ? QColor(QStringLiteral("#B4690E")) : QColor(QStringLiteral("#F59E0B")))
+                                 : (isNeg ? (light ? QColor(QStringLiteral("#0369A1")) : QColor(QStringLiteral("#38BDF8")))
+                                          : (light ? QColor(QStringLiteral("#52514A")) : QColor(QStringLiteral("#A1A1AA"))));
 
-        const double baseR = isNeg ? 10.5 : 8.5;
+        const double baseR = isNeg ? 10.0 : 8.0;
         painter->setBrush(Qt::NoBrush);
-        painter->setPen(QPen(col, isActive ? 2.2 : 1.5, isNeg ? Qt::DashLine : Qt::SolidLine));
+        painter->setPen(QPen(col, isActive ? 2.0 : 1.4, isNeg ? Qt::DashLine : Qt::SolidLine));
         painter->drawEllipse(basePt, baseR, baseR * 0.62);
 
-        const double beamW = 2.0 + 1.4 * std::min(2.0, std::abs(pin.deltaBeta));
-        QColor glowCol = col;
-        glowCol.setAlpha(95);
-        painter->setPen(QPen(glowCol, beamW + 4.0, Qt::SolidLine, Qt::RoundCap));
-        painter->drawLine(basePt, orbPt);
-        painter->setPen(QPen(col, beamW, Qt::SolidLine, Qt::RoundCap));
+        const double beamW = 1.6 + 1.0 * std::min(2.0, std::abs(pin.deltaBeta));
+        painter->setPen(QPen(col, beamW, Qt::SolidLine, Qt::FlatCap));
         painter->drawLine(basePt, orbPt);
 
-        const double orbR = isActive ? 8.8 : 7.4;
+        const double orbR = isActive ? 8.5 : 7.0;
         if (pin.locked || isActive) {
-            const double pulse = orbR + 3.2 + 1.8 * std::sin(m_animSec * 7.0 + i);
+            const double pulse = orbR + 3.0 + 1.5 * std::sin(m_animSec * 7.0 + i);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(col, pin.locked ? 2.0 : 1.5));
-            painter->drawEllipse(orbPt, pulse, pulse);
+            painter->setPen(QPen(col, 1.3));
+            painter->drawRect(QRectF(orbPt.x() - pulse, orbPt.y() - pulse, pulse * 2.0, pulse * 2.0));
         }
-        painter->setBrush(QColor(11, 15, 28, 245));
-        painter->setPen(QPen(col, isActive ? 2.6 : 2.0));
-        painter->drawEllipse(orbPt, orbR, orbR);
+        painter->setBrush(cardBg);
+        painter->setPen(QPen(col, isActive ? 2.2 : 1.6));
+        painter->drawRect(QRectF(orbPt.x() - orbR, orbPt.y() - orbR, orbR * 2.0, orbR * 2.0));
 
         painter->setFont(pf);
         painter->setPen(col);
@@ -3122,7 +3119,7 @@ void XenobraneStudioItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         const QString tag = QStringLiteral("%1 %2 %3%4")
                                 .arg(isNeg ? QString::fromUtf8("⊘") : (isPos ? QString::fromUtf8("▲") : QStringLiteral("·")))
                                 .arg(strTxt, pin.label.left(20))
-                                .arg(pin.locked ? QStringLiteral(" [LOCK]") : QString());
+                                .arg(pin.locked ? QStringLiteral(" [L]") : QString());
         const double tw = pfm.horizontalAdvance(tag) + 12.0;
         const double th = 18.0;
         double px = orbPt.x() + 13.0;
@@ -3130,10 +3127,10 @@ void XenobraneStudioItem::drawSculptHandles(QPainter *painter, int W, int H, flo
         const QRectF pill(std::clamp(px, 8.0, std::max(8.0, double(W) - tw - 8.0)),
                           std::clamp(orbPt.y() - th * 0.5, 48.0, std::max(48.0, double(H) - th - 10.0)),
                           tw, th);
-        painter->setBrush(QColor(11, 15, 28, 242));
-        painter->setPen(QPen(col, (pin.locked || isActive) ? 1.8 : 1.2));
-        painter->drawRoundedRect(pill, 4.0, 4.0);
-        painter->setPen(isActive ? QColor(QStringLiteral("#FFFFFF")) : col);
+        painter->setBrush(cardBg);
+        painter->setPen(QPen(col, (pin.locked || isActive) ? 1.6 : 1.1));
+        painter->drawRect(pill);
+        painter->setPen(isActive ? inkHi : col);
         painter->drawText(pill, Qt::AlignCenter, tag);
 
         pin.baseScr = basePt;
@@ -3150,8 +3147,9 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     Q_UNUSED(fromCanvas);
     const auto &atlas = activeAtlas();
     if (primaryId < 0 || primaryId >= static_cast<int>(atlas.concepts.size())) return;
+    const bool light = (m_bgColor.lightnessF() > 0.5);
     const auto &c0 = atlas.concepts[static_cast<std::size_t>(primaryId)];
-    QColor domCol(QStringLiteral("#F59E0B"));
+    QColor domCol(light ? QStringLiteral("#B4690E") : QStringLiteral("#F59E0B"));
     QString domName;
     if (c0.domainId >= 0 && std::size_t(c0.domainId) < atlas.domains.size()) {
         domCol = atlas.domains[static_cast<std::size_t>(c0.domainId)].color;
@@ -3189,22 +3187,24 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     const double cy = std::clamp(anchorPt.y() - cardH * 0.5, 52.0, std::max(52.0, double(H) - cardH - 36.0));
     const QRectF card(std::clamp(cx, 12.0, std::max(12.0, double(W) - cardW - 12.0)), cy, cardW, cardH);
 
-    painter->setPen(QPen(domCol, 1.2, Qt::DashLine));
+    // Matte carbon inspector card (high contrast in both Daylight and Obsidian, matching StudioTip)
+    painter->setPen(QPen(light ? QColor(QStringLiteral("#141416")) : domCol, 1.0, Qt::DashLine));
     painter->drawLine(anchorPt, QPointF(card.left() < anchorPt.x() ? card.right() : card.left(),
                                         card.center().y()));
 
-    painter->setBrush(QColor(11, 15, 28, 240));
-    painter->setPen(QPen(domCol, 1.4));
-    painter->drawRoundedRect(card, 5.0, 5.0);
+    painter->setBrush(QColor(20, 20, 22, 246));
+    painter->setPen(QPen(QColor(QStringLiteral("#3C3C46")), 1.0));
+    painter->drawRect(card);
+    painter->fillRect(QRectF(card.left(), card.top(), cardW, 2.0), domCol);
 
     painter->setFont(titleFont);
-    painter->setPen(QColor(QStringLiteral("#FFFFFF")));
-    painter->drawText(QRectF(card.left() + 10.0, card.top() + 6.0, cardW - 20.0, 16.0),
+    painter->setPen(QColor(QStringLiteral("#F2F1EC")));
+    painter->drawText(QRectF(card.left() + 10.0, card.top() + 7.0, cardW - 20.0, 16.0),
                       Qt::AlignLeft | Qt::AlignVCenter, title);
 
     painter->setFont(subFont);
-    painter->setPen(domCol);
-    painter->drawText(QRectF(card.left() + 10.0, card.top() + 23.0, cardW - 20.0, 14.0),
+    painter->setPen(domCol.lighter(115));
+    painter->drawText(QRectF(card.left() + 10.0, card.top() + 24.0, cardW - 20.0, 14.0),
                       Qt::AlignLeft | Qt::AlignVCenter, meta);
 
     for (int i = 0; i < nSub; ++i) {
@@ -3214,7 +3214,7 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
         const QString line = QStringLiteral("· %1 (%2%3)")
                                  .arg(cs.name.left(22), sh.cosVal >= 0.f ? QStringLiteral("+") : QString())
                                  .arg(sh.cosVal, 0, 'f', 2);
-        painter->setPen(QColor(QStringLiteral("#CBD5E1")));
+        painter->setPen(QColor(QStringLiteral("#A8A79F")));
         painter->drawText(QRectF(card.left() + 10.0, card.top() + 42.0 + i * 14.0, cardW - 20.0, 14.0),
                           Qt::AlignLeft | Qt::AlignVCenter, line);
     }
@@ -3244,12 +3244,38 @@ void XenobraneStudioItem::paint(QPainter *painter) {
     const auto &atlas = activeAtlas();
     const bool isAutobrane = (m_braneSpace == QLatin1String("autobrane"));
     const ModelTrace *autoTr = isAutobrane ? activeAutobraneTrace() : nullptr;
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor tagBg = light ? QColor(236, 235, 230, 236) : QColor(9, 9, 12, 234);
+    const QColor activeBg = light ? QColor(20, 20, 22, 245) : QColor(242, 242, 245, 245);
+    const QColor activeFg = light ? QColor(QStringLiteral("#F2F1EC")) : QColor(QStringLiteral("#050507"));
+    const QColor amberCol = light ? QColor(QStringLiteral("#B4690E")) : QColor(QStringLiteral("#F59E0B"));
+    const QColor cyanCol = light ? QColor(QStringLiteral("#0369A1")) : QColor(QStringLiteral("#38BDF8"));
 
     if (m_fbDirty) {
-        // PASS 1: Solid shaded 3D active terrain (writes Z-buffer & pixel-exact surface pick buffer)
+        const QString paletteKey = isAutobrane
+                                       ? (autoTr ? autoTr->modelId : m_focusModel)
+                                       : (!m_focusModel.isEmpty() ? m_focusModel : QStringLiteral("xenobrane"));
+        const auto braneProf = BranePalette::profileFor(paletteKey, light);
+        const QColor wCol = BranePalette::toQColor(braneProf.wire);
+        const QColor glCol = BranePalette::toQColor(braneProf.ghostLower);
+        const QColor guCol = BranePalette::toQColor(braneProf.ghostUpper);
+
+        // PASS 1: On-theme Z-buffered elevation gradient + fine contours
         rasterizeTerrain(W, H, wEase);
 
-        // PASS 2: Lower Ghost Branes (coral/rose wireframes with X-ray blend)
+        // PASS 1B: Crisp fine hidden-line wireframe mesh hugging the active cortical surface
+        if (m_coarseAct.size() == kCoarseGrid) {
+            const int wireAlpha = braneProf.darkFloor
+                                      ? (detailedMesh() ? 132 : 92)
+                                      : (detailedMesh() ? 148 : 104);
+            rasterizeWireMesh(m_coarseAct, 0.002f, kActiveHScale,
+                              wCol.red(), wCol.green(), wCol.blue(),
+                              wireAlpha, 0.92f, false, 0.025f, W, H, wEase);
+        }
+
+        // PASS 2: Lower Ghost Branes (architectural stacked planes)
         std::vector<const GhostLayer *> lowerGhosts;
         std::vector<const GhostLayer *> upperGhosts;
         for (const auto &g : m_activeGhosts) {
@@ -3262,8 +3288,10 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                   [](const GhostLayer *a, const GhostLayer *b) { return a->yOff < b->yOff; });
 
         for (const auto *g : lowerGhosts) {
-            rasterizeWireMesh(g->coarse, g->yOff, g->hScale, g->r, g->g, g->b, g->alpha,
-                              1.05f, true, 0.015f, W, H, wEase);
+            const int ga = std::clamp(int(g->alpha * (light ? 0.68f : 0.66f)), 22, 114);
+            rasterizeWireMesh(g->coarse, g->yOff, g->hScale,
+                              glCol.red(), glCol.green(), glCol.blue(), ga,
+                              0.92f, true, 0.015f, W, H, wEase);
         }
 
         // PASS 3: Multi-model colored activation overlay wireframes right above the active terrain!
@@ -3272,23 +3300,28 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             for (const auto &tr : m_traces) {
                 if (!tr.hasXenobrane || !m_visibleModels.contains(tr.modelId) ||
                     tr.activeCoarse.size() != kCoarseGrid) continue;
+                QColor mc = tr.color;
+                if (light && mc.lightnessF() > 0.56) mc = mc.darker(135);
                 rasterizeWireMesh(tr.activeCoarse, 0.025f + mi * 0.022f, kActiveHScale * 0.94f,
-                                  tr.color.red(), tr.color.green(), tr.color.blue(), detailedMesh() ? 128 : 92,
+                                  mc.red(), mc.green(), mc.blue(), detailedMesh() ? 155 : 118,
                                   1.0f, false, 0.035f, W, H, wEase);
                 ++mi;
             }
         }
 
-        // PASS 4: Frozen Golden Continent Canopy Wireframe
+        // PASS 4: Frozen Continent Canopy Wireframe
         if (m_showWire) {
-            rasterizeWireMesh(atlas.coarseCan, kCanopyYOff, kCanopyHScale, 253, 224, 71, 68,
-                              0.92f, false, 0.03f, W, H, wEase);
+            rasterizeWireMesh(atlas.coarseCan, kCanopyYOff, kCanopyHScale,
+                              guCol.red(), guCol.green(), guCol.blue(),
+                              light ? 64 : 56, 0.85f, false, 0.03f, W, H, wEase);
         }
 
-        // PASS 5: Upper Ghost Branes (crisp cyan wireframes)
+        // PASS 5: Upper Ghost Branes
         for (const auto *g : upperGhosts) {
-            rasterizeWireMesh(g->coarse, g->yOff, g->hScale, g->r, g->g, g->b, g->alpha,
-                              1.05f, false, 0.02f, W, H, wEase);
+            const int ga = std::clamp(int(g->alpha * (light ? 0.66f : 0.64f)), 22, 114);
+            rasterizeWireMesh(g->coarse, g->yOff, g->hScale,
+                              guCol.red(), guCol.green(), guCol.blue(), ga,
+                              0.92f, false, 0.02f, W, H, wEase);
         }
 
         m_fbDirty = false;
@@ -3299,6 +3332,17 @@ void XenobraneStudioItem::paint(QPainter *painter) {
 
     painter->drawImage(0, 0, m_fb);
     painter->setRenderHint(QPainter::Antialiasing, true);
+
+    // Subtle 10px architectural `+` registration crosshairs in the 4 drafting corners
+    {
+        painter->setPen(QPen(light ? QColor(20, 20, 22, 48) : QColor(242, 242, 245, 42), 1.0));
+        const double m = 12.0, arm = 4.0;
+        const QPointF corners[4] = {{m, m}, {W - m, m}, {m, H - m}, {W - m, H - m}};
+        for (const QPointF &c : corners) {
+            painter->drawLine(QPointF(c.x() - arm, c.y()), QPointF(c.x() + arm, c.y()));
+            painter->drawLine(QPointF(c.x(), c.y() - arm), QPointF(c.x(), c.y() + arm));
+        }
+    }
 
     const int nL = numTaps();
     const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, nL - 1));
@@ -3326,14 +3370,13 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             const double tw = tfm.horizontalAdvance(lbl) + 10.0;
             const QRectF r(std::max(4.0, sx - tw - 4.0), sy - 8.0, tw, 16.0);
             const bool isHov = (!isActive && m_hoveredLayerTag == lIdx);
-            const QColor col = isActive ? QColor(QStringLiteral("#FDE047"))
-                                        : (isUp ? QColor(QStringLiteral("#38BDF8"))
-                                                : QColor(QStringLiteral("#FA7A6B")));
-            painter->setBrush(isActive ? QColor(34, 24, 10, 232)
-                                       : (isHov ? QColor(28, 22, 36, 235) : QColor(11, 15, 28, 212)));
-            painter->setPen(QPen(col, (isActive || isHov) ? 1.5 : 0.9));
-            painter->drawRoundedRect(r, 3.0, 3.0);
-            painter->setPen(isActive ? QColor(QStringLiteral("#FEF08A")) : col);
+            const QColor col = isActive ? inkHi
+                                        : (isUp ? (light ? QColor(QStringLiteral("#3B424D")) : QColor(QStringLiteral("#9CA3AF")))
+                                                : (light ? QColor(QStringLiteral("#6E655D")) : QColor(QStringLiteral("#7A7A86"))));
+            painter->setBrush(isActive ? activeBg : (isHov ? (light ? QColor(218, 217, 210, 245) : QColor(24, 24, 30, 245)) : tagBg));
+            painter->setPen(QPen(isActive ? inkHi : (isHov ? inkHi : col), (isActive || isHov) ? 1.2 : 0.9));
+            painter->drawRect(r);
+            painter->setPen(isActive ? activeFg : (isHov ? inkHi : col));
             painter->drawText(r, Qt::AlignCenter, lbl);
             if (!isActive) m_layerTagHits.push_back(LayerTagHit{r, lIdx});
         };
@@ -3342,7 +3385,7 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             drawEdgeTag(g.layerIdx, g.yOff, g.hScale, false, g.yOff > 0.f);
         }
         drawEdgeTag(dIdx, 0.f, kActiveHScale, true, false,
-                    QStringLiteral("ACTIVE · %1").arg(dIdx < labels.size() ? labels[dIdx] : QStringLiteral("D%1").arg(dIdx)));
+                    dIdx < labels.size() ? labels[dIdx] : QStringLiteral("D%1").arg(dIdx));
     }
 
     // PASS 7: Optional Domain Continent Labels
@@ -3369,10 +3412,10 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             }
             if (ov) continue;
             placedDom.push_back(box);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(11, 15, 28, 198));
-            painter->drawRoundedRect(box, 2.5, 2.5);
-            painter->setPen(dm.color);
+            painter->setPen(QPen(light ? QColor(20, 20, 22, 60) : QColor(242, 242, 245, 50), 0.8));
+            painter->setBrush(tagBg);
+            painter->drawRect(box);
+            painter->setPen(light ? dm.color.darker(145) : dm.color);
             painter->drawText(box, Qt::AlignCenter, lbl);
         }
     }
@@ -3391,13 +3434,13 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             if (wEase > 0.55f && rz < -0.05f) continue;
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
             if (sx < 8 || sx > W - 8 || sy < 44 || sy > H - 16) continue;
-            painter->setPen(QPen(QColor(8, 12, 22, 200), 1.0));
+            painter->setPen(QPen(inkHi, 0.8));
             painter->setBrush(fidelityQColor(c.layoutFidelity));
-            painter->drawEllipse(QPointF(sx, sy), 2.8, 2.8);
+            painter->drawRect(QRectF(sx - 2.2, sy - 2.2, 4.4, 4.4));
         }
     }
 
-    // PASS 8: Multi-Model Thought-Flight Ribbons + Glowing Per-Model Beacons
+    // PASS 8: Multi-Model Thought-Flight Ribbons + Model-Coded Beacons
     if (m_showRibbons) {
         for (const auto &tr : m_traces) {
             if (isAutobrane) {
@@ -3405,6 +3448,8 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             } else {
                 if (!tr.hasXenobrane || !m_visibleModels.contains(tr.modelId) || tr.ribbonLonLat.empty()) continue;
             }
+            QColor mCol = tr.color;
+            if (light && mCol.lightnessF() > 0.54) mCol = mCol.darker(140);
             bool hasPrev = false;
             QPointF prevP;
             float prevLon = 0.f;
@@ -3423,14 +3468,14 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                 const QPointF pp(sx, sy);
                 if (hasPrev && (wEase > 0.5f || std::abs(ln - prevLon) < 0.95f)) {
                     const float age = float(t + 1) / float(nPts);
-                    QColor c = tr.color;
-                    c.setAlpha(int((0.35f + 0.65f * age) * 255.f));
-                    painter->setPen(QPen(c, 1.5 + 1.8 * age, Qt::SolidLine, Qt::RoundCap));
+                    QColor c = mCol;
+                    c.setAlpha(int((0.40f + 0.60f * age) * 255.f));
+                    painter->setPen(QPen(c, 1.4 + 1.6 * age, Qt::SolidLine, Qt::FlatCap));
                     painter->drawLine(prevP, pp);
                 }
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(tr.color);
-                painter->drawEllipse(pp, 2.2, 2.2);
+                painter->setBrush(mCol);
+                painter->drawRect(QRectF(pp.x() - 1.8, pp.y() - 1.8, 3.6, 3.6));
                 prevP = pp;
                 prevLon = ln;
                 hasPrev = true;
@@ -3438,13 +3483,13 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                 hasLast = true;
             }
             if (hasLast) {
-                const double pulse = 7.0 + 2.0 * std::sin(m_animSec * 6.5);
+                const double pulse = 6.5 + 1.8 * std::sin(m_animSec * 6.5);
                 painter->setBrush(Qt::NoBrush);
-                painter->setPen(QPen(QColor(tr.color.red(), tr.color.green(), tr.color.blue(), 175), 1.6));
-                painter->drawEllipse(lastPt, pulse, pulse);
-                painter->setBrush(Qt::white);
-                painter->setPen(QPen(tr.color, 2.2));
-                painter->drawEllipse(lastPt, 4.2, 4.2);
+                painter->setPen(QPen(QColor(mCol.red(), mCol.green(), mCol.blue(), 175), 1.3));
+                painter->drawRect(QRectF(lastPt.x() - pulse, lastPt.y() - pulse, pulse * 2.0, pulse * 2.0));
+                painter->setBrush(light ? QColor(QStringLiteral("#ECEBE6")) : QColor(QStringLiteral("#050507")));
+                painter->setPen(QPen(mCol, 2.0));
+                painter->drawRect(QRectF(lastPt.x() - 3.8, lastPt.y() - 3.8, 7.6, 7.6));
             }
         }
     }
@@ -3510,16 +3555,14 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             nodes[static_cast<std::size_t>(l)] = PillarNode{QPointF(sx, sy), l, diff, ln, true};
         }
 
-        QPen glowPen(QColor(244, 114, 182, 92), 5.2, Qt::SolidLine, Qt::RoundCap);
-        QPen dashPen(QColor(244, 114, 182, 238), 2.4, Qt::CustomDashLine, Qt::RoundCap);
-        dashPen.setDashPattern({5.0, 3.5});
+        const QColor spineCol = light ? QColor(QStringLiteral("#9D174D")) : QColor(QStringLiteral("#F472B6"));
+        QPen dashPen(spineCol, 1.8, Qt::CustomDashLine, Qt::FlatCap);
+        dashPen.setDashPattern({4.0, 3.0});
         for (int l = 1; l < nL; ++l) {
             const auto &a = nodes[static_cast<std::size_t>(l - 1)];
             const auto &b = nodes[static_cast<std::size_t>(l)];
             if (!a.ok || !b.ok) continue;
             if (wEase <= 0.5f && std::abs(a.lon - b.lon) >= 0.95f) continue;
-            painter->setPen(glowPen);
-            painter->drawLine(a.pt, b.pt);
             painter->setPen(dashPen);
             painter->drawLine(a.pt, b.pt);
         }
@@ -3529,26 +3572,24 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             const bool isCur = (nd.layer == dIdx);
             const bool isUp = (float(nd.layer) > float(m_depthT));
             if (isCur) {
-                painter->setBrush(QColor(QStringLiteral("#FDE047")));
-                painter->setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1.8));
-                painter->drawEllipse(nd.pt, 5.2, 5.2);
+                painter->setBrush(amberCol);
+                painter->setPen(QPen(inkHi, 1.4));
+                painter->drawRect(QRectF(nd.pt.x() - 4.0, nd.pt.y() - 4.0, 8.0, 8.0));
             } else {
                 painter->setPen(Qt::NoPen);
-                painter->setBrush(isUp ? QColor(QStringLiteral("#38BDF8")) : QColor(QStringLiteral("#FA7A6B")));
-                painter->drawEllipse(nd.pt, 3.6, 3.6);
+                painter->setBrush(isUp ? cyanCol : spineCol);
+                painter->drawRect(QRectF(nd.pt.x() - 2.6, nd.pt.y() - 2.6, 5.2, 5.2));
             }
             if (isCur || nd.layer == 0 || nd.layer == nL - 1) {
                 QFont nf(QStringLiteral("monospace"), isCur ? 9 : 8, isCur ? QFont::Bold : QFont::DemiBold);
                 painter->setFont(nf);
                 const QString lbl = (nd.layer < labels.size()) ? labels[nd.layer] : QStringLiteral("D%1").arg(nd.layer);
-                const QColor bCol = isCur ? QColor(QStringLiteral("#FDE047"))
-                                          : (isUp ? QColor(QStringLiteral("#7DD3FC"))
-                                                  : QColor(QStringLiteral("#FDA4AF")));
+                const QColor bCol = isCur ? activeFg : (isUp ? cyanCol : spineCol);
                 QFontMetrics nfm(nf);
                 const QRectF bRect(nd.pt.x() + 7.0, nd.pt.y() - 7.0, nfm.horizontalAdvance(lbl) + 8.0, 14.0);
-                painter->setPen(Qt::NoPen);
-                painter->setBrush(QColor(11, 15, 28, 224));
-                painter->drawRoundedRect(bRect, 2.5, 2.5);
+                painter->setPen(QPen(isCur ? inkHi : bCol, 0.9));
+                painter->setBrush(isCur ? activeBg : tagBg);
+                painter->drawRect(bRect);
                 painter->setPen(bCol);
                 painter->drawText(bRect, Qt::AlignCenter, lbl);
             }
@@ -3576,29 +3617,31 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
             if (spotlight) {
                 const float sim = (id < static_cast<int>(m_rawSims.size())) ? m_rawSims[static_cast<std::size_t>(id)] : 0.f;
-                drawPeakCallout(painter, {sx, sy}, c.name, sim, QColor("#f4b75b"));
+                drawPeakCallout(painter, {sx, sy}, c.name, sim, amberCol);
                 break;
             }
             if (sx < 14 || sx > W - 150 || sy < 56 || sy > H - 46) continue;
 
-            const QColor col = (c.domainId >= 0 && std::size_t(c.domainId) < atlas.domains.size())
-                                   ? atlas.domains[static_cast<std::size_t>(c.domainId)].color
-                                   : QColor(QStringLiteral("#F59E0B"));
+            QColor col = (c.domainId >= 0 && std::size_t(c.domainId) < atlas.domains.size())
+                             ? atlas.domains[static_cast<std::size_t>(c.domainId)].color
+                             : amberCol;
+            if (light && col.lightnessF() > 0.52) col = col.darker(145);
             painter->setPen(QPen(col, 1.4));
-            painter->setBrush(Qt::white);
-            painter->drawEllipse(QPointF(sx, sy), rank == 0 ? 4.2 : 3.2, rank == 0 ? 4.2 : 3.2);
+            painter->setBrush(tagBg);
+            const double sr = rank == 0 ? 3.8 : 2.8;
+            painter->drawRect(QRectF(sx - sr, sy - sr, sr * 2.0, sr * 2.0));
 
-            const QString txt = QStringLiteral("%1. %2").arg(rank + 1).arg(c.name.left(24));
+            const QString txt = c.name.left(24);
             const QRectF box(sx + 8.0, sy - 8.0, fm.horizontalAdvance(txt) + 10.0, 16.0);
             bool ov = false;
             for (const auto &ex : placed)
                 if (box.adjusted(-3, -2, 3, 2).intersects(ex)) { ov = true; break; }
             if (ov) continue;
             placed.push_back(box);
-            painter->setBrush(QColor(11, 15, 28, 236));
-            painter->setPen(QPen(col, rank == 0 ? 1.4 : 1.0));
-            painter->drawRoundedRect(box, 3.0, 3.0);
-            painter->setPen(QColor(QStringLiteral("#FFFFFF")));
+            painter->setBrush(tagBg);
+            painter->setPen(QPen(rank == 0 ? inkHi : col, rank == 0 ? 1.2 : 0.9));
+            painter->drawRect(box);
+            painter->setPen(inkHi);
             painter->drawText(box, Qt::AlignCenter, txt);
         }
     }
@@ -3611,22 +3654,22 @@ void XenobraneStudioItem::paint(QPainter *painter) {
         rotWorld(wx, wy, wz, rx, ry, rz);
         if ((wEase < 0.55f || rz > -0.05f) && projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
             const QPointF pt(sx, sy);
-            const double pulse = 7.5 + 2.5 * std::sin(m_animSec * 6.0);
+            const double pulse = 7.0 + 2.2 * std::sin(m_animSec * 6.0);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(QColor(QStringLiteral("#FDE047")), 2.0));
-            painter->drawEllipse(pt, pulse, pulse);
-            painter->setBrush(QColor(QStringLiteral("#FDE047")));
-            painter->drawEllipse(pt, 4.2, 4.2);
+            painter->setPen(QPen(amberCol, 1.6));
+            painter->drawRect(QRectF(pt.x() - pulse, pt.y() - pulse, pulse * 2.0, pulse * 2.0));
+            painter->setBrush(amberCol);
+            painter->drawRect(QRectF(pt.x() - 3.5, pt.y() - 3.5, 7.0, 7.0));
 
             QFont pf(QStringLiteral("monospace"), 9, QFont::Bold);
             painter->setFont(pf);
             QFontMetrics pfm(pf);
             const QString tag = QString::fromUtf8("★ ") + c.name.left(26);
             const QRectF box(sx + 12.0, sy - 9.0, pfm.horizontalAdvance(tag) + 12.0, 18.0);
-            painter->setBrush(QColor(11, 15, 28, 240));
-            painter->setPen(QPen(QColor(QStringLiteral("#FDE047")), 1.4));
-            painter->drawRoundedRect(box, 4.0, 4.0);
-            painter->setPen(QColor(QStringLiteral("#FEF08A")));
+            painter->setBrush(activeBg);
+            painter->setPen(QPen(amberCol, 1.2));
+            painter->drawRect(box);
+            painter->setPen(activeFg);
             painter->drawText(box, Qt::AlignCenter, tag);
         }
     }
@@ -3639,7 +3682,7 @@ void XenobraneStudioItem::paint(QPainter *painter) {
         int probeNum = 0;
         QFont pf(QStringLiteral("monospace"), 9, QFont::Bold);
         painter->setFont(pf);
-        const QColor probeCol(QStringLiteral("#F59E0B"));
+        const QColor probeCol = amberCol;
         for (const auto &mark : probes()->markers()) {
             ++probeNum;
             const float plon = float(mark.location.x());
@@ -3653,18 +3696,18 @@ void XenobraneStudioItem::paint(QPainter *painter) {
                 continue;
             const QPointF basePt(sx0, sy0);
             const QPointF headPt(sx0, sy0 - 26.0);
-            painter->setPen(QPen(QColor(8, 12, 22, 210), 3.4, Qt::SolidLine, Qt::RoundCap));
+            painter->setPen(QPen(inkHi, 2.8, Qt::SolidLine, Qt::FlatCap));
             painter->drawLine(basePt, headPt);
-            painter->setPen(QPen(probeCol, 1.8, Qt::SolidLine, Qt::RoundCap));
+            painter->setPen(QPen(probeCol, 1.5, Qt::SolidLine, Qt::FlatCap));
             painter->drawLine(basePt, headPt);
             painter->setBrush(probeCol);
-            painter->setPen(QPen(QColor(QStringLiteral("#FFFFFF")), 1.2));
-            painter->drawEllipse(basePt, 3.2, 3.2);
-            const QRectF badge(headPt.x() - 11.0, headPt.y() - 10.0, 22.0, 20.0);
+            painter->setPen(QPen(inkHi, 1.0));
+            painter->drawRect(QRectF(basePt.x() - 2.8, basePt.y() - 2.8, 5.6, 5.6));
+            const QRectF badge(headPt.x() - 10.0, headPt.y() - 10.0, 20.0, 20.0);
             painter->setBrush(probeCol);
-            painter->setPen(QPen(QColor(QStringLiteral("#0B1320")), 1.4));
-            painter->drawRoundedRect(badge, 5.0, 5.0);
-            painter->setPen(QColor(QStringLiteral("#0B1320")));
+            painter->setPen(QPen(inkHi, 1.2));
+            painter->drawRect(badge);
+            painter->setPen(QColor(light ? QStringLiteral("#F2F1EC") : QStringLiteral("#050507")));
             painter->drawText(badge, Qt::AlignCenter, QString::number(probeNum));
         }
     }
@@ -3679,8 +3722,8 @@ void XenobraneStudioItem::paint(QPainter *painter) {
         if ((wEase < 0.55f || rz > -0.05f) && projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
             const QPointF pt(sx, sy);
             painter->setBrush(Qt::NoBrush);
-            painter->setPen(QPen(QColor(QStringLiteral("#38BDF8")), 2.0));
-            painter->drawEllipse(pt, 9.0, 9.0);
+            painter->setPen(QPen(cyanCol, 1.8));
+            painter->drawRect(QRectF(pt.x() - 8.0, pt.y() - 8.0, 16.0, 16.0));
             drawFocusInspectorCard(painter, W, H, pt, m_sidebarHoverId, {}, hS, false);
         }
     } else if (m_hoverSurfaceValid && !m_hoverSpikes.empty() && !m_dragging && !m_rightDragging) {
@@ -3694,19 +3737,20 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             if (projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) {
                 const QPointF pt(sx, sy);
                 painter->setBrush(Qt::NoBrush);
-                painter->setPen(QPen(QColor(QStringLiteral("#FDE047")), 1.8));
-                painter->drawEllipse(pt, 8.0, 8.0);
+                painter->setPen(QPen(inkHi, 1.6));
+                painter->drawRect(QRectF(pt.x() - 7.0, pt.y() - 7.0, 14.0, 14.0));
                 drawFocusInspectorCard(painter, W, H, pt, top.conceptId, m_hoverSpikes,
                                        std::max(m_hoverH, top.height), true);
             }
         }
     }
+    Q_UNUSED(inkMuted);
 }
 
 FlightCanvas::Frame XenobraneStudioItem::readoutFrame() const {
     Frame f;
-    f.accent = QColor("#ffc36c");
-    f.ground = QColor("#0b101d");
+    f.ground = m_bgColor;
+    f.accent = (m_bgColor.lightnessF() > 0.5) ? QColor("#B4690E") : QColor("#F59E0B");
     f.context = (m_previewTrace ? tr("Preview  ·  ") : QString()) + m_stepLabel;
     const auto &atlas = activeAtlas();
     const bool isAutobrane = (m_braneSpace == QLatin1String("autobrane"));
@@ -3714,10 +3758,12 @@ FlightCanvas::Frame XenobraneStudioItem::readoutFrame() const {
     if (isAutobrane) {
         if (!autoTr || m_topConcepts.isEmpty() || atlas.concepts.empty()) return f;
         f.accent = autoTr->color;
+        f.modelKey = autoTr->modelId;
     } else {
         if (m_traces.empty() || m_topConcepts.isEmpty() || atlas.concepts.empty() ||
             (m_visibleModels.empty() && m_focusModel.isEmpty()))
             return f;
+        f.modelKey = !m_focusModel.isEmpty() ? m_focusModel : QStringLiteral("xenobrane");
     }
     f.selected = m_sidebarHoverId >= 0 ? m_sidebarHoverId : m_pinnedConceptId;
     f.nx = kNLon;

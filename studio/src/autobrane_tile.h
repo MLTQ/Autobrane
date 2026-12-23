@@ -17,6 +17,7 @@ class AutobraneTileItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QObject *studio READ studio WRITE setStudio NOTIFY configChanged)
     Q_PROPERTY(QString modelId READ modelId WRITE setModelId NOTIFY configChanged)
+    Q_PROPERTY(QColor bgColor READ bgColor WRITE setBgColor NOTIFY configChanged)
     Q_PROPERTY(QString displayName READ displayName NOTIFY statsChanged)
     Q_PROPERTY(QColor accentColor READ accentColor NOTIFY statsChanged)
     Q_PROPERTY(QString braneTag READ braneTag NOTIFY statsChanged)
@@ -37,6 +38,9 @@ public:
 
     QString modelId() const { return m_modelId; }
     void setModelId(const QString &id);
+
+    QColor bgColor() const { return m_bgColor; }
+    void setBgColor(const QColor &c);
 
     QString displayName() const { return m_displayName; }
     QColor accentColor() const { return m_accentColor; }
@@ -75,6 +79,7 @@ private:
 
     QPointer<XenobraneStudioItem> m_studio;
     QString m_modelId;
+    QColor m_bgColor{QStringLiteral("#DAD9D2")};
 
     QString m_displayName;
     QColor m_accentColor{"#38BDF8"};

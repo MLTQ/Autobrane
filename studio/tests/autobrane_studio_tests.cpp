@@ -35,6 +35,7 @@
 #include "perplexity_histogram.h"
 #include "portalfilepicker.h"
 #include "space_viewer.h"
+#include "svg_icon_provider.h"
 #include "tap_scope.h"
 #include "theme.h"
 #include "translator.h"
@@ -103,47 +104,39 @@ private slots:
         QCOMPARE(theme.accent(), QStringLiteral("#FFD60A"));
         QCOMPARE(theme.accentForeground(), QStringLiteral("black"));
         QCOMPARE(theme.tabs().size(), 8);
+        QVERIFY(theme.lightMode());
 
-        QSet<QString> grounds, panels;
+        // Unified monochrome Daylight Matte Stone chrome across all 8 workspaces,
+        // with distinct per-model semantic identity accents.
+        QSet<QString> grounds, accents;
         for (int i = 0; i < theme.tabs().size(); ++i) {
             theme.setActiveTab(i);
             const auto studio = theme.studio();
-            for (const auto *key : {"ground", "panel", "cell", "border", "accent", "secondary"})
+            for (const auto *key : {"ground", "well", "panel", "cell", "border", "accent", "secondary"})
                 QVERIFY(QColor(studio.value(key).toString()).isValid());
             grounds.insert(studio["ground"].toString());
-            panels.insert(studio["panel"].toString());
+            accents.insert(studio["accent"].toString());
         }
-        QCOMPARE(grounds.size(), 8);
-        QCOMPARE(panels.size(), 8);
+        QCOMPARE(grounds.size(), 1);
+        QCOMPARE(theme.ground(), QStringLiteral("#E3E2DC"));
+        QCOMPARE(accents.size(), 8);
 
-        // Verify exact runner themes and zero runner nicknames on tab display names
+        // Verify live toggle to Obsidian Dark and back to Daylight Stone
+        theme.toggleLightMode();
+        QVERIFY(!theme.lightMode());
+        QCOMPARE(theme.ground(), QStringLiteral("#050507"));
         theme.selectTabById(QStringLiteral("qwen4"));
-        QCOMPARE(theme.ground(), QStringLiteral("#090512"));
         QCOMPARE(theme.tabAccent(), QStringLiteral("#A855F7"));
-
-        theme.selectTabById(QStringLiteral("nemochonk"));
-        QCOMPARE(theme.ground(), QStringLiteral("#10080A"));
-        QCOMPARE(theme.tabAccent(), QStringLiteral("#CF3C4E"));
-
         theme.selectTabById(QStringLiteral("deepseek"));
-        QCOMPARE(theme.ground(), QStringLiteral("#050D1C"));
         QCOMPARE(theme.tabAccent(), QStringLiteral("#38BDF8"));
-
-        theme.selectTabById(QStringLiteral("muse"));
-        QCOMPARE(theme.ground(), QStringLiteral("#040A16"));
-        QCOMPARE(theme.tabAccent(), QStringLiteral("#0866FF"));
-
-        theme.selectTabById(QStringLiteral("inkling"));
-        QCOMPARE(theme.ground(), QStringLiteral("#090611"));
-        QCOMPARE(theme.tabAccent(), QStringLiteral("#F472B6"));
-
-        theme.selectTabById(QStringLiteral("braid"));
-        QCOMPARE(theme.ground(), QStringLiteral("#090C14"));
-        QCOMPARE(theme.tabAccent(), QStringLiteral("#A78BFA"));
-
         theme.selectTabById(QStringLiteral("cascade"));
-        QCOMPARE(theme.ground(), QStringLiteral("#060E08"));
         QCOMPARE(theme.tabAccent(), QStringLiteral("#76B900"));
+
+        theme.toggleLightMode();
+        QVERIFY(theme.lightMode());
+        QCOMPARE(theme.ground(), QStringLiteral("#E3E2DC"));
+        QVERIFY(theme.iconUrl(QStringLiteral("autobrane_mark"), QStringLiteral("#141416"))
+                    .startsWith(QStringLiteral("image://mono/autobrane_mark/")));
 
         for (const QVariant &tv : theme.tabs()) {
             const QString dn = tv.toMap().value(QStringLiteral("displayName")).toString().toLower();
@@ -1269,6 +1262,7 @@ private slots:
         });
 
         QQmlApplicationEngine engine;
+        engine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());
         engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
         engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
         engine.rootContext()->setContextProperty(QStringLiteral("engine"), &engineClient);
@@ -1631,7 +1625,7 @@ private slots:
         grab(QStringLiteral("07_qwen4_autobrane_ported_pins.png"));
         auto *repBtn = find(QStringLiteral("showLibrary"));
         QVERIFY(repBtn != nullptr);
-        QCOMPARE(repBtn->property("text").toString(), QStringLiteral("Representations"));
+        QCOMPARE(repBtn->property("text").toString(), QStringLiteral("Atoms"));
         click(QStringLiteral("showLibrary"));
         QTest::qWait(80);
         grab(QStringLiteral("07b_qwen4_representations.png"));
@@ -2058,7 +2052,7 @@ private slots:
         auto *loomTab = find(QStringLiteral("workspace_qwen4_loom"));
         QVERIFY(loomTab && loomTab->property("selected").toBool());
         QCOMPARE(loomTab->property("badge").toString(),
-                 QString::number(loomSession.value("nodes").toList().size()) + "N");
+                 QString::number(loomSession.value("nodes").toList().size()));
         // Verify special boilerplate tokens are hidden by default & clicking an emitted word arms fork slice
         QVERIFY(!find(QStringLiteral("transcriptTok_0")));
         QVERIFY(!find(QStringLiteral("transcriptTok_10")));
@@ -2664,6 +2658,37 @@ private slots:
             QTest::qWait(120);
             grab(QStringLiteral("44_qwen4_autothink_router.png"));
         }
+
+        // 8b. Verify live Obsidian Dark toggle & on-theme model branes (Qwen, Mistral, Cascade)
+        theme.setLightMode(true);
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("nemochonk")), Q_ARG(QVariant, 1));
+        QTest::qWait(140);
+        grab(QStringLiteral("47_daylight_mistral_autobrane.png"));
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("cascade")), Q_ARG(QVariant, 1));
+        QTest::qWait(140);
+        grab(QStringLiteral("49_daylight_cascade_autobrane.png"));
+
+        theme.setLightMode(false);
+        theme.setActiveTab(0);
+        QTest::qWait(140);
+        grab(QStringLiteral("45_obsidian_xenobrane_flight.png"));
+        theme.selectTabById(QStringLiteral("qwen4"));
+        QTest::qWait(80);
+        click(QStringLiteral("workspace_qwen4_autobrane"));
+        QTest::qWait(140);
+        grab(QStringLiteral("46_obsidian_qwen4_autobrane.png"));
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("nemochonk")), Q_ARG(QVariant, 1));
+        QTest::qWait(140);
+        grab(QStringLiteral("48_obsidian_mistral_autobrane.png"));
+        QMetaObject::invokeMethod(win, "jumpToModelSubPage",
+                                  Q_ARG(QVariant, QStringLiteral("cascade")), Q_ARG(QVariant, 1));
+        QTest::qWait(140);
+        grab(QStringLiteral("50_obsidian_cascade_autobrane.png"));
+        theme.setLightMode(true);
+        QTest::qWait(100);
 
         // 9. Keyboard Shortcuts (?) overlay
         win->setProperty("helpVisible", true);

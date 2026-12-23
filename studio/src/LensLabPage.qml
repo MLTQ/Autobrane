@@ -325,17 +325,8 @@ Item {
     }
 
     function roundedRectPath(ctx, x, y, w, h, r) {
-        var rr = Math.min(r, w * 0.5, h * 0.5)
         ctx.beginPath()
-        ctx.moveTo(x + rr, y)
-        ctx.lineTo(x + w - rr, y)
-        ctx.quadraticCurveTo(x + w, y, x + w, y + rr)
-        ctx.lineTo(x + w, y + h - rr)
-        ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
-        ctx.lineTo(x + rr, y + h)
-        ctx.quadraticCurveTo(x, y + h, x, y + h - rr)
-        ctx.lineTo(x, y + rr)
-        ctx.quadraticCurveTo(x, y, x + rr, y)
+        ctx.rect(x, y, w, h)
         ctx.closePath()
     }
 
@@ -353,39 +344,49 @@ Item {
 
     function swapHeatRgb(rec) {
         var v = Number(rec || 0)
+        if (theme.lightMode) {
+            // Daylight Matte Stone bipolar heat scale: #DAD9D2 (0) -> Cerulean (<0) / Ochre-Amber (>0)
+            var b0r = 218, b0g = 217, b0b = 210
+            if (v < 0) {
+                var uL = Math.min(1.0, Math.abs(v))
+                var tL = Math.pow(uL, 0.72)
+                return [Math.round(b0r + (18 - b0r) * tL), Math.round(b0g + (130 - b0g) * tL), Math.round(b0b + (198 - b0b) * tL)]
+            }
+            var pL = Math.min(1.0, Math.max(0.0, v))
+            if (pL < 0.08) return [b0r, b0g, b0b]
+            if (pL < 0.65) {
+                var aL = (pL - 0.08) / 0.57
+                return [Math.round(b0r + (217 - b0r) * aL), Math.round(b0g + (140 - b0g) * aL), Math.round(b0b + (22 - b0b) * aL)]
+            }
+            var cL = (pL - 0.65) / 0.35
+            return [Math.round(217 + (175 - 217) * cL), Math.round(140 + (78 - 140) * cL), Math.round(22 + (6 - 22) * cL)]
+        }
+        // Obsidian Dark bipolar heat scale: #0B0B10 (0) -> Slate-Cyan (<0) / Amber -> Bone White (>0)
         if (v < 0) {
             var u = Math.min(1.0, Math.abs(v))
-            var r0 = 21, g0 = 14, b0 = 37
-            var r1 = 37, g1 = 99, b1 = 235
+            var r0 = 11, g0 = 11, b0 = 16
             var r2 = 56, g2 = 189, b2 = 248
-            if (u < 0.55) {
-                var f = u / 0.55
-                return [Math.round(r0 + (r1 - r0) * f), Math.round(g0 + (g1 - g0) * f), Math.round(b0 + (b1 - b0) * f)]
-            }
-            var f2 = (u - 0.55) / 0.45
-            return [Math.round(r1 + (r2 - r1) * f2), Math.round(g1 + (g2 - g1) * f2), Math.round(b1 + (b2 - b1) * f2)]
+            var f = Math.pow(u, 0.75)
+            return [Math.round(r0 + (r2 - r0) * f), Math.round(g0 + (g2 - g0) * f), Math.round(b0 + (b2 - b0) * f)]
         }
         var p = Math.min(1.0, Math.max(0.0, v))
-        if (p < 0.20) {
-            var a = p / 0.20
-            return [Math.round(21 + (78 - 21) * a), Math.round(14 + (38 - 14) * a), Math.round(37 + (120 - 37) * a)]
+        if (p < 0.08) return [11, 11, 16]
+        if (p < 0.75) {
+            var a = (p - 0.08) / 0.67
+            return [Math.round(16 + (245 - 16) * a), Math.round(15 + (158 - 15) * a), Math.round(18 + (11 - 18) * a)]
         }
-        if (p < 0.55) {
-            var b = (p - 0.20) / 0.35
-            var ar = Math.round(root.accentCol.r * 255)
-            var ag = Math.round(root.accentCol.g * 255)
-            var ab = Math.round(root.accentCol.b * 255)
-            return [Math.round(78 + (ar - 78) * b), Math.round(38 + (ag - 38) * b), Math.round(120 + (ab - 120) * b)]
+        var d = (p - 0.75) / 0.25
+        return [Math.round(245 + (254 - 245) * d), Math.round(158 + (249 - 158) * d), Math.round(11 + (231 - 11) * d)]
+    }
+
+    Connections {
+        target: theme
+        function onChanged() {
+            swapCanvas.requestPaint()
+            raceWalkCanvas.requestPaint()
+            raceStripCanvas.requestPaint()
+            chainCanvas.requestPaint()
         }
-        if (p < 0.85) {
-            var c = (p - 0.55) / 0.30
-            var br = Math.round(root.accentCol.r * 255)
-            var bg = Math.round(root.accentCol.g * 255)
-            var bb = Math.round(root.accentCol.b * 255)
-            return [Math.round(br + (245 - br) * c), Math.round(bg + (158 - bg) * c), Math.round(bb + (11 - bb) * c)]
-        }
-        var d = (p - 0.85) / 0.15
-        return [Math.round(245 + (254 - 245) * d), Math.round(158 + (240 - 158) * d), Math.round(11 + (138 - 11) * d)]
     }
 
     function depthGradientCss(frac) {
@@ -454,7 +455,7 @@ Item {
         signal stepped(int nextVal)
         height: 24
         implicitWidth: stpRow.implicitWidth + 8
-        radius: 3
+        radius: 0
         color: root.cellCol
         border.width: 1; border.color: root.borderCol
         Row {
@@ -468,7 +469,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Rectangle {
-                width: 18; height: 18; radius: 2
+                width: 18; height: 18; radius: 0
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
                 Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary }
                 MouseArea {
@@ -483,7 +484,7 @@ Item {
                 width: 24; horizontalAlignment: Text.AlignHCenter
             }
             Rectangle {
-                width: 18; height: 18; radius: 2
+                width: 18; height: 18; radius: 0
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
                 Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary }
                 MouseArea {
@@ -504,7 +505,7 @@ Item {
         function click() { if (tp.interactive && tp.enabled) tp.clicked() }
         height: 24
         implicitWidth: tpLbl.implicitWidth + 14
-        radius: 3
+        radius: 0
         color: active ? Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.22) : root.cellCol
         border.width: 1
         border.color: active ? activeColor : root.borderCol
@@ -637,78 +638,80 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // ── LENS LAB HEADER SWITCHER (6 SUB-TABS) ────────────────────────────────────────────
+        // ── LENS SUB-TAB BAR (SINGLE WORDS ONLY · VERBOSE HOVER TOOLTIPS) ───────────────────
         Rectangle {
-            Layout.fillWidth: true; Layout.preferredHeight: 40
+            Layout.fillWidth: true; Layout.preferredHeight: 36
             color: root.panelCol
             Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
 
             RowLayout {
-                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
-                Repeater {
-                    model: [
-                        { label: qsTr("Logit lens"),               obj: "lensTab_logit" },
-                        { label: qsTr("Jacobian lens (GPU JVP)"),  obj: "lensTab_jacobian" },
-                        { label: qsTr("Swap"),                     obj: "lensTab_swap" },
-                        { label: qsTr("Logit race"),               obj: "lensTab_race" },
-                        { label: qsTr("Thought chain"),            obj: "lensTab_chain" },
-                        { label: qsTr("Live lens canvas"),         obj: "lensTab_live" }
-                    ]
-                    delegate: StudioButton {
-                        required property var modelData
-                        required property int index
-                        readonly property string lensState: root.lensStatusForTab(index)
-                        objectName: modelData.obj
-                        text: modelData.label
-                        active: root.activeLensTab === index
-                        accent: root.accentCol
-                        compact: true
-                        onClicked: root.activeLensTab = index
+                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 4
+                Row {
+                    spacing: -1
+                    Repeater {
+                        model: [
+                            { label: qsTr("Logit"),    obj: "lensTab_logit",    head: qsTr("LOGIT LENS & 3D J-VOLUME"),
+                              tip: qsTr("Project every intermediate layer through the unembedding head; click rows to pin rank heatmaps or orbit the 3D probability spine.") },
+                            { label: qsTr("Jacobian"), obj: "lensTab_jacobian", head: qsTr("JACOBIAN LENS (GPU JVP)"),
+                              tip: qsTr("Computes exact Jacobian-vector products on GPU to inspect singular-value and Lyapunov contraction spectra across layers.") },
+                            { label: qsTr("Swap"),     obj: "lensTab_swap",     head: qsTr("SWAP INTERCHANGE PATCHING"),
+                              tip: qsTr("Contrastive (layer × token) causal recovery heatmap across Full Δh, 256D Brane, or OOB h⊥ subspaces with 1-click Sculpt Pin arming.") },
+                            { label: qsTr("Race"),     obj: "lensTab_race",     head: qsTr("LOGIT RACE 2D MARGIN WALK"),
+                              tip: qsTr("Exact telescoping linear residual-ledger walk decomposing winner vs rival margins layer-by-layer into 256D Brane, h⊥, and ξ contributions.") },
+                            { label: qsTr("Chain"),    obj: "lensTab_chain",    head: qsTr("THOUGHT CHAIN CAUSAL GRAPH"),
+                              tip: qsTr("Multi-layer stream knockouts with matched-norm random controls; hover any node to lesion downstream sparklines or overlay arcs in 3D.") },
+                            { label: qsTr("Live"),     obj: "lensTab_live",     head: qsTr("LIVE LENS CANVAS"),
+                              tip: qsTr("Real-time streaming residual lens fed directly from live daemon generation taps.") }
+                        ]
+                        delegate: StudioButton {
+                            required property var modelData
+                            required property int index
+                            readonly property string lensState: root.lensStatusForTab(index)
+                            objectName: modelData.obj
+                            text: modelData.label
+                            tipHeading: modelData.head
+                            tip: modelData.tip
+                            active: root.activeLensTab === index
+                            solidActive: true
+                            compact: true
+                            onClicked: root.activeLensTab = index
 
-                        Rectangle {
-                            visible: parent.lensState === "ready" || parent.lensState === "running"
-                            width: 6; height: 6; radius: 3
-                            anchors.top: parent.top; anchors.right: parent.right
-                            anchors.topMargin: 3; anchors.rightMargin: 3
-                            color: parent.lensState === "running" ? "#FBBF24" : "#34D399"
+                            Rectangle {
+                                visible: parent.lensState === "ready" || parent.lensState === "running"
+                                width: 5; height: 5; radius: 0
+                                anchors.top: parent.top; anchors.right: parent.right
+                                anchors.topMargin: 2; anchors.rightMargin: 2
+                                color: parent.lensState === "running" ? theme.amber : theme.emerald
+                            }
                         }
                     }
                 }
                 Item { Layout.fillWidth: true }
-                Text {
-                    text: root.displayName
-                    font.pixelSize: 12; color: theme.textMuted
-                }
             }
         }
 
-        // ── UNIFIED LENS LAB PROMPT BAR (SHARED ACROSS LOGIT, JACOBIAN, RACE & THOUGHT CHAIN) ──
+        // ── UNIFIED SINGLE-PROMPT BAR ───────────────────────────────────────────────────────
         Rectangle {
             visible: root.isSinglePromptTab
             Layout.fillWidth: true
-            Layout.preferredHeight: 46
+            Layout.preferredHeight: 40
             color: root.panelCol
             Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 12; anchors.rightMargin: 12
-                spacing: 8
+                spacing: 6
 
-                Text {
-                    text: qsTr("PROMPT")
-                    font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                    color: root.secondaryCol
-                }
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 32; clip: true
-                    radius: 4; color: root.cellCol
+                    Layout.fillWidth: true; Layout.preferredHeight: 26; clip: true
+                    radius: 0; color: root.cellCol
                     border.width: 1
-                    border.color: sharedPromptInput.activeFocus ? root.accentCol : root.borderCol
+                    border.color: sharedPromptInput.activeFocus ? theme.borderStrong : root.borderCol
                     TextInput {
                         id: sharedPromptInput
                         objectName: "sharedLensPrompt"
-                        anchors.fill: parent; anchors.margins: 6
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
                         text: root.sharedPrompt
                         font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
                         verticalAlignment: Text.AlignVCenter; selectByMouse: true
@@ -721,22 +724,23 @@ Item {
                 }
                 StudioButton {
                     objectName: "runAllLensesBtn"
-                    Layout.preferredWidth: 162
+                    iconName: root.sweepRunning ? "ic_spin" : "ic_play"
                     text: root.sweepRunning
-                          ? qsTr("Analyzing (%1/%2)…").arg(Math.min(root.sweepTotal, root.sweepCompleted + 1)).arg(root.sweepTotal)
-                          : qsTr("Analyze all lenses")
+                          ? (Math.min(root.sweepTotal, root.sweepCompleted + 1) + "/" + root.sweepTotal)
+                          : qsTr("Run")
                     primary: true; compact: true
-                    accent: root.accentCol
                     enabled: !root.sweepRunning && !root.anySingleLensBusy && root.sharedPrompt.trim().length > 0
-                    tip: qsTr("Run this prompt once across Logit Lens, Logit Race, Jacobian Lens, and Thought Chain")
+                    tipHeading: qsTr("ANALYZE ALL SINGLE-PROMPT LENSES")
+                    tip: qsTr("Run this prompt sequentially across Logit, Race, Jacobian, and Thought Chain lenses.")
                     onClicked: root.runAllLenses(sharedPromptInput.text)
                 }
                 StudioButton {
                     visible: root.sweepRunning
                     compact: true
-                    text: qsTr("Stop")
-                    accent: "#F59E0B"
-                    tip: qsTr("Stop queued lenses after the active pass finishes")
+                    iconName: "ic_close"
+                    accent: theme.amber
+                    tipHeading: qsTr("STOP QUEUE")
+                    tip: qsTr("Stop queued lenses after the active pass finishes.")
                     onClicked: root.stopLensSweep()
                 }
             }
@@ -782,15 +786,15 @@ Item {
                                 visible: logitCanvas.hasPinnedToken
                                 height: 24
                                 implicitWidth: pinChipTxt.implicitWidth + 16
-                                radius: 3
+                                radius: 0
                                 color: Qt.rgba(0.96, 0.62, 0.04, 0.22)
-                                border.width: 1; border.color: "#FBBF24"
+                                border.width: 1; border.color: theme.amber
                                 Text {
                                     id: pinChipTxt
                                     anchors.centerIn: parent
                                     text: qsTr("PINNED: \"%1\" ×").arg(root.cleanTok(logitCanvas.pinnedTokenText))
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: "#FDE68A"
+                                    color: theme.amber
                                 }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -819,7 +823,7 @@ Item {
                         Layout.fillWidth: true; Layout.fillHeight: true
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
-                        bgColor: root.groundCol
+                        bgColor: theme.well
                     }
                 }
 
@@ -856,7 +860,7 @@ Item {
                                 required property int index
                                 readonly property bool isPinned: logitCanvas.hasPinnedToken && logitCanvas.pinnedTokenId === Number(modelData.id)
                                 width: ListView.view ? ListView.view.width : 0
-                                height: 28; radius: 3
+                                height: 28; radius: 0
                                 color: isPinned ? Qt.rgba(0.06, 0.72, 0.51, 0.18) : root.cellCol
                                 border.width: 1
                                 border.color: isPinned ? "#FBBF24" : root.borderCol
@@ -866,7 +870,7 @@ Item {
                                     color: topKRow.isPinned
                                            ? Qt.rgba(0.98, 0.75, 0.14, 0.30)
                                            : Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.25)
-                                    radius: 3
+                                    radius: 0
                                 }
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
@@ -885,7 +889,7 @@ Item {
                                         visible: topKRow.isPinned
                                         text: "PIN"
                                         font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                        color: "#FBBF24"
+                                        color: theme.amber
                                     }
                                     Text {
                                         text: ((topKRow.modelData.prob || 0) * 100).toFixed(1) + "%"
@@ -933,7 +937,7 @@ Item {
                                 ]
                                 delegate: Rectangle {
                                     readonly property bool on: root.jacMode === modelData.id
-                                    height: 24; width: jmTxt.implicitWidth + 14; radius: 3
+                                    height: 24; width: jmTxt.implicitWidth + 14; radius: 0
                                     color: on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
                                     border.width: 1; border.color: on ? root.secondaryCol : root.borderCol
                                     Text { id: jmTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 11; color: on ? theme.textPrimary : theme.textMuted }
@@ -976,7 +980,7 @@ Item {
                         displayMode: root.jacMode
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
-                        bgColor: root.groundCol
+                        bgColor: theme.well
                     }
                 }
 
@@ -1003,7 +1007,7 @@ Item {
                                         { k: "Span",     v: jacCanvas.hasData ? ("L" + jacCanvas.srcLayer + "→L" + jacCanvas.dstLayer) : "—" }
                                     ]
                                     delegate: Rectangle {
-                                        Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 4
+                                        Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 0
                                         color: root.cellCol; border.width: 1; border.color: root.borderCol
                                         Column {
                                             anchors.centerIn: parent; spacing: 2
@@ -1033,7 +1037,7 @@ Item {
                                 Repeater {
                                     model: jacCanvas.selectedMode.input_vocab || []
                                     delegate: Rectangle {
-                                        height: 22; width: ivTxt.implicitWidth + 10; radius: 3
+                                        height: 22; width: ivTxt.implicitWidth + 10; radius: 0
                                         color: root.cellCol; border.width: 1; border.color: root.accentCol
                                         Text { id: ivTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                     }
@@ -1046,7 +1050,7 @@ Item {
                                 Repeater {
                                     model: jacCanvas.selectedMode.output_vocab || []
                                     delegate: Rectangle {
-                                        height: 22; width: ovTxt.implicitWidth + 10; radius: 3
+                                        height: 22; width: ovTxt.implicitWidth + 10; radius: 0
                                         color: root.cellCol; border.width: 1; border.color: root.secondaryCol
                                         Text { id: ovTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol }
                                     }
@@ -1076,10 +1080,10 @@ Item {
 
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
-                                Text { text: "A"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#FBBF24" }
+                                Text { text: "A"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.amber }
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 28; clip: true
-                                    radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     TextInput {
                                         id: swapDonorPrompt
                                         anchors.fill: parent; anchors.margins: 5
@@ -1098,10 +1102,10 @@ Item {
                                         swapDonorPrompt.text = root.sharedPrompt
                                     }
                                 }
-                                Text { text: "B"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#38BDF8" }
+                                Text { text: "B"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.cyan }
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 28; clip: true
-                                    radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     TextInput {
                                         id: swapReceiverPrompt
                                         anchors.fill: parent; anchors.margins: 5
@@ -1205,24 +1209,24 @@ Item {
                                 visible: root.swapData !== null
                                 readonly property real finRec: root.swapData ? Number(root.swapData.final_cell_recovery || 0) : 0
                                 readonly property bool exactOk: Math.abs(finRec - 1.0) <= 0.08
-                                height: 20; implicitWidth: finRecTxt.implicitWidth + 12; radius: 3
+                                height: 20; implicitWidth: finRecTxt.implicitWidth + 12; radius: 0
                                 color: exactOk ? Qt.rgba(0.20, 0.83, 0.60, 0.16) : Qt.rgba(0.96, 0.62, 0.04, 0.16)
-                                border.width: 1; border.color: exactOk ? "#34D399" : "#F59E0B"
+                                border.width: 1; border.color: exactOk ? theme.emerald : theme.amber
                                 Text {
                                     id: finRecTxt
                                     anchors.centerIn: parent
                                     text: "FIN REC " + finRecBadge.finRec.toFixed(2)
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: finRecBadge.exactOk ? "#6EE7B7" : "#FDE68A"
+                                    color: finRecBadge.exactOk ? theme.emerald : theme.amber
                                 }
                             }
                             Rectangle {
                                 id: swapBraneBadge
                                 visible: root.swapData !== null
                                 readonly property bool hasB: Boolean(root.swapData && root.swapData.has_brane)
-                                height: 20; implicitWidth: brDimTxt.implicitWidth + 12; radius: 3
-                                color: hasB ? Qt.rgba(0.22, 0.74, 0.97, 0.14) : root.panelCol
-                                border.width: 1; border.color: hasB ? "#38BDF8" : root.borderCol
+                                height: 20; implicitWidth: brDimTxt.implicitWidth + 12; radius: 0
+                                color: hasB ? Qt.rgba(theme.cyan.r, theme.cyan.g, theme.cyan.b, 0.14) : root.panelCol
+                                border.width: 1; border.color: hasB ? theme.cyan : root.borderCol
                                 Text {
                                     id: brDimTxt
                                     anchors.centerIn: parent
@@ -1230,7 +1234,7 @@ Item {
                                           ? (Number(root.swapData.brane_k_dim || 256) + "D BRANE")
                                           : "NO BRANE"
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: swapBraneBadge.hasB
-                                    color: swapBraneBadge.hasB ? "#7DD3FC" : theme.textMuted
+                                    color: swapBraneBadge.hasB ? theme.cyan : theme.textMuted
                                 }
                             }
                         }
@@ -1260,7 +1264,7 @@ Item {
                                 if (W < 30 || H < 30) return
 
                                 ctx.save()
-                                ctx.fillStyle = String(root.groundCol)
+                                ctx.fillStyle = String(theme.well)
                                 ctx.fillRect(0, 0, W, H)
 
                                 var data = root.swapData
@@ -1269,23 +1273,24 @@ Item {
                                 var recvToks = (data && data.receiver_tokens) ? data.receiver_tokens : []
                                 var nL = layers.length
                                 var nP = Math.max(donorToks.length, recvToks.length)
+                                var isL = theme.lightMode
+                                var inkCss = String(theme.textPrimary)
+                                var mutedCss = String(theme.textMuted)
+                                var gridCss = String(theme.border)
 
                                 if (!data || nL === 0 || nP === 0) {
-                                    ctx.fillStyle = "#8E9BB8"
+                                    ctx.fillStyle = mutedCss
                                     ctx.font = "11px monospace"
                                     ctx.textAlign = "center"
                                     ctx.textBaseline = "middle"
-                                    ctx.fillText("SWAP PATCHING · Enter Donor (A) & Receiver (B) prompts and click RUN SWAP", W * 0.5, H * 0.48)
-                                    ctx.fillStyle = "#64748B"
-                                    ctx.font = "10px monospace"
-                                    ctx.fillText("Sweep Full Δh, 256D Brane, or OOB h⊥ subspaces · Click any cell to inspect & arm causal pin", W * 0.5, H * 0.48 + 20)
+                                    ctx.fillText("SWAP · Enter Donor (A) & Receiver (B) prompts and press ▸", W * 0.5, H * 0.48)
                                     ctx.restore()
                                     return
                                 }
 
-                                var padL = 52
+                                var padL = 44
                                 var padR = 16
-                                var padT = 24
+                                var padT = 22
                                 var padB = 38
                                 var gx = padL
                                 var gy = padT
@@ -1293,17 +1298,12 @@ Item {
                                 var gh = Math.max(40, H - padT - padB)
                                 gridBounds = { x: gx, y: gy, w: gw, h: gh, nL: nL, nP: nP }
 
-                                // Header + scale hint
-                                ctx.fillStyle = "#EEF2FF"
-                                ctx.font = "bold 10px monospace"
-                                ctx.textAlign = "left"
-                                ctx.textBaseline = "middle"
-                                ctx.fillText("CAUSAL RECOVERY HEATMAP (" + String(data.subspace_mode || "full").toUpperCase() + ") · " + nL + "L × " + nP + " POS", gx, 12)
-
-                                ctx.fillStyle = "#8E9BB8"
+                                // Minimal top-right scale key only (zero redundant title sentence)
+                                ctx.fillStyle = mutedCss
                                 ctx.font = "9px monospace"
                                 ctx.textAlign = "right"
-                                ctx.fillText("<0 inhibit (blue) · 0 · +1.0 recover (gold) · hatched = identical", gx + gw, 12)
+                                ctx.textBaseline = "middle"
+                                ctx.fillText("−1 inhibit · 0 · +1 recover · /// identical", gx + gw, 11)
 
                                 var cellW = gw / nP
                                 var cellH = gh / nL
@@ -1316,8 +1316,8 @@ Item {
                                     var cy = gy + rowFromTop * cellH
 
                                     if (lIdx % rowStride === 0 || lIdx === nL - 1 || layerNum === root.selectedSwapLayer) {
-                                        ctx.fillStyle = (layerNum === root.selectedSwapLayer) ? "#FDE68A" : "#8E9BB8"
-                                        ctx.font = "9px monospace"
+                                        ctx.fillStyle = (layerNum === root.selectedSwapLayer) ? inkCss : mutedCss
+                                        ctx.font = (layerNum === root.selectedSwapLayer ? "bold " : "") + "9px monospace"
                                         ctx.textAlign = "right"
                                         ctx.textBaseline = "middle"
                                         ctx.fillText("L" + layerNum, gx - 6, cy + cellH * 0.5)
@@ -1325,21 +1325,20 @@ Item {
 
                                     for (var pIdx = 0; pIdx < nP; ++pIdx) {
                                         var cx = gx + pIdx * cellW
-                                        var rx = cx + 0.5
-                                        var ry = cy + 0.5
-                                        var rw = Math.max(1, cellW - 1)
-                                        var rh = Math.max(1, cellH - 1)
+                                        var rx = cx
+                                        var ry = cy
+                                        var rw = Math.max(1, cellW)
+                                        var rh = Math.max(1, cellH)
                                         var cell = root.swapCellMap[String(layerNum) + ":" + String(pIdx)] || null
 
                                         if (!cell || cell.skipped_identical) {
-                                            ctx.fillStyle = "#12101D"
+                                            ctx.fillStyle = String(theme.well)
                                             ctx.fillRect(rx, ry, rw, rh)
-                                            // Diagonal hatch for pre-diff skipped identical cells
                                             ctx.save()
                                             ctx.beginPath()
                                             ctx.rect(rx, ry, rw, rh)
                                             ctx.clip()
-                                            ctx.strokeStyle = "rgba(148, 163, 184, 0.16)"
+                                            ctx.strokeStyle = isL ? "rgba(20, 20, 22, 0.14)" : "rgba(242, 242, 245, 0.10)"
                                             ctx.lineWidth = 1
                                             var step = 6
                                             for (var s = -rh; s < rw + rh; s += step) {
@@ -1357,7 +1356,7 @@ Item {
 
                                             if (cellW >= 28 && cellH >= 13) {
                                                 var lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255.0
-                                                ctx.fillStyle = lum > 0.50 ? "#070912" : "#F8FAFC"
+                                                ctx.fillStyle = lum > 0.44 ? "#141416" : "#F2F2F5"
                                                 ctx.font = (cellH >= 16 ? "9px" : "8px") + " monospace"
                                                 ctx.textAlign = "center"
                                                 ctx.textBaseline = "middle"
@@ -1365,25 +1364,30 @@ Item {
                                             }
                                         }
 
+                                        // Crisp 1px architectural cell border
+                                        ctx.strokeStyle = gridCss
+                                        ctx.lineWidth = 0.75
+                                        ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1))
+
                                         if (layerNum === root.selectedSwapLayer && pIdx === root.selectedSwapPos) {
-                                            ctx.strokeStyle = "#FFFFFF"
+                                            ctx.strokeStyle = inkCss
                                             ctx.lineWidth = 2.0
                                             ctx.strokeRect(cx + 1, cy + 1, Math.max(1, cellW - 2), Math.max(1, cellH - 2))
                                         } else if (lIdx === root.hoverSwapLayerIdx && pIdx === root.hoverSwapPosIdx) {
-                                            ctx.strokeStyle = "rgba(255, 255, 255, 0.72)"
-                                            ctx.lineWidth = 1.2
+                                            ctx.strokeStyle = inkCss
+                                            ctx.lineWidth = 1.1
                                             ctx.strokeRect(cx + 0.5, cy + 0.5, Math.max(1, cellW - 1), Math.max(1, cellH - 1))
                                         }
                                     }
                                 }
 
-                                // Vertical divider at first_diff_pos
+                                // Dashed vertical calibration divider at first_diff_pos
                                 if (firstDiff > 0 && firstDiff < nP) {
                                     var dx = gx + firstDiff * cellW
                                     ctx.save()
-                                    ctx.strokeStyle = "rgba(251, 191, 36, 0.55)"
+                                    ctx.strokeStyle = inkCss
                                     ctx.lineWidth = 1.2
-                                    if (ctx.setLineDash) ctx.setLineDash([4, 3])
+                                    if (ctx.setLineDash) ctx.setLineDash([3, 3])
                                     ctx.beginPath()
                                     ctx.moveTo(dx, gy)
                                     ctx.lineTo(dx, gy + gh)
@@ -1403,11 +1407,13 @@ Item {
                                     if (p % colStride !== 0 && !differs && p !== root.selectedSwapPos && p !== nP - 1)
                                         continue
                                     var tx = gx + (p + 0.5) * cellW
-                                    ctx.fillStyle = differs ? "#FBBF24" : (p === root.selectedSwapPos ? "#EEF2FF" : "#8E9BB8")
+                                    ctx.fillStyle = differs || p === root.selectedSwapPos ? inkCss : mutedCss
+                                    ctx.font = (differs || p === root.selectedSwapPos ? "bold " : "") + "9px monospace"
                                     var dShort = dt.length > 8 ? dt.slice(0, 7) + "…" : dt
                                     ctx.fillText(dShort, tx, gy + gh + 4)
                                     if (differs) {
-                                        ctx.fillStyle = "#38BDF8"
+                                        ctx.fillStyle = String(theme.cyan)
+                                        ctx.font = "9px monospace"
                                         var rShort = rt.length > 8 ? rt.slice(0, 7) + "…" : rt
                                         ctx.fillText(rShort, tx, gy + gh + 16)
                                     }
@@ -1484,13 +1490,13 @@ Item {
                             y: Math.max(8, Math.min(swapCanvasWrap.height - height - 8, root.hoverSwapMouseY - height - 10))
                             width: Math.min(swapCanvasWrap.width - 16, swapTipTxt.implicitWidth + 16)
                             height: swapTipTxt.implicitHeight + 10
-                            radius: 4
-                            color: Qt.rgba(0.06, 0.04, 0.11, 0.94)
+                            radius: 0
+                            color: theme.tooltipBg
                             border.width: 1; border.color: root.secondaryCol
                             Text {
                                 id: swapTipTxt
                                 anchors.centerIn: parent
-                                font.family: "monospace"; font.pixelSize: 10; color: "#EEF2FF"
+                                font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
                                 text: {
                                     var c = swapTooltip.hc
                                     if (!c) return ""
@@ -1508,9 +1514,9 @@ Item {
                     }
                 }
 
-                // Right Swap Cell Inspector Drawer (width: 300)
+                // Right Minimal Swap Cell Inspector Drawer (width: 280)
                 Rectangle {
-                    Layout.preferredWidth: 300; Layout.fillHeight: true
+                    Layout.preferredWidth: 280; Layout.fillHeight: true
                     color: root.panelCol
                     Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left; width: 1; color: root.borderCol }
 
@@ -1518,162 +1524,161 @@ Item {
                         id: swapScroll
                         anchors.fill: parent; clip: true; contentWidth: availableWidth
                         ColumnLayout {
-                            width: Math.max(240, swapScroll.availableWidth - 20); x: 10; y: 10; spacing: 8
+                            width: Math.max(220, swapScroll.availableWidth - 20); x: 10; y: 10; spacing: 8
 
-                            Text { text: qsTr("Swap cell inspector"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                            Text {
+                                readonly property bool hasSel: root.selectedSwapLayer >= 0 && root.selectedSwapPos >= 0
+                                text: hasSel
+                                      ? ("L" + root.selectedSwapLayer + " · t" + root.selectedSwapPos +
+                                         " · " + String((root.swapInspectData && root.swapInspectData.subspace_mode) || root.swapSubspaceMode).toUpperCase())
+                                      : qsTr("Select cell")
+                                font.family: "monospace"; font.pixelSize: 11; font.bold: true
+                                color: hasSel ? theme.textPrimary : theme.textMuted
+                                Layout.fillWidth: true
+                            }
 
-                            Rectangle {
-                                Layout.fillWidth: true; implicitHeight: swapCellMetaCol.implicitHeight + 14
-                                radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                ColumnLayout {
-                                    id: swapCellMetaCol
-                                    anchors.fill: parent; anchors.margins: 7; spacing: 4
-                                    Text {
-                                        readonly property bool hasSel: root.selectedSwapLayer >= 0 && root.selectedSwapPos >= 0
-                                        text: hasSel
-                                              ? ("L" + root.selectedSwapLayer + " · pos " + root.selectedSwapPos +
-                                                 " · " + String((root.swapInspectData && root.swapInspectData.subspace_mode) || root.swapSubspaceMode).toUpperCase())
-                                              : qsTr("Click any cell in the heatmap to inspect")
-                                        font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                                        color: hasSel ? root.secondaryCol : theme.textMuted
-                                        wrapMode: Text.WordWrap; Layout.fillWidth: true
-                                    }
-                                    RowLayout {
-                                        id: swapMetaVals
-                                        Layout.fillWidth: true; spacing: 8
-                                        visible: root.selectedSwapCellSummary !== null || root.swapInspectData !== null
-                                        readonly property real recVal: root.swapInspectData
-                                                                       ? Number(root.swapInspectData.recovery || 0)
-                                                                       : (root.selectedSwapCellSummary ? Number(root.selectedSwapCellSummary.recovery || 0) : 0)
-                                        readonly property real brFrac: root.swapInspectData
-                                                                       ? Number(root.swapInspectData.brane_energy_frac || 0)
-                                                                       : (root.selectedSwapCellSummary ? Number(root.selectedSwapCellSummary.brane_energy_frac || 0) : 0)
+                            RowLayout {
+                                id: swapMetaVals
+                                Layout.fillWidth: true; spacing: 6
+                                visible: root.selectedSwapCellSummary !== null || root.swapInspectData !== null
+                                readonly property real recVal: root.swapInspectData
+                                                               ? Number(root.swapInspectData.recovery || 0)
+                                                               : (root.selectedSwapCellSummary ? Number(root.selectedSwapCellSummary.recovery || 0) : 0)
+                                readonly property real brFrac: root.swapInspectData
+                                                               ? Number(root.swapInspectData.brane_energy_frac || 0)
+                                                               : (root.selectedSwapCellSummary ? Number(root.selectedSwapCellSummary.brane_energy_frac || 0) : 0)
+                                Rectangle {
+                                    Layout.fillWidth: true; height: 42; radius: 0
+                                    color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    Column {
+                                        anchors.fill: parent; anchors.margins: 5; spacing: 1
+                                        Text { text: "REC"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
                                         Text {
-                                            text: "REC " + (swapMetaVals.recVal * 100).toFixed(1) + "%"
-                                            font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                                            color: swapMetaVals.recVal >= 0.35 ? "#FDE68A" : (swapMetaVals.recVal < 0 ? "#38BDF8" : theme.textPrimary)
-                                        }
-                                        Text {
-                                            text: "BRANE " + (swapMetaVals.brFrac * 100).toFixed(1) + "%"
-                                            font.family: "monospace"; font.pixelSize: 11; color: "#34D399"
+                                            text: (swapMetaVals.recVal * 100).toFixed(1) + "%"
+                                            font.family: "monospace"; font.pixelSize: 14; font.bold: true
+                                            color: swapMetaVals.recVal >= 0.35 ? theme.amber : (swapMetaVals.recVal < 0 ? theme.cyan : theme.textPrimary)
                                         }
                                     }
-                                    Text {
-                                        visible: Boolean(root.swapInspectData && root.swapInspectData.pin_armed)
-                                        text: root.swapInspectData ? ("PIN ARMED: " + (root.swapInspectData.pin_label || "")) : ""
-                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#6EE7B7"
-                                        wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true; height: 42; radius: 0
+                                    color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    Column {
+                                        anchors.fill: parent; anchors.margins: 5; spacing: 1
+                                        Text { text: "BRANE"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                        Text {
+                                            text: (swapMetaVals.brFrac * 100).toFixed(1) + "%"
+                                            font.family: "monospace"; font.pixelSize: 14; font.bold: true
+                                            color: theme.textPrimary
+                                        }
                                     }
                                 }
                             }
 
-                            // Action Buttons
-                            StudioButton {
-                                Layout.fillWidth: true
-                                text: qsTr("ARM DIFF AS SCULPT PIN")
-                                primary: true; compact: true
-                                accent: "#F59E0B"
-                                enabled: root.selectedSwapLayer >= 0 && root.selectedSwapPos >= 0
-                                onClicked: engine.inspectSwapCell(root.modelId, swapDonorPrompt.text,
-                                                                  swapReceiverPrompt.text, root.swapDirection,
-                                                                  root.swapSubspaceMode, root.selectedSwapLayer,
-                                                                  root.selectedSwapPos, true, 1.0)
+                            Text {
+                                visible: Boolean(root.swapInspectData && root.swapInspectData.pin_armed)
+                                text: root.swapInspectData ? ("PIN: " + (root.swapInspectData.pin_label || "")) : ""
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.emerald
+                                wrapMode: Text.WordWrap; Layout.fillWidth: true
                             }
-                            StudioButton {
-                                Layout.fillWidth: true
-                                text: qsTr("INSPECT LAYER ON AUTOBRANE →")
-                                active: root.selectedSwapLayer >= 0; compact: true
-                                accent: root.accentCol
-                                enabled: root.selectedSwapLayer >= 0
-                                onClicked: {
-                                    root.jumpAutobraneToLayer(root.selectedSwapLayer)
-                                    root.openAutobraneTab()
+
+                            // Compact Side-by-Side Symbol+Word Action Buttons
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 6
+                                StudioButton {
+                                    Layout.fillWidth: true
+                                    iconName: "ic_pin"
+                                    text: qsTr("Pin")
+                                    compact: true
+                                    edgeColor: theme.amber
+                                    enabled: root.selectedSwapLayer >= 0 && root.selectedSwapPos >= 0
+                                    tipHeading: qsTr("ARM DIFF AS SCULPT PIN")
+                                    tip: qsTr("Lift the causal activation delta at this (layer, token) cell into a locked Autobrane sculpt pin.")
+                                    onClicked: engine.inspectSwapCell(root.modelId, swapDonorPrompt.text,
+                                                                      swapReceiverPrompt.text, root.swapDirection,
+                                                                      root.swapSubspaceMode, root.selectedSwapLayer,
+                                                                      root.selectedSwapPos, true, 1.0)
+                                }
+                                StudioButton {
+                                    Layout.fillWidth: true
+                                    iconName: "ic_open"
+                                    text: qsTr("Brane")
+                                    compact: true
+                                    enabled: root.selectedSwapLayer >= 0
+                                    tipHeading: qsTr("INSPECT LAYER ON AUTOBRANE")
+                                    tip: qsTr("Jump directly to L%1 on the 3D Autobrane cortical stack.").arg(root.selectedSwapLayer)
+                                    onClicked: {
+                                        root.jumpAutobraneToLayer(root.selectedSwapLayer)
+                                        root.openAutobraneTab()
+                                    }
                                 }
                             }
 
                             Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
 
-                            // Top Patched Tokens
-                            Text { text: qsTr("TOP PATCHED TOKENS"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#FDE68A" }
-                            Text {
-                                visible: !root.swapInspectData || !(root.swapInspectData.top_patched_tokens && root.swapInspectData.top_patched_tokens.length > 0)
-                                text: qsTr("Click a cell to run full token & 256D Brane concept inspection.")
-                                font.pixelSize: 11; color: theme.textMuted; wrapMode: Text.WordWrap; Layout.fillWidth: true
-                            }
+                            // Patched Tokens (minimal hairline metric bars)
                             Repeater {
                                 model: (root.swapInspectData && root.swapInspectData.top_patched_tokens) ? root.swapInspectData.top_patched_tokens : []
-                                delegate: Rectangle {
+                                delegate: RowLayout {
                                     required property var modelData
-                                    Layout.fillWidth: true; Layout.preferredHeight: 24; radius: 3
-                                    color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: JSON.stringify(modelData.token || ""); font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; Layout.preferredWidth: 74; elide: Text.ElideRight }
                                     Rectangle {
-                                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                        width: parent.width * Math.min(1.0, Math.max(0.0, Number(modelData.prob || 0)))
-                                        color: Qt.rgba(0.96, 0.62, 0.04, 0.28); radius: 3
+                                        Layout.fillWidth: true; height: 2; color: root.borderCol
+                                        Rectangle { height: parent.height; width: parent.width * Math.min(1.0, Math.max(0.0, Number(modelData.prob || 0))); color: theme.amber }
                                     }
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
-                                        Text { text: JSON.stringify(modelData.token || ""); font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
-                                        Text { text: (Number(modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#FDE68A" }
-                                    }
+                                    Text { text: (Number(modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.amber; Layout.preferredWidth: 40; horizontalAlignment: Text.AlignRight }
                                 }
                             }
 
-                            // Top Baseline Tokens
-                            Text {
+                            Rectangle {
                                 visible: Boolean(root.swapInspectData && root.swapInspectData.top_baseline_tokens && root.swapInspectData.top_baseline_tokens.length > 0)
-                                text: qsTr("TOP BASELINE TOKENS")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                Layout.fillWidth: true; height: 1; color: root.borderCol
                             }
+
+                            // Baseline Tokens
                             Repeater {
                                 model: (root.swapInspectData && root.swapInspectData.top_baseline_tokens) ? root.swapInspectData.top_baseline_tokens : []
-                                delegate: Rectangle {
+                                delegate: RowLayout {
                                     required property var modelData
-                                    Layout.fillWidth: true; Layout.preferredHeight: 22; radius: 3
-                                    color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: JSON.stringify(modelData.token || ""); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 74; elide: Text.ElideRight }
                                     Rectangle {
-                                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                        width: parent.width * Math.min(1.0, Math.max(0.0, Number(modelData.prob || 0)))
-                                        color: Qt.rgba(0.58, 0.64, 0.72, 0.24); radius: 3
+                                        Layout.fillWidth: true; height: 2; color: root.borderCol
+                                        Rectangle { height: parent.height; width: parent.width * Math.min(1.0, Math.max(0.0, Number(modelData.prob || 0))); color: theme.textMuted }
                                     }
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
-                                        Text { text: JSON.stringify(modelData.token || ""); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.fillWidth: true; elide: Text.ElideRight }
-                                        Text { text: (Number(modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
-                                    }
+                                    Text { text: (Number(modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 40; horizontalAlignment: Text.AlignRight }
                                 }
                             }
 
                             Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
 
-                            // Top Risen 256D Brane Concepts
-                            Text { text: qsTr("TOP RISEN 256D BRANE CONCEPTS"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#34D399" }
+                            // Risen 256D Brane Concepts (2px amber left tick)
                             Repeater {
                                 model: (root.swapInspectData && root.swapInspectData.top_risen_concepts) ? root.swapInspectData.top_risen_concepts : []
-                                delegate: Rectangle {
+                                delegate: Item {
                                     required property var modelData
-                                    Layout.fillWidth: true; Layout.preferredHeight: 24; radius: 3
-                                    color: Qt.rgba(0.06, 0.72, 0.51, 0.12); border.width: 1; border.color: Qt.rgba(0.20, 0.83, 0.60, 0.40)
+                                    Layout.fillWidth: true; Layout.preferredHeight: 22
+                                    Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 2; color: theme.amber }
                                     RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
-                                        Text { text: modelData.name || ""; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
-                                        Text { text: root.signedFixed(modelData.delta_cos, 3); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#6EE7B7" }
+                                        anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 2
+                                        Text { text: modelData.name || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                        Text { text: root.signedFixed(modelData.delta_cos, 3); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.amber }
                                     }
                                 }
                             }
 
-                            // Top Fallen 256D Brane Concepts
-                            Text { text: qsTr("TOP FALLEN 256D BRANE CONCEPTS"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#38BDF8" }
+                            // Fallen 256D Brane Concepts (2px cyan left tick)
                             Repeater {
                                 model: (root.swapInspectData && root.swapInspectData.top_fallen_concepts) ? root.swapInspectData.top_fallen_concepts : []
-                                delegate: Rectangle {
+                                delegate: Item {
                                     required property var modelData
-                                    Layout.fillWidth: true; Layout.preferredHeight: 24; radius: 3
-                                    color: Qt.rgba(0.22, 0.74, 0.97, 0.11); border.width: 1; border.color: Qt.rgba(0.22, 0.74, 0.97, 0.38)
+                                    Layout.fillWidth: true; Layout.preferredHeight: 22
+                                    Rectangle { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; width: 2; color: theme.cyan }
                                     RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
-                                        Text { text: modelData.name || ""; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
-                                        Text { text: root.signedFixed(modelData.delta_cos, 3); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#7DD3FC" }
+                                        anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 2
+                                        Text { text: modelData.name || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                        Text { text: root.signedFixed(modelData.delta_cos, 3); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.cyan }
                                     }
                                 }
                             }
@@ -1721,14 +1726,14 @@ Item {
                                 id: raceExactBadge
                                 readonly property real exactErr: root.raceData ? Number(root.raceData.exactness_error || 0) : -1
                                 readonly property bool errGood: exactErr >= 0 && exactErr < 0.001
-                                height: 24; implicitWidth: exactBadgeTxt.implicitWidth + 14; radius: 3
-                                color: exactErr < 0 ? root.cellCol : (errGood ? Qt.rgba(0.20, 0.83, 0.60, 0.16) : Qt.rgba(0.96, 0.62, 0.04, 0.16))
-                                border.width: 1; border.color: exactErr < 0 ? root.borderCol : (errGood ? "#34D399" : "#F59E0B")
+                                height: 24; implicitWidth: exactBadgeTxt.implicitWidth + 14; radius: 0
+                                color: exactErr < 0 ? root.cellCol : (errGood ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, 0.14) : Qt.rgba(theme.amber.r, theme.amber.g, theme.amber.b, 0.14))
+                                border.width: 1; border.color: exactErr < 0 ? root.borderCol : (errGood ? theme.emerald : theme.amber)
                                 Text {
                                     id: exactBadgeTxt
                                     anchors.centerIn: parent
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: raceExactBadge.exactErr < 0 ? theme.textMuted : (raceExactBadge.errGood ? "#6EE7B7" : "#FDE68A")
+                                    color: raceExactBadge.exactErr < 0 ? theme.textMuted : (raceExactBadge.errGood ? theme.emerald : theme.amber)
                                     text: raceExactBadge.exactErr < 0
                                           ? "EXACT ERR —"
                                           : (raceExactBadge.exactErr < 0.001 ? "EXACT ERR < 0.001" : ("EXACT ERR " + raceExactBadge.exactErr.toFixed(4)))
@@ -1776,12 +1781,12 @@ Item {
                                 var steps = (data && data.steps) ? data.steps : []
                                 if (!data || steps.length === 0) {
                                     stepPts = []
-                                    ctx.fillStyle = "#8E9BB8"
+                                    ctx.fillStyle = String(theme.textMuted)
                                     ctx.font = "11px monospace"
                                     ctx.textAlign = "center"
                                     ctx.textBaseline = "middle"
                                     ctx.fillText("LOGIT RACE · Exact linear residual-ledger 2D margin walk", W * 0.5, H * 0.46)
-                                    ctx.fillStyle = "#64748B"
+                                    ctx.fillStyle = String(theme.textMuted)
                                     ctx.font = "10px monospace"
                                     ctx.fillText("Click RUN RACE to decompose every layer's margin push into 256D Brane + OOB h⊥ + ξ atoms", W * 0.5, H * 0.46 + 20)
                                     ctx.restore()
@@ -1830,9 +1835,9 @@ Item {
                                 function toY(v) { return padT + ph - ((v - minY) / Math.max(1e-5, maxY - minY)) * ph }
 
                                 // Plot frame
-                                ctx.fillStyle = "rgba(21, 14, 37, 0.55)"
+                                ctx.fillStyle = String(theme.well)
                                 ctx.fillRect(padL, padT, pw, ph)
-                                ctx.strokeStyle = "rgba(255, 255, 255, 0.12)"
+                                ctx.strokeStyle = String(theme.border)
                                 ctx.lineWidth = 1
                                 ctx.strokeRect(padL, padT, pw, ph)
 
@@ -1846,9 +1851,9 @@ Item {
                                     var qw = (padL + pw) - qx
                                     var qh = Math.min(padT + ph, zy) - padT
                                     if (qw > 2 && qh > 2) {
-                                        ctx.fillStyle = "rgba(52, 211, 153, 0.05)"
+                                        ctx.fillStyle = theme.lightMode ? "rgba(4, 120, 87, 0.07)" : "rgba(52, 211, 153, 0.05)"
                                         ctx.fillRect(qx, qy, qw, qh)
-                                        ctx.fillStyle = "rgba(110, 231, 183, 0.55)"
+                                        ctx.fillStyle = theme.lightMode ? "rgba(4, 120, 87, 0.85)" : "rgba(110, 231, 183, 0.65)"
                                         ctx.font = "9px monospace"
                                         ctx.textAlign = "right"
                                         ctx.textBaseline = "top"
@@ -1858,7 +1863,7 @@ Item {
 
                                 // Zero crosshairs
                                 ctx.save()
-                                ctx.strokeStyle = "rgba(255, 255, 255, 0.28)"
+                                ctx.strokeStyle = theme.lightMode ? "rgba(20, 20, 22, 0.26)" : "rgba(255, 255, 255, 0.28)"
                                 ctx.lineWidth = 1
                                 if (ctx.setLineDash) ctx.setLineDash([4, 4])
                                 if (zx >= padL && zx <= padL + pw) {
@@ -1870,7 +1875,7 @@ Item {
                                 ctx.restore()
 
                                 // Axis labels
-                                ctx.fillStyle = "#94A3B8"
+                                ctx.fillStyle = String(theme.textMuted)
                                 ctx.font = "10px monospace"
                                 ctx.textAlign = "center"
                                 ctx.textBaseline = "top"
@@ -1888,22 +1893,22 @@ Item {
                                 ctx.font = "bold 10px monospace"
                                 ctx.textAlign = "left"
                                 ctx.textBaseline = "middle"
-                                ctx.fillStyle = "#FDE68A"
+                                ctx.fillStyle = String(theme.amber)
                                 var leg = "WINNER \"" + wTxt + "\" (" + (Number(cProbs[0] || 0) * 100).toFixed(1) + "%)"
                                 ctx.fillText(leg, padL, 16)
                                 var legW = ctx.measureText(leg).width
                                 ctx.font = "10px monospace"
-                                ctx.fillStyle = "#38BDF8"
+                                ctx.fillStyle = String(theme.cyan)
                                 var leg1 = "   vs R1 \"" + r1Txt + "\" (" + (Number(cProbs[1] || 0) * 100).toFixed(1) + "%)"
                                 ctx.fillText(leg1, padL + legW, 16)
                                 var leg1W = ctx.measureText(leg1).width
-                                ctx.fillStyle = "#E879F9"
+                                ctx.fillStyle = theme.lightMode ? "#7E22CE" : "#E879F9"
                                 ctx.fillText("   vs R2 \"" + r2Txt + "\" (" + (Number(cProbs[2] || 0) * 100).toFixed(1) + "%)", padL + legW + leg1W, 16)
 
                                 // Origin marker (0, 0)
-                                ctx.fillStyle = "#FFFFFF"
+                                ctx.fillStyle = String(theme.textPrimary)
                                 ctx.beginPath(); ctx.arc(zx, zy, 3.2, 0, Math.PI * 2); ctx.fill()
-                                ctx.fillStyle = "#94A3B8"
+                                ctx.fillStyle = String(theme.textMuted)
                                 ctx.font = "9px monospace"
                                 ctx.textAlign = "left"
                                 ctx.fillText("(0,0)", zx + 5, zy - 6)
@@ -1981,13 +1986,13 @@ Item {
                                     // Cyan dashed 256D Brane sub-vector
                                     if (Math.hypot(sxM - sx0, syM - sy0) > 1.5) {
                                         ctx.save()
-                                        ctx.strokeStyle = "#38BDF8"
+                                        ctx.strokeStyle = String(theme.cyan)
                                         ctx.lineWidth = 2.0
                                         if (ctx.setLineDash) ctx.setLineDash([5, 3])
                                         ctx.beginPath(); ctx.moveTo(sx0, sy0); ctx.lineTo(sxM, syM); ctx.stroke()
                                         ctx.restore()
-                                        root.drawArrowHead(ctx, sxM, syM, Math.atan2(syM - sy0, sxM - sx0), 7, "#38BDF8")
-                                        ctx.fillStyle = "#7DD3FC"
+                                        root.drawArrowHead(ctx, sxM, syM, Math.atan2(syM - sy0, sxM - sx0), 7, String(theme.cyan))
+                                        ctx.fillStyle = String(theme.cyan)
                                         ctx.font = "bold 9px monospace"
                                         ctx.textAlign = "left"
                                         ctx.fillText("256D BRANE", (sx0 + sxM) * 0.5 + 5, (sy0 + syM) * 0.5 - 5)
@@ -1996,12 +2001,12 @@ Item {
                                     // Amber OOB h⊥ sub-vector
                                     if (Math.hypot(sx1 - sxM, sy1 - syM) > 1.5) {
                                         ctx.save()
-                                        ctx.strokeStyle = "#F59E0B"
+                                        ctx.strokeStyle = String(theme.amber)
                                         ctx.lineWidth = 2.0
                                         ctx.beginPath(); ctx.moveTo(sxM, syM); ctx.lineTo(sx1, sy1); ctx.stroke()
                                         ctx.restore()
-                                        root.drawArrowHead(ctx, sx1, sy1, Math.atan2(sy1 - syM, sx1 - sxM), 7, "#F59E0B")
-                                        ctx.fillStyle = "#FDE68A"
+                                        root.drawArrowHead(ctx, sx1, sy1, Math.atan2(sy1 - syM, sx1 - sxM), 7, String(theme.amber))
+                                        ctx.fillStyle = String(theme.amber)
                                         ctx.font = "bold 9px monospace"
                                         ctx.textAlign = "left"
                                         ctx.fillText("OOB h⊥", (sxM + sx1) * 0.5 + 5, (syM + sy1) * 0.5 + 9)
@@ -2011,10 +2016,10 @@ Item {
                                 // Highlight active step halo & label
                                 var ap = pts[activeIdx]
                                 if (ap) {
-                                    ctx.strokeStyle = "#FFFFFF"
+                                    ctx.strokeStyle = String(theme.textPrimary)
                                     ctx.lineWidth = 1.8
                                     ctx.beginPath(); ctx.arc(ap.x, ap.y, 7.5, 0, Math.PI * 2); ctx.stroke()
-                                    ctx.fillStyle = "#FFFFFF"
+                                    ctx.fillStyle = String(theme.textPrimary)
                                     ctx.font = "bold 10px monospace"
                                     ctx.textAlign = "left"
                                     ctx.textBaseline = "middle"
@@ -2083,7 +2088,7 @@ Item {
                                 var data = root.raceData
                                 var steps = (data && data.steps) ? data.steps : []
                                 if (!data || steps.length === 0) {
-                                    ctx.fillStyle = "#64748B"
+                                    ctx.fillStyle = String(theme.textMuted)
                                     ctx.font = "10px monospace"
                                     ctx.textAlign = "center"
                                     ctx.textBaseline = "middle"
@@ -2117,14 +2122,16 @@ Item {
                                 // Zero baseline
                                 var zy = sy(0)
                                 ctx.save()
-                                ctx.strokeStyle = "rgba(255, 255, 255, 0.24)"
+                                ctx.strokeStyle = theme.lightMode ? "rgba(20, 20, 22, 0.25)" : "rgba(255, 255, 255, 0.24)"
                                 ctx.lineWidth = 1
                                 if (ctx.setLineDash) ctx.setLineDash([4, 3])
                                 ctx.beginPath(); ctx.moveTo(padL, zy); ctx.lineTo(padL + pw, zy); ctx.stroke()
                                 ctx.restore()
 
+                                var r2Ink = theme.lightMode ? "#7E22CE" : "#E879F9"
+
                                 // cum_margin_r1 (cyan)
-                                ctx.strokeStyle = "#38BDF8"
+                                ctx.strokeStyle = String(theme.cyan)
                                 ctx.lineWidth = 2.0
                                 ctx.beginPath()
                                 for (var a = 0; a < steps.length; ++a) {
@@ -2133,8 +2140,8 @@ Item {
                                 }
                                 ctx.stroke()
 
-                                // cum_margin_r2 (magenta)
-                                ctx.strokeStyle = "#E879F9"
+                                // cum_margin_r2 (violet/magenta)
+                                ctx.strokeStyle = r2Ink
                                 ctx.lineWidth = 2.0
                                 ctx.beginPath()
                                 for (var b = 0; b < steps.length; ++b) {
@@ -2146,32 +2153,32 @@ Item {
                                 // Active step scrubber line
                                 var curIdx = Math.max(0, Math.min(steps.length - 1, root.activeRaceStep))
                                 var curX = sx(curIdx)
-                                ctx.strokeStyle = "rgba(255, 255, 255, 0.78)"
+                                ctx.strokeStyle = theme.lightMode ? "rgba(20, 20, 22, 0.80)" : "rgba(255, 255, 255, 0.78)"
                                 ctx.lineWidth = 1.4
                                 ctx.beginPath(); ctx.moveTo(curX, padT); ctx.lineTo(curX, padT + ph); ctx.stroke()
 
                                 var c1y = sy(Number(steps[curIdx].cum_margin_r1 || 0))
                                 var c2y = sy(Number(steps[curIdx].cum_margin_r2 || 0))
-                                ctx.fillStyle = "#38BDF8"; ctx.beginPath(); ctx.arc(curX, c1y, 3.6, 0, Math.PI * 2); ctx.fill()
-                                ctx.fillStyle = "#E879F9"; ctx.beginPath(); ctx.arc(curX, c2y, 3.6, 0, Math.PI * 2); ctx.fill()
+                                ctx.fillStyle = String(theme.cyan); ctx.beginPath(); ctx.arc(curX, c1y, 3.6, 0, Math.PI * 2); ctx.fill()
+                                ctx.fillStyle = r2Ink; ctx.beginPath(); ctx.arc(curX, c2y, 3.6, 0, Math.PI * 2); ctx.fill()
 
                                 // Header + legend
                                 ctx.font = "bold 9px monospace"
-                                ctx.fillStyle = "#EEF2FF"
+                                ctx.fillStyle = String(theme.textPrimary)
                                 ctx.textAlign = "left"; ctx.textBaseline = "middle"
                                 ctx.fillText("MARGIN OVER DEPTH · " + String(steps[curIdx].label || ("L" + curIdx)), 8, 10)
 
                                 ctx.font = "9px monospace"
                                 ctx.textAlign = "right"
-                                ctx.fillStyle = "#E879F9"
+                                ctx.fillStyle = r2Ink
                                 var r2Str = "● vs R2=" + root.signedFixed(steps[curIdx].cum_margin_r2, 2)
                                 ctx.fillText(r2Str, W - 8, 10)
                                 var r2W = ctx.measureText(r2Str).width
-                                ctx.fillStyle = "#38BDF8"
+                                ctx.fillStyle = String(theme.cyan)
                                 ctx.fillText("● vs R1=" + root.signedFixed(steps[curIdx].cum_margin_r1, 2) + "   ", W - 8 - r2W, 10)
 
                                 // Y bounds & X ticks
-                                ctx.fillStyle = "#8E9BB8"
+                                ctx.fillStyle = String(theme.textMuted)
                                 ctx.font = "8px monospace"
                                 ctx.textAlign = "right"
                                 ctx.fillText(maxM.toFixed(1), padL - 5, padT + 4)
@@ -2248,20 +2255,20 @@ Item {
                                     readonly property var cTexts: (root.raceData && root.raceData.candidate_texts) ? root.raceData.candidate_texts : ["", "", ""]
                                     readonly property real dVal: (st && st.delta_logits && modelData < st.delta_logits.length) ? Number(st.delta_logits[modelData]) : 0
                                     readonly property real cVal: (st && st.cum_logits && modelData < st.cum_logits.length) ? Number(st.cum_logits[modelData]) : 0
-                                    readonly property color roleCol: modelData === 0 ? "#FBBF24" : (modelData === 1 ? "#38BDF8" : "#E879F9")
-                                    Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 3
+                                    readonly property color roleCol: modelData === 0 ? theme.amber : (modelData === 1 ? theme.cyan : (theme.lightMode ? "#7E22CE" : "#E879F9"))
+                                    Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 0
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     RowLayout {
                                         anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7; spacing: 6
                                         Text {
                                             text: (raceLogitCard.modelData === 0 ? "W" : ("R" + raceLogitCard.modelData)) + " \"" + root.cleanTok(raceLogitCard.cTexts[raceLogitCard.modelData]) + "\""
-                                            font.family: "monospace"; font.pixelSize: 11; color: raceLogitCard.roleCol
+                                            font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: raceLogitCard.roleCol
                                             Layout.fillWidth: true; elide: Text.ElideRight
                                         }
                                         Text {
                                             text: root.signedFixed(raceLogitCard.dVal, 3)
                                             font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                                            color: raceLogitCard.dVal >= 0 ? "#6EE7B7" : "#F87171"
+                                            color: raceLogitCard.dVal >= 0 ? theme.emerald : theme.crimson
                                         }
                                         Text {
                                             text: "Σ" + raceLogitCard.cVal.toFixed(1)
@@ -2274,13 +2281,13 @@ Item {
                             // Δmargin vs rival1 & rival2
                             Rectangle {
                                 visible: raceInspectorCol.st !== null
-                                Layout.fillWidth: true; implicitHeight: 46; radius: 4
+                                Layout.fillWidth: true; implicitHeight: 46; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.margins: 6; spacing: 8
                                     Column {
                                         Layout.fillWidth: true; spacing: 2
-                                        Text { text: "ΔMARGIN vs R1"; font.family: "monospace"; font.pixelSize: 9; color: "#38BDF8" }
+                                        Text { text: "ΔMARGIN vs R1"; font.family: "monospace"; font.pixelSize: 9; color: theme.cyan }
                                         Text {
                                             text: root.activeRaceStepObj ? root.signedFixed(root.activeRaceStepObj.delta_margin_r1, 3) : "—"
                                             font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: theme.textPrimary
@@ -2289,7 +2296,7 @@ Item {
                                     Rectangle { width: 1; Layout.fillHeight: true; color: root.borderCol }
                                     Column {
                                         Layout.fillWidth: true; spacing: 2
-                                        Text { text: "ΔMARGIN vs R2"; font.family: "monospace"; font.pixelSize: 9; color: "#E879F9" }
+                                        Text { text: "ΔMARGIN vs R2"; font.family: "monospace"; font.pixelSize: 9; color: theme.lightMode ? "#7E22CE" : "#E879F9" }
                                         Text {
                                             text: root.activeRaceStepObj ? root.signedFixed(root.activeRaceStepObj.delta_margin_r2, 3) : "—"
                                             font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: theme.textPrimary
@@ -2304,7 +2311,7 @@ Item {
                             Text {
                                 visible: raceInspectorCol.st !== null
                                 text: qsTr("256D BRANE vs OOB (h⊥) MARGIN SPLIT")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#7DD3FC"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.cyan
                             }
                             Repeater {
                                 model: raceInspectorCol.st ? [
@@ -2316,7 +2323,7 @@ Item {
                                     required property var modelData
                                     readonly property real totalMag: Math.max(1e-4, Math.abs(modelData.brane) + Math.abs(modelData.oob))
                                     readonly property real brShare: Math.abs(modelData.brane) / totalMag
-                                    Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 4
+                                    Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 0
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 6; spacing: 4
@@ -2324,18 +2331,18 @@ Item {
                                             Layout.fillWidth: true
                                             Text { text: raceSplitCard.modelData.title; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
                                             Item { Layout.fillWidth: true }
-                                            Text { text: "B:" + root.signedFixed(raceSplitCard.modelData.brane, 2); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#38BDF8" }
-                                            Text { text: "OOB:" + root.signedFixed(raceSplitCard.modelData.oob, 2); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#F59E0B" }
+                                            Text { text: "B:" + root.signedFixed(raceSplitCard.modelData.brane, 2); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.cyan }
+                                            Text { text: "OOB:" + root.signedFixed(raceSplitCard.modelData.oob, 2); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.amber }
                                         }
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: "#1E293B"; clip: true
+                                            Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 0; color: "#1E293B"; clip: true
                                             Rectangle {
                                                 anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                                width: parent.width * raceSplitCard.brShare; color: "#38BDF8"
+                                                width: parent.width * raceSplitCard.brShare; color: theme.cyan
                                             }
                                             Rectangle {
                                                 anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                                width: parent.width * (1.0 - raceSplitCard.brShare); color: "#F59E0B"
+                                                width: parent.width * (1.0 - raceSplitCard.brShare); color: theme.amber
                                             }
                                         }
                                     }
@@ -2345,18 +2352,18 @@ Item {
                             // Top Aligned 256D Brane Concept
                             Rectangle {
                                 visible: raceInspectorCol.st !== null
-                                Layout.fillWidth: true; implicitHeight: braneInfoCol.implicitHeight + 12; radius: 4
+                                Layout.fillWidth: true; implicitHeight: braneInfoCol.implicitHeight + 12; radius: 0
                                 color: Qt.rgba(0.22, 0.74, 0.97, 0.10); border.width: 1; border.color: Qt.rgba(0.22, 0.74, 0.97, 0.35)
                                 ColumnLayout {
                                     id: braneInfoCol
                                     anchors.fill: parent; anchors.margins: 6; spacing: 3
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Text { text: "TOP 256D BRANE CONCEPT"; font.family: "monospace"; font.pixelSize: 9; color: "#7DD3FC" }
+                                        Text { text: "TOP 256D BRANE CONCEPT"; font.family: "monospace"; font.pixelSize: 9; color: theme.cyan }
                                         Item { Layout.fillWidth: true }
                                         Text {
                                             text: root.activeRaceStepObj ? ("E=" + (Number(root.activeRaceStepObj.brane_energy_frac || 0) * 100).toFixed(0) + "%") : ""
-                                            font.family: "monospace"; font.pixelSize: 9; color: "#38BDF8"
+                                            font.family: "monospace"; font.pixelSize: 9; color: theme.cyan
                                         }
                                     }
                                     Text {
@@ -2372,12 +2379,12 @@ Item {
                             // Top ξ Atom Margin Contribution
                             Rectangle {
                                 visible: raceInspectorCol.st !== null
-                                Layout.fillWidth: true; implicitHeight: xiInfoCol.implicitHeight + 12; radius: 4
+                                Layout.fillWidth: true; implicitHeight: xiInfoCol.implicitHeight + 12; radius: 0
                                 color: Qt.rgba(0.06, 0.72, 0.51, 0.10); border.width: 1; border.color: Qt.rgba(0.20, 0.83, 0.60, 0.38)
                                 ColumnLayout {
                                     id: xiInfoCol
                                     anchors.fill: parent; anchors.margins: 6; spacing: 3
-                                    Text { text: "TOP ξ ATOM MARGIN CONTRIBUTION"; font.family: "monospace"; font.pixelSize: 9; color: "#6EE7B7" }
+                                    Text { text: "TOP ξ ATOM MARGIN CONTRIBUTION"; font.family: "monospace"; font.pixelSize: 9; color: theme.emerald }
                                     Text {
                                         text: (root.activeRaceStepObj && root.activeRaceStepObj.top_xi_label)
                                               ? root.activeRaceStepObj.top_xi_label
@@ -2390,11 +2397,11 @@ Item {
                                         spacing: 10
                                         Text {
                                             text: "ξ→R1 " + root.signedFixed(root.activeRaceStepObj ? root.activeRaceStepObj.xi_margin_r1 : 0, 3)
-                                            font.family: "monospace"; font.pixelSize: 10; color: "#34D399"
+                                            font.family: "monospace"; font.pixelSize: 10; color: theme.emerald
                                         }
                                         Text {
                                             text: "ξ→R2 " + root.signedFixed(root.activeRaceStepObj ? root.activeRaceStepObj.xi_margin_r2 : 0, 3)
-                                            font.family: "monospace"; font.pixelSize: 10; color: "#34D399"
+                                            font.family: "monospace"; font.pixelSize: 10; color: theme.emerald
                                         }
                                     }
                                 }
@@ -2451,14 +2458,14 @@ Item {
                                 id: chainKmBadge
                                 readonly property string km: (root.chainData && root.chainData.knockout_mode) ? String(root.chainData.knockout_mode) : ""
                                 readonly property bool multi: km === "stream_multi_layer"
-                                height: 22; implicitWidth: kmTxt.implicitWidth + 12; radius: 3
-                                color: km.length === 0 ? root.cellCol : (multi ? Qt.rgba(0.20, 0.83, 0.60, 0.15) : Qt.rgba(0.96, 0.62, 0.04, 0.15))
-                                border.width: 1; border.color: km.length === 0 ? root.borderCol : (multi ? "#34D399" : "#F59E0B")
+                                height: 22; implicitWidth: kmTxt.implicitWidth + 12; radius: 0
+                                color: km.length === 0 ? root.cellCol : (multi ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, 0.14) : Qt.rgba(theme.amber.r, theme.amber.g, theme.amber.b, 0.14))
+                                border.width: 1; border.color: km.length === 0 ? root.borderCol : (multi ? theme.emerald : theme.amber)
                                 Text {
                                     id: kmTxt
                                     anchors.centerIn: parent
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: chainKmBadge.km.length === 0 ? theme.textMuted : (chainKmBadge.multi ? "#6EE7B7" : "#FDE68A")
+                                    color: chainKmBadge.km.length === 0 ? theme.textMuted : (chainKmBadge.multi ? theme.emerald : theme.amber)
                                     text: chainKmBadge.km.length === 0
                                           ? "KNOCKOUT MODE: —"
                                           : (chainKmBadge.multi ? "STREAM MULTI-LAYER" : "PEAK LAYER")
@@ -2468,14 +2475,14 @@ Item {
                             Rectangle {
                                 id: chainBraneBadge
                                 readonly property bool hasB: Boolean(root.chainData && root.chainData.has_brane)
-                                height: 22; implicitWidth: cBrTxt.implicitWidth + 12; radius: 3
-                                color: hasB ? Qt.rgba(0.22, 0.74, 0.97, 0.14) : root.cellCol
-                                border.width: 1; border.color: hasB ? "#38BDF8" : root.borderCol
+                                height: 22; implicitWidth: cBrTxt.implicitWidth + 12; radius: 0
+                                color: hasB ? Qt.rgba(theme.cyan.r, theme.cyan.g, theme.cyan.b, 0.14) : root.cellCol
+                                border.width: 1; border.color: hasB ? theme.cyan : root.borderCol
                                 Text {
                                     id: cBrTxt
                                     anchors.centerIn: parent
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: chainBraneBadge.hasB
-                                    color: chainBraneBadge.hasB ? "#7DD3FC" : theme.textMuted
+                                    color: chainBraneBadge.hasB ? theme.cyan : theme.textMuted
                                     text: chainBraneBadge.hasB ? (Number(root.chainData.brane_k_dim || 256) + "D BRANE") : "NO BRANE"
                                 }
                             }
@@ -2545,12 +2552,12 @@ Item {
 
                                 if (!data || nodes.length === 0) {
                                     nodeRects = []
-                                    ctx.fillStyle = "#8E9BB8"
+                                    ctx.fillStyle = String(theme.textMuted)
                                     ctx.font = "11px monospace"
                                     ctx.textAlign = "center"
                                     ctx.textBaseline = "middle"
                                     ctx.fillText("THOUGHT CHAIN · Causal concept-to-concept graph (Verbal + ξ Atoms + Output)", W * 0.5, H * 0.46)
-                                    ctx.fillStyle = "#64748B"
+                                    ctx.fillStyle = String(theme.textMuted)
                                     ctx.font = "10px monospace"
                                     ctx.fillText("Click RUN CHAIN to trace causal knockouts · Hover any node to preview live downstream lesion curves", W * 0.5, H * 0.46 + 20)
                                     ctx.restore()
@@ -2583,7 +2590,7 @@ Item {
                                 }
 
                                 // Header + legend
-                                ctx.fillStyle = "#EEF2FF"
+                                ctx.fillStyle = String(theme.textPrimary)
                                 ctx.font = "bold 10px monospace"
                                 ctx.textAlign = "left"; ctx.textBaseline = "middle"
                                 ctx.fillText(root.hoverChainNodeId
@@ -2592,18 +2599,18 @@ Item {
                                              padL, 14)
 
                                 ctx.font = "9px monospace"; ctx.textAlign = "right"
-                                ctx.fillStyle = "#94A3B8"
+                                ctx.fillStyle = String(theme.textMuted)
                                 ctx.fillText("orange +support · blue −inhibit · dashed sub-ctrl", padL + pw, 14)
 
                                 // Background grid: vertical token columns & horizontal capture layers
-                                ctx.strokeStyle = "rgba(255, 255, 255, 0.06)"
+                                ctx.strokeStyle = theme.lightMode ? "rgba(20,20,22,0.08)" : "rgba(242,242,245,0.07)"
                                 ctx.lineWidth = 1
                                 var colStride = Math.max(1, Math.ceil(42 / Math.max(1, pw / nP)))
                                 for (var p = 0; p < nP; ++p) {
                                     var cx = xForPos(p)
                                     ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + ph); ctx.stroke()
                                     if (p % colStride === 0 || p === nP - 1) {
-                                        ctx.fillStyle = "#8E9BB8"
+                                        ctx.fillStyle = String(theme.textMuted)
                                         ctx.font = "9px monospace"
                                         ctx.textAlign = "center"; ctx.textBaseline = "top"
                                         var tt = root.cleanTok(tokens[p])
@@ -2617,9 +2624,9 @@ Item {
                                     if (yi % yStride !== 0 && yi !== yTicks.length - 1) continue
                                     var lv = Number(yTicks[yi])
                                     var gy = yForLayer(lv)
-                                    ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
+                                    ctx.strokeStyle = theme.lightMode ? "rgba(20,20,22,0.08)" : "rgba(242,242,245,0.07)"
                                     ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + pw, gy); ctx.stroke()
-                                    ctx.fillStyle = "#8E9BB8"
+                                    ctx.fillStyle = String(theme.textMuted)
                                     ctx.font = "9px monospace"
                                     ctx.textAlign = "right"; ctx.textBaseline = "middle"
                                     ctx.fillText("L" + lv, padL - 8, gy)
@@ -2714,8 +2721,10 @@ Item {
                                     var isHoverEdge = (hoverId.length > 0 && e.src_id === hoverId)
                                     var isDimmed = (hoverId.length > 0 && !isHoverEdge)
 
-                                    var baseRgb = eff >= 0 ? "245, 158, 11" : "56, 189, 248"
-                                    var alpha = isDimmed ? 0.14 : (isHoverEdge ? 0.98 : (clears ? 0.85 : 0.48))
+                                    var baseRgb = eff >= 0
+                                                  ? (theme.lightMode ? "180, 83, 9" : "245, 158, 11")
+                                                  : (theme.lightMode ? "2, 132, 199" : "56, 189, 248")
+                                    var alpha = isDimmed ? 0.14 : (isHoverEdge ? 0.98 : (clears ? 0.88 : 0.52))
                                     var strokeCss = "rgba(" + baseRgb + ", " + alpha + ")"
                                     var lineW = isHoverEdge
                                                 ? (clears ? 3.4 : 2.2)
@@ -2761,28 +2770,28 @@ Item {
                                     var isHov = (node.id === hoverId)
                                     var lesEdge = lesionByDst[node.id] || null
 
-                                    var kindCol = (kind === "xi_atom") ? "#34D399" : (kind === "output" ? "#FBBF24" : "#A855F7")
-                                    var kindBg = (kind === "xi_atom")
-                                                 ? "rgba(16, 48, 38, 0.92)"
-                                                 : (kind === "output" ? "rgba(48, 34, 12, 0.94)" : "rgba(25, 16, 46, 0.93)")
+                                    var kindCol = (kind === "xi_atom")
+                                                  ? String(theme.emerald)
+                                                  : (kind === "output" ? String(theme.amber) : (theme.lightMode ? "#7E22CE" : "#C084FC"))
+                                    var kindBg = theme.lightMode
+                                                 ? (kind === "xi_atom" ? "#E4ECE8" : (kind === "output" ? "#EFEADF" : "#EAE8E3"))
+                                                 : (kind === "xi_atom" ? "rgba(14, 34, 28, 0.96)" : (kind === "output" ? "rgba(38, 28, 12, 0.96)" : "rgba(18, 14, 28, 0.96)"))
                                     var badgeTxt = (kind === "xi_atom") ? "ξ" : (kind === "output" ? "OUT" : "V")
 
-                                    // Outer lesion glow when hovered
+                                    // Outer lesion frame when hovered
                                     if (isHov) {
                                         ctx.save()
-                                        ctx.strokeStyle = "rgba(248, 113, 113, 0.85)"
-                                        ctx.lineWidth = 3.0
-                                        root.roundedRectPath(ctx, r.x - 2, r.y - 2, r.w + 4, r.h + 4, 7)
-                                        ctx.stroke()
+                                        ctx.strokeStyle = String(theme.crimson)
+                                        ctx.lineWidth = 2.0
+                                        ctx.strokeRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4)
                                         ctx.restore()
                                     }
 
                                     ctx.fillStyle = kindBg
-                                    root.roundedRectPath(ctx, r.x, r.y, r.w, r.h, 5)
-                                    ctx.fill()
-                                    ctx.strokeStyle = isSel ? "#FFFFFF" : (lesEdge ? "#F59E0B" : kindCol)
-                                    ctx.lineWidth = isSel ? 2.0 : (lesEdge ? 1.7 : 1.1)
-                                    ctx.stroke()
+                                    ctx.fillRect(r.x, r.y, r.w, r.h)
+                                    ctx.strokeStyle = isSel ? String(theme.textPrimary) : (lesEdge ? String(theme.amber) : kindCol)
+                                    ctx.lineWidth = isSel ? 2.0 : (lesEdge ? 1.6 : 1.1)
+                                    ctx.strokeRect(r.x, r.y, r.w, r.h)
 
                                     // Card header: kind pill + label + optional lesion delta
                                     ctx.fillStyle = kindCol
@@ -2792,14 +2801,14 @@ Item {
                                     var bw = ctx.measureText(badgeTxt).width + 6
 
                                     var rightTag = ""
-                                    var rightCol = "#94A3B8"
+                                    var rightCol = String(theme.textMuted)
                                     if (isHov) {
                                         rightTag = "LESION"
-                                        rightCol = "#FCA5A5"
+                                        rightCol = String(theme.crimson)
                                     } else if (lesEdge) {
                                         var ce = Number(lesEdge.causal_effect || 0)
                                         rightTag = (ce >= 0 ? "−" : "+") + Math.round(Math.abs(ce) * 100) + "%"
-                                        rightCol = ce >= 0 ? "#FDE68A" : "#7DD3FC"
+                                        rightCol = ce >= 0 ? String(theme.amber) : String(theme.cyan)
                                     } else {
                                         rightTag = "L" + node.peak_layer
                                     }
@@ -2809,7 +2818,7 @@ Item {
                                     ctx.fillText(rightTag, r.x + r.w - 5, r.y + 10)
                                     var rwTag = ctx.measureText(rightTag).width + 6
 
-                                    ctx.fillStyle = "#F8FAFC"
+                                    ctx.fillStyle = String(theme.textPrimary)
                                     ctx.font = "bold 9px monospace"
                                     ctx.textAlign = "left"
                                     var availLabelPx = Math.max(20, r.w - 10 - bw - rwTag)
@@ -2827,7 +2836,7 @@ Item {
                                     var spW = r.w - 12
                                     var spH = r.h - 24
 
-                                    ctx.fillStyle = "rgba(0, 0, 0, 0.25)"
+                                    ctx.fillStyle = theme.lightMode ? "rgba(20, 20, 22, 0.06)" : "rgba(0, 0, 0, 0.28)"
                                     ctx.fillRect(spX, spY, spW, spH)
 
                                     if (baseCurve.length > 1) {
@@ -2846,7 +2855,7 @@ Item {
                                         if (koCurve && koCurve.length > 1) {
                                             // Ghost baseline dashed
                                             ctx.save()
-                                            ctx.strokeStyle = "rgba(255, 255, 255, 0.45)"
+                                            ctx.strokeStyle = theme.lightMode ? "rgba(20, 20, 22, 0.45)" : "rgba(255, 255, 255, 0.45)"
                                             ctx.lineWidth = 1.1
                                             if (ctx.setLineDash) ctx.setLineDash([3, 2])
                                             ctx.beginPath()
@@ -2859,7 +2868,7 @@ Item {
                                             ctx.restore()
 
                                             // Solid post-lesion remaining curve
-                                            var postCol = Number(lesEdge.causal_effect || 0) >= 0 ? "#F59E0B" : "#38BDF8"
+                                            var postCol = Number(lesEdge.causal_effect || 0) >= 0 ? String(theme.amber) : String(theme.cyan)
                                             ctx.strokeStyle = postCol
                                             ctx.lineWidth = 1.8
                                             ctx.beginPath()
@@ -2881,8 +2890,10 @@ Item {
                                             ctx.lineTo(spX + spW, spY + spH)
                                             ctx.closePath()
                                             ctx.fillStyle = (kind === "xi_atom")
-                                                            ? "rgba(52, 211, 153, 0.22)"
-                                                            : (kind === "output" ? "rgba(251, 191, 36, 0.24)" : "rgba(168, 85, 247, 0.24)")
+                                                            ? (theme.lightMode ? "rgba(4, 120, 87, 0.16)" : "rgba(52, 211, 153, 0.22)")
+                                                            : (kind === "output"
+                                                               ? (theme.lightMode ? "rgba(180, 83, 9, 0.16)" : "rgba(251, 191, 36, 0.24)")
+                                                               : (theme.lightMode ? "rgba(126, 34, 206, 0.14)" : "rgba(168, 85, 247, 0.24)"))
                                             ctx.fill()
 
                                             ctx.strokeStyle = kindCol
@@ -2964,8 +2975,8 @@ Item {
                                     id: chainKindBadge
                                     visible: chainInspectorCol.nd !== null
                                     readonly property string kd: chainInspectorCol.nd ? String(chainInspectorCol.nd.kind || "verbal") : ""
-                                    readonly property color kc: kd === "xi_atom" ? "#34D399" : (kd === "output" ? "#FBBF24" : "#C084FC")
-                                    height: 20; implicitWidth: kdTxt.implicitWidth + 10; radius: 3
+                                    readonly property color kc: kd === "xi_atom" ? theme.emerald : (kd === "output" ? theme.amber : (theme.lightMode ? "#7E22CE" : "#C084FC"))
+                                    height: 20; implicitWidth: kdTxt.implicitWidth + 10; radius: 0
                                     color: Qt.rgba(kc.r, kc.g, kc.b, 0.18); border.width: 1; border.color: kc
                                     Text {
                                         id: kdTxt
@@ -2985,7 +2996,7 @@ Item {
                             // Selected thought header card
                             Rectangle {
                                 visible: chainInspectorCol.nd !== null
-                                Layout.fillWidth: true; implicitHeight: selNodeCol.implicitHeight + 14; radius: 4
+                                Layout.fillWidth: true; implicitHeight: selNodeCol.implicitHeight + 14; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 ColumnLayout {
                                     id: selNodeCol
@@ -3017,7 +3028,7 @@ Item {
                                         Text { text: "256D BRANE"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
                                         Text {
                                             text: (root.selectedChainNode && root.selectedChainNode.brane_top_concept) ? root.selectedChainNode.brane_top_concept : "—"
-                                            font.family: "monospace"; font.pixelSize: 10; color: "#7DD3FC"
+                                            font.family: "monospace"; font.pixelSize: 10; color: theme.cyan
                                             elide: Text.ElideRight; Layout.fillWidth: true
                                         }
                                         Text { text: "PRE-POS DRIFT"; font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
@@ -3032,9 +3043,9 @@ Item {
                             // Output knockout vs random control card
                             Rectangle {
                                 visible: chainInspectorCol.nd !== null && chainInspectorCol.nd.kind !== "output"
-                                Layout.fillWidth: true; implicitHeight: outEffCol.implicitHeight + 12; radius: 4
+                                Layout.fillWidth: true; implicitHeight: outEffCol.implicitHeight + 12; radius: 0
                                 color: root.cellCol; border.width: 1
-                                border.color: (chainInspectorCol.nd && chainInspectorCol.nd.clears_output_ctrl) ? "#34D399" : root.borderCol
+                                border.color: (chainInspectorCol.nd && chainInspectorCol.nd.clears_output_ctrl) ? theme.emerald : root.borderCol
                                 ColumnLayout {
                                     id: outEffCol
                                     anchors.fill: parent; anchors.margins: 6; spacing: 4
@@ -3045,15 +3056,15 @@ Item {
                                         Rectangle {
                                             id: chainClearsBadge
                                             readonly property bool clears: Boolean(root.selectedChainNode && root.selectedChainNode.clears_output_ctrl)
-                                            height: 18; implicitWidth: clrTxt.implicitWidth + 10; radius: 3
-                                            color: clears ? Qt.rgba(0.20, 0.83, 0.60, 0.20) : root.panelCol
-                                            border.width: 1; border.color: clears ? "#34D399" : root.borderCol
+                                            height: 18; implicitWidth: clrTxt.implicitWidth + 10; radius: 0
+                                            color: clears ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, 0.16) : root.panelCol
+                                            border.width: 1; border.color: clears ? theme.emerald : root.borderCol
                                             Text {
                                                 id: clrTxt
                                                 anchors.centerIn: parent
                                                 text: chainClearsBadge.clears ? "CLEARS 2× CTRL" : "SUB-CTRL"
                                                 font.family: "monospace"; font.pixelSize: 9; font.bold: chainClearsBadge.clears
-                                                color: chainClearsBadge.clears ? "#6EE7B7" : theme.textMuted
+                                                color: chainClearsBadge.clears ? theme.emerald : theme.textMuted
                                             }
                                         }
                                     }
@@ -3061,7 +3072,7 @@ Item {
                                         Layout.fillWidth: true; spacing: 10
                                         Text {
                                             text: "ΔlogP " + root.signedFixed(root.selectedChainNode ? root.selectedChainNode.output_delta_logp : 0, 3)
-                                            font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#FDE68A"
+                                            font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.amber
                                         }
                                         Text {
                                             text: "ctrl " + root.signedFixed(root.selectedChainNode ? root.selectedChainNode.ctrl_delta_logp : 0, 3)
@@ -3075,7 +3086,7 @@ Item {
                             Text {
                                 visible: chainInspectorCol.nd !== null
                                 text: qsTr("OUTGOING CAUSAL EDGES (%1)").arg(root.selectedChainOutgoing.length)
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#F59E0B"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.amber
                             }
                             Repeater {
                                 model: root.selectedChainOutgoing
@@ -3084,9 +3095,9 @@ Item {
                                     required property var modelData
                                     readonly property real eff: Number(modelData.causal_effect || 0)
                                     readonly property bool sup: eff >= 0
-                                    Layout.fillWidth: true; implicitHeight: outEdgeCol.implicitHeight + 10; radius: 3
+                                    Layout.fillWidth: true; implicitHeight: outEdgeCol.implicitHeight + 10; radius: 0
                                     color: root.cellCol; border.width: 1
-                                    border.color: modelData.clears_control ? (sup ? "#F59E0B" : "#38BDF8") : root.borderCol
+                                    border.color: modelData.clears_control ? (sup ? theme.amber : theme.cyan) : root.borderCol
                                     ColumnLayout {
                                         id: outEdgeCol
                                         anchors.fill: parent; anchors.margins: 5; spacing: 2
@@ -3095,13 +3106,13 @@ Item {
                                             Text {
                                                 text: (outEdgeCard.sup ? "+" : "−") + " → " + root.cleanTok(root.chainNodeLabel(outEdgeCard.modelData.dst_id))
                                                 font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                                color: outEdgeCard.sup ? "#FDE68A" : "#7DD3FC"
+                                                color: outEdgeCard.sup ? theme.amber : theme.cyan
                                                 Layout.fillWidth: true; elide: Text.ElideRight
                                             }
                                             Text {
                                                 visible: Boolean(outEdgeCard.modelData.clears_control)
                                                 text: "2×"
-                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#34D399"
+                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.emerald
                                             }
                                         }
                                         Text {
@@ -3126,7 +3137,7 @@ Item {
                             Text {
                                 visible: chainInspectorCol.nd !== null
                                 text: qsTr("INCOMING CAUSAL EDGES (%1)").arg(root.selectedChainIncoming.length)
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#38BDF8"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.cyan
                             }
                             Repeater {
                                 model: root.selectedChainIncoming
@@ -3135,9 +3146,9 @@ Item {
                                     required property var modelData
                                     readonly property real eff: Number(modelData.causal_effect || 0)
                                     readonly property bool sup: eff >= 0
-                                    Layout.fillWidth: true; implicitHeight: incEdgeCol.implicitHeight + 10; radius: 3
+                                    Layout.fillWidth: true; implicitHeight: incEdgeCol.implicitHeight + 10; radius: 0
                                     color: root.cellCol; border.width: 1
-                                    border.color: modelData.clears_control ? (sup ? "#F59E0B" : "#38BDF8") : root.borderCol
+                                    border.color: modelData.clears_control ? (sup ? theme.amber : theme.cyan) : root.borderCol
                                     ColumnLayout {
                                         id: incEdgeCol
                                         anchors.fill: parent; anchors.margins: 5; spacing: 2
@@ -3146,13 +3157,13 @@ Item {
                                             Text {
                                                 text: root.cleanTok(root.chainNodeLabel(incEdgeCard.modelData.src_id)) + " → (" + (incEdgeCard.sup ? "+" : "−") + ")"
                                                 font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                                color: incEdgeCard.sup ? "#FDE68A" : "#7DD3FC"
+                                                color: incEdgeCard.sup ? theme.amber : theme.cyan
                                                 Layout.fillWidth: true; elide: Text.ElideRight
                                             }
                                             Text {
                                                 visible: Boolean(incEdgeCard.modelData.clears_control)
                                                 text: "2×"
-                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#34D399"
+                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.emerald
                                             }
                                         }
                                         Text {
@@ -3217,7 +3228,7 @@ Item {
                                 { t: "rs_compare", l: "R/S Compare" }
                             ]
                             delegate: Rectangle {
-                                height: 22; width: awTxt.implicitWidth + 12; radius: 3
+                                height: 22; width: awTxt.implicitWidth + 12; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 Text { id: awTxt; anchors.centerIn: parent; text: "+ " + modelData.l; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
@@ -3246,7 +3257,7 @@ Item {
                             id: card
                             x: model.wx; y: model.wy
                             width: model.w; height: model.h
-                            radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                            radius: 0
                             color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                             ColumnLayout {
@@ -3273,7 +3284,7 @@ Item {
                                     source: root.tapSource
                                     widgetType: model.wtype
                                     accentColor: root.accentCol
-                                    bgColor: root.groundCol
+                                    bgColor: theme.well
                                 }
                             }
 

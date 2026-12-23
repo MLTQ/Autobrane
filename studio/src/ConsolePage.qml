@@ -46,7 +46,7 @@ Item {
                 // Live autobrane-serve logs
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: 280
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -56,14 +56,14 @@ Item {
                             Text { text: qsTr("Server logs  ·  /v1/logs"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
                             Rectangle {
-                                height: 22; width: 66; radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                height: 22; width: 66; radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 Text { anchors.centerIn: parent; text: qsTr("Refresh"); font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.pollLogs() }
                             }
                         }
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                            radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                             ListView {
                                 anchors.fill: parent; anchors.margins: 6; clip: true
                                 model: engine.logs.length > 0 ? engine.logs : [qsTr("Waiting for autobrane-serve log stream at %1…").arg(engine.apiBaseUrl)]
@@ -82,7 +82,7 @@ Item {
                 // Hermes Switch-Watcher Feed + Legacy Port-Alias Status Table
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: 280
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -90,7 +90,7 @@ Item {
                         Text { text: qsTr("Hermes watcher & port aliases"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
                         Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 46; radius: 4
+                            Layout.fillWidth: true; Layout.preferredHeight: 46; radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             ColumnLayout {
                                 anchors.fill: parent; anchors.margins: 6; spacing: 2
@@ -115,7 +115,7 @@ Item {
                             model: (engine.backends, engine.activeModel, engine.connected, engine.legacyPortTable())
                             delegate: Rectangle {
                                 width: ListView.view ? ListView.view.width : 0
-                                height: 24; radius: 3
+                                height: 24; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: modelData.loaded ? "#22C55E" : root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
@@ -142,7 +142,7 @@ Item {
                 // W_U Lexotomy Bias Editor (/v1/lexotomy)
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: 270
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -152,7 +152,7 @@ Item {
                             Text { text: qsTr("Lexotomy  ·  %1 logit bias").arg(root.displayName); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
                             Rectangle {
-                                height: 24; width: 88; radius: 3; color: root.accentCol
+                                height: 24; width: 88; radius: 0; color: root.accentCol
                                 Text { anchors.centerIn: parent; text: qsTr("Apply bias"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -167,8 +167,8 @@ Item {
                                 }
                             }
                             Rectangle {
-                                height: 24; width: 58; radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
-                                Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 11; color: "#F87171" }
+                                height: 24; width: 58; radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 11; color: theme.crimson }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: { lexModel.clear(); engine.applyLexotomy(root.modelId, [], []) }
@@ -179,24 +179,24 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Rectangle {
-                                Layout.preferredWidth: 96; Layout.preferredHeight: 28; radius: 4
+                                Layout.preferredWidth: 96; Layout.preferredHeight: 28; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput { id: lexTokId; anchors.fill: parent; anchors.margins: 5; text: "151645"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput { id: lexLbl; anchors.fill: parent; anchors.margins: 5; text: "Token note"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
-                                Layout.preferredWidth: 74; Layout.preferredHeight: 28; radius: 4
+                                Layout.preferredWidth: 74; Layout.preferredHeight: 28; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput { id: lexBias; anchors.fill: parent; anchors.margins: 5; text: "-6.0"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
-                                Layout.preferredWidth: 52; Layout.preferredHeight: 28; radius: 4
+                                Layout.preferredWidth: 52; Layout.preferredHeight: 28; radius: 0
                                 color: root.secondaryCol
-                                Text { anchors.centerIn: parent; text: "+ Add"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#070912" }
+                                Text { anchors.centerIn: parent; text: "+ Add"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.cellCol }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                     onClicked: lexModel.append({ tokenId: parseInt(lexTokId.text) || 0, label: lexLbl.text, bias: parseFloat(lexBias.text) || 0.0 })
@@ -209,7 +209,7 @@ Item {
                             model: lexModel
                             delegate: Rectangle {
                                 width: ListView.view ? ListView.view.width : 0
-                                height: 28; radius: 3
+                                height: 28; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
@@ -229,7 +229,7 @@ Item {
                 // Raw HTTP / JSON Probe Console
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: 270
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -249,24 +249,24 @@ Item {
                             Layout.fillWidth: true; spacing: 6
                             ComboBox { id: probeMethod; Layout.preferredWidth: 84; model: ["GET", "POST"] }
                             Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput { id: probePath; anchors.fill: parent; anchors.margins: 6; text: "/status"; font.pixelSize: 13; color: theme.textPrimary; clip: true; verticalAlignment: Text.AlignVCenter; selectByMouse: true }
                             }
                             Rectangle {
-                                Layout.preferredWidth: 68; Layout.preferredHeight: 30; radius: 4; color: root.accentCol
+                                Layout.preferredWidth: 68; Layout.preferredHeight: 30; radius: 0; color: root.accentCol
                                 Text { anchors.centerIn: parent; text: qsTr("Send"); font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: root.accentFgCol }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.sendRawProbe(probeMethod.currentText, probePath.text, probeBody.text) }
                             }
                         }
                         Rectangle {
                             visible: probeMethod.currentText === "POST"
-                            Layout.fillWidth: true; Layout.preferredHeight: 50; radius: 4
+                            Layout.fillWidth: true; Layout.preferredHeight: 50; radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             TextInput { id: probeBody; anchors.fill: parent; anchors.margins: 6; text: "{\"model\": \"" + root.modelId + "\"}"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary; selectByMouse: true }
                         }
                         Rectangle {
-                            Layout.fillWidth: true; Layout.fillHeight: true; radius: 4
+                            Layout.fillWidth: true; Layout.fillHeight: true; radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             ScrollView {
                                 anchors.fill: parent; anchors.margins: 6; clip: true

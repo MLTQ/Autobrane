@@ -19,6 +19,7 @@
 #include "perplexity_histogram.h"
 #include "portalfilepicker.h"
 #include "space_viewer.h"
+#include "svg_icon_provider.h"
 #include "tap_scope.h"
 #include "theme.h"
 #include "translator.h"
@@ -48,8 +49,12 @@ int main(int argc, char *argv[]) {
     QCommandLineOption tabOpt({QStringLiteral("t"), QStringLiteral("tab")},
                               QStringLiteral("Initial top-level tab id (xenobrane, qwen4, ...)"),
                               QStringLiteral("id"));
+    QCommandLineOption themeOpt(QStringLiteral("theme"),
+                                QStringLiteral("Initial palette mode (daylight | obsidian | dark)"),
+                                QStringLiteral("mode"));
     parser.addOption(apiOpt);
     parser.addOption(tabOpt);
+    parser.addOption(themeOpt);
     parser.process(app);
 
     Translator translator;
@@ -58,6 +63,13 @@ int main(int argc, char *argv[]) {
     Theme theme;
     if (parser.isSet(tabOpt))
         theme.selectTabById(parser.value(tabOpt));
+    if (parser.isSet(themeOpt)) {
+        const QString mode = parser.value(themeOpt).toLower();
+        if (mode == QStringLiteral("dark") || mode == QStringLiteral("obsidian"))
+            theme.setLightMode(false);
+        else if (mode == QStringLiteral("light") || mode == QStringLiteral("daylight"))
+            theme.setLightMode(true);
+    }
 
     EngineClient engineClient;
     engineClient.setApiBaseUrl(parser.value(apiOpt));
@@ -80,6 +92,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
     engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);

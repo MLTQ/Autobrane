@@ -6,24 +6,25 @@ import Autobrane 1.0
 
 Item {
     id: ws
-    Material.theme: Material.Dark
+    Material.theme: theme.lightMode ? Material.Light : Material.Dark
     Material.accent: ws.accentCol
-    Material.roundedScale: theme.radius
+    Material.roundedScale: Material.NotRounded
+
     property string modelId: "qwen4"
     property string displayName: "Qwen 4"
-    property string logoPath: "qrc:/assets/logo_qwen.svg"
+    property string logoPath: "logo_qwen"
     property int tabIndex: 1
     property bool isActive: false
     property int currentSubPage: 0
     property var tapSource: null
 
-    property color groundCol: "#090512"
-    property color panelCol: "#110B1E"
-    property color cellCol: "#150E25"
-    property color borderCol: "#2A1D47"
-    property color accentCol: "#A855F7"
-    property color secondaryCol: "#C084FC"
-    property color accentFgCol: "white"
+    property color groundCol: theme.ground
+    property color panelCol: theme.panel
+    property color cellCol: theme.cell
+    property color borderCol: theme.border
+    property color accentCol: theme.tabAccent
+    property color secondaryCol: theme.tabSecondary
+    property color accentFgCol: theme.invertedFg
 
     readonly property bool isBraid: modelId === "braid"
     readonly property var modelMeta: (engine.backends && engine.backends[modelId])
@@ -73,20 +74,31 @@ Item {
         }
     }
 
+    // Radical text reduction: single words only; rich explanations live in verbose hover tooltips.
     readonly property var subPages: {
         var list = [
-            { id: "telemetry", label: qsTr("Telemetry") },
-            { id: "autobrane", label: qsTr("Autobrane") },
-            { id: "affect",    label: qsTr("Affect lab") },
-            { id: "lens",      label: qsTr("Lens lab") },
-            { id: "space",     label: qsTr("Space") },
-            { id: "console",   label: qsTr("Console") },
-            { id: "loom",      label: qsTr("Loom") },
-            { id: "decisions", label: qsTr("Decisions") }
+            { id: "telemetry", label: qsTr("Telemetry"), head: qsTr("TELEMETRY & LOADER"),
+              tip: qsTr("VRAM usage, throughput, perplexity histogram, runtime configuration, and model setup.") },
+            { id: "autobrane", label: qsTr("Autobrane"), head: qsTr("256D CORTICAL STACK"),
+              tip: qsTr("Real-time 2.5D concept manifold, live sculpt pins, SelfIE probes, and living ξ atoms.") },
+            { id: "affect",    label: qsTr("Affect"),    head: qsTr("AFFECT & STEERING"),
+              tip: qsTr("Steering vector banks, live layer blending, and runtime LoRA adapter scaling.") },
+            { id: "lens",      label: qsTr("Lens"),      head: qsTr("CAUSAL LENS SUITE"),
+              tip: qsTr("Logit lens, Jacobian GPU-JVP spectra, Swap activation patching, Logit Race, and Thought Chain.") },
+            { id: "space",     label: qsTr("Space"),     head: qsTr("VOCABULARY SPACE"),
+              tip: qsTr("Interactive 3D UMAP vocabulary geometry and View C non-verbal ξ elevation.") },
+            { id: "console",   label: qsTr("Console"),   head: qsTr("ENGINE CONSOLE"),
+              tip: qsTr("Raw daemon diagnostics, live endpoints, and server log stream.") },
+            { id: "loom",      label: qsTr("Loom"),      head: qsTr("ACTIVATION-GUIDED LOOM"),
+              tip: qsTr("Branching counterfactual DAG, multi-sample rollouts, and 5-lane Stratified Activation Ribbon.") },
+            { id: "decisions", label: qsTr("Decisions"), head: qsTr("ZERO-TOKEN DECISION ENGINE"),
+              tip: qsTr("Zero-output-token PMI rubric calibration and Continuous Auto-Think router.") }
         ]
         if (isBraid) {
-            list.push({ id: "selves", label: qsTr("Selves") })
-            list.push({ id: "links",  label: qsTr("Links") })
+            list.push({ id: "selves", label: qsTr("Selves"), head: qsTr("BRAID SELVES"),
+                        tip: qsTr("Per-stream StrandDelta state and toroidal self controls.") })
+            list.push({ id: "links",  label: qsTr("Links"),  head: qsTr("BRAID LINKS"),
+                        tip: qsTr("Simplex energy routing weights and StrandLink topology.") })
         }
         return list
     }
@@ -97,23 +109,40 @@ Item {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 46
+            Layout.preferredHeight: 38
             color: ws.panelCol
             Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: ws.borderCol }
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 22
-                anchors.rightMargin: 22
+                anchors.leftMargin: 16
+                anchors.rightMargin: 16
                 spacing: 0
-                Text {
-                    text: ws.displayName
-                    color: theme.textPrimary
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
-                    Layout.maximumWidth: ws.width < 1120 ? 170 : 275
-                    elide: Text.ElideRight
-                    Layout.rightMargin: ws.width < 1120 ? 12 : 24
+
+                // Surgical 2px vertical model-identity bar + crisp uppercase/clean model label
+                Rectangle {
+                    Layout.preferredWidth: 3
+                    Layout.preferredHeight: 16
+                    Layout.rightMargin: 9
+                    color: ws.accentCol
                 }
+                Text {
+                    text: ws.displayName.toUpperCase()
+                    color: theme.textPrimary
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    font.bold: true
+                    font.letterSpacing: 0.8
+                    Layout.maximumWidth: ws.width < 1120 ? 150 : 250
+                    elide: Text.ElideRight
+                    Layout.rightMargin: ws.width < 1120 ? 10 : 18
+                }
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 18
+                    Layout.rightMargin: 8
+                    color: ws.borderCol
+                }
+
                 Repeater {
                     model: ws.subPages
                     delegate: StudioTab {
@@ -121,33 +150,34 @@ Item {
                         required property int index
                         objectName: "workspace_" + ws.modelId + "_" + modelData.id
                         text: modelData.label
+                        tipHeading: modelData.head
+                        tip: modelData.tip
                         selected: ws.currentSubPage === index
                         compact: ws.isBraid ? ws.width < 1380 : ws.width < 1220
                         Layout.fillHeight: true
                         accent: ws.accentCol
                         badge: {
                             if (modelData.id === "autobrane" && ws.armedPins > 0) return String(ws.armedPins)
-                            if (modelData.id === "affect" && ws.activeSteeringCount > 0) return qsTr("%1 on").arg(ws.activeSteeringCount)
+                            if (modelData.id === "affect" && ws.activeSteeringCount > 0) return String(ws.activeSteeringCount)
                             if (modelData.id === "affect" && ws.steeringCount > 0) return String(ws.steeringCount)
                             if (modelData.id === "space" && spacePage.loaded) return Math.round(spacePage.tokenCount / 1000) + "K"
-                            if (modelData.id === "loom" && loomPage.nodeCount > 0) return loomPage.nodeCount + "N"
+                            if (modelData.id === "loom" && loomPage.nodeCount > 0) return String(loomPage.nodeCount)
                             if (modelData.id === "decisions" && engine.autoThink) return "AT"
                             return ""
                         }
-                        badgeColor: modelData.id === "autobrane" ? "#f1b461" : modelData.id === "affect" && ws.activeSteeringCount ? "#63ceae" : ws.secondaryCol
                         onClicked: ws.currentSubPage = index
                     }
                 }
+
                 Item { Layout.fillWidth: true }
+
                 Rectangle {
                     visible: ws.loraLoaded && ws.width >= 960
                     Layout.rightMargin: 10
-                    implicitHeight: 22
-                    implicitWidth: loraTopTxt.implicitWidth + 14
-                    radius: 3
-                    color: ws.loraActive
-                           ? Qt.rgba(ws.accentCol.r, ws.accentCol.g, ws.accentCol.b, 0.22)
-                           : Qt.rgba(1, 1, 1, 0.06)
+                    implicitHeight: 20
+                    implicitWidth: loraTopTxt.implicitWidth + 12
+                    radius: 0
+                    color: "transparent"
                     border.width: 1
                     border.color: ws.loraActive ? ws.accentCol : ws.borderCol
                     Text {
@@ -161,11 +191,35 @@ Item {
                         color: ws.loraActive ? theme.textPrimary : theme.textMuted
                     }
                 }
-                Text {
-                    visible: ws.width >= 1080
-                    text: ws.loadedNow ? qsTr("In VRAM") : qsTr("Standby")
-                    font.pixelSize: 12
-                    color: ws.loadedNow ? "#71d5ad" : theme.textMuted
+
+                Row {
+                    visible: ws.width >= 1040
+                    spacing: 6
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 6
+                        height: 6
+                        radius: 0
+                        color: ws.loadedNow ? theme.emerald : "transparent"
+                        border.width: ws.loadedNow ? 0 : 1
+                        border.color: theme.textMuted
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: ws.loadedNow ? "VRAM" : "IDLE"
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        font.letterSpacing: 0.6
+                        color: ws.loadedNow ? theme.textPrimary : theme.textMuted
+                    }
+                    HoverHandler { id: vramHover }
+                    StudioTip {
+                        visible: vramHover.hovered
+                        heading: ws.loadedNow ? qsTr("RESIDENT IN VRAM") : qsTr("MODEL STANDBY")
+                        text: ws.loadedNow
+                              ? qsTr("%1 weights are resident in primary GPU VRAM. Press L to unload.").arg(ws.displayName)
+                              : qsTr("%1 occupies 0 B GPU VRAM. Press L to swap into VRAM.").arg(ws.displayName)
+                    }
                 }
             }
         }

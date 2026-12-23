@@ -117,8 +117,8 @@ Item {
             spacing: 8
 
             Rectangle {
-                width: 7; height: 7; radius: 4
-                color: root.activeCount > 0 ? "#34d399" : theme.textMuted
+                width: 7; height: 7; radius: 0
+                color: root.activeCount > 0 ? theme.emerald : theme.textMuted
             }
             Text {
                 text: qsTr("Steering") + "  ·  " + root.modelLayers + "L"
@@ -143,19 +143,19 @@ Item {
 
             Text {
                 visible: engine.steeringApplyMs >= 0
-                font.family: "monospace"; font.pixelSize: 12; color: "#6ee7b7"
+                font.family: "monospace"; font.pixelSize: 12; color: theme.emerald
                 text: "Applied in " + engine.steeringApplyMs.toFixed(2) + " ms"
             }
 
             // RESET [0]
             Rectangle {
-                implicitHeight: 24; implicitWidth: 88; radius: 4
-                color: Qt.rgba(0.50, 0.11, 0.11, 0.28)
-                border.width: 1; border.color: "#7f1d1d"
+                implicitHeight: 24; implicitWidth: 88; radius: 0
+                color: Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, theme.lightMode ? 0.14 : 0.24)
+                border.width: 1; border.color: theme.crimson
                 Text {
                     anchors.centerIn: parent
                     text: "Reset [0]"
-                    font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#fca5a5"
+                    font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.crimson
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -169,7 +169,7 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: engine.steeringStatus.length > 0 ? 64 : 40
-            radius: 5
+            radius: 0
             color: root.panelCol
             border.width: 1
             border.color: engine.steeringBusy ? root.accentCol : root.borderCol
@@ -187,7 +187,7 @@ Item {
                     Rectangle {
                         Layout.preferredWidth: 210
                         Layout.preferredHeight: 28
-                        radius: 4
+                        radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: discoverLabelInput.activeFocus ? root.accentCol : root.borderCol
@@ -214,7 +214,7 @@ Item {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
-                        radius: 4
+                        radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: discoverCueInput.activeFocus ? root.accentCol : root.borderCol
@@ -241,7 +241,7 @@ Item {
                     Rectangle {
                         id: discBtn
                         readonly property bool ready: engine.connected && !engine.steeringBusy && discoverLabelInput.text.trim().length > 0
-                        Layout.preferredHeight: 28; Layout.preferredWidth: 108; radius: 4
+                        Layout.preferredHeight: 28; Layout.preferredWidth: 108; radius: 0
                         color: ready ? root.accentCol : root.cellCol
                         border.width: 1; border.color: ready ? root.accentCol : root.borderCol
                         Text {
@@ -264,7 +264,7 @@ Item {
                     Rectangle {
                         Layout.preferredWidth: 150
                         Layout.preferredHeight: 28
-                        radius: 4
+                        radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: filterInput.activeFocus ? root.secondaryCol : root.borderCol
@@ -292,14 +292,14 @@ Item {
                     Layout.fillWidth: true
                     spacing: 6
                     Rectangle {
-                        width: 6; height: 6; radius: 3
-                        color: engine.steeringBusy ? root.accentCol : "#34d399"
+                        width: 6; height: 6; radius: 0
+                        color: engine.steeringBusy ? root.accentCol : theme.emerald
                     }
                     Text {
                         Layout.fillWidth: true
                         text: engine.steeringStatus
                         font.family: "monospace"; font.pixelSize: 11
-                        color: engine.steeringBusy ? theme.textPrimary : "#6ee7b7"
+                        color: engine.steeringBusy ? theme.textPrimary : theme.emerald
                         elide: Text.ElideRight
                     }
                     Text {
@@ -316,7 +316,7 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: 5
+            radius: 0
             color: root.groundCol
             border.width: 1; border.color: root.borderCol
             clip: true
@@ -356,7 +356,7 @@ Item {
 
                     width: ListView.view.width
                     height: isSel ? 132 : 96
-                    radius: 5
+                    radius: 0
                     color: isSel ? Qt.tint(root.cellCol, Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.08)) : root.cellCol
                     border.width: 1
                     border.color: Math.abs(strengthVal) >= 0.02 ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, .42)
@@ -389,7 +389,7 @@ Item {
                             }
                             Rectangle {
                                 visible: affectCard.modelData.rms_distributed === true
-                                implicitWidth: rmsBadge.implicitWidth + 8; implicitHeight: 16; radius: 3
+                                implicitWidth: rmsBadge.implicitWidth + 8; implicitHeight: 16; radius: 0
                                 color: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)
                                 border.width: 1; border.color: root.accentCol
                                 Text { id: rmsBadge; anchors.centerIn: parent; text: "RMS-DIST"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textPrimary }
@@ -404,24 +404,24 @@ Item {
                             Text {
                                 text: (affectCard.strengthVal > 0 ? "+" : "") + affectCard.strengthVal.toFixed(2)
                                 font.family: "monospace"; font.pixelSize: 12; font.bold: true
-                                color: affectCard.strengthVal > 0.02 ? "#34d399"
-                                     : (affectCard.strengthVal < -0.02 ? "#fbbf24" : theme.textMuted)
+                                color: affectCard.strengthVal > 0.02 ? theme.emerald
+                                     : (affectCard.strengthVal < -0.02 ? theme.amber : theme.textMuted)
                             }
                             Rectangle {
                                 id: delBtn
                                 readonly property bool armed: root.confirmDeleteSlug === affectCard.modelData.slug
                                 Layout.preferredHeight: 18
                                 Layout.preferredWidth: armed ? 42 : 20
-                                radius: 3
-                                color: armed ? "#450a0a" : "transparent"
-                                border.width: 1; border.color: armed ? "#dc2626" : root.borderCol
+                                radius: 0
+                                color: armed ? Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, theme.lightMode ? 0.16 : 0.28) : "transparent"
+                                border.width: 1; border.color: armed ? theme.crimson : root.borderCol
                                 Text {
                                     anchors.centerIn: parent
                                     text: delBtn.armed ? "DEL?" : "×"
                                     font.family: "monospace"
                                     font.pixelSize: delBtn.armed ? 8 : 11
                                     font.bold: delBtn.armed
-                                    color: delBtn.armed ? "#fca5a5" : theme.textMuted
+                                    color: delBtn.armed ? theme.crimson : theme.textMuted
                                 }
                                 MouseArea {
                                     anchors.fill: parent
@@ -460,7 +460,7 @@ Item {
 
                             Text {
                                 text: "− " + (affectCard.modelData.opposite || "Opposite").split('/')[0].trim()
-                                font.family: "monospace"; font.pixelSize: 11; color: "#f59e0b"
+                                font.family: "monospace"; font.pixelSize: 11; color: theme.amber
                                 Layout.preferredWidth: 136; elide: Text.ElideRight
                             }
 
@@ -476,16 +476,16 @@ Item {
                                 Rectangle {
                                     anchors.verticalCenter: parent.verticalCenter
                                     anchors.left: parent.left; anchors.right: parent.right
-                                    height: 4; radius: 2
+                                    height: 4; radius: 0
                                     color: root.groundCol
                                     border.width: 1; border.color: root.borderCol
 
                                     // Active bipolar fill from center zero
                                     Rectangle {
-                                        y: 0; height: parent.height; radius: 2
+                                        y: 0; height: parent.height; radius: 0
                                         x: Math.min(bipolarTrack.zeroPos, bipolarTrack.normPos) * parent.width
                                         width: Math.abs(bipolarTrack.normPos - bipolarTrack.zeroPos) * parent.width
-                                        color: affectCard.strengthVal >= 0 ? "#34d399" : "#f59e0b"
+                                        color: affectCard.strengthVal >= 0 ? theme.emerald : theme.amber
                                     }
 
                                     // Center zero notch
@@ -496,16 +496,16 @@ Item {
                                     }
                                 }
 
-                                // Crisp technical thumb handle
+                                // Crisp technical needle thumb handle
                                 Rectangle {
-                                    width: 12; height: 14; radius: 3
+                                    width: 8; height: 16; radius: 0
                                     x: Math.max(0, Math.min(parent.width - width, bipolarTrack.normPos * parent.width - width * 0.5))
                                     anchors.verticalCenter: parent.verticalCenter
                                     color: Math.abs(affectCard.strengthVal) < 0.02
                                            ? root.panelCol
-                                           : (affectCard.strengthVal > 0 ? "#34d399" : "#f59e0b")
+                                           : (affectCard.strengthVal > 0 ? theme.emerald : theme.amber)
                                     border.width: 1
-                                    border.color: Math.abs(affectCard.strengthVal) < 0.02 ? root.accentCol : "#ffffff"
+                                    border.color: Math.abs(affectCard.strengthVal) < 0.02 ? theme.textPrimary : theme.textPrimary
                                 }
 
                                 MouseArea {
@@ -534,7 +534,7 @@ Item {
 
                             Text {
                                 text: "+ " + (affectCard.modelData.label || "").split('/')[0].trim()
-                                font.family: "monospace"; font.pixelSize: 11; color: "#34d399"
+                                font.family: "monospace"; font.pixelSize: 11; color: theme.emerald
                                 Layout.preferredWidth: 136; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
                             }
                         }
@@ -556,7 +556,7 @@ Item {
                                 delegate: Rectangle {
                                     id: streamPill
                                     readonly property bool on: ((affectCard.sMask >> index) & 1) !== 0
-                                    width: 28; height: 18; radius: 3
+                                    width: 28; height: 18; radius: 0
                                     color: streamPill.on ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.panelCol
                                     border.width: 1; border.color: streamPill.on ? root.accentCol : root.borderCol
                                     Text {
@@ -581,7 +581,7 @@ Item {
                             Rectangle {
                                 id: rmsPill
                                 readonly property bool on: affectCard.modelData.rms_distributed === true
-                                implicitWidth: rmsTogTxt.implicitWidth + 10; height: 18; radius: 3
+                                implicitWidth: rmsTogTxt.implicitWidth + 10; height: 18; radius: 0
                                 color: rmsPill.on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.22) : root.panelCol
                                 border.width: 1; border.color: rmsPill.on ? root.secondaryCol : root.borderCol
                                 Text { id: rmsTogTxt; anchors.centerIn: parent; text: rmsPill.on ? "RMS:ON" : "RMS:OFF"; font.family: "monospace"; font.pixelSize: 10; color: rmsPill.on ? theme.textPrimary : theme.textMuted }
@@ -596,7 +596,7 @@ Item {
                             // Compact layer bounds steppers (no bloated Material SpinBox!)
                             Text { text: "L0:"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Rectangle {
-                                width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                width: 16; height: 18; radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                 Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -607,7 +607,7 @@ Item {
                             }
                             Text { text: String(affectCard.lStart); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
                             Rectangle {
-                                width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                width: 16; height: 18; radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                 Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -619,7 +619,7 @@ Item {
 
                             Text { text: "L1:"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             Rectangle {
-                                width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                width: 16; height: 18; radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                 Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -630,7 +630,7 @@ Item {
                             }
                             Text { text: String(affectCard.lEnd); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
                             Rectangle {
-                                width: 16; height: 18; radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                width: 16; height: 18; radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                 Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -649,7 +649,7 @@ Item {
                                 delegate: Rectangle {
                                     required property var modelData
                                     readonly property bool activeBand: (affectCard.lStart === modelData.l0 && affectCard.lEnd === modelData.l1)
-                                    implicitWidth: bandLbl.implicitWidth + 10; height: 18; radius: 3
+                                    implicitWidth: bandLbl.implicitWidth + 10; height: 18; radius: 0
                                     color: activeBand ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.panelCol
                                     border.width: 1; border.color: activeBand ? root.accentCol : root.borderCol
                                     Text {
@@ -675,7 +675,7 @@ Item {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 172
-            radius: 5
+            radius: 0
             color: root.panelCol
             border.width: 1; border.color: root.borderCol
             clip: true
@@ -690,7 +690,7 @@ Item {
                     spacing: 8
 
                     Rectangle {
-                        Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 4
+                        Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 0
                         color: root.cellCol; border.width: 1
                         border.color: probePromptInput.activeFocus ? root.accentCol : root.borderCol
                         TextInput {
@@ -706,7 +706,7 @@ Item {
                     Rectangle {
                         id: probeBtn
                         readonly property bool canProbe: engine.connected && !engine.threeWayBusy && root.selectedSlug.length > 0
-                        Layout.preferredHeight: 28; Layout.preferredWidth: 164; radius: 4
+                        Layout.preferredHeight: 28; Layout.preferredWidth: 164; radius: 0
                         color: canProbe ? root.accentCol : root.cellCol
                         border.width: 1; border.color: canProbe ? root.accentCol : root.borderCol
                         Text {
@@ -732,15 +732,15 @@ Item {
 
                     Repeater {
                         model: [
-                            { tag: "−1.0 OPPOSITE", col: "#fbbf24", body: engine.threeWayNeg },
-                            { tag: "0.0 BASELINE",  col: "#c7a6ad", body: engine.threeWayNeu },
-                            { tag: "+1.0 POSITIVE", col: "#34d399", body: engine.threeWayPos }
+                            { tag: "−1.0 OPPOSITE", col: theme.amber, body: engine.threeWayNeg },
+                            { tag: "0.0 BASELINE",  col: theme.textMuted, body: engine.threeWayNeu },
+                            { tag: "+1.0 POSITIVE", col: theme.emerald, body: engine.threeWayPos }
                         ]
                         delegate: Rectangle {
                             required property var modelData
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            radius: 4
+                            radius: 0
                             color: root.cellCol
                             border.width: 1; border.color: root.borderCol
                             clip: true

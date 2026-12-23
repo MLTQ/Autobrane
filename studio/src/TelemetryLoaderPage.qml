@@ -108,12 +108,12 @@ Item {
         property color fillCol: root.accentCol
         Layout.fillWidth: true
         Layout.preferredHeight: 6
-        radius: 3
+        radius: 0
         color: root.cellCol
         border.width: 1; border.color: root.borderCol
         Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-            radius: 3
+            radius: 0
             width: Math.max(0, Math.min(parent.width, parent.width * Math.max(0.0, Math.min(1.0, parent.fraction))))
             color: parent.fillCol
             Behavior on width { NumberAnimation { duration: 180 } }
@@ -347,7 +347,7 @@ Item {
                                 ]
                                 delegate: Rectangle {
                                     height: 22; width: kpiTxt.implicitWidth + 12
-                                    radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                    radius: 0
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     Text {
                                         id: kpiTxt; anchors.centerIn: parent
@@ -476,7 +476,7 @@ Item {
                         // Compact Server API Endpoint Strip (Master :8010 + Pinned Legacy Port + Copy)
                         Rectangle {
                             Layout.fillWidth: true; Layout.preferredHeight: 26
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                            radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 6; spacing: 6
@@ -489,7 +489,7 @@ Item {
                                 }
                                 Rectangle {
                                     Layout.preferredHeight: 18; Layout.preferredWidth: cpUrlTxt.implicitWidth + 10
-                                    radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                    radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                     Text { id: cpUrlTxt; anchors.centerIn: parent; text: qsTr("Copy URL"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -498,7 +498,7 @@ Item {
                                 }
                                 Rectangle {
                                     Layout.preferredHeight: 18; Layout.preferredWidth: cpDecTxt.implicitWidth + 10
-                                    radius: 3; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                    radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
                                     Text { id: cpDecTxt; anchors.centerIn: parent; text: qsTr("cURL"); font.family: "monospace"; font.pixelSize: 10; color: root.accentCol }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -521,7 +521,7 @@ Item {
                             Layout.fillWidth: true; spacing: 6
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 28
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput {
                                     id: hfRepoInput
@@ -551,7 +551,7 @@ Item {
                             }
                             Rectangle {
                                 Layout.preferredWidth: 82; Layout.preferredHeight: 28
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.22)
                                 border.width: 1; border.color: root.secondaryCol
                                 Text { anchors.centerIn: parent; text: qsTr("Prepare"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
@@ -568,7 +568,7 @@ Item {
                             delegate: Rectangle {
                                 visible: modelData.model_key === root.modelId || engine.setupJobs.length <= 2
                                 Layout.fillWidth: true; Layout.preferredHeight: 42
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 ColumnLayout {
                                     anchors.fill: parent; anchors.margins: 6; spacing: 3
@@ -586,7 +586,7 @@ Item {
                                         Text {
                                             visible: modelData.state !== "done" && modelData.state !== "error"
                                             text: qsTr("CANCEL")
-                                            font.family: "monospace"; font.pixelSize: 11; color: "#F87171"
+                                            font.family: "monospace"; font.pixelSize: 11; color: theme.crimson
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.cancelSetupJob(modelData.job_id) }
                                         }
                                     }
@@ -634,13 +634,13 @@ Item {
                         }
                         Rectangle {
                             visible: root.configDirty && root.isLoaded
-                            implicitHeight: 22; implicitWidth: applyRelTxt.implicitWidth + 16; radius: 3
+                            implicitHeight: 22; implicitWidth: applyRelTxt.implicitWidth + 16; radius: 0
                             color: Qt.rgba(0.96, 0.62, 0.04, 0.24)
-                            border.width: 1; border.color: "#f59e0b"
+                            border.width: 1; border.color: theme.amber
                             Text {
                                 id: applyRelTxt; anchors.centerIn: parent
                                 text: qsTr("Apply & reload")
-                                font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#fde68a"
+                                font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.amber
                             }
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -888,7 +888,7 @@ Item {
                                 }
                             }
                         }
-                        Slider {
+                        StudioSlider {
                             id: liveLoraSlider
                             objectName: "loraScaleSlider_" + root.modelId
                             Layout.fillWidth: true
@@ -977,7 +977,7 @@ Item {
                             Layout.fillWidth: true; spacing: 6
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 28
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput {
                                     id: loraPathInput
@@ -1041,7 +1041,7 @@ Item {
                                     readonly property bool isCurrent: root.loraLoaded &&
                                         String(root.loraActiveInfo.path || "") === String(modelData.path || "")
                                     Layout.fillWidth: true; Layout.preferredHeight: 30
-                                    radius: 4
+                                    radius: 0
                                     color: isCurrent
                                            ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)
                                            : root.cellCol
@@ -1085,7 +1085,7 @@ Item {
                             Layout.fillWidth: true; spacing: 6
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 28
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput {
                                     id: loraHfInput
@@ -1107,7 +1107,7 @@ Item {
                             }
                             Rectangle {
                                 Layout.preferredWidth: 160; Layout.preferredHeight: 28
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput {
                                     id: loraHfTokenInput
@@ -1160,7 +1160,7 @@ Item {
                             Layout.minimumWidth: 0
                             Layout.fillWidth: true
                             text: pplHist.hoverInfo
-                            font.family: "monospace"; font.pixelSize: 11; color: "#FDE68A"
+                            font.family: "monospace"; font.pixelSize: 11; color: theme.amber
                             elide: Text.ElideRight
                         }
                         Item { Layout.fillWidth: true }
@@ -1170,12 +1170,12 @@ Item {
                                 model: [
                                     { k: qsTr("Tokens"),  v: pplHist.tokenCount + "/" + pplHist.maxTokens, col: theme.textPrimary },
                                     { k: qsTr("Mean"), v: pplHist.tokenCount > 0 ? pplHist.meanPpl.toFixed(2) : "—", col: root.secondaryCol },
-                                    { k: qsTr("Max"),  v: pplHist.tokenCount > 0 ? pplHist.maxPpl.toFixed(1) : "—", col: pplHist.maxPpl > 6.0 ? "#FB7185" : theme.textPrimary },
+                                    { k: qsTr("Max"),  v: pplHist.tokenCount > 0 ? pplHist.maxPpl.toFixed(1) : "—", col: pplHist.maxPpl > 6.0 ? theme.crimson : theme.textPrimary },
                                     { k: qsTr("Last"), v: pplHist.tokenCount > 0 ? pplHist.lastPpl.toFixed(2) : "—", col: theme.textMuted }
                                 ]
                                 delegate: Rectangle {
                                     height: 22; width: pChip.implicitWidth + 12
-                                    radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                    radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     Text {
                                         id: pChip; anchors.centerIn: parent
                                         text: modelData.k + " " + modelData.v
@@ -1186,7 +1186,7 @@ Item {
                         }
                         Rectangle {
                             Layout.preferredWidth: 50; Layout.preferredHeight: 20
-                            radius: 3; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                            radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                             Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pplHist.clear() }
                         }
@@ -1199,7 +1199,7 @@ Item {
                         maxTokens: 1000
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
-                        bgColor: root.cellCol
+                        bgColor: theme.well
                         borderColor: root.borderCol
                     }
                 }
@@ -1252,7 +1252,7 @@ Item {
                                 onClicked: root.chatThinkEnabled = !root.chatThinkEnabled
                             }
                             Text { visible: root.probeTab === 0; text: qsTr("T %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
-                            Slider { visible: root.probeTab === 0; id: tempSlider; Layout.preferredWidth: 68; from: 0.0; to: 1.5; value: 0.7 }
+                            StudioSlider { visible: root.probeTab === 0; id: tempSlider; Layout.preferredWidth: 68; from: 0.0; to: 1.5; value: 0.7 }
 
                             // Decision type & PMI toggles (when Decision mode selected)
                             Row {
@@ -1267,7 +1267,7 @@ Item {
                                     delegate: Rectangle {
                                         required property var modelData
                                         readonly property bool sel: root.decisionKind === modelData.k
-                                        height: 20; width: dkLbl.implicitWidth + 10; radius: 3
+                                        height: 20; width: dkLbl.implicitWidth + 10; radius: 0
                                         color: sel ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
                                         border.width: 1; border.color: sel ? root.secondaryCol : root.borderCol
                                         Text { id: dkLbl; anchors.centerIn: parent; text: modelData.lbl; font.family: "monospace"; font.pixelSize: 10; font.bold: sel; color: sel ? theme.textPrimary : theme.textMuted }
@@ -1275,7 +1275,7 @@ Item {
                                     }
                                 }
                                 Rectangle {
-                                    height: 20; width: pmiLbl.implicitWidth + 10; radius: 3
+                                    height: 20; width: pmiLbl.implicitWidth + 10; radius: 0
                                     color: root.decisionPmi ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24) : root.cellCol
                                     border.width: 1; border.color: root.decisionPmi ? root.accentCol : root.borderCol
                                     Text { id: pmiLbl; anchors.centerIn: parent; text: qsTr("PMI"); font.family: "monospace"; font.pixelSize: 10; font.bold: root.decisionPmi; color: root.decisionPmi ? theme.textPrimary : theme.textMuted }
@@ -1310,7 +1310,7 @@ Item {
                                 Layout.fillWidth: true; spacing: 6
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 32
-                                    radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                    radius: 0
                                     color: root.cellCol; border.width: 1; border.color: promptInput.activeFocus ? root.accentCol : root.borderCol
                                     TextInput {
                                         id: promptInput
@@ -1323,7 +1323,7 @@ Item {
                                 }
                                 Rectangle {
                                     Layout.preferredWidth: 72; Layout.preferredHeight: 32
-                                    radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                    radius: 0
                                     color: engine.chatBusy ? "#991B1B" : root.accentCol
                                     Text {
                                         anchors.centerIn: parent
@@ -1341,7 +1341,7 @@ Item {
                                 }
                                 Rectangle {
                                     Layout.preferredWidth: 54; Layout.preferredHeight: 32
-                                    radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                    radius: 0
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     Text { anchors.centerIn: parent; text: qsTr("Clear"); font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: engine.clearChat() }
@@ -1351,7 +1351,7 @@ Item {
                             // Merged single reasoning + response output block
                             Rectangle {
                                 Layout.fillWidth: true; Layout.fillHeight: true
-                                radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                                radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
 
                                 ScrollView {
@@ -1367,7 +1367,7 @@ Item {
                                             visible: engine.chatReasoning.length > 0
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: chatReasoningColumn.implicitHeight + 14
-                                            radius: 4
+                                            radius: 0
                                             color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
                                             border.width: 1
                                             border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
@@ -1387,7 +1387,7 @@ Item {
                                                     wrapMode: TextEdit.Wrap
                                                     text: engine.chatReasoning
                                                     font.family: "monospace"; font.pixelSize: 12
-                                                    color: "#94A3B8"
+                                                    color: theme.textMuted
                                                 }
                                             }
                                         }
@@ -1416,7 +1416,7 @@ Item {
 
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 30
-                                radius: 4; color: root.cellCol; border.width: 1
+                                radius: 0; color: root.cellCol; border.width: 1
                                 border.color: decContextInput.activeFocus ? root.accentCol : root.borderCol
                                 TextInput {
                                     id: decContextInput
@@ -1431,7 +1431,7 @@ Item {
                                 Layout.fillWidth: true; spacing: 6
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 30
-                                    radius: 4; color: root.cellCol; border.width: 1
+                                    radius: 0; color: root.cellCol; border.width: 1
                                     border.color: decQuestionInput.activeFocus ? root.accentCol : root.borderCol
                                     TextInput {
                                         id: decQuestionInput
@@ -1448,7 +1448,7 @@ Item {
                                 }
                                 Rectangle {
                                     Layout.preferredWidth: 92; Layout.preferredHeight: 30
-                                    radius: 4; color: engine.decisionBusy ? "#92400E" : root.accentCol
+                                    radius: 0; color: engine.decisionBusy ? "#92400E" : root.accentCol
                                     Text {
                                         anchors.centerIn: parent
                                         text: engine.decisionBusy ? qsTr("SCORING…") : qsTr("SCORE (0 TOK)")
@@ -1466,7 +1466,7 @@ Item {
                             Rectangle {
                                 visible: root.decisionKind === "choice"
                                 Layout.fillWidth: true; Layout.preferredHeight: 28
-                                radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 TextInput {
                                     id: decOptionsInput
                                     anchors.fill: parent; anchors.margins: 5
@@ -1479,7 +1479,7 @@ Item {
                             // Calibrated Decision Probability Readout
                             Rectangle {
                                 Layout.fillWidth: true; Layout.fillHeight: true
-                                radius: 4; color: root.cellCol; border.width: 1; border.color: root.borderCol
+                                radius: 0; color: root.cellCol; border.width: 1; border.color: root.borderCol
 
                                 ScrollView {
                                     anchors.fill: parent; anchors.margins: 8; clip: true; contentWidth: availableWidth
@@ -1510,7 +1510,7 @@ Item {
                                                     var ans = fr.type === "yes_no" ? (fr.label || String(fr.answer)) : String(fr.answer)
                                                     return qsTr("ANSWER: %1").arg(ans)
                                                 }
-                                                font.pixelSize: 14; font.bold: true; color: "#86EFAC"
+                                                font.pixelSize: 14; font.bold: true; color: theme.emerald
                                             }
                                             Item { Layout.fillWidth: true }
                                             Text {
@@ -1556,10 +1556,10 @@ Item {
                                                     Text { text: (modelData.prob * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentCol }
                                                 }
                                                 Rectangle {
-                                                    Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 3; color: root.panelCol
+                                                    Layout.fillWidth: true; Layout.preferredHeight: 6; radius: 0; color: root.panelCol
                                                     Rectangle {
                                                         width: Math.max(2, parent.width * Math.min(1.0, Math.max(0.0, modelData.prob)))
-                                                        height: parent.height; radius: 3; color: root.accentCol
+                                                        height: parent.height; radius: 0; color: root.accentCol
                                                     }
                                                 }
                                             }
@@ -1586,8 +1586,8 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true; spacing: 8
                             Rectangle {
-                                width: 8; height: 8; radius: 4
-                                color: root.liveIsStreaming ? "#22C55E" : (engine.liveRunId > 0 ? root.secondaryCol : "#475569")
+                                width: 8; height: 8; radius: 0
+                                color: root.liveIsStreaming ? theme.emerald : (engine.liveRunId > 0 ? root.secondaryCol : theme.textMuted)
                             }
                             Text {
                                 text: qsTr("Live output")
@@ -1596,15 +1596,15 @@ Item {
                             Rectangle {
                                 visible: engine.liveRunId > 0
                                 height: 18; width: liveBadgeTxt.implicitWidth + 10
-                                radius: 3
-                                color: root.liveIsStreaming ? Qt.rgba(0.13, 0.77, 0.37, 0.18) : root.cellCol
+                                radius: 0
+                                color: root.liveIsStreaming ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, theme.lightMode ? 0.14 : 0.20) : root.cellCol
                                 border.width: 1
-                                border.color: root.liveIsStreaming ? "#22C55E" : root.borderCol
+                                border.color: root.liveIsStreaming ? theme.emerald : root.borderCol
                                 Text {
                                     id: liveBadgeTxt; anchors.centerIn: parent
                                     text: root.liveIsStreaming ? qsTr("Streaming") : qsTr("Run #%1").arg(engine.liveRunId)
                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                    color: root.liveIsStreaming ? "#86EFAC" : theme.textMuted
+                                    color: root.liveIsStreaming ? theme.emerald : theme.textMuted
                                 }
                             }
                             Item { Layout.fillWidth: true }
@@ -1623,7 +1623,7 @@ Item {
                         // Compact Prompt & Endpoint Banner
                         Rectangle {
                             Layout.fillWidth: true; Layout.preferredHeight: 32
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                            radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
@@ -1647,7 +1647,7 @@ Item {
                         // Merged Live Server Reasoning + Output Stream
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+                            radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
 
                             ScrollView {
@@ -1664,7 +1664,7 @@ Item {
                                         Layout.fillWidth: true
                                         objectName: "liveReasoningBox_" + root.modelId
                                         Layout.preferredHeight: liveReasoningColumn.implicitHeight + 14
-                                        radius: 4
+                                        radius: 0
                                         color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
                                         border.width: 1
                                         border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
@@ -1684,7 +1684,7 @@ Item {
                                                 wrapMode: TextEdit.Wrap
                                                 text: engine.liveReasoning
                                                 font.family: "monospace"; font.pixelSize: 12
-                                                color: "#94A3B8"
+                                                color: theme.textMuted
                                             }
                                         }
                                     }

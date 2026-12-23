@@ -1,5 +1,6 @@
 #include "autobrane_tile.h"
 #include "brane_atlas.h"
+#include "brane_palette.h"
 #include "xenobrane_studio.h"
 
 #include <QCursor>
@@ -15,10 +16,6 @@
 
 namespace {
 
-const QColor kInk("#f4f6fc");
-const QColor kMuted("#aeb9cc");
-const QColor kGround("#0b101d");
-
 QColor tint(const QColor &a, const QColor &b, double t) {
     t = std::clamp(t, 0.0, 1.0);
     return QColor::fromRgbF(std::lerp(a.redF(), b.redF(), t),
@@ -29,14 +26,6 @@ QColor tint(const QColor &a, const QColor &b, double t) {
 QColor alphaCol(QColor c, int a) {
     c.setAlpha(a);
     return c;
-}
-
-QColor terrainRamp(double z, const QColor &base) {
-    z = std::clamp(z, 0.0, 1.0);
-    if (z < 0.24) return tint(base, QColor("#225b74"), z / 0.24);
-    if (z < 0.53) return tint(QColor("#225b74"), QColor("#36c4b8"), (z - 0.24) / 0.29);
-    if (z < 0.78) return tint(QColor("#36c4b8"), QColor("#ffe7a4"), (z - 0.53) / 0.25);
-    return tint(QColor("#ffe7a4"), QColor("#ff8751"), (z - 0.78) / 0.22);
 }
 
 void drawTextElided(QPainter *p, QRectF r, const QString &s, QColor c, int px,
@@ -77,6 +66,13 @@ void AutobraneTileItem::setModelId(const QString &id) {
     m_modelId = id;
     emit configChanged();
     refreshFromStudio();
+}
+
+void AutobraneTileItem::setBgColor(const QColor &c) {
+    if (!c.isValid() || m_bgColor == c) return;
+    m_bgColor = c;
+    emit configChanged();
+    update();
 }
 
 void AutobraneTileItem::reconnectStudio() {
@@ -147,6 +143,12 @@ void AutobraneTileItem::paint(QPainter *p) {
     const double H = height();
     if (W < 32.0 || H < 32.0) return;
 
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor kGround = m_bgColor;
+    const QColor kInk = light ? QColor("#141416") : QColor("#F2F2F5");
+    const QColor kMuted = light ? QColor("#5C5B54") : QColor("#8E8E98");
+    const QColor kTagBg = light ? QColor(236, 235, 230, 238) : QColor(9, 9, 12, 232);
+
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
     p->setClipRect(boundingRect());
@@ -154,40 +156,41 @@ void AutobraneTileItem::paint(QPainter *p) {
 
     if (!m_studio || m_modelId.isEmpty()) {
         drawTextElided(p, boundingRect().adjusted(12, 0, -12, 0),
-                       tr("Waiting for model trace…"), kMuted, 12, false, Qt::AlignHCenter);
+                       tr("Waiting for trace…"), kMuted, 11, false, Qt::AlignHCenter);
         p->restore();
         return;
     }
 
     const auto snap = m_studio->buildAutobraneTile(m_modelId);
-    const QColor accent = snap.color.isValid() ? snap.color : QColor("#38BDF8");
+    QColor accent = snap.color.isValid() ? snap.color : QColor(light ? "#0369A1" : "#38BDF8");
+    if (light && accent.lightnessF() > 0.52) accent = accent.darker(140);
 
     if (!snap.valid || !snap.atlas || snap.terrain.size() < size_t(BraneAtlas::kNGrid)) {
         QString msg;
         QColor msgCol = kMuted;
         if (!snap.error.isEmpty()) {
             msg = tr("Error: %1").arg(snap.error);
-            msgCol = QColor("#FCA5A5");
+            msgCol = light ? QColor("#B91C1C") : QColor("#F87171");
         } else if (snap.state == QLatin1String("loading")) {
-            msg = tr("Loading %1 into VRAM…").arg(snap.displayName);
+            msg = tr("Loading %1…").arg(snap.displayName);
             msgCol = accent;
         } else if (snap.state == QLatin1String("generating")) {
-            msg = tr("Generating… %1 tok%2")
+            msg = tr("%1 tok%2")
                       .arg(snap.generatedTokens)
                       .arg(snap.decodeTps > 0.1 ? QStringLiteral(" · %1 t/s").arg(snap.decodeTps, 0, 'f', 1)
                                                 : QString());
-            msgCol = QColor("#4ADE80");
+            msgCol = light ? QColor("#047857") : QColor("#34D399");
         } else if (snap.state == QLatin1String("extracting")) {
-            msg = tr("Extracting distinct Autobrane…");
+            msg = tr("Extracting…");
             msgCol = accent;
         } else if (snap.state == QLatin1String("queued")) {
-            msg = tr("Queued for flight…");
+            msg = tr("Queued…");
         } else if (snap.state == QLatin1String("cancelled")) {
-            msg = tr("Stopped before running");
+            msg = tr("Stopped");
         } else {
-            msg = tr("Run flight to capture %1's Autobrane").arg(snap.displayName);
+            msg = tr("Run flight · %1").arg(snap.displayName);
         }
-        drawTextElided(p, boundingRect().adjusted(14, 0, -14, 0), msg, msgCol, 12,
+        drawTextElided(p, boundingRect().adjusted(14, 0, -14, 0), msg, msgCol, 11,
                        snap.state == QLatin1String("generating"), Qt::AlignHCenter);
         p->restore();
         return;
@@ -202,7 +205,7 @@ void AutobraneTileItem::paint(QPainter *p) {
         return;
     }
 
-    const QColor base = tint(kGround, accent, 0.06);
+    const auto braneProf = BranePalette::profileFor(m_modelId, light);
     const int nx = BraneAtlas::kNLon;
     const int ny = BraneAtlas::kNLat;
     const double dx = plot.width() / double(nx - 1);
@@ -212,7 +215,7 @@ void AutobraneTileItem::paint(QPainter *p) {
     for (int y = 0; y < ny; ++y) {
         auto *dst = reinterpret_cast<QRgb *>(raster.scanLine(ny - 1 - y));
         for (int x = 0; x < nx; ++x) {
-            dst[x] = terrainRamp(snap.terrain[size_t(y * nx + x)], base).rgb();
+            dst[x] = BranePalette::toQColor(BranePalette::sampleRamp(braneProf, snap.terrain[size_t(y * nx + x)])).rgb();
         }
     }
 
@@ -221,8 +224,7 @@ void AutobraneTileItem::paint(QPainter *p) {
     p->setRenderHint(QPainter::SmoothPixmapTransform, true);
     p->drawImage(plot.adjusted(-dx * 0.5, -dy * 0.5, dx * 0.5, dy * 0.5), raster);
 
-    // Subtle coordinate graticule
-    p->setPen(QPen(alphaCol(kInk, 18), 1.0));
+    p->setPen(QPen(alphaCol(braneProf.darkFloor ? QColor("#F2F2F5") : kInk, braneProf.darkFloor ? 22 : (light ? 24 : 20)), 0.75));
     for (int i = 1; i < 8; ++i) {
         const double x = plot.x() + plot.width() * double(i) / 8.0;
         p->drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
@@ -232,9 +234,9 @@ void AutobraneTileItem::paint(QPainter *p) {
         }
     }
 
-    // Crisp iso-height contours (levels 0.2, 0.4, 0.6, 0.8 for speed & visual clarity in tiles)
-    for (int level = 2; level <= 8; level += 2) {
-        const double iso = level * 0.1;
+    // Fine hierarchical topographic isolines (16 levels @ 0.06 step; every 4th is a crisp index contour)
+    for (int level = 1; level <= 16; ++level) {
+        const double iso = level * 0.06;
         QPainterPath lines;
         for (int y = 0; y < ny - 1; ++y) {
             for (int x = 0; x < nx - 1; ++x) {
@@ -259,16 +261,16 @@ void AutobraneTileItem::paint(QPainter *p) {
                 }
             }
         }
-        p->setPen(QPen(alphaCol(level > 4 ? kGround : kInk, level == 6 ? 120 : 72), 0.9));
+        const bool isMajor = (level % 4) == 0;
+        p->setPen(QPen(BranePalette::mapContourColor(braneProf, float(iso), isMajor), isMajor ? 0.95 : 0.50));
         p->drawPath(lines);
     }
     p->restore();
 
     p->setBrush(Qt::NoBrush);
-    p->setPen(QPen(alphaCol(accent, 90), 1.0));
+    p->setPen(QPen(alphaCol(accent, light ? 150 : 110), 1.0));
     p->drawRect(plot);
 
-    // Top firing concepts on this model's distinct Autobrane
     struct PeakRow {
         int id = 0;
         QString name;
@@ -314,22 +316,24 @@ void AutobraneTileItem::paint(QPainter *p) {
             const QPointF pt(plot.center().x() + plot.width() * 0.5 * r.loc.x(),
                              plot.center().y() - plot.height() * 0.5 * r.loc.y());
             const QRectF box(left ? pad : (edge + 6.0), cy - slot * 0.5, gutter - 6.0, slot);
-            const QColor c = lead ? accent : tint(r.color, kInk, 0.45);
+            QColor c = lead ? accent : tint(r.color, kInk, light ? 0.65 : 0.45);
+            if (light && c.lightnessF() > 0.50) c = c.darker(140);
 
             QPainterPath leader(pt);
             leader.lineTo(QPointF(std::lerp(edge, pt.x(), 0.2), cy));
             leader.lineTo(QPointF(edge + (left ? -4.0 : 4.0), cy));
-            p->setPen(QPen(alphaCol(kGround, 170), 2.6));
+            p->setPen(QPen(alphaCol(kGround, 170), 2.4));
             p->drawPath(leader);
-            p->setPen(QPen(alphaCol(c, lead ? 255 : 180), lead ? 1.5 : 1.0));
+            p->setPen(QPen(alphaCol(c, lead ? 255 : 180), lead ? 1.4 : 0.9));
             p->drawPath(leader);
 
             p->setBrush(kGround);
-            p->setPen(QPen(c, lead ? 2.2 : 1.4));
-            p->drawEllipse(pt, lead ? 5.5 : 3.8, lead ? 5.5 : 3.8);
+            p->setPen(QPen(c, lead ? 1.8 : 1.2));
+            const double pr = lead ? 4.2 : 3.0;
+            p->drawRect(QRectF(pt.x() - pr, pt.y() - pr, pr * 2.0, pr * 2.0));
             p->setPen(Qt::NoPen);
             p->setBrush(c);
-            p->drawEllipse(pt, 1.8, 1.8);
+            p->drawRect(QRectF(pt.x() - 1.4, pt.y() - 1.4, 2.8, 2.8));
             p->setBrush(Qt::NoBrush);
 
             const Qt::Alignment align = left ? Qt::AlignRight : Qt::AlignLeft;
@@ -347,7 +351,6 @@ void AutobraneTileItem::paint(QPainter *p) {
             m_hits.push_back({QRectF(pt.x() - 7.0, pt.y() - 7.0, 14.0, 14.0), tip});
         }
     } else {
-        // Compact inline badges directly over the plot without overlap
         std::vector<QRectF> placed;
         QFont f = p->font();
         f.setPixelSize(10);
@@ -358,10 +361,12 @@ void AutobraneTileItem::paint(QPainter *p) {
             const bool lead = (i == 0);
             const QPointF pt(plot.center().x() + plot.width() * 0.5 * r.loc.x(),
                              plot.center().y() - plot.height() * 0.5 * r.loc.y());
-            const QColor c = lead ? accent : tint(r.color, kInk, 0.45);
+            QColor c = lead ? accent : tint(r.color, kInk, light ? 0.65 : 0.45);
+            if (light && c.lightnessF() > 0.50) c = c.darker(140);
             p->setBrush(kGround);
-            p->setPen(QPen(c, lead ? 2.0 : 1.3));
-            p->drawEllipse(pt, lead ? 5.0 : 3.5, lead ? 5.0 : 3.5);
+            p->setPen(QPen(c, lead ? 1.8 : 1.2));
+            const double pr = lead ? 4.0 : 2.8;
+            p->drawRect(QRectF(pt.x() - pr, pt.y() - pr, pr * 2.0, pr * 2.0));
 
             const QString txt = lead ? QStringLiteral("%1 %2").arg(r.name.left(18), QString::number(r.cosVal, 'f', 2))
                                      : r.name.left(16);
@@ -382,9 +387,9 @@ void AutobraneTileItem::paint(QPainter *p) {
             }
             if (!overlaps) {
                 placed.push_back(pill);
-                p->setBrush(QColor(11, 16, 29, 224));
-                p->setPen(QPen(alphaCol(c, lead ? 240 : 165), lead ? 1.3 : 0.9));
-                p->drawRoundedRect(pill, 3.0, 3.0);
+                p->setBrush(kTagBg);
+                p->setPen(QPen(alphaCol(c, lead ? 240 : 165), lead ? 1.2 : 0.9));
+                p->drawRect(pill);
                 drawTextElided(p, pill.adjusted(4, 0, -4, 0), txt, lead ? c : kInk, 10, lead, Qt::AlignHCenter);
                 m_hits.push_back({pill, QStringLiteral("%1 · cos %2").arg(r.name, QString::number(r.cosVal, 'f', 4))});
             }

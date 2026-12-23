@@ -9,9 +9,9 @@ import Autobrane 1.0
 // branch bookmarking, DAG zoom, keyboard navigation, and controlled counterfactual mechanistic operators.
 Item {
     id: root
-    Material.theme: Material.Dark
+    Material.theme: theme.lightMode ? Material.Light : Material.Dark
     Material.accent: root.accentCol
-    Material.roundedScale: theme.radius
+    Material.roundedScale: Material.NotRounded
 
     property string modelId: "qwen4"
     property string displayName: "Qwen 4"
@@ -26,7 +26,7 @@ Item {
     signal launchThoughtChainRequested(string promptText)
     signal launchLogitRaceRequested(string promptText, int tokenPos, var candidateIds)
 
-    readonly property int cornerRadius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
+    readonly property int cornerRadius: 0
 
     // Session & selection state
     property var sessionsList: []
@@ -748,13 +748,13 @@ Item {
     function opColor(op) {
         var s = String(op || "").toLowerCase()
         if (s === "root") return root.accentCol
-        if (s === "follow_up") return "#818CF8"
-        if (s === "rollout") return "#22D3EE"
-        if (s === "inject" || s === "edit") return "#C084FC"
-        if (s === "surface_token" || s === "surface") return "#38BDF8"
-        if (s === "knockout") return "#F59E0B"
-        if (s === "rescue") return "#34D399"
-        if (s === "random_control" || s === "null_control") return "#64748B"
+        if (s === "follow_up") return theme.lightMode ? "#4F46E5" : "#818CF8"
+        if (s === "rollout") return theme.cyan
+        if (s === "inject" || s === "edit") return theme.lightMode ? "#7E22CE" : "#C084FC"
+        if (s === "surface_token" || s === "surface") return theme.cyan
+        if (s === "knockout") return theme.amber
+        if (s === "rescue") return theme.emerald
+        if (s === "random_control" || s === "null_control") return theme.textMuted
         return root.secondaryCol
     }
 
@@ -785,9 +785,9 @@ Item {
 
     function latentChipColor(source) {
         var s = String(source || "").toLowerCase()
-        if (s.indexOf("xeno") >= 0) return "#F472B6"
-        if (s.indexOf("verified") >= 0 || s.indexOf("living_ver") >= 0) return "#34D399"
-        return "#A78BFA"
+        if (s.indexOf("xeno") >= 0) return theme.lightMode ? "#BE185D" : "#F472B6"
+        if (s.indexOf("verified") >= 0 || s.indexOf("living_ver") >= 0) return theme.emerald
+        return theme.lightMode ? "#6D28D9" : "#A78BFA"
     }
 
     function latentSourceTag(source) {
@@ -799,15 +799,15 @@ Item {
 
     function vetoChipColor(source) {
         var s = String(source || "").toLowerCase()
-        if (s.indexOf("r_lens") >= 0) return "#FB7185"
-        return "#F59E0B"
+        if (s.indexOf("r_lens") >= 0) return theme.crimson
+        return theme.amber
     }
 
     function oobColor(oob) {
         var v = Number(oob || 0)
-        if (v < 0.35) return "#34D399"
-        if (v < 0.60) return "#F59E0B"
-        return "#F87171"
+        if (v < 0.35) return theme.emerald
+        if (v < 0.60) return theme.amber
+        return theme.crimson
     }
 
     function launchFork(op) {
@@ -936,7 +936,7 @@ Item {
         implicitHeight: 24
         implicitWidth: lpLbl.implicitWidth + 12
         height: 24
-        radius: root.cornerRadius
+        radius: 0
         opacity: pillEnabled ? 1.0 : 0.42
         color: active
                ? Qt.rgba(activeColor.r, activeColor.g, activeColor.b, 0.24)
@@ -1001,7 +1001,7 @@ Item {
         implicitWidth: 64
         implicitHeight: 24
         height: 24
-        radius: root.cornerRadius
+        radius: 0
         color: root.cellCol
         border.width: 1
         border.color: sb.editing || sbMa.dragging
@@ -1176,7 +1176,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 160
                     Layout.preferredHeight: 30
-                    radius: root.cornerRadius
+                    radius: 0
                     color: root.cellCol
                     border.width: 1
                     border.color: promptField.activeFocus ? root.accentCol : root.borderCol
@@ -1293,7 +1293,7 @@ Item {
                     readonly property bool busy: engine.loomBusy
                     Layout.preferredHeight: 30
                     Layout.preferredWidth: seedRow.implicitWidth + 18
-                    radius: root.cornerRadius
+                    radius: 0
                     color: busy
                            ? root.cellCol
                            : (seedMa.containsMouse ? Qt.lighter(root.accentCol, 1.12) : root.accentCol)
@@ -1306,7 +1306,7 @@ Item {
                         spacing: 6
                         Rectangle {
                             visible: seedBtn.busy
-                            width: 7; height: 7; radius: 4
+                            width: 7; height: 7; radius: 0
                             color: root.accentCol
                             anchors.verticalCenter: parent.verticalCenter
                             SequentialAnimation on opacity {
@@ -1362,7 +1362,7 @@ Item {
                                                          : (root.hasRsLens ? "#10B981" : "#F59E0B")
                     Layout.preferredHeight: 26
                     Layout.preferredWidth: calRow.implicitWidth + 12
-                    radius: root.cornerRadius
+                    radius: 0
                     color: Qt.rgba(badgeAccent.r, badgeAccent.g, badgeAccent.b, root.hasActiveSession ? 0.16 : 0.08)
                     border.width: 1
                     border.color: badgeAccent
@@ -1372,7 +1372,7 @@ Item {
                         anchors.centerIn: parent
                         spacing: 5
                         Rectangle {
-                            width: 6; height: 6; radius: 3
+                            width: 6; height: 6; radius: 0
                             color: calBadge.badgeAccent
                             anchors.verticalCenter: parent.verticalCenter
                         }
@@ -1383,7 +1383,7 @@ Item {
                             font.bold: true
                             color: !root.hasActiveSession
                                    ? theme.textMuted
-                                   : (root.hasRsLens ? "#6EE7B7" : "#FDE68A")
+                                   : (root.hasRsLens ? theme.emerald : theme.amber)
                         }
                     }
                 }
@@ -1393,7 +1393,7 @@ Item {
                     visible: root.braneKDim > 0
                     Layout.preferredHeight: 26
                     Layout.preferredWidth: kDimLbl.implicitWidth + 10
-                    radius: root.cornerRadius
+                    radius: 0
                     color: root.cellCol
                     border.width: 1
                     border.color: root.borderCol
@@ -1452,13 +1452,13 @@ Item {
                             spacing: 6
 
                             Text {
-                                text: qsTr("LOOM DAG")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                text: "DAG"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 0.8
                                 color: theme.textPrimary
                             }
 
                             Rectangle {
-                                height: 16; width: nCntLbl.implicitWidth + 10; radius: 3
+                                height: 16; width: nCntLbl.implicitWidth + 10; radius: 0
                                 color: root.nodeCount > 0
                                        ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.22)
                                        : root.cellCol
@@ -1613,23 +1613,27 @@ Item {
                                 scale: root.dagZoom
                                 transformOrigin: Item.TopLeft
 
-                                // Bezier Link & Control Tether Canvas
+                                // Schematic Circuit Link & Control Tether Canvas
                                 Canvas {
                                     id: dagCanvas
                                     anchors.fill: parent
                                     onWidthChanged: requestPaint()
                                     onHeightChanged: requestPaint()
+                                    Connections {
+                                        target: theme
+                                        function onChanged() { dagCanvas.requestPaint() }
+                                    }
                                     onPaint: {
                                         if (width <= 0 || height <= 0) return
                                         var ctx = getContext("2d")
                                         if (!ctx) return
                                         ctx.clearRect(0, 0, width, height)
 
-                                        // Subtle schematic dot grid
-                                        ctx.fillStyle = "rgba(148, 163, 184, 0.08)"
-                                        var step = 28
-                                        for (var gx = 14; gx < width; gx += step) {
-                                            for (var gy = 14; gy < height; gy += step) {
+                                        // Subtle schematic architectural dot matrix
+                                        ctx.fillStyle = theme.lightMode ? "rgba(20, 20, 22, 0.14)" : "rgba(242, 242, 245, 0.09)"
+                                        var step = 24
+                                        for (var gx = 12; gx < width; gx += step) {
+                                            for (var gy = 12; gy < height; gy += step) {
                                                 ctx.fillRect(gx, gy, 1.2, 1.2)
                                             }
                                         }
@@ -1749,7 +1753,7 @@ Item {
                                         y: modelData.y
                                         width: root.dagCardW
                                         height: root.dagCardH
-                                        radius: 5
+                                        radius: 0
                                         color: selected
                                                ? Qt.rgba(oCol.r, oCol.g, oCol.b, 0.14)
                                                : (isCtrl ? Qt.rgba(0.10, 0.12, 0.16, 0.72) : root.panelCol)
@@ -1818,7 +1822,7 @@ Item {
                                                 Rectangle {
                                                     height: 15
                                                     width: opTagTxt.implicitWidth + 7
-                                                    radius: 2
+                                                    radius: 0
                                                     color: Qt.rgba(nodeCard.oCol.r, nodeCard.oCol.g, nodeCard.oCol.b, 0.22)
                                                     border.width: 1
                                                     border.color: nodeCard.oCol
@@ -1842,18 +1846,18 @@ Item {
                                                     objectName: "pinNode_" + nodeCard.nid
                                                     height: 15
                                                     width: pinTxt.implicitWidth + 7
-                                                    radius: 2
+                                                    radius: 0
                                                     color: nodeCard.isBookmarked
-                                                           ? Qt.rgba(0.96, 0.62, 0.04, 0.26)
-                                                           : (pinMa.containsMouse ? Qt.rgba(1, 1, 1, 0.10) : root.cellCol)
+                                                           ? Qt.rgba(theme.amber.r, theme.amber.g, theme.amber.b, theme.lightMode ? 0.16 : 0.26)
+                                                           : (pinMa.containsMouse ? theme.hoverFill : root.cellCol)
                                                     border.width: 1
-                                                    border.color: nodeCard.isBookmarked ? "#F59E0B" : root.borderCol
+                                                    border.color: nodeCard.isBookmarked ? theme.amber : root.borderCol
                                                     Text {
                                                         id: pinTxt
                                                         anchors.centerIn: parent
                                                         text: nodeCard.isBookmarked ? "PINNED" : "PIN"
                                                         font.family: "monospace"; font.pixelSize: 7; font.bold: nodeCard.isBookmarked
-                                                        color: nodeCard.isBookmarked ? "#FDE68A" : theme.textMuted
+                                                        color: nodeCard.isBookmarked ? theme.amber : theme.textMuted
                                                     }
                                                     MouseArea {
                                                         id: pinMa
@@ -1869,18 +1873,18 @@ Item {
                                                     visible: nodeCard.pplVal > 0
                                                     height: 15
                                                     width: pplTxt.implicitWidth + 6
-                                                    radius: 2
+                                                    radius: 0
                                                     color: nodeCard.pplCollapsed
-                                                           ? Qt.rgba(0.97, 0.44, 0.44, 0.22)
+                                                           ? Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, 0.16)
                                                            : root.cellCol
                                                     border.width: 1
-                                                    border.color: nodeCard.pplCollapsed ? "#F87171" : root.borderCol
+                                                    border.color: nodeCard.pplCollapsed ? theme.crimson : root.borderCol
                                                     Text {
                                                         id: pplTxt
                                                         anchors.centerIn: parent
                                                         text: "PPL " + nodeCard.pplVal.toFixed(1)
                                                         font.family: "monospace"; font.pixelSize: 8; font.bold: nodeCard.pplCollapsed
-                                                        color: nodeCard.pplCollapsed ? "#FCA5A5" : theme.textMuted
+                                                        color: nodeCard.pplCollapsed ? theme.crimson : theme.textMuted
                                                     }
                                                 }
 
@@ -1889,18 +1893,18 @@ Item {
                                                     visible: nodeCard.showCausalBadge
                                                     height: 15
                                                     width: crTxt.implicitWidth + 6
-                                                    radius: 2
+                                                    radius: 0
                                                     color: nodeCard.clearsCtrl
-                                                           ? Qt.rgba(0.06, 0.73, 0.51, 0.22)
-                                                           : Qt.rgba(0.39, 0.45, 0.55, 0.20)
+                                                           ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, 0.16)
+                                                           : root.cellCol
                                                     border.width: 1
-                                                    border.color: nodeCard.clearsCtrl ? "#34D399" : "#64748B"
+                                                    border.color: nodeCard.clearsCtrl ? theme.emerald : root.borderCol
                                                     Text {
                                                         id: crTxt
                                                         anchors.centerIn: parent
                                                         text: nodeCard.causalRatio.toFixed(1) + "×"
                                                         font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                        color: nodeCard.clearsCtrl ? "#6EE7B7" : "#94A3B8"
+                                                        color: nodeCard.clearsCtrl ? theme.emerald : theme.textMuted
                                                     }
                                                 }
 
@@ -1909,13 +1913,13 @@ Item {
                                                 // Prune button (non-root only)
                                                 Rectangle {
                                                     visible: !nodeCard.isRoot
-                                                    width: 15; height: 15; radius: 3
-                                                    color: pruneMa.containsMouse ? Qt.rgba(0.97, 0.44, 0.44, 0.25) : "transparent"
+                                                    width: 15; height: 15; radius: 0
+                                                    color: pruneMa.containsMouse ? Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, 0.18) : "transparent"
                                                     Text {
                                                         anchors.centerIn: parent
                                                         text: "×"
                                                         font.family: "monospace"; font.pixelSize: 11; font.bold: true
-                                                        color: pruneMa.containsMouse ? "#FCA5A5" : theme.textMuted
+                                                        color: pruneMa.containsMouse ? theme.crimson : theme.textMuted
                                                     }
                                                     MouseArea {
                                                         id: pruneMa
@@ -2017,7 +2021,7 @@ Item {
 
                             Rectangle {
                                 visible: root.hasActiveSession
-                                height: 16; width: outNodeBadge.implicitWidth + 10; radius: 3
+                                height: 16; width: outNodeBadge.implicitWidth + 10; radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: root.opColor(root.selectedNode.op)
@@ -2137,7 +2141,7 @@ Item {
                                       : qsTr("Click any word to jump ribbon & arm fork point")
                                 font.family: "monospace"; font.pixelSize: 8
                                 font.bold: root.sliceAtSelectedToken
-                                color: root.sliceAtSelectedToken ? "#FDE68A" : theme.textMuted
+                                color: root.sliceAtSelectedToken ? theme.amber : theme.textMuted
                                 elide: Text.ElideRight
                                 Layout.maximumWidth: 240
                             }
@@ -2182,7 +2186,7 @@ Item {
 
                                         Layout.fillWidth: true
                                         implicitHeight: ancCol.implicitHeight + 10
-                                        radius: 3
+                                        radius: 0
                                         color: ancMa.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : root.panelCol
                                         border.width: 1
                                         border.color: ancMa.containsMouse ? aCol : root.borderCol
@@ -2231,7 +2235,7 @@ Item {
                                                 Layout.fillWidth: true
                                                 text: aText
                                                 font.family: "monospace"; font.pixelSize: 10
-                                                color: "#CBD5E1"
+                                                color: theme.textMuted
                                                 wrapMode: Text.WordWrap
                                                 lineHeight: 1.2
                                             }
@@ -2252,10 +2256,10 @@ Item {
                                     visible: root.hasActiveSession && root.selectedNodeUserTurn.length > 0
                                     Layout.fillWidth: true
                                     implicitHeight: utRow.implicitHeight + 8
-                                    radius: 3
+                                    radius: 0
                                     color: Qt.rgba(0.51, 0.55, 0.97, 0.12)
                                     border.width: 1
-                                    border.color: "#818CF8"
+                                    border.color: root.accentCol
                                     RowLayout {
                                         id: utRow
                                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
@@ -2263,7 +2267,7 @@ Item {
                                         Text {
                                             text: "USER"
                                             font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                            color: "#818CF8"
+                                            color: root.accentCol
                                         }
                                         Text {
                                             Layout.fillWidth: true
@@ -2280,10 +2284,10 @@ Item {
                                     visible: root.hasActiveSession && root.selectedNodeInjectedText.length > 0
                                     Layout.fillWidth: true
                                     implicitHeight: injRow.implicitHeight + 8
-                                    radius: 3
+                                    radius: 0
                                     color: Qt.rgba(0.75, 0.52, 0.99, 0.12)
                                     border.width: 1
-                                    border.color: "#C084FC"
+                                    border.color: root.accentCol
                                     RowLayout {
                                         id: injRow
                                         anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
@@ -2291,7 +2295,7 @@ Item {
                                         Text {
                                             text: String(root.selectedNode.op || "") === "edit" ? "REWRITE" : "INJECTED"
                                             font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                            color: "#C084FC"
+                                            color: root.accentCol
                                         }
                                         Text {
                                             Layout.fillWidth: true
@@ -2308,7 +2312,7 @@ Item {
                                     visible: root.hasActiveSession && root.selectedNodeReasoning.length > 0
                                     Layout.fillWidth: true
                                     implicitHeight: reasonCol.implicitHeight + 8
-                                    radius: 3
+                                    radius: 0
                                     color: Qt.rgba(0.58, 0.64, 0.72, 0.10)
                                     border.width: 1
                                     border.color: root.borderCol
@@ -2327,7 +2331,7 @@ Item {
                                                 Text {
                                                     text: qsTr("REASONING (%1 chars)").arg(root.selectedNodeReasoning.length)
                                                     font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                    color: "#94A3B8"
+                                                    color: theme.textMuted
                                                 }
                                                 Item { Layout.fillWidth: true }
                                                 Text {
@@ -2347,7 +2351,7 @@ Item {
                                             Layout.fillWidth: true
                                             text: root.selectedNodeReasoning
                                             font.family: "monospace"; font.pixelSize: 9; font.italic: true
-                                            color: "#CBD5E1"
+                                            color: theme.textMuted
                                             wrapMode: Text.WordWrap
                                             lineHeight: 1.22
                                         }
@@ -2373,7 +2377,7 @@ Item {
 
                                             height: 22
                                             width: tokChipTxt.implicitWidth + 8
-                                            radius: 3
+                                            radius: 0
                                             color: isSel
                                                    ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.34)
                                                    : (tokMa.containsMouse
@@ -2387,8 +2391,8 @@ Item {
                                                 visible: tokChip.isBif && !tokChip.isSel
                                                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                                                 anchors.leftMargin: 2; anchors.rightMargin: 2
-                                                height: 2; radius: 1
-                                                color: "#F59E0B"
+                                                height: 2; radius: 0
+                                                color: theme.amber
                                             }
 
                                             Text {
@@ -2428,7 +2432,7 @@ Item {
                                     visible: root.hasActiveSession && root.unribbonedEmittedTail.length > 0
                                     Layout.fillWidth: true
                                     implicitHeight: tailCol.implicitHeight + 10
-                                    radius: 3
+                                    radius: 0
                                     color: root.panelCol
                                     border.width: 1
                                     border.color: root.borderCol
@@ -2509,14 +2513,14 @@ Item {
                             spacing: 7
 
                             Text {
-                                text: qsTr("STRATIFIED ACTIVATION RIBBON")
-                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                text: "RIBBON"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 0.8
                                 color: theme.textPrimary
                             }
 
                             Rectangle {
                                 visible: root.hasActiveSession
-                                height: 16; width: selNodeLbl.implicitWidth + 10; radius: 3
+                                height: 16; width: selNodeLbl.implicitWidth + 10; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.opColor(root.selectedNode.op)
                                 Text {
                                     id: selNodeLbl; anchors.centerIn: parent
@@ -2530,7 +2534,7 @@ Item {
 
                             Rectangle {
                                 visible: root.activeRibbon.length > 0
-                                height: 16; width: tokCntLbl.implicitWidth + 10; radius: 3
+                                height: 16; width: tokCntLbl.implicitWidth + 10; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 Text {
                                     id: tokCntLbl; anchors.centerIn: parent
@@ -2541,14 +2545,14 @@ Item {
 
                             Rectangle {
                                 visible: root.bifurcationCount > 0
-                                height: 16; width: bifCntLbl.implicitWidth + 10; radius: 3
+                                height: 16; width: bifCntLbl.implicitWidth + 10; radius: 0
                                 color: Qt.rgba(0.96, 0.62, 0.04, 0.18)
-                                border.width: 1; border.color: "#F59E0B"
+                                border.width: 1; border.color: theme.amber
                                 Text {
                                     id: bifCntLbl; anchors.centerIn: parent
                                     text: qsTr("◆ %1 BIFURCATIONS").arg(root.bifurcationCount)
                                     font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                    color: "#FDE68A"
+                                    color: theme.amber
                                 }
                             }
 
@@ -2609,7 +2613,7 @@ Item {
                                             anchors.verticalCenter: parent.verticalCenter
                                             anchors.left: parent.left; anchors.leftMargin: 8
                                             spacing: 1
-                                            Text { text: "L4 · EPISTEMIC"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#94A3B8" }
+                                            Text { text: "L4 · EPISTEMIC"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.textMuted }
                                             Text { text: "R^H SPLIT · OOB"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                         }
                                     }
@@ -2622,7 +2626,7 @@ Item {
                                             anchors.verticalCenter: parent.verticalCenter
                                             anchors.left: parent.left; anchors.leftMargin: 8
                                             spacing: 1
-                                            Text { text: "L3 · LATENT / ξ"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#A78BFA" }
+                                            Text { text: "L3 · LATENT / ξ"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: root.accentCol }
                                             Text { text: "S−R · VER · ξ-XENO"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                         }
                                     }
@@ -2648,7 +2652,7 @@ Item {
                                             anchors.verticalCenter: parent.verticalCenter
                                             anchors.left: parent.left; anchors.leftMargin: 8
                                             spacing: 1
-                                            Text { text: "L1 · RIVALS"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#38BDF8" }
+                                            Text { text: "L1 · RIVALS"; font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.cyan }
                                             Text { text: "LM HEAD PROB"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                         }
                                     }
@@ -2750,18 +2754,18 @@ Item {
                                                     width: parent.width - 10
                                                     spacing: 3
                                                     Rectangle {
-                                                        width: parent.width; height: 8; radius: 2
+                                                        width: parent.width; height: 8; radius: 0
                                                         color: root.cellCol; border.width: 1; border.color: root.borderCol
                                                         clip: true
                                                         Row {
                                                             anchors.fill: parent; anchors.margins: 1
-                                                            Rectangle { height: parent.height; width: parent.width * (tokCol.verbalS / tokCol.shareSum); color: "#38BDF8" }
-                                                            Rectangle { height: parent.height; width: parent.width * (tokCol.sinkS / tokCol.shareSum); color: "#64748B" }
-                                                            Rectangle { height: parent.height; width: parent.width * (tokCol.knownS / tokCol.shareSum); color: "#10B981" }
+                                                            Rectangle { height: parent.height; width: parent.width * (tokCol.verbalS / tokCol.shareSum); color: theme.cyan }
+                                                            Rectangle { height: parent.height; width: parent.width * (tokCol.sinkS / tokCol.shareSum); color: theme.textMuted }
+                                                            Rectangle { height: parent.height; width: parent.width * (tokCol.knownS / tokCol.shareSum); color: theme.emerald }
                                                             Rectangle {
                                                                 height: parent.height
                                                                 width: Math.max(0, parent.width - parent.width * ((tokCol.verbalS + tokCol.sinkS + tokCol.knownS) / tokCol.shareSum))
-                                                                color: "#F59E0B"
+                                                                color: theme.amber
                                                             }
                                                         }
                                                     }
@@ -2798,7 +2802,7 @@ Item {
                                                                 String(root.selectedChip.item.label || "") === String(modelData.label || ""))
                                                             width: parent.width
                                                             height: ribbonBody.chipTallH
-                                                            radius: 3
+                                                            radius: 0
                                                             color: chipSel
                                                                    ? Qt.rgba(cCol.r, cCol.g, cCol.b, 0.34)
                                                                    : Qt.rgba(cCol.r, cCol.g, cCol.b, 0.16)
@@ -2871,7 +2875,7 @@ Item {
                                                                 String(root.selectedChip.item.label || "") === String(modelData.label || ""))
                                                             width: parent.width
                                                             height: ribbonBody.chipTallH
-                                                            radius: 3
+                                                            radius: 0
                                                             color: chipSel
                                                                    ? Qt.rgba(cCol.r, cCol.g, cCol.b, 0.34)
                                                                    : Qt.rgba(cCol.r, cCol.g, cCol.b, 0.16)
@@ -2944,12 +2948,12 @@ Item {
                                                                 String(root.selectedChip.item.label || "") === String(modelData.label || ""))
                                                             width: parent.width
                                                             height: ribbonBody.chipRivalH
-                                                            radius: 3
+                                                            radius: 0
                                                             color: chipSel
                                                                    ? Qt.rgba(0.22, 0.74, 0.97, 0.34)
                                                                    : Qt.rgba(0.22, 0.74, 0.97, 0.15)
                                                             border.width: chipSel ? 2 : 1
-                                                            border.color: chipSel ? "#FFFFFF" : "#38BDF8"
+                                                            border.color: chipSel ? theme.textPrimary : theme.cyan
 
                                                             RowLayout {
                                                                 anchors.fill: parent; anchors.leftMargin: 4; anchors.rightMargin: 4
@@ -2964,7 +2968,7 @@ Item {
                                                                 Text {
                                                                     text: Math.round(Number(rivalChip.modelData.score || 0) * 100) + "%"
                                                                     font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                                    color: "#7DD3FC"
+                                                                    color: theme.cyan
                                                                 }
                                                             }
                                                             MouseArea {
@@ -2992,18 +2996,16 @@ Item {
                                                     anchors.fill: parent
                                                     anchors.leftMargin: 4; anchors.rightMargin: 4
                                                     anchors.topMargin: 3; anchors.bottomMargin: 3
-                                                    radius: 4
+                                                    radius: 0
                                                     color: tokCol.isColSelected
-                                                           ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.28)
-                                                           : Qt.rgba(
-                                                                 0.11 + entNorm * 0.24,
-                                                                 0.09 + entNorm * 0.10,
-                                                                 0.18 - entNorm * 0.06,
-                                                                 0.92)
+                                                           ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, theme.lightMode ? 0.20 : 0.28)
+                                                           : (theme.lightMode
+                                                              ? Qt.rgba(0.90 - entNorm * 0.04, 0.89 - entNorm * 0.08, 0.86 - entNorm * 0.14, 1.0)
+                                                              : Qt.rgba(0.08 + entNorm * 0.20, 0.07 + entNorm * 0.09, 0.12 - entNorm * 0.04, 0.96))
                                                     border.width: tokCol.isColSelected ? 2 : 1
                                                     border.color: tokCol.isColSelected
                                                                   ? root.accentCol
-                                                                  : (tokCol.isBif ? "#F59E0B" : root.borderCol)
+                                                                  : (tokCol.isBif ? theme.amber : root.borderCol)
 
                                                     Column {
                                                         anchors.fill: parent; anchors.margins: 3; spacing: 1
@@ -3018,7 +3020,7 @@ Item {
                                                                 visible: tokCol.isBif
                                                                 text: "◆"
                                                                 font.family: "monospace"; font.pixelSize: 8
-                                                                color: "#F59E0B"
+                                                                color: theme.amber
                                                             }
                                                             Item { Layout.fillWidth: true }
                                                             Text {
@@ -3098,7 +3100,7 @@ Item {
                                 objectName: "loomSidebarBranchTab"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.sidebarTab === 0
                                        ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24)
                                        : (btMa.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : root.cellCol)
@@ -3121,25 +3123,25 @@ Item {
                                 objectName: "loomSidebarCausalTab"
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.sidebarTab === 1
-                                       ? Qt.rgba(0.20, 0.83, 0.60, 0.22)
-                                       : (ctMa.containsMouse ? Qt.rgba(1, 1, 1, 0.06) : root.cellCol)
+                                       ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, theme.lightMode ? 0.14 : 0.22)
+                                       : (ctMa.containsMouse ? theme.hoverFill : root.cellCol)
                                 border.width: 1
-                                border.color: root.sidebarTab === 1 ? "#34D399" : root.borderCol
+                                border.color: root.sidebarTab === 1 ? theme.emerald : root.borderCol
                                 Row {
                                     anchors.centerIn: parent
                                     spacing: 5
                                     Rectangle {
                                         visible: root.controlDiffPair !== null || root.selectedChip !== null
-                                        width: 5; height: 5; radius: 3
-                                        color: root.controlDiffPair !== null ? "#34D399" : "#F59E0B"
+                                        width: 5; height: 5; radius: 0
+                                        color: root.controlDiffPair !== null ? theme.emerald : theme.amber
                                         anchors.verticalCenter: parent.verticalCenter
                                     }
                                     Text {
                                         text: qsTr("CAUSAL & TELEMETRY")
                                         font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                        color: root.sidebarTab === 1 ? "#6EE7B7" : theme.textMuted
+                                        color: root.sidebarTab === 1 ? theme.emerald : theme.textMuted
                                     }
                                 }
                                 MouseArea {
@@ -3168,7 +3170,7 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: followCardCol.implicitHeight + 14
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: followUpField.activeFocus ? "#818CF8" : root.borderCol
@@ -3182,23 +3184,22 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 6
                                         Text {
-                                            text: qsTr("FOLLOW-UP TURN")
-                                            font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                            color: "#818CF8"
+                                            text: "↳"
+                                            font.family: "monospace"; font.pixelSize: 11; font.bold: true
+                                            color: theme.textPrimary
+                                        }
+                                        Text {
+                                            text: root.selectedNodeId.length > 0 ? root.selectedNodeId : qsTr("Continue")
+                                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                                         }
                                         Item { Layout.fillWidth: true }
-                                        Text {
-                                            visible: root.selectedNodeId.length > 0
-                                            text: qsTr("off %1").arg(root.selectedNodeId)
-                                            font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
-                                        }
                                     }
 
                                     // Multi-line Follow-Up Input
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 56
-                                        radius: 3
+                                        radius: 0
                                         color: root.groundCol
                                         border.width: 1
                                         border.color: followUpField.activeFocus ? "#818CF8" : root.borderCol
@@ -3274,15 +3275,16 @@ Item {
                                     Rectangle {
                                         objectName: "loomSendFollowUpBtn"
                                         readonly property bool canSend: root.hasActiveSession && followUpField.text.trim().length > 0 && !engine.loomBusy
-                                        Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 3
-                                        opacity: canSend ? 1.0 : 0.45
-                                        color: fuMa.containsMouse && canSend ? "#6366F1" : "#4F46E5"
-                                        border.width: 1; border.color: "#818CF8"
+                                        Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 0
+                                        color: canSend
+                                               ? (fuMa.containsMouse ? theme.textPrimary : theme.invertedBg)
+                                               : root.panelCol
+                                        border.width: 1; border.color: canSend ? theme.invertedBg : root.borderCol
                                         RowLayout {
                                             anchors.fill: parent; anchors.leftMargin: 9; anchors.rightMargin: 9
-                                            Text { text: qsTr("SEND FOLLOW-UP"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "white" }
+                                            Text { text: qsTr("SEND FOLLOW-UP"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: parent.parent.canSend ? theme.invertedFg : theme.textMuted }
                                             Item { Layout.fillWidth: true }
-                                            Text { text: "POST /continue"; font.family: "monospace"; font.pixelSize: 8; color: "#C7D2FE" }
+                                            Text { text: "POST /continue"; font.family: "monospace"; font.pixelSize: 8; color: parent.parent.canSend ? theme.invertedFg : theme.textMuted; opacity: 0.72 }
                                         }
                                         MouseArea {
                                             id: fuMa; anchors.fill: parent; hoverEnabled: true
@@ -3298,7 +3300,7 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: rolloutCardCol.implicitHeight + 14
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: root.sliceAtSelectedToken ? "#22D3EE" : root.borderCol
@@ -3312,14 +3314,14 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 6
                                         Text {
-                                            text: qsTr("MULTI-SAMPLE ROLLOUT")
-                                            font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                            color: "#22D3EE"
+                                            text: qsTr("ROLLOUT")
+                                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 0.6
+                                            color: theme.textPrimary
                                         }
                                         Item { Layout.fillWidth: true }
                                         Text {
-                                            text: "×" + root.rolloutCount + " · T=" + root.rolloutTemperature.toFixed(2)
-                                            font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted
+                                            text: "×" + root.rolloutCount + " · T " + root.rolloutTemperature.toFixed(2)
+                                            font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
                                         }
                                     }
 
@@ -3327,7 +3329,7 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 26
-                                        radius: 3
+                                        radius: 0
                                         color: root.sliceAtSelectedToken && root.selectedTokenPos >= 0
                                                ? Qt.rgba(0.13, 0.83, 0.93, 0.14)
                                                : root.groundCol
@@ -3345,7 +3347,7 @@ Item {
                                                             .arg(root.formatTranscriptToken(root.selectedTokenData.token_text || ""))
                                                       : qsTr("FORK AT: END OF NODE")
                                                 font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                                color: root.sliceAtSelectedToken && root.selectedTokenPos >= 0 ? "#67E8F9" : theme.textMuted
+                                                color: root.sliceAtSelectedToken && root.selectedTokenPos >= 0 ? theme.cyan : theme.textMuted
                                                 elide: Text.ElideRight
                                             }
                                             LoomPill {
@@ -3417,17 +3419,17 @@ Item {
                                     Rectangle {
                                         objectName: "loomRolloutBtn"
                                         readonly property bool canRoll: root.hasActiveSession && !engine.loomBusy
-                                        Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 3
+                                        Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 0
                                         opacity: canRoll ? 1.0 : 0.45
                                         color: roMa.containsMouse && canRoll
                                                ? Qt.rgba(0.13, 0.83, 0.93, 0.30)
                                                : Qt.rgba(0.13, 0.83, 0.93, 0.16)
-                                        border.width: 1; border.color: "#22D3EE"
+                                        border.width: 1; border.color: theme.cyan
                                         RowLayout {
                                             anchors.fill: parent; anchors.leftMargin: 9; anchors.rightMargin: 9
                                             Text {
                                                 text: qsTr("ROLLOUT ×%1 BRANCHES").arg(root.rolloutCount)
-                                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#67E8F9"
+                                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.cyan
                                             }
                                             Item { Layout.fillWidth: true }
                                             Text {
@@ -3449,7 +3451,7 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: injectCardCol.implicitHeight + 14
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: injectField.activeFocus ? "#C084FC" : root.borderCol
@@ -3465,7 +3467,7 @@ Item {
                                         Text {
                                             text: qsTr("INJECT / REWRITE")
                                             font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                            color: "#C084FC"
+                                            color: root.accentCol
                                         }
                                         Item { Layout.fillWidth: true }
                                         LoomPill {
@@ -3483,7 +3485,7 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 64
-                                        radius: 3
+                                        radius: 0
                                         color: root.groundCol
                                         border.width: 1
                                         border.color: injectField.activeFocus ? "#C084FC" : root.borderCol
@@ -3524,12 +3526,12 @@ Item {
 
                                         Rectangle {
                                             objectName: "loomInjectBtn"
-                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 26; radius: 3
+                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 26; radius: 0
                                             opacity: parent.canRun ? 1.0 : 0.45
                                             color: injMa.containsMouse && parent.canRun
                                                    ? Qt.rgba(0.75, 0.52, 0.99, 0.30)
                                                    : Qt.rgba(0.75, 0.52, 0.99, 0.16)
-                                            border.width: 1; border.color: "#C084FC"
+                                            border.width: 1; border.color: root.accentCol
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: qsTr("INJECT & CONTINUE")
@@ -3545,16 +3547,16 @@ Item {
 
                                         Rectangle {
                                             objectName: "loomRewriteBtn"
-                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 26; radius: 3
+                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 26; radius: 0
                                             opacity: parent.canRun ? 1.0 : 0.45
                                             color: edMa.containsMouse && parent.canRun
                                                    ? Qt.rgba(0.20, 0.83, 0.60, 0.30)
                                                    : Qt.rgba(0.20, 0.83, 0.60, 0.16)
-                                            border.width: 1; border.color: "#34D399"
+                                            border.width: 1; border.color: theme.emerald
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: qsTr("SAVE REWRITE")
-                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#6EE7B7"
+                                                font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.emerald
                                             }
                                             MouseArea {
                                                 id: edMa; anchors.fill: parent; hoverEnabled: true
@@ -3572,10 +3574,10 @@ Item {
                                 visible: root.controlDiffPair !== null
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 30
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: Qt.rgba(0.06, 0.73, 0.51, 0.14)
                                 border.width: 1
-                                border.color: "#34D399"
+                                border.color: theme.emerald
 
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
@@ -3584,7 +3586,7 @@ Item {
                                         readonly property bool ok: root.controlDiffPair ? Boolean(root.controlDiffPair.causal.causal_clears_control) : false
                                         text: qsTr("CAUSAL DIFF: %1× %2").arg(rVal.toFixed(2)).arg(ok ? "CLEARS" : "SUB-CTRL")
                                         font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                        color: "#6EE7B7"
+                                        color: theme.emerald
                                     }
                                     Item { Layout.fillWidth: true }
                                     Text {
@@ -3621,7 +3623,7 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: sec1Col.implicitHeight + 14
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: root.borderCol
@@ -3641,7 +3643,7 @@ Item {
                                         }
                                         Rectangle {
                                             visible: root.selectedTokenPos >= 0
-                                            height: 15; width: posBadgeTxt.implicitWidth + 8; radius: 2
+                                            height: 15; width: posBadgeTxt.implicitWidth + 8; radius: 0
                                             color: root.groundCol; border.width: 1; border.color: root.borderCol
                                             Text {
                                                 id: posBadgeTxt; anchors.centerIn: parent
@@ -3653,14 +3655,14 @@ Item {
                                         Item { Layout.fillWidth: true }
                                         Rectangle {
                                             visible: Boolean(root.selectedTokenData && root.selectedTokenData.is_bifurcation)
-                                            height: 15; width: bifTagTxt.implicitWidth + 8; radius: 2
+                                            height: 15; width: bifTagTxt.implicitWidth + 8; radius: 0
                                             color: Qt.rgba(0.96, 0.62, 0.04, 0.20)
-                                            border.width: 1; border.color: "#F59E0B"
+                                            border.width: 1; border.color: theme.amber
                                             Text {
                                                 id: bifTagTxt; anchors.centerIn: parent
                                                 text: "◆ BIFURCATION"
                                                 font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                color: "#FDE68A"
+                                                color: theme.amber
                                             }
                                         }
                                     }
@@ -3669,7 +3671,7 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 26
-                                        radius: 3
+                                        radius: 0
                                         color: root.groundCol
                                         border.width: 1; border.color: root.borderCol
                                         RowLayout {
@@ -3697,14 +3699,14 @@ Item {
                                         Layout.fillWidth: true; spacing: 4
                                         Repeater {
                                             model: [
-                                                { k: "PROB",    v: root.selectedTokenPos >= 0 ? (Number(root.selectedTokenData.prob || 0) * 100).toFixed(1) + "%" : "—", c: "#38BDF8" },
+                                                { k: "PROB",    v: root.selectedTokenPos >= 0 ? (Number(root.selectedTokenData.prob || 0) * 100).toFixed(1) + "%" : "—", c: theme.cyan },
                                                 { k: "ENTROPY", v: root.selectedTokenPos >= 0 ? Number(root.selectedTokenData.entropy || 0).toFixed(2) : "—",              c: root.secondaryCol },
-                                                { k: "PPL",     v: root.selectedTokenPos >= 0 ? Number(root.selectedTokenData.perplexity || 0).toFixed(2) : "—",           c: Number(root.selectedTokenData.perplexity || 0) > 50 ? "#F87171" : theme.textPrimary },
-                                                { k: "BIF",     v: root.selectedTokenPos >= 0 ? Number(root.selectedTokenData.bifurcation_score || 0).toFixed(2) : "—",    c: Boolean(root.selectedTokenData.is_bifurcation) ? "#F59E0B" : theme.textMuted }
+                                                { k: "PPL",     v: root.selectedTokenPos >= 0 ? Number(root.selectedTokenData.perplexity || 0).toFixed(2) : "—",           c: Number(root.selectedTokenData.perplexity || 0) > 50 ? theme.crimson : theme.textPrimary },
+                                                { k: "BIF",     v: root.selectedTokenPos >= 0 ? Number(root.selectedTokenData.bifurcation_score || 0).toFixed(2) : "—",    c: Boolean(root.selectedTokenData.is_bifurcation) ? theme.amber : theme.textMuted }
                                             ]
                                             delegate: Rectangle {
                                                 required property var modelData
-                                                Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 3
+                                                Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 0
                                                 color: root.groundCol; border.width: 1; border.color: root.borderCol
                                                 Column {
                                                     anchors.centerIn: parent; spacing: 1
@@ -3740,19 +3742,19 @@ Item {
                                         }
 
                                         Rectangle {
-                                            Layout.fillWidth: true; height: 9; radius: 2
+                                            Layout.fillWidth: true; height: 9; radius: 0
                                             color: root.groundCol; border.width: 1; border.color: root.borderCol
                                             clip: true
                                             Row {
                                                 anchors.fill: parent; anchors.margins: 1
                                                 visible: root.selectedTokenPos >= 0
-                                                Rectangle { height: parent.height; width: parent.width * (energyBreakdownCol.vSh / energyBreakdownCol.totSh); color: "#38BDF8" }
-                                                Rectangle { height: parent.height; width: parent.width * (energyBreakdownCol.sSh / energyBreakdownCol.totSh); color: "#64748B" }
-                                                Rectangle { height: parent.height; width: parent.width * (energyBreakdownCol.kSh / energyBreakdownCol.totSh); color: "#10B981" }
+                                                Rectangle { height: parent.height; width: parent.width * (energyBreakdownCol.vSh / energyBreakdownCol.totSh); color: theme.cyan }
+                                                Rectangle { height: parent.height; width: parent.width * (energyBreakdownCol.sSh / energyBreakdownCol.totSh); color: theme.textMuted }
+                                                Rectangle { height: parent.height; width: parent.width * (energyBreakdownCol.kSh / energyBreakdownCol.totSh); color: theme.emerald }
                                                 Rectangle {
                                                     height: parent.height
                                                     width: Math.max(0, parent.width - parent.width * ((energyBreakdownCol.vSh + energyBreakdownCol.sSh + energyBreakdownCol.kSh) / energyBreakdownCol.totSh))
-                                                    color: "#F59E0B"
+                                                    color: theme.amber
                                                 }
                                             }
                                         }
@@ -3761,22 +3763,22 @@ Item {
                                             Layout.fillWidth: true; columns: 2; columnSpacing: 6; rowSpacing: 1
                                             Row {
                                                 spacing: 4
-                                                Rectangle { width: 6; height: 6; radius: 1; color: "#38BDF8"; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { text: qsTr("Verbal %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.vSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: "#7DD3FC" }
+                                                Rectangle { width: 6; height: 6; radius: 0; color: theme.cyan; anchors.verticalCenter: parent.verticalCenter }
+                                                Text { text: qsTr("Verbal %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.vSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: theme.cyan }
                                             }
                                             Row {
                                                 spacing: 4
-                                                Rectangle { width: 6; height: 6; radius: 1; color: "#64748B"; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { text: qsTr("Sink %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.sSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: "#94A3B8" }
+                                                Rectangle { width: 6; height: 6; radius: 0; color: theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                                                Text { text: qsTr("Sink %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.sSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                             }
                                             Row {
                                                 spacing: 4
-                                                Rectangle { width: 6; height: 6; radius: 1; color: "#10B981"; anchors.verticalCenter: parent.verticalCenter }
-                                                Text { text: qsTr("Known %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.kSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: "#6EE7B7" }
+                                                Rectangle { width: 6; height: 6; radius: 0; color: theme.emerald; anchors.verticalCenter: parent.verticalCenter }
+                                                Text { text: qsTr("Known %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.kSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: theme.emerald }
                                             }
                                             Row {
                                                 spacing: 4
-                                                Rectangle { width: 6; height: 6; radius: 1; color: "#F59E0B"; anchors.verticalCenter: parent.verticalCenter }
+                                                Rectangle { width: 6; height: 6; radius: 0; color: theme.amber; anchors.verticalCenter: parent.verticalCenter }
                                                 Text { text: qsTr("Unexp %1%").arg(root.selectedTokenPos >= 0 ? (energyBreakdownCol.uSh * 100).toFixed(0) : "—"); font.family: "monospace"; font.pixelSize: 8; color: "#FCD34D" }
                                             }
                                         }
@@ -3788,7 +3790,7 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 implicitHeight: sec2Col.implicitHeight + 14
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: root.selectedChip ? root.accentCol : root.borderCol
@@ -3820,7 +3822,7 @@ Item {
                                         Layout.fillWidth: true
                                         visible: root.selectedChip !== null
                                         implicitHeight: chipInfoCol.implicitHeight + 10
-                                        radius: 3
+                                        radius: 0
                                         readonly property int cLane: root.selectedChip ? Number(root.selectedChip.lane || 0) : 0
                                         readonly property var cItem: root.selectedChip ? (root.selectedChip.item || ({})) : ({})
                                         readonly property color chipAccent: cLane === 1
@@ -3855,7 +3857,7 @@ Item {
                                                     elide: Text.ElideRight
                                                 }
                                                 Rectangle {
-                                                    width: 16; height: 16; radius: 2
+                                                    width: 16; height: 16; radius: 0
                                                     color: clearChipMa.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
                                                     Text { anchors.centerIn: parent; text: "×"; font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
                                                     MouseArea {
@@ -3889,7 +3891,7 @@ Item {
                                     Rectangle {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 26
-                                        radius: 3
+                                        radius: 0
                                         color: root.groundCol
                                         border.width: 1
                                         border.color: customTargetField.activeFocus ? root.accentCol : root.borderCol
@@ -3927,7 +3929,7 @@ Item {
                                             color: theme.textMuted
                                             Layout.preferredWidth: 54
                                         }
-                                        Slider {
+                                        StudioSlider {
                                             Layout.fillWidth: true
                                             implicitHeight: 20
                                             from: 0.2; to: 2.0; stepSize: 0.05
@@ -3984,16 +3986,16 @@ Item {
 
                                         // 1. FORK SURFACE
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 3
+                                            Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 0
                                             readonly property bool canRun: parent.hasSurfaceTarget
                                             opacity: canRun ? 1.0 : 0.42
                                             color: surfMa.containsMouse && canRun
                                                    ? Qt.rgba(0.22, 0.74, 0.97, 0.30)
                                                    : Qt.rgba(0.22, 0.74, 0.97, 0.16)
-                                            border.width: 1; border.color: "#38BDF8"
+                                            border.width: 1; border.color: theme.cyan
                                             RowLayout {
                                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                                                Text { text: qsTr("FORK SURFACE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#7DD3FC" }
+                                                Text { text: qsTr("FORK SURFACE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.cyan }
                                                 Item { Layout.fillWidth: true }
                                                 Text { text: "surface_token"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                             }
@@ -4007,16 +4009,16 @@ Item {
 
                                         // 2. FORK KNOCKOUT
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 3
+                                            Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 0
                                             readonly property bool canRun: parent.hasDirectionTarget
                                             opacity: canRun ? 1.0 : 0.42
                                             color: koMa.containsMouse && canRun
                                                    ? Qt.rgba(0.96, 0.62, 0.04, 0.30)
                                                    : Qt.rgba(0.96, 0.62, 0.04, 0.16)
-                                            border.width: 1; border.color: "#F59E0B"
+                                            border.width: 1; border.color: theme.amber
                                             RowLayout {
                                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                                                Text { text: qsTr("FORK KNOCKOUT"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#FDE68A" }
+                                                Text { text: qsTr("FORK KNOCKOUT"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.amber }
                                                 Item { Layout.fillWidth: true }
                                                 Text { text: root.includeRandomControl ? "ablate + ctrl" : "ablate"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                             }
@@ -4030,16 +4032,16 @@ Item {
 
                                         // 3. FORK RESCUE
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 3
+                                            Layout.fillWidth: true; Layout.preferredHeight: 26; radius: 0
                                             readonly property bool canRun: parent.hasDirectionTarget
                                             opacity: canRun ? 1.0 : 0.42
                                             color: rescMa.containsMouse && canRun
                                                    ? Qt.rgba(0.20, 0.83, 0.60, 0.30)
                                                    : Qt.rgba(0.20, 0.83, 0.60, 0.16)
-                                            border.width: 1; border.color: "#34D399"
+                                            border.width: 1; border.color: theme.emerald
                                             RowLayout {
                                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                                                Text { text: qsTr("FORK RESCUE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: "#6EE7B7" }
+                                                Text { text: qsTr("FORK RESCUE"); font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.emerald }
                                                 Item { Layout.fillWidth: true }
                                                 Text { text: root.includeRandomControl ? "boost + ctrl" : "boost"; font.family: "monospace"; font.pixelSize: 8; color: theme.textMuted }
                                             }
@@ -4072,7 +4074,7 @@ Item {
 
                                 Layout.fillWidth: true
                                 implicitHeight: sec3Col.implicitHeight + 14
-                                radius: root.cornerRadius
+                                radius: 0
                                 color: root.cellCol
                                 border.width: 1
                                 border.color: hasPair ? (clears ? "#10B981" : "#64748B") : root.borderCol
@@ -4088,22 +4090,22 @@ Item {
                                         Text {
                                             text: qsTr("CAUSAL vs. NULL CTRL DIFF")
                                             font.family: "monospace"; font.pixelSize: 9; font.bold: true
-                                            color: diffCard.hasPair ? (diffCard.clears ? "#34D399" : "#94A3B8") : theme.textMuted
+                                            color: diffCard.hasPair ? (diffCard.clears ? theme.emerald : theme.textMuted) : theme.textMuted
                                         }
                                         Item { Layout.fillWidth: true }
                                         Rectangle {
                                             visible: diffCard.hasPair
-                                            height: 16; width: verdictTxt.implicitWidth + 10; radius: 3
+                                            height: 16; width: verdictTxt.implicitWidth + 10; radius: 0
                                             color: diffCard.clears
-                                                   ? Qt.rgba(0.06, 0.73, 0.51, 0.22)
-                                                   : Qt.rgba(0.39, 0.45, 0.55, 0.22)
+                                                   ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, 0.16)
+                                                   : root.cellCol
                                             border.width: 1
-                                            border.color: diffCard.clears ? "#34D399" : "#64748B"
+                                            border.color: diffCard.clears ? theme.emerald : root.borderCol
                                             Text {
                                                 id: verdictTxt; anchors.centerIn: parent
                                                 text: diffCard.clears ? qsTr("CLEARS CONTROL") : qsTr("NOISE FLOOR")
                                                 font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                color: diffCard.clears ? "#6EE7B7" : "#CBD5E1"
+                                                color: diffCard.clears ? theme.emerald : theme.textMuted
                                             }
                                         }
                                     }
@@ -4114,7 +4116,7 @@ Item {
                                         Layout.fillWidth: true; spacing: 4
 
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 3
+                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 0
                                             color: root.groundCol; border.width: 1; border.color: root.opColor(diffCard.cNode.op)
                                             Column {
                                                 anchors.centerIn: parent; spacing: 1
@@ -4123,22 +4125,22 @@ Item {
                                             }
                                         }
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 3
-                                            color: root.groundCol; border.width: 1; border.color: "#475569"
+                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 0
+                                            color: root.groundCol; border.width: 1; border.color: root.borderCol
                                             Column {
                                                 anchors.centerIn: parent; spacing: 1
                                                 Text { anchors.horizontalCenter: parent.horizontalCenter; text: "CTRL KL Δ"; font.family: "monospace"; font.pixelSize: 7; color: theme.textMuted }
-                                                Text { anchors.horizontalCenter: parent.horizontalCenter; text: diffCard.nKl.toFixed(3); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#94A3B8" }
+                                                Text { anchors.horizontalCenter: parent.horizontalCenter; text: diffCard.nKl.toFixed(3); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted }
                                             }
                                         }
                                         Rectangle {
-                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 3
-                                            color: diffCard.clears ? Qt.rgba(0.06, 0.73, 0.51, 0.14) : root.groundCol
-                                            border.width: 1; border.color: diffCard.clears ? "#34D399" : "#64748B"
+                                            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.preferredHeight: 32; radius: 0
+                                            color: diffCard.clears ? Qt.rgba(theme.emerald.r, theme.emerald.g, theme.emerald.b, 0.14) : root.groundCol
+                                            border.width: 1; border.color: diffCard.clears ? theme.emerald : root.borderCol
                                             Column {
                                                 anchors.centerIn: parent; spacing: 1
                                                 Text { anchors.horizontalCenter: parent.horizontalCenter; text: "RATIO"; font.family: "monospace"; font.pixelSize: 7; color: theme.textMuted }
-                                                Text { anchors.horizontalCenter: parent.horizontalCenter; text: diffCard.ratioVal.toFixed(2) + "×"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: diffCard.clears ? "#6EE7B7" : "#CBD5E1" }
+                                                Text { anchors.horizontalCenter: parent.horizontalCenter; text: diffCard.ratioVal.toFixed(2) + "×"; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: diffCard.clears ? theme.emerald : theme.textPrimary }
                                             }
                                         }
                                     }
@@ -4154,7 +4156,7 @@ Item {
                                             Layout.preferredWidth: 1
                                             Layout.alignment: Qt.AlignTop
                                             implicitHeight: Math.max(88, causalTextCol.implicitHeight + 12)
-                                            radius: 3
+                                            radius: 0
                                             color: root.groundCol
                                             border.width: 1
                                             border.color: root.opColor(diffCard.cNode.op)
@@ -4181,7 +4183,7 @@ Item {
                                                         readonly property real cp: Number(diffCard.cNode.mean_perplexity || 0)
                                                         text: "PPL " + cp.toFixed(1)
                                                         font.family: "monospace"; font.pixelSize: 8; font.bold: cp > 50
-                                                        color: cp > 50 ? "#F87171" : "#6EE7B7"
+                                                        color: cp > 50 ? theme.crimson : theme.emerald
                                                     }
                                                 }
                                                 Text {
@@ -4205,7 +4207,7 @@ Item {
                                             Layout.preferredWidth: 1
                                             Layout.alignment: Qt.AlignTop
                                             implicitHeight: Math.max(88, ctrlTextCol.implicitHeight + 12)
-                                            radius: 3
+                                            radius: 0
                                             color: root.groundCol
                                             border.width: 1
                                             border.color: "#475569"
@@ -4213,7 +4215,7 @@ Item {
 
                                             Rectangle {
                                                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                                                height: 2; color: "#64748B"
+                                                height: 2; color: theme.textMuted
                                             }
 
                                             ColumnLayout {
@@ -4225,21 +4227,21 @@ Item {
                                                     Text {
                                                         text: "NULL CTRL · " + String(diffCard.nNode.node_id || "")
                                                         font.family: "monospace"; font.pixelSize: 8; font.bold: true
-                                                        color: "#94A3B8"
+                                                        color: theme.textMuted
                                                     }
                                                     Item { Layout.fillWidth: true }
                                                     Text {
                                                         readonly property real np: Number(diffCard.nNode.mean_perplexity || 0)
                                                         text: "PPL " + np.toFixed(1)
                                                         font.family: "monospace"; font.pixelSize: 8; font.bold: np > 50
-                                                        color: np > 50 ? "#F87171" : theme.textMuted
+                                                        color: np > 50 ? theme.crimson : theme.textMuted
                                                     }
                                                 }
                                                 Text {
                                                     Layout.fillWidth: true
                                                     text: String(diffCard.nNode.text || "").trim()
                                                     font.family: "monospace"; font.pixelSize: 9
-                                                    color: "#CBD5E1"
+                                                    color: theme.textMuted
                                                     wrapMode: Text.WordWrap
                                                     lineHeight: 1.2
                                                 }

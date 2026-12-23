@@ -3,18 +3,16 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // Persistent collapsible Live Output Drawer docked across all Autobrane tabs (shortcut: O).
-// Mirrors every generation flowing through autobrane-serve (/v1/chat/completions, /v1/messages,
-// /v1/autobrane/branch_steer) with drag-resizable height and a 1-line live ticker when collapsed.
 Rectangle {
     id: root
     objectName: "liveOutputDrawer"
 
-    property color groundCol: "#090512"
-    property color panelCol: "#110B1E"
-    property color cellCol: "#150E25"
-    property color borderCol: "#2A1D47"
-    property color accentCol: "#A855F7"
-    property color secondaryCol: "#C084FC"
+    property color groundCol: theme.ground
+    property color panelCol: theme.panel
+    property color cellCol: theme.cell
+    property color borderCol: theme.border
+    property color accentCol: theme.tabAccent
+    property color secondaryCol: theme.tabSecondary
 
     property bool expanded: false
     property int expandedHeight: 186
@@ -22,24 +20,24 @@ Rectangle {
     property bool showThinking: true
     property bool followOutput: true
 
-    readonly property int headerHeight: 36
+    readonly property int headerHeight: 28
     readonly property bool isStreaming: (engine.liveRunId > 0 && !engine.liveFinished) || engine.chatBusy
     readonly property string activeReasoning: engine.liveReasoning.length > 0 ? engine.liveReasoning : engine.chatReasoning
     readonly property string activeContent: engine.liveContent.length > 0 ? engine.liveContent : engine.chatContent
     readonly property bool hasOutput: activeReasoning.length > 0 || activeContent.length > 0 || engine.liveRunId > 0
 
     readonly property color statusColor: {
-        if (isStreaming) return "#4ade80"
-        if (hasOutput) return root.secondaryCol
-        if (engine.connected) return root.accentCol
-        return "#64748b"
+        if (isStreaming) return theme.emerald
+        if (hasOutput) return theme.textPrimary
+        if (engine.connected) return theme.emerald
+        return theme.textMuted
     }
 
     readonly property string statusLabel: {
-        if (isStreaming) return qsTr("STREAMING")
-        if (hasOutput) return qsTr("DONE")
-        if (engine.connected) return qsTr("IDLE")
-        return qsTr("OFFLINE")
+        if (isStreaming) return "LIVE"
+        if (hasOutput) return "DONE"
+        if (engine.connected) return "IDLE"
+        return "OFF"
     }
 
     readonly property string tickerText: {
@@ -51,8 +49,8 @@ Rectangle {
             var rflat = activeReasoning.replace(/\s+/g, " ").trim()
             return "[think] " + (rflat.length > 130 ? ("…" + rflat.slice(-130)) : rflat)
         }
-        if (engine.connected) return qsTr("Listening on %1/v1/live — press O or click to expand").arg(engine.apiBaseUrl)
-        return qsTr("Server offline — press Space to start unloaded")
+        if (engine.connected) return engine.apiBaseUrl + "/v1/live"
+        return qsTr("Offline · Space to start")
     }
 
     implicitHeight: expanded ? Math.max(116, Math.min(maxExpandedHeight, expandedHeight)) : headerHeight
@@ -88,7 +86,7 @@ Rectangle {
 
     component MiniPill: StudioButton {
         property bool pillEnabled: true
-        property color activeColor: root.accentCol
+        property color activeColor: theme.borderStrong
         enabled: pillEnabled
         accent: activeColor
         compact: true
@@ -98,7 +96,7 @@ Rectangle {
     Rectangle {
         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
         height: dragMa.containsMouse || dragMa.pressed ? 2 : 1
-        color: (dragMa.containsMouse || dragMa.pressed) ? root.accentCol : root.borderCol
+        color: (dragMa.containsMouse || dragMa.pressed) ? theme.borderStrong : root.borderCol
         z: 10
     }
     MouseArea {
@@ -130,7 +128,7 @@ Rectangle {
         anchors.topMargin: 1
         spacing: 0
 
-        // ── Header / 1-Line Live Ticker Strip ────────────────────────────────────────────────────
+        // ── Minimal 1-Line Live Telemetry Strip ──────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: root.headerHeight
@@ -144,48 +142,28 @@ Rectangle {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10; anchors.rightMargin: 8
-                spacing: 7
+                anchors.leftMargin: 12; anchors.rightMargin: 8
+                spacing: 8
 
-                RowLayout {
-                    spacing: 6
-                    Rectangle {
-                        Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4
-                        color: root.statusColor
-                        SequentialAnimation on opacity {
-                            loops: Animation.Infinite
-                            running: root.isStreaming
-                            NumberAnimation { from: 1.0; to: 0.28; duration: 460 }
-                            NumberAnimation { from: 0.28; to: 1.0; duration: 460 }
-                        }
+                Rectangle {
+                    Layout.preferredWidth: 6; Layout.preferredHeight: 6; radius: 0
+                    color: root.isStreaming || engine.connected ? root.statusColor : "transparent"
+                    border.width: root.isStreaming || engine.connected ? 0 : 1
+                    border.color: theme.textMuted
+                    SequentialAnimation on opacity {
+                        loops: Animation.Infinite
+                        running: root.isStreaming
+                        NumberAnimation { from: 1.0; to: 0.25; duration: 460 }
+                        NumberAnimation { from: 0.25; to: 1.0; duration: 460 }
                     }
-                    Text {
-                        text: qsTr("Live output")
-                        font.pixelSize: 13; font.weight: Font.DemiBold
-                        color: theme.textPrimary
-                    }
-                    Rectangle {
-                        implicitWidth: stLbl.implicitWidth + 8; implicitHeight: 20; radius: 3
-                        color: Qt.rgba(root.statusColor.r, root.statusColor.g, root.statusColor.b, 0.16)
-                        border.width: 0
-                        Text {
-                            id: stLbl; anchors.centerIn: parent
-                            text: root.statusLabel
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.statusColor
-                        }
-                    }
-                    Rectangle {
-                        visible: engine.liveRunId > 0 && (!root.expanded || root.width >= 1160)
-                        implicitWidth: runLbl.implicitWidth + 8; implicitHeight: 20; radius: 3
-                        color: root.cellCol; border.width: 1; border.color: root.borderCol
-                        Text {
-                            id: runLbl; anchors.centerIn: parent
-                            text: "#" + engine.liveRunId +
-                                  (engine.liveModelKey.length > 0 ? (" · " + engine.liveModelKey) : "") +
-                                  (engine.liveEndpoint.length > 0 ? (" · " + engine.liveEndpoint.replace("/v1/chat/completions", "/v1/chat")) : "")
-                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
-                        }
-                    }
+                }
+
+                Text {
+                    visible: engine.liveRunId > 0
+                    text: "#" + engine.liveRunId +
+                          (engine.liveModelKey.length > 0 ? (" " + engine.liveModelKey) : "")
+                    font.family: "monospace"; font.pixelSize: 11; font.bold: true
+                    color: theme.textPrimary
                 }
 
                 // Prompt preview (expanded) OR 1-line streaming ticker (collapsed)
@@ -196,7 +174,7 @@ Rectangle {
                         anchors.left: parent.left; anchors.right: parent.right
                         elide: Text.ElideRight
                         font.family: "monospace"; font.pixelSize: 11
-                        color: root.expanded ? theme.textMuted : (root.isStreaming ? theme.textPrimary : theme.textMuted)
+                        color: root.isStreaming ? theme.textPrimary : theme.textMuted
                         text: root.expanded
                               ? (engine.livePromptPreview.length > 0 ? ("↳ " + engine.livePromptPreview) : "")
                               : root.tickerText
@@ -214,20 +192,24 @@ Rectangle {
                           (engine.liveDecodeTps > 0 ? (" · " + engine.liveDecodeTps.toFixed(1) + " t/s") : "") +
                           (engine.liveMeanPpl > 0 ? (" · ppl " + engine.liveMeanPpl.toFixed(2)) : "")
                     font.family: "monospace"; font.pixelSize: 11
-                    color: root.isStreaming ? root.accentCol : theme.textMuted
+                    color: root.isStreaming ? theme.textPrimary : theme.textMuted
                 }
 
                 MiniPill {
                     visible: root.expanded
-                    text: qsTr("Reasoning")
+                    text: qsTr("Think")
                     active: root.showThinking
-                    activeColor: "#f59e0b"
+                    activeColor: theme.amber
+                    tipHeading: qsTr("SHOW REASONING TRACE")
+                    tip: qsTr("Display <think> chain-of-thought tokens in the live output drawer.")
                     onClicked: root.showThinking = !root.showThinking
                 }
                 MiniPill {
                     visible: root.expanded
                     text: qsTr("Follow")
                     active: root.followOutput
+                    tipHeading: qsTr("AUTO-SCROLL")
+                    tip: qsTr("Pin scroll position to the newest incoming token.")
                     onClicked: {
                         root.followOutput = !root.followOutput
                         if (root.followOutput) root.scrollToBottom()
@@ -235,18 +217,26 @@ Rectangle {
                 }
                 MiniPill {
                     visible: root.expanded && root.hasOutput
-                    text: qsTr("Copy")
+                    iconName: "ic_copy"
+                    tipHeading: qsTr("COPY OUTPUT")
+                    tip: qsTr("Copy live response text to clipboard.")
                     onClicked: engine.copyLiveOutput(root.showThinking)
                 }
                 MiniPill {
                     visible: root.expanded && root.hasOutput
-                    text: qsTr("Clear")
+                    iconName: "ic_close"
+                    tipHeading: qsTr("CLEAR BUFFER")
+                    tip: qsTr("Clear the current live output preview.")
                     onClicked: engine.clearLiveDisplay()
                 }
                 MiniPill {
-                    tip: qsTr("Toggle live output (O)")
-                    text: root.expanded ? "▾  O" : "▴  O"
+                    iconName: root.expanded ? "ic_down" : "ic_up"
+                    implicitWidth: 22
+                    implicitHeight: 20
                     active: root.expanded
+                    tipHeading: qsTr("LIVE OUTPUT [O]")
+                    tip: qsTr("Expand or collapse the real-time generation drawer (%1 · %2).")
+                         .arg(root.statusLabel).arg(engine.apiBaseUrl)
                     onClicked: root.expanded = !root.expanded
                 }
             }
@@ -261,7 +251,7 @@ Rectangle {
             Flickable {
                 id: liveFlick
                 anchors.fill: parent
-                anchors.leftMargin: 10; anchors.rightMargin: 10
+                anchors.leftMargin: 12; anchors.rightMargin: 12
                 anchors.topMargin: 6; anchors.bottomMargin: 6
                 contentWidth: width
                 contentHeight: liveBodyCol.implicitHeight + 10
@@ -292,29 +282,28 @@ Rectangle {
                         font.family: "monospace"; font.pixelSize: 12; color: theme.textMuted
                         wrapMode: Text.Wrap
                         text: engine.connected
-                              ? qsTr("Listening on %1/v1/live — every /v1/chat/completions, /v1/messages & /v1/autobrane/branch_steer output streams here in real time.").arg(engine.apiBaseUrl)
-                              : qsTr("Start autobrane-serve (Space) to stream live generations across all tabs.")
+                              ? qsTr("Listening on %1/v1/live").arg(engine.apiBaseUrl)
+                              : qsTr("Press Space to start autobrane-serve.")
                     }
 
-                    // <think> Reasoning Trace Block
                     Rectangle {
                         visible: root.showThinking && root.activeReasoning.length > 0
                         Layout.fillWidth: true
-                        implicitHeight: thinkEdit.contentHeight + 32
-                        radius: 4
+                        implicitHeight: thinkEdit.contentHeight + 28
+                        radius: 0
                         color: root.cellCol
                         border.width: 1; border.color: root.borderCol
                         clip: true
 
                         Rectangle {
                             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                            width: 2; color: "#f59e0b"
+                            width: 2; color: theme.amber
                         }
                         Text {
                             anchors.left: parent.left; anchors.leftMargin: 9
                             anchors.top: parent.top; anchors.topMargin: 4
-                            text: qsTr("Reasoning")
-                            font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: "#f59e0b"
+                            text: "THINK"
+                            font.family: "monospace"; font.pixelSize: 9; font.bold: true; color: theme.amber
                         }
                         TextEdit {
                             id: thinkEdit
@@ -326,12 +315,11 @@ Rectangle {
                         }
                     }
 
-                    // Main Assistant Response Block
                     TextEdit {
                         visible: root.activeContent.length > 0 || (root.isStreaming && (!root.showThinking || root.activeReasoning.length === 0))
                         Layout.fillWidth: true
                         readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
-                        font.pixelSize: 14; color: theme.textPrimary
+                        font.pixelSize: 13; color: theme.textPrimary
                         text: root.activeContent + (root.isStreaming && root.cursorOn ? "▍" : "")
                     }
                 }

@@ -12,14 +12,15 @@ MouseArea {
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     property string hint: ""
     cursorShape: surface.probing ? Qt.CrossCursor : hint.length ? Qt.PointingHandCursor : Qt.ArrowCursor
+
     function inspect(x, y) {
         const hit = surface.readoutHit(x, y)
         surface.hoveredConceptId = hit.conceptId ?? -1
         hint = hit.tip ?? ""
     }
+
     onPositionChanged: mouse => inspect(mouse.x, mouse.y)
-    // A stationary cursor can outlive its cell during live decoding. Drop the
-    // old numeric tooltip immediately, then re-sample after the frame settles.
+
     Connections {
         target: pointer.surface
         enabled: pointer.visible && pointer.containsMouse
@@ -29,15 +30,18 @@ MouseArea {
             refresh.restart()
         }
     }
+
     Timer {
         id: refresh
         interval: 90
         onTriggered: if (pointer.visible && pointer.containsMouse) pointer.inspect(pointer.mouseX, pointer.mouseY)
     }
+
     onExited: {
         hint = ""
         surface.hoveredConceptId = -1
     }
+
     onClicked: mouse => {
         const hit = surface.readoutHit(mouse.x, mouse.y)
         const id = hit.conceptId ?? -1
@@ -59,15 +63,17 @@ MouseArea {
         if (hit.modelId) surface.focusModel = hit.modelId === surface.focusModel ? "" : hit.modelId
         hint = ""
     }
+
     onWheel: wheel => {
         if (wheel.angleDelta.y)
             surface.depthT = Math.round(surface.depthT) + Math.sign(wheel.angleDelta.y)
         hint = ""
     }
-    ToolTip {
+
+    StudioTip {
         x: Math.max(0, Math.min(pointer.mouseX + 12, pointer.width - width))
         y: Math.max(0, pointer.mouseY - height - 12)
-        delay: 350
+        delay: 240
         visible: pointer.visible && pointer.containsMouse && pointer.hint.length > 0
         text: pointer.hint
     }

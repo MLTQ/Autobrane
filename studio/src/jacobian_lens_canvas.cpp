@@ -203,6 +203,9 @@ void JacobianLensCanvas::paint(QPainter *p) {
     if (W < 40 || H < 40)
         return;
 
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+
     p->setRenderHint(QPainter::Antialiasing, true);
     p->fillRect(QRectF(0, 0, W, H), m_bgColor);
 
@@ -211,10 +214,9 @@ void JacobianLensCanvas::paint(QPainter *p) {
     p->setFont(mono);
 
     if (!m_hasData) {
-        p->setPen(QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(inkMuted);
         p->drawText(QRectF(16, 16, W - 32, H - 32), Qt::AlignCenter | Qt::TextWordWrap,
-                    tr("JACOBIAN LENS · Choose (src → dst) layers and mode (Spectrum / Token Causal / R-S Lens),\n"
-                       "then click RUN JACOBIAN LENS for live GPU JVP singular values, Lyapunov stability, and causal flow."));
+                    tr("JACOBIAN · Select layers and mode, then run for singular values, Lyapunov exponents, and causal flow."));
         return;
     }
 
@@ -227,6 +229,15 @@ void JacobianLensCanvas::paint(QPainter *p) {
 }
 
 void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor boxBg = light ? QColor(QStringLiteral("#E8E7E1")) : QColor(QStringLiteral("#09090C"));
+    const QColor boxBorder = light ? QColor(QStringLiteral("#B0AFA7")) : QColor(QStringLiteral("#26262E"));
+    const QColor amberCol = light ? QColor(QStringLiteral("#C97A00")) : QColor(QStringLiteral("#F59E0B"));
+    QColor secInk = m_secondary;
+    if (light && secInk.lightnessF() > 0.50) secInk = secInk.darker(150);
+
     QFont mono(QStringLiteral("monospace"));
     mono.setPixelSize(10);
     p->setFont(mono);
@@ -240,15 +251,14 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
                           std::max(40.0, H - padT - gap - lyapH - 18.0));
     const QRectF lyapRect(padL, specRect.bottom() + gap, specRect.width(), lyapH);
 
-    // Header
     QFont bold = mono;
     bold.setBold(true);
     p->setFont(bold);
-    p->setPen(QColor(QStringLiteral("#EEF2FF")));
+    p->setPen(inkHi);
     p->drawText(QRectF(padL, 4, W - padL - padR, 18), Qt::AlignLeft | Qt::AlignVCenter,
-                tr("SINGULAR VALUE SPECTRUM · L%1 → L%2").arg(m_srcLayer).arg(m_dstLayer));
+                tr("SPECTRUM · L%1 → L%2").arg(m_srcLayer).arg(m_dstLayer));
     p->setFont(mono);
-    p->setPen(m_secondary);
+    p->setPen(secInk);
     p->drawText(QRectF(padL, 4, W - padL - padR, 18), Qt::AlignRight | Qt::AlignVCenter,
                 QStringLiteral("RankMe %1 · ‖J‖F %2 · %3 ms")
                     .arg(m_rankMe, 0, 'f', 2)
@@ -257,15 +267,15 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
 
     m_barHitRects.clear();
     if (m_modes.empty()) {
-        p->setPen(QColor(QStringLiteral("#8E9BB8")));
-        p->drawText(specRect, Qt::AlignCenter, tr("No singular modes returned for current run"));
+        p->setPen(inkMuted);
+        p->drawText(specRect, Qt::AlignCenter, tr("No singular modes returned"));
         return;
     }
 
-    p->setPen(QPen(QColor(255, 255, 255, 24), 1.0));
-    p->setBrush(m_bgColor.lighter(115));
-    p->drawRoundedRect(specRect, 4, 4);
-    p->drawRoundedRect(lyapRect, 4, 4);
+    p->setPen(QPen(boxBorder, 1.0));
+    p->setBrush(boxBg);
+    p->drawRect(specRect);
+    p->drawRect(lyapRect);
 
     double maxSigma = 1.35;
     double maxAbsLyap = 0.15;
@@ -279,15 +289,14 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
     const double slotW = plotS.width() / std::max(1, N);
     const double barW = std::clamp(slotW * 0.62, 10.0, 44.0);
 
-    // Sigma = 1.0 stability / contraction reference line
     const double yOne = plotS.bottom() - (1.0 / maxSigma) * plotS.height();
-    p->setPen(QPen(QColor(QStringLiteral("#F59E0B")), 1.5, Qt::DashLine));
+    p->setPen(QPen(amberCol, 1.4, Qt::DashLine));
     p->drawLine(QPointF(plotS.left(), yOne), QPointF(plotS.right(), yOne));
-    p->setPen(QColor(QStringLiteral("#FBBF24")));
+    p->setPen(amberCol);
     p->drawText(QRectF(4, yOne - 7, padL - 8, 14), Qt::AlignRight | Qt::AlignVCenter,
                 QStringLiteral("σ=1.0"));
-    p->drawText(QRectF(plotS.right() - 148, yOne - 14, 146, 13), Qt::AlignRight,
-                tr("STABILITY BOUNDARY (σ=1)"));
+    p->drawText(QRectF(plotS.right() - 120, yOne - 14, 118, 13), Qt::AlignRight,
+                tr("σ=1 BOUNDARY"));
 
     QPainterPath specCurve;
     for (int i = 0; i < N; ++i) {
@@ -298,19 +307,16 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
         m_barHitRects.push_back(QRectF(cx - slotW * 0.5, specRect.top(), slotW, specRect.height()));
 
         const bool expansive = m.sigma > 1.0;
-        QColor fill = expansive ? QColor(QStringLiteral("#F59E0B")) : m_accent;
-        if (i == m_selectedModeIdx)
-            fill = fill.lighter(128);
+        QColor fill = expansive ? amberCol : m_accent;
 
-        p->setPen(i == m_selectedModeIdx ? QPen(QColor(QStringLiteral("#FFFFFF")), 1.6)
-                                         : QPen(fill.lighter(115), 1.0));
-        p->setBrush(QColor(fill.red(), fill.green(), fill.blue(), i == m_selectedModeIdx ? 230 : 170));
-        p->drawRoundedRect(br, 3, 3);
+        p->setPen(i == m_selectedModeIdx ? QPen(inkHi, 1.6) : QPen(fill, 1.0));
+        p->setBrush(QColor(fill.red(), fill.green(), fill.blue(), i == m_selectedModeIdx ? 235 : 175));
+        p->drawRect(br);
 
-        p->setPen(QColor(QStringLiteral("#EEF2FF")));
+        p->setPen(inkHi);
         p->drawText(QRectF(cx - slotW * 0.5, br.top() - 14, slotW, 13), Qt::AlignCenter,
                     QString::number(m.sigma, 'f', 2));
-        p->setPen(i == m_selectedModeIdx ? m_secondary : QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(i == m_selectedModeIdx ? secInk : inkMuted);
         p->drawText(QRectF(cx - slotW * 0.5, plotS.bottom() + 2, slotW, 14), Qt::AlignCenter,
                     QStringLiteral("σ%1").arg(m.index + 1));
 
@@ -321,20 +327,19 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
             specCurve.lineTo(pt);
     }
     p->setBrush(Qt::NoBrush);
-    p->setPen(QPen(m_secondary, 1.8));
+    p->setPen(QPen(inkHi, 1.4));
     p->drawPath(specCurve);
 
-    // Lyapunov contraction exponent curve λ_i = ln(σ_i) / ΔL
     const QRectF plotL = lyapRect.adjusted(10, 18, -10, -10);
-    p->setPen(QColor(QStringLiteral("#EEF2FF")));
+    p->setPen(inkHi);
     p->drawText(QRectF(lyapRect.left() + 8, lyapRect.top() + 2, lyapRect.width() - 16, 14),
                 Qt::AlignLeft | Qt::AlignVCenter,
-                tr("LYAPUNOV CONTRACTION EXPONENTS λ_i = ln(σ_i) / ΔL"));
+                tr("LYAPUNOV λ_i = ln(σ_i) / ΔL"));
 
     const double yZero = plotL.center().y();
-    p->setPen(QPen(QColor(255, 255, 255, 70), 1.0, Qt::DashLine));
+    p->setPen(QPen(boxBorder, 1.0, Qt::DashLine));
     p->drawLine(QPointF(plotL.left(), yZero), QPointF(plotL.right(), yZero));
-    p->setPen(QColor(QStringLiteral("#8E9BB8")));
+    p->setPen(inkMuted);
     p->drawText(QRectF(4, yZero - 7, padL - 8, 14), Qt::AlignRight | Qt::AlignVCenter,
                 QStringLiteral("λ=0"));
 
@@ -350,7 +355,7 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
         else
             lyapPath.lineTo(pt);
     }
-    p->setPen(QPen(m_secondary, 2.0));
+    p->setPen(QPen(secInk, 1.8));
     p->drawPath(lyapPath);
     for (int i = 0; i < N; ++i) {
         const auto &m = m_modes[static_cast<std::size_t>(i)];
@@ -358,13 +363,21 @@ void JacobianLensCanvas::paintSpectrum(QPainter *p, double W, double H) {
         const double ny = std::clamp(m.lyapunov / maxAbsLyap, -1.0, 1.0);
         const double py = yZero - ny * (plotL.height() * 0.45);
         p->setPen(Qt::NoPen);
-        p->setBrush(m.lyapunov > 0.0 ? QColor(QStringLiteral("#F59E0B")) : m_accent);
-        const double r = (i == m_selectedModeIdx) ? 4.5 : 3.2;
-        p->drawEllipse(QPointF(cx, py), r, r);
+        p->setBrush(m.lyapunov > 0.0 ? amberCol : m_accent);
+        const double r = (i == m_selectedModeIdx) ? 4.0 : 3.0;
+        p->drawRect(QRectF(cx - r, py - r, r * 2.0, r * 2.0));
     }
 }
 
 void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor acausalBg = light ? QColor(QStringLiteral("#D3D2CA")) : QColor(QStringLiteral("#0B0B0F"));
+    const QColor cellBase = light ? QColor(QStringLiteral("#E4E3DD")) : QColor(QStringLiteral("#09090D"));
+    QColor secInk = m_secondary;
+    if (light && secInk.lightnessF() > 0.50) secInk = secInk.darker(150);
+
     QFont mono(QStringLiteral("monospace"));
     mono.setPixelSize(10);
     p->setFont(mono);
@@ -376,16 +389,16 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
     m_causalGridRect = QRectF(padL, padT, std::max(40.0, W - padL - padR),
                               std::max(40.0, H - padT - padB));
 
-    p->setPen(QColor(QStringLiteral("#EEF2FF")));
+    p->setPen(inkHi);
     p->drawText(QRectF(padL, 4, W - padL - padR, 18), Qt::AlignLeft | Qt::AlignVCenter,
-                tr("TOKEN-TO-TOKEN CAUSAL JACOBIAN · ‖∂h(L%1,t_dst) / ∂h(L%2,t_src)‖₂")
+                tr("CAUSAL JACOBIAN · ‖∂h(L%1,t_dst) / ∂h(L%2,t_src)‖₂")
                     .arg(m_dstLayer)
                     .arg(m_srcLayer));
 
     if (m_causalDim <= 0 || static_cast<int>(m_causalMatrix.size()) < m_causalDim * m_causalDim) {
-        p->setPen(QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(inkMuted);
         p->drawText(m_causalGridRect, Qt::AlignCenter,
-                    tr("Switch mode to 'Token Causal' and click RUN JACOBIAN LENS to compute causal flow."));
+                    tr("Select Token Causal mode and run to compute causal flow."));
         return;
     }
 
@@ -400,7 +413,7 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
     for (int r = 0; r < m_causalDim; ++r) {
         const double y = m_causalGridRect.top() + r * ch;
         const QString rLbl = (r < m_tokenTexts.size()) ? cleanTok(m_tokenTexts[r]) : QString::number(r);
-        p->setPen(r == m_hoverRow ? m_secondary : QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(r == m_hoverRow ? secInk : inkMuted);
         p->drawText(QRectF(4, y, padL - 8, ch), Qt::AlignRight | Qt::AlignVCenter,
                     fm.elidedText(rLbl, Qt::ElideRight, int(padL - 10)));
 
@@ -408,16 +421,15 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
             const double x = m_causalGridRect.left() + c * cw;
             const QRectF cr(x + 0.5, y + 0.5, std::max(1.0, cw - 1.0), std::max(1.0, ch - 1.0));
             if (c > r) {
-                // Upper triangle is acausal (future -> past = 0)
-                p->fillRect(cr, m_bgColor.lighter(106));
+                p->fillRect(cr, acausalBg);
                 continue;
             }
             const float val = m_causalMatrix[static_cast<std::size_t>(r) * m_causalDim + c];
             const double t = std::clamp(std::pow(double(val) / double(maxVal), 0.55), 0.0, 1.0);
             const QColor col = QColor::fromRgbF(
-                m_bgColor.redF() + (m_accent.redF() * 0.7 + m_secondary.redF() * 0.3 - m_bgColor.redF()) * t,
-                m_bgColor.greenF() + (m_accent.greenF() * 0.7 + m_secondary.greenF() * 0.3 - m_bgColor.greenF()) * t,
-                m_bgColor.blueF() + (m_accent.blueF() * 0.7 + m_secondary.blueF() * 0.3 - m_bgColor.blueF()) * t);
+                cellBase.redF() + (m_accent.redF() - cellBase.redF()) * t,
+                cellBase.greenF() + (m_accent.greenF() - cellBase.greenF()) * t,
+                cellBase.blueF() + (m_accent.blueF() - cellBase.blueF()) * t);
             p->fillRect(cr, col);
         }
     }
@@ -425,7 +437,7 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
     for (int c = 0; c < m_causalDim; ++c) {
         const double x = m_causalGridRect.left() + c * cw;
         const QString cLbl = (c < m_tokenTexts.size()) ? cleanTok(m_tokenTexts[c]) : QString::number(c);
-        p->setPen(c == m_hoverCol ? m_secondary : QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(c == m_hoverCol ? secInk : inkMuted);
         p->drawText(QRectF(x - 6, m_causalGridRect.bottom() + 3, std::max(cw + 12, 26.0), 18),
                     Qt::AlignHCenter | Qt::AlignTop, fm.elidedText(cLbl, Qt::ElideRight, int(std::max(cw + 10, 26.0))));
     }
@@ -437,7 +449,7 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
             const float val = m_causalMatrix[idx];
             const QString srcT = m_hoverCol < m_tokenTexts.size() ? cleanTok(m_tokenTexts[m_hoverCol]) : QString::number(m_hoverCol);
             const QString dstT = m_hoverRow < m_tokenTexts.size() ? cleanTok(m_tokenTexts[m_hoverRow]) : QString::number(m_hoverRow);
-            p->setPen(QColor(QStringLiteral("#FFFFFF")));
+            p->setPen(inkHi);
             p->drawText(QRectF(padL, 4, W - padL - padR, 18), Qt::AlignRight | Qt::AlignVCenter,
                         QStringLiteral("\"%1\" → \"%2\" : %3").arg(srcT, dstT).arg(val, 0, 'f', 3));
         }
@@ -445,31 +457,38 @@ void JacobianLensCanvas::paintTokenCausal(QPainter *p, double W, double H) {
 }
 
 void JacobianLensCanvas::paintRSLens(QPainter *p, double W, double H) {
+    const bool light = (m_bgColor.lightnessF() > 0.5);
+    const QColor inkHi = light ? QColor(QStringLiteral("#141416")) : QColor(QStringLiteral("#F2F2F5"));
+    const QColor inkMuted = light ? QColor(QStringLiteral("#5C5B54")) : QColor(QStringLiteral("#8E8E98"));
+    const QColor boxBg = light ? QColor(QStringLiteral("#E8E7E1")) : QColor(QStringLiteral("#09090C"));
+    const QColor boxBorder = light ? QColor(QStringLiteral("#B0AFA7")) : QColor(QStringLiteral("#26262E"));
+
     QFont mono(QStringLiteral("monospace"));
     mono.setPixelSize(10);
     p->setFont(mono);
 
     const double pad = 14.0;
-    p->setPen(QColor(QStringLiteral("#EEF2FF")));
+    p->setPen(inkHi);
     p->drawText(QRectF(pad, 6, W - 2 * pad, 18), Qt::AlignLeft | Qt::AlignVCenter,
-                tr("R-LENS (J_L · x) vs S-LENS (K_L^T · x) · Band: %1 · Skew: %2")
+                tr("R-LENS vs S-LENS · %1 · Skew %2")
                     .arg(m_depthBand.isEmpty() ? QStringLiteral("—") : m_depthBand)
                     .arg(m_vocabSkew, 0, 'f', 3));
 
     if (m_rTop.empty() && m_sTop.empty()) {
-        p->setPen(QColor(QStringLiteral("#8E9BB8")));
+        p->setPen(inkMuted);
         p->drawText(QRectF(pad, 32, W - 2 * pad, H - 40), Qt::AlignCenter | Qt::TextWordWrap,
-                    tr("No R/S-Lens transport pack data returned for this model.\n"
-                       "Switch mode to 'R-S Lens' and run on a model with an rs_lens_path pack."));
+                    tr("No R/S-Lens transport pack data returned."));
         return;
     }
 
     auto drawColumn = [&](const QRectF &box, const QString &title, const std::vector<TokItem> &items,
                           const QColor &barColor) {
-        p->setPen(QPen(QColor(255, 255, 255, 24), 1.0));
-        p->setBrush(m_bgColor.lighter(115));
-        p->drawRoundedRect(box, 4, 4);
-        p->setPen(barColor);
+        QColor bCol = barColor;
+        if (light && bCol.lightnessF() > 0.52) bCol = bCol.darker(145);
+        p->setPen(QPen(boxBorder, 1.0));
+        p->setBrush(boxBg);
+        p->drawRect(box);
+        p->setPen(bCol);
         p->drawText(box.adjusted(10, 6, -10, 0), Qt::AlignLeft | Qt::AlignTop, title);
 
         const int N = std::min(10, static_cast<int>(items.size()));
@@ -487,20 +506,20 @@ void JacobianLensCanvas::paintRSLens(QPainter *p, double W, double H) {
             const double barMaxW = std::max(20.0, box.width() - 135.0);
             const double bw = std::clamp(it.prob / maxP, 0.0, 1.0) * barMaxW;
             p->setPen(Qt::NoPen);
-            p->setBrush(QColor(barColor.red(), barColor.green(), barColor.blue(), 165));
-            p->drawRoundedRect(QRectF(box.left() + 86, y + 3, bw, std::max(8.0, rowH - 6)), 2, 2);
+            p->setBrush(QColor(bCol.red(), bCol.green(), bCol.blue(), 175));
+            p->drawRect(QRectF(box.left() + 86, y + 3, bw, std::max(6.0, rowH - 6)));
 
-            p->setPen(QColor(QStringLiteral("#EEF2FF")));
+            p->setPen(inkHi);
             p->drawText(QRectF(box.left() + 8, y, 74, rowH), Qt::AlignLeft | Qt::AlignVCenter,
                         p->fontMetrics().elidedText(cleanTok(it.text), Qt::ElideRight, 72));
-            p->setPen(QColor(QStringLiteral("#CBD5E1")));
+            p->setPen(inkMuted);
             p->drawText(QRectF(box.right() - 46, y, 40, rowH), Qt::AlignRight | Qt::AlignVCenter,
                         QStringLiteral("%1%").arg(it.prob * 100.0, 0, 'f', 1));
         }
     };
 
     const double colW = (W - pad * 3.0) * 0.5;
-    drawColumn(QRectF(pad, 30, colW, H - 44), tr("R-LENS (LINEAR TRANSPORT J_L · x)"), m_rTop, m_accent);
-    drawColumn(QRectF(pad * 2.0 + colW, 30, colW, H - 44), tr("S-LENS (STATIC READOUT K_L^T · x)"),
+    drawColumn(QRectF(pad, 30, colW, H - 44), tr("R-LENS (J_L · x)"), m_rTop, m_accent);
+    drawColumn(QRectF(pad * 2.0 + colW, 30, colW, H - 44), tr("S-LENS (K_L^T · x)"),
                m_sTop, m_secondary);
 }

@@ -59,7 +59,7 @@ Item {
             // ── MULTI-SELF MEMORY LAB HEADER + PRESETS ───────────────────────────────────────
             Rectangle {
                 Layout.fillWidth: true; Layout.preferredHeight: headCol.implicitHeight + 20
-                radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                radius: 0
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                 ColumnLayout {
@@ -74,18 +74,18 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Rectangle {
-                            height: 24; width: 104; radius: 4; color: root.accentCol
+                            height: 24; width: 104; radius: 0; color: root.accentCol
                             Text { anchors.centerIn: parent; text: engine.braidBusy ? qsTr("Probing…") : qsTr("Probe logits"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchSelves(0) }
                         }
                         Rectangle {
-                            height: 24; width: 104; radius: 4; color: root.secondaryCol
-                            Text { anchors.centerIn: parent; text: qsTr("Generate 32T"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#070912" }
+                            height: 24; width: 104; radius: 0; color: root.secondaryCol
+                            Text { anchors.centerIn: parent; text: qsTr("Generate 32T"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.cellCol }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchSelves(32) }
                         }
                         Rectangle {
-                            height: 24; width: 118; radius: 4; color: root.cellCol; border.width: 1; border.color: "#F472B6"
-                            Text { anchors.centerIn: parent; text: qsTr("4-way lesion"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#F472B6" }
+                            height: 24; width: 118; radius: 0; color: root.cellCol; border.width: 1; border.color: root.accentCol
+                            Text { anchors.centerIn: parent; text: qsTr("4-way lesion"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentCol }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchLesionMatrix() }
                         }
                     }
@@ -94,7 +94,7 @@ Item {
                         Layout.fillWidth: true; spacing: 8
                         Text { text: qsTr("Shared trunk (tick −1)"); font.pixelSize: 12; color: theme.textMuted }
                         Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 4
+                            Layout.fillWidth: true; Layout.preferredHeight: 30; radius: 0
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             TextInput {
                                 id: trunkInput
@@ -118,7 +118,7 @@ Item {
                 Rectangle {
                     Layout.alignment: Qt.AlignTop
                     Layout.fillWidth: true; Layout.preferredHeight: Math.max(260, streamsCol.implicitHeight + 20)
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -129,7 +129,7 @@ Item {
                         Repeater {
                             model: root.strandK
                             delegate: Rectangle {
-                                Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 4
+                                Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 0
                                 color: root.cellCol; border.width: 1; border.color: root.sCol(index)
                                 RowLayout {
                                     anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
@@ -147,7 +147,7 @@ Item {
                                     }
                                     Text { text: qsTr("t=%1").arg(root.selfTicks[index] || 0); font.pixelSize: 12; color: theme.textMuted }
                                     Rectangle {
-                                        Layout.preferredWidth: 26; Layout.preferredHeight: 20; radius: 3
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 20; radius: 0
                                         color: root.panelCol; border.width: 1; border.color: root.borderCol
                                         Text { anchors.centerIn: parent; text: "+t"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                         MouseArea {
@@ -168,7 +168,7 @@ Item {
                 // Voice Dial (presence & readout mix weights) + 4-Way Lesion Results
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: Math.max(260, voiceCol.implicitHeight + 20)
-                    radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
+                    radius: 0
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                     ColumnLayout {
@@ -186,7 +186,7 @@ Item {
                                 readonly property double mixVal: index < mixArr.length ? mixArr[index] : 0.2
 
                                 Rectangle {
-                                    Layout.preferredWidth: 42; Layout.preferredHeight: 22; radius: 3
+                                    Layout.preferredWidth: 42; Layout.preferredHeight: 22; radius: 0
                                     color: isPres ? root.sCol(index) : root.cellCol
                                     border.width: 1; border.color: root.sCol(index)
                                     Text { anchors.centerIn: parent; text: "S" + index; font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: isPres ? "#070912" : theme.textMuted }
@@ -199,7 +199,7 @@ Item {
                                         }
                                     }
                                 }
-                                Slider {
+                                StudioSlider {
                                     Layout.fillWidth: true; from: 0.0; to: 1.0; value: mixVal
                                     onMoved: {
                                         var m = (engine.braidState.mix || [0.2,0.2,0.2,0.2,0.2]).slice()
@@ -217,7 +217,7 @@ Item {
                         }
 
                         Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
-                        Text { text: qsTr("4-WAY LESION MATRIX (INTACT / VALUE-OFF / HEAR-MUTE / STRAND-CUT)"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: "#F472B6" }
+                        Text { text: qsTr("4-WAY LESION MATRIX (INTACT / VALUE-OFF / HEAR-MUTE / STRAND-CUT)"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentCol }
 
                         GridLayout {
                             Layout.fillWidth: true; columns: 2; columnSpacing: 6; rowSpacing: 6
@@ -229,7 +229,7 @@ Item {
                                     { key: "strand_cut", label: qsTr("4. STRAND-CUT") }
                                 ]
                                 delegate: Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 46; radius: 4
+                                    Layout.fillWidth: true; Layout.preferredHeight: 46; radius: 0
                                     color: root.cellCol; border.width: 1; border.color: root.borderCol
                                     ColumnLayout {
                                         anchors.fill: parent; anchors.margins: 6; spacing: 2

@@ -584,7 +584,7 @@ private:
     bool m_modelLoaded = true;
     QColor m_accent = QColor("#0866FF");
     QColor m_secondary = QColor("#7CC4FF");
-    QColor m_bgColor = QColor("#040A16");
+    QColor m_bgColor = QColor("#DAD9D2");
     QString m_statusText = "No Autobrane pack loaded — select a model pack or build one from the Xenobrane tab";
 
     std::shared_ptr<const XenoPack> m_pack;

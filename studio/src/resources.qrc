@@ -1,5 +1,7 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="StudioTip.qml">StudioTip.qml</file>
+        <file alias="StudioSlider.qml">StudioSlider.qml</file>
         <file alias="StudioButton.qml">StudioButton.qml</file>
         <file alias="StudioTab.qml">StudioTab.qml</file>
         <file alias="SelfiePanel.qml">SelfiePanel.qml</file>
@@ -25,6 +27,7 @@
         <file alias="BraidLinksPage.qml">BraidLinksPage.qml</file>
 
         <file alias="assets/autobrane.svg">assets/autobrane.svg</file>
+        <file alias="assets/autobrane_mark.svg">assets/autobrane_mark.svg</file>
         <file alias="assets/logo_qwen.svg">assets/logo_qwen.svg</file>
         <file alias="assets/logo_mistral.svg">assets/logo_mistral.svg</file>
         <file alias="assets/logo_deepseek.svg">assets/logo_deepseek.svg</file>
@@ -32,6 +35,44 @@
         <file alias="assets/logo_inkling.svg">assets/logo_inkling.svg</file>
         <file alias="assets/logo_braid.svg">assets/logo_braid.svg</file>
         <file alias="assets/logo_nvidia.svg">assets/logo_nvidia.svg</file>
+
+        <file alias="assets/ic_power.svg">assets/ic_power.svg</file>
+        <file alias="assets/ic_theme.svg">assets/ic_theme.svg</file>
+        <file alias="assets/ic_search.svg">assets/ic_search.svg</file>
+        <file alias="assets/ic_locate.svg">assets/ic_locate.svg</file>
+        <file alias="assets/ic_lock.svg">assets/ic_lock.svg</file>
+        <file alias="assets/ic_unlock.svg">assets/ic_unlock.svg</file>
+        <file alias="assets/ic_pin.svg">assets/ic_pin.svg</file>
+        <file alias="assets/ic_ghosts.svg">assets/ic_ghosts.svg</file>
+        <file alias="assets/ic_canopy.svg">assets/ic_canopy.svg</file>
+        <file alias="assets/ic_ribbon.svg">assets/ic_ribbon.svg</file>
+        <file alias="assets/ic_pillar.svg">assets/ic_pillar.svg</file>
+        <file alias="assets/ic_peaks.svg">assets/ic_peaks.svg</file>
+        <file alias="assets/ic_domains.svg">assets/ic_domains.svg</file>
+        <file alias="assets/ic_spin.svg">assets/ic_spin.svg</file>
+        <file alias="assets/ic_loop.svg">assets/ic_loop.svg</file>
+        <file alias="assets/ic_selfie.svg">assets/ic_selfie.svg</file>
+        <file alias="assets/ic_open.svg">assets/ic_open.svg</file>
+        <file alias="assets/ic_sweep.svg">assets/ic_sweep.svg</file>
+        <file alias="assets/ic_play.svg">assets/ic_play.svg</file>
+        <file alias="assets/ic_pause.svg">assets/ic_pause.svg</file>
+        <file alias="assets/ic_branch.svg">assets/ic_branch.svg</file>
+        <file alias="assets/ic_camera.svg">assets/ic_camera.svg</file>
+        <file alias="assets/ic_stack.svg">assets/ic_stack.svg</file>
+        <file alias="assets/ic_legend.svg">assets/ic_legend.svg</file>
+        <file alias="assets/ic_inspector.svg">assets/ic_inspector.svg</file>
+        <file alias="assets/ic_sliders.svg">assets/ic_sliders.svg</file>
+        <file alias="assets/ic_gpu.svg">assets/ic_gpu.svg</file>
+        <file alias="assets/ic_ram.svg">assets/ic_ram.svg</file>
+        <file alias="assets/ic_close.svg">assets/ic_close.svg</file>
+        <file alias="assets/ic_plus.svg">assets/ic_plus.svg</file>
+        <file alias="assets/ic_minus.svg">assets/ic_minus.svg</file>
+        <file alias="assets/ic_edit.svg">assets/ic_edit.svg</file>
+        <file alias="assets/ic_reply.svg">assets/ic_reply.svg</file>
+        <file alias="assets/ic_copy.svg">assets/ic_copy.svg</file>
+        <file alias="assets/ic_up.svg">assets/ic_up.svg</file>
+        <file alias="assets/ic_down.svg">assets/ic_down.svg</file>
+        <file alias="assets/ic_check.svg">assets/ic_check.svg</file>
 
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
