@@ -2993,6 +2993,162 @@ private slots:
                  qPrintable(QString("Expected interpolated residual (~0.707, ~0.707), got (%1, %2)").arg(v0[0]).arg(v0[1])));
     }
 
+    void xenobraneLoadsCompanionAutobranePacksAndFullRangePreview() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("autobrane_packs")));
+
+        constexpr int C = 1200;
+        constexpr int K = 4;
+        constexpr int T = 4;
+        constexpr int H = 4;
+
+        QJsonArray concepts;
+        std::vector<float> lon(C), lat(C), can(C), u(C * K, 0.f);
+        for (int i = 0; i < C; ++i) {
+            const QString nm = (i < 1000)
+                                   ? QStringLiteral("FHK1K_%1").arg(i)
+                                   : QStringLiteral("FHK10K_%1").arg(i);
+            concepts.append(QJsonObject{{QStringLiteral("n"), nm}, {QStringLiteral("d"), 0}});
+            lon[i] = -0.9f + 1.8f * float(i) / float(C - 1);
+            lat[i] = std::sin(float(i) * 0.05f) * 0.6f;
+            can[i] = 0.5f;
+            const float ang = float(i) * 0.013f;
+            const float v0 = std::cos(ang), v1 = std::sin(ang);
+            const float v2 = (i >= 1000) ? 0.75f : -0.75f;
+            const float v3 = std::cos(ang * 2.1f) * 0.5f;
+            const float inv = 1.f / std::sqrt(v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3);
+            u[i * K + 0] = v0 * inv;
+            u[i * K + 1] = v1 * inv;
+            u[i * K + 2] = v2 * inv;
+            u[i * K + 3] = v3 * inv;
+        }
+
+        // Write companion 1200-concept V1 pack for qwen4 only (nemochonk intentionally absent)
+        const QString v1Path = dir.filePath(QStringLiteral("autobrane_packs/qwen4-test_10k-autobrane.bin"));
+        {
+            QFile pf(v1Path);
+            QVERIFY(pf.open(QIODevice::WriteOnly));
+            QJsonObject pmeta{
+                {QStringLiteral("fam_tag"), QStringLiteral("Qwen4 · 1200C")},
+                {QStringLiteral("mode"), QStringLiteral("Live Plato's Key")},
+                {QStringLiteral("tap_labels"), QJsonArray{QStringLiteral("L9"), QStringLiteral("L19"), QStringLiteral("L29"), QStringLiteral("L39")}},
+                {QStringLiteral("domains"), QJsonArray{QJsonObject{{QStringLiteral("n"), QStringLiteral("Core")}, {QStringLiteral("c"), QStringLiteral("#A855F7")}}}},
+                {QStringLiteral("concepts"), concepts},
+            };
+            const QByteArray pmetaBytes = QJsonDocument(pmeta).toJson(QJsonDocument::Compact);
+            const quint32 phdr[7] = {1u, quint32(C), quint32(K), quint32(T), quint32(H), 1u, quint32(pmetaBytes.size())};
+            pf.write("XBRN", 4);
+            pf.write(reinterpret_cast<const char *>(phdr), sizeof(phdr));
+            const qint32 blocks[T] = {9, 19, 29, 39};
+            const float pcos[T] = {0.8f, 0.85f, 0.9f, 0.88f};
+            pf.write(reinterpret_cast<const char *>(blocks), sizeof(blocks));
+            pf.write(reinterpret_cast<const char *>(pcos), sizeof(pcos));
+            auto wf = [&](const std::vector<float> &v) {
+                pf.write(reinterpret_cast<const char *>(v.data()), qint64(v.size() * sizeof(float)));
+            };
+            wf(lon);
+            wf(lat);
+            wf(can);
+            wf(u);
+            wf(std::vector<float>(T * (H + H * K + K), 0.f));
+            pf.write(pmetaBytes);
+            pf.close();
+        }
+
+        // Write XBRN v2 bundle with 2 members: qwen4 (has companion pack) & nemochonk (no companion pack)
+        const QString v2Path = dir.filePath(QStringLiteral("test_10k.xbrn2"));
+        {
+            QFile bf(v2Path);
+            QVERIFY(bf.open(QIODevice::WriteOnly));
+            QJsonArray members{
+                QJsonObject{{QStringLiteral("model_id"), QStringLiteral("qwen4")}, {QStringLiteral("display_name"), QStringLiteral("Qwen 4")}, {QStringLiteral("hidden_dim"), H}, {QStringLiteral("num_taps"), T}},
+                QJsonObject{{QStringLiteral("model_id"), QStringLiteral("nemochonk")}, {QStringLiteral("display_name"), QStringLiteral("Mistral NemoChonk")}, {QStringLiteral("hidden_dim"), H}, {QStringLiteral("num_taps"), T}},
+            };
+            QJsonObject bmeta{
+                {QStringLiteral("bundle_id"), QStringLiteral("test_10k")},
+                {QStringLiteral("name"), QStringLiteral("Test 10K Bundle")},
+                {QStringLiteral("members"), members},
+                {QStringLiteral("domains"), QJsonArray{QJsonObject{{QStringLiteral("n"), QStringLiteral("Core")}, {QStringLiteral("c"), QStringLiteral("#F59E0B")}}}},
+                {QStringLiteral("concepts"), concepts},
+            };
+            const QByteArray bmetaBytes = QJsonDocument(bmeta).toJson(QJsonDocument::Compact);
+            const quint32 bhdr[5] = {2u, quint32(C), quint32(K), 2u, quint32(bmetaBytes.size())};
+            bf.write("XBRN", 4);
+            bf.write(reinterpret_cast<const char *>(bhdr), sizeof(bhdr));
+            bf.write(bmetaBytes);
+            auto wf = [&](const std::vector<float> &v) {
+                bf.write(reinterpret_cast<const char *>(v.data()), qint64(v.size() * sizeof(float)));
+            };
+            wf(lon);
+            wf(lat);
+            wf(can);
+            wf(u);
+            wf(std::vector<float>(8, 1.f));  // mnn25 + cka
+            bf.close();
+        }
+
+        XenobraneStudioItem xeno;
+        QVERIFY(xeno.loadBundleFile(v2Path));
+        QCOMPARE(xeno.conceptCount(), C);
+        QCOMPARE(xeno.bundleSummary().value(QStringLiteral("member_ids")).toStringList(),
+                 QStringList({QStringLiteral("qwen4"), QStringLiteral("nemochonk")}));
+
+        // 1. qwen4 must load its real 1200-concept companion pack (never the 64-concept preview atlas!)
+        const auto qTile = xeno.buildAutobraneTile(QStringLiteral("qwen4"));
+        QVERIFY(qTile.valid);
+        QVERIFY(qTile.hasDistinctAutobrane);
+        QVERIFY(qTile.atlas != nullptr);
+        QCOMPARE(qTile.atlas->conceptCount(), C);
+        QVERIFY2(qTile.braneTag.startsWith(QStringLiteral("Autobrane · 1200 · 4D · 4L")),
+                 qPrintable(qTile.braneTag));
+        QVERIFY2(QStringList({QStringLiteral("L9"), QStringLiteral("L19"), QStringLiteral("L29"), QStringLiteral("L39")}).contains(qTile.depthLabel),
+                 qPrintable(qTile.depthLabel));
+
+        // 2. nemochonk (no companion pack on disk) must fall back to the real 1200-concept Xenobrane atlas,
+        //    NEVER reverting to the synthetic 64-concept preview atlas!
+        const auto mTile = xeno.buildAutobraneTile(QStringLiteral("nemochonk"));
+        QVERIFY(mTile.valid);
+        QVERIFY(!mTile.hasDistinctAutobrane);
+        QVERIFY(mTile.atlas != nullptr);
+        QCOMPARE(mTile.atlas->conceptCount(), C);
+
+        // 3. Preview flight must sample across the full C > 1000 range, not solely inside indices 0..999
+        bool sawBeyond1k = false;
+        for (int t = 0; t < xeno.tokenCount(); ++t) {
+            xeno.setPlayT(double(t));
+            for (const QVariant &v : xeno.topConcepts()) {
+                if (v.toMap().value(QStringLiteral("id")).toInt() >= 1000) {
+                    sawBeyond1k = true;
+                    break;
+                }
+            }
+            if (sawBeyond1k) break;
+        }
+        QVERIFY2(sawBeyond1k, "Expected 10K preview flight to activate concepts beyond the 0..999 1K prefix");
+
+        // 4. If the real prebaked 10K · 256D Xenobrane bundle is installed locally, verify end-to-end loading
+        const QString real10k = QDir::homePath() + QStringLiteral("/.local/share/autobrane/xenobrane/frontier_xenobrane_10k_256d.xbrn2");
+        if (QFileInfo::exists(real10k)) {
+            QElapsedTimer timer;
+            timer.start();
+            XenobraneStudioItem realXeno;
+            QVERIFY(realXeno.loadBundleFile(real10k));
+            const qint64 elapsedMs = timer.elapsed();
+            QCOMPARE(realXeno.conceptCount(), 10000);
+            QCOMPARE(realXeno.kDim(), 256);
+            const auto realTile = realXeno.buildAutobraneTile(QStringLiteral("qwen4"));
+            QVERIFY(realTile.valid);
+            QVERIFY(realTile.hasDistinctAutobrane);
+            QVERIFY(realTile.atlas != nullptr);
+            QCOMPARE(realTile.atlas->conceptCount(), 10000);
+            QVERIFY2(realTile.braneTag.contains(QStringLiteral("10K · 256D")), qPrintable(realTile.braneTag));
+            qInfo() << "Loaded real 10K 256D Xenobrane + 5 companion packs in" << elapsedMs
+                    << "ms; top xeno concept:" << realXeno.topConcepts().value(0).toMap().value(QStringLiteral("name")).toString()
+                    << "top qwen4 autobrane concept:" << realTile.topConcept;
+        }
+    }
+
 private:
     static void writeFile(const QString &path, const QByteArray &contents) {
         QFile file(path);

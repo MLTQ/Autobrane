@@ -415,9 +415,11 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         return false;
     }
     QStringList displayNames;
+    QStringList memberIds;
     for (const auto &member : members) {
         const auto entry = member.toObject();
         const auto id = entry.value(QStringLiteral("model_id")).toString();
+        if (!id.isEmpty()) memberIds.append(id);
         displayNames.append(entry.value(QStringLiteral("display_name")).toString(id));
     }
     const auto asList = [](const std::vector<float> &scores) {
@@ -441,6 +443,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         {QStringLiteral("name"), m_bundleName},
         {QStringLiteral("concept_count"), C},
         {QStringLiteral("k_dim"), K},
+        {QStringLiteral("member_ids"), memberIds},
         {QStringLiteral("member_names"), displayNames},
         {QStringLiteral("mnn25_matrix"), asList(mnn)},
         {QStringLiteral("cka_matrix"), asList(cka)}
@@ -995,10 +998,14 @@ void XenobraneStudioItem::loadPreviewFlight(const QString &prompt, const QString
         for (int t = 0; t < nTok; ++t)
             tr.tokenTexts.append(t < words.size() ? words[t] : QStringLiteral("tok%1").arg(t));
 
+        const int xStrideTok = std::max(5, int(std::round(double(xC) * 0.193)));
+        const int xStrideMod = std::max(3, int(std::round(double(xC) * 0.0731)));
+        const int xBaseOff = (xC > 1000) ? (1000 + (xC - 1000) / 7) : 12;
+
         tr.zProj.resize(static_cast<std::size_t>(nTok) * nTaps * xK, 0.f);
         for (int t = 0; t < nTok; ++t) {
-            const int cShared = (t * 5 + 12) % std::max(1, xC);
-            const int cModel = (cShared + mi * 3 + 7) % std::max(1, xC);
+            const int cShared = (xBaseOff + t * xStrideTok) % std::max(1, xC);
+            const int cModel = (cShared + (mi + 1) * xStrideMod) % std::max(1, xC);
             for (int d = 0; d < nTaps; ++d) {
                 const float alpha = float(d) / float(std::max(1, nTaps - 1));
                 float *dst = tr.zProj.data() + (static_cast<std::size_t>(t) * nTaps + d) * xK;
@@ -1015,38 +1022,75 @@ void XenobraneStudioItem::loadPreviewFlight(const QString &prompt, const QString
             }
         }
 
-        // Distinct per-model synthetic preview Autobrane so offline inspection & tests work cleanly
-        tr.autobraneAtlas = BraneAtlas::buildModelPreviewAtlas(mid, tr.displayName);
-        const auto &abAtlas = *tr.autobraneAtlas;
-        tr.hasAutobrane = true;
-        tr.autobraneFamTag = abAtlas.famTag;
-        tr.autobraneMode = QStringLiteral("Autobrane Preview");
-        tr.autobraneConceptCount = abAtlas.conceptCount();
-        tr.autobraneKDim = abAtlas.kDim;
-        tr.autobraneNumTaps = nTaps;
-        for (int d = 0; d < nTaps; ++d) {
-            tr.autobraneTapLabels.append(QStringLiteral("L%1").arg((d + 1) * (5 + (mi % 3))));
-        }
-        tr.autobraneZProj.resize(static_cast<std::size_t>(nTok) * nTaps * tr.autobraneKDim, 0.f);
-        const int abC = abAtlas.conceptCount();
-        const int abK = abAtlas.kDim;
-        for (int t = 0; t < nTok; ++t) {
-            const int cA = (t * 7 + mi * 11 + 3) % std::max(1, abC);
-            const int cB = (cA + 5 + mi * 4) % std::max(1, abC);
-            for (int d = 0; d < nTaps; ++d) {
-                const float alpha = float(d) / float(std::max(1, nTaps - 1));
-                float *dst = tr.autobraneZProj.data() + (static_cast<std::size_t>(t) * nTaps + d) * abK;
-                const float *uA = abAtlas.uXeno.data() + static_cast<std::size_t>(cA) * abK;
-                const float *uB = abAtlas.uXeno.data() + static_cast<std::size_t>(cB) * abK;
-                double sq = 0.0;
-                for (int k = 0; k < abK; ++k) {
-                    const float v = (0.78f - 0.25f * alpha) * uA[k] + (0.28f + 0.35f * alpha) * uB[k];
-                    dst[k] = v;
-                    sq += double(v) * v;
+        // Load real companion per-model Autobrane pack next to the loaded .xbrn2 bundle when available;
+        // only synthesize the 64-concept offline preview atlas when no real bundle is loaded.
+        QSharedPointer<BraneAtlas> loadedAb;
+        QString loadedAbPath;
+        if (m_bundleLoaded && !m_bundlePath.isEmpty()) {
+            const QFileInfo bfi(m_bundlePath);
+            const QString xenoDir = bfi.absolutePath();
+            const QString stem = bfi.completeBaseName();
+            const QStringList candidates = {
+                xenoDir + QStringLiteral("/autobrane_packs/") + mid + QLatin1Char('-') + m_bundleId + QStringLiteral("-autobrane.bin"),
+                xenoDir + QStringLiteral("/autobrane_packs/") + mid + QLatin1Char('-') + stem + QStringLiteral("-autobrane.bin"),
+            };
+            for (const QString &cand : candidates) {
+                if (QFileInfo::exists(cand)) {
+                    loadedAb = BraneAtlas::loadV1Pack(cand);
+                    if (loadedAb) {
+                        loadedAbPath = cand;
+                        break;
+                    }
                 }
-                const float inv = 1.f / std::max(1e-6f, float(std::sqrt(sq)));
-                for (int k = 0; k < abK; ++k) dst[k] *= inv;
             }
+        }
+
+        if (loadedAb || !m_bundleLoaded) {
+            tr.autobraneAtlas = loadedAb ? loadedAb : BraneAtlas::buildModelPreviewAtlas(mid, tr.displayName);
+            const auto &abAtlas = *tr.autobraneAtlas;
+            tr.hasAutobrane = true;
+            tr.autobranePackPath = loadedAbPath;
+            tr.autobraneFamTag = abAtlas.famTag;
+            tr.autobraneMode = loadedAb ? abAtlas.mode : QStringLiteral("Autobrane Preview");
+            tr.autobraneConceptCount = abAtlas.conceptCount();
+            tr.autobraneKDim = abAtlas.kDim;
+            const int abTaps = (loadedAb && abAtlas.numTaps > 0) ? abAtlas.numTaps : nTaps;
+            tr.autobraneNumTaps = abTaps;
+            if (loadedAb && abAtlas.tapLabels.size() >= abTaps) {
+                tr.autobraneTapLabels = abAtlas.tapLabels.mid(0, abTaps);
+            } else {
+                for (int d = 0; d < abTaps; ++d) {
+                    tr.autobraneTapLabels.append(QStringLiteral("L%1").arg((d + 1) * (5 + (mi % 3))));
+                }
+            }
+            const int abC = abAtlas.conceptCount();
+            const int abK = abAtlas.kDim;
+            const int abStrideTok = std::max(7, int(std::round(double(abC) * 0.193)));
+            const int abStrideMod = std::max(5, int(std::round(double(abC) * 0.0893)));
+            const int abBaseOff = (abC > 1000) ? (1000 + (abC - 1000) / 5) : 3;
+            tr.autobraneZProj.resize(static_cast<std::size_t>(nTok) * abTaps * abK, 0.f);
+            for (int t = 0; t < nTok; ++t) {
+                const int cA = (abBaseOff + t * abStrideTok + mi * abStrideMod) % std::max(1, abC);
+                const int cB = (cA + abStrideMod + 5) % std::max(1, abC);
+                for (int d = 0; d < abTaps; ++d) {
+                    const float alpha = float(d) / float(std::max(1, abTaps - 1));
+                    float *dst = tr.autobraneZProj.data() + (static_cast<std::size_t>(t) * abTaps + d) * abK;
+                    const float *uA = abAtlas.uXeno.data() + static_cast<std::size_t>(cA) * abK;
+                    const float *uB = abAtlas.uXeno.data() + static_cast<std::size_t>(cB) * abK;
+                    double sq = 0.0;
+                    for (int k = 0; k < abK; ++k) {
+                        const float v = (0.78f - 0.25f * alpha) * uA[k] + (0.28f + 0.35f * alpha) * uB[k];
+                        dst[k] = v;
+                        sq += double(v) * v;
+                    }
+                    const float inv = 1.f / std::max(1e-6f, float(std::sqrt(sq)));
+                    for (int k = 0; k < abK; ++k) dst[k] *= inv;
+                }
+            }
+        } else {
+            // Real bundle loaded without standalone companion .bin packs: let Autobrane tiles fall back
+            // cleanly to the real loaded Xenobrane atlas rather than a synthetic 64-concept preview.
+            tr.hasAutobrane = false;
         }
 
         m_visibleModels.append(mid);

@@ -35,12 +35,26 @@ Item {
     property var openedBundle: null
     property string bundleError: ""
 
+    function syncFlightModelsFromBundle(bundle) {
+        if (!bundle || !bundle.member_ids || bundle.member_ids.length === 0)
+            return
+        var ids = []
+        for (var i = 0; i < bundle.member_ids.length; ++i) {
+            var id = String(bundle.member_ids[i] || "")
+            if (id.length > 0 && ids.indexOf(id) < 0) ids.push(id)
+        }
+        if (ids.length > 0)
+            root.selectedFlightModels = ids
+    }
+
     function openBundle(path) {
         bundleError = ""
-        if (xenoCanvas.loadBundleFile(path))
+        if (xenoCanvas.loadBundleFile(path)) {
             openedBundle = xenoCanvas.bundleSummary
-        else
+            root.syncFlightModelsFromBundle(openedBundle)
+        } else {
             bundleError = xenoCanvas.statusText
+        }
     }
     property var lastPortResult: ({})
 
@@ -53,9 +67,9 @@ Item {
         return {
             bundle_id: "preview_atlas",
             name: qsTr("Canonical Frontier Preview"),
-            probe_bank_name: "FHK-1000",
-            concept_count: 1000,
-            k_dim: 64,
+            probe_bank_name: "FHK-10000",
+            concept_count: 10000,
+            k_dim: 256,
             member_ids: ["qwen4", "nemochonk", "deepseek", "muse"],
             member_names: ["Qwen 4", "Mistral NemoChonk", "DeepSeek-V4.1", "Meta Muse Glimmer 1.5"],
             member_themes: ["#A855F7", "#CF3C4E", "#38BDF8", "#0866FF"],
@@ -204,12 +218,13 @@ Item {
             }
             root.openedBundle = null
             root.selectedBundleId = bundleId
+            root.syncFlightModelsFromBundle(bundle)
         }
         return true
     }
 
     function autoLoadDefaultBundle() {
-        if (!engine.connected || root.openedBundle || xenoCanvas.bundleLoaded)
+        if (root.openedBundle || xenoCanvas.bundleLoaded)
             return
         if (engine.xenoBundles && engine.xenoBundles.length > 0) {
             const targetId = root.selectedBundleId || String(engine.xenoBundles[0].bundle_id || "")
@@ -260,7 +275,7 @@ Item {
 
     Connections {
         target: engine
-        function onConnectedChanged() {
+        function onStatusChanged() {
             root.autoLoadDefaultBundle()
         }
         function onXenoChanged() {
@@ -390,6 +405,7 @@ Item {
                     root.bundleError = ""
                     root.openedBundle = null
                     root.selectedBundleId = bundle.bundle_id
+                    root.syncFlightModelsFromBundle(bundle)
                 }
             }
 

@@ -443,6 +443,9 @@ QSharedPointer<BraneAtlas> BraneAtlas::loadV1Pack(const QString &path, QString *
     atlas->famTag = meta.value(QStringLiteral("fam_tag")).toString(fi.baseName());
     atlas->mode = meta.value(QStringLiteral("mode")).toString(QStringLiteral("Autobrane"));
     atlas->kDim = static_cast<int>(K);
+    atlas->numTaps = static_cast<int>(T);
+    for (const auto &tl : meta.value(QStringLiteral("tap_labels")).toArray())
+        atlas->tapLabels.append(tl.toString());
     atlas->isXenobrane = false;
     atlas->uXeno = std::move(uXeno);
 

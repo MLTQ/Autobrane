@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QSharedPointer>
 #include <QString>
+#include <QStringList>
 
 #include <array>
 #include <vector>
@@ -41,6 +42,8 @@ struct BraneAtlas {
     QString famTag;
     QString mode;
     int kDim = 64;
+    int numTaps = 0;
+    QStringList tapLabels;
     bool isXenobrane = false;
     bool hasLayoutFidelity = false;
     float meanLayoutFidelity = -1.f;
