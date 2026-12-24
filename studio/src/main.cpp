@@ -11,6 +11,7 @@
 
 #include "autobrane_flight.h"
 #include "autobrane_tile.h"
+#include "strand_tile.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
 #include "lens_widget.h"
@@ -90,6 +91,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
     qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
     qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
+    qmlRegisterType<StrandBraneTileItem>("Autobrane", 1, 0, "StrandBraneTile");
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());

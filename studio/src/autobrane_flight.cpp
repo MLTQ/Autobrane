@@ -5463,10 +5463,107 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     }
 }
 
+void AutobraneFlightItem::setSuspendRender(bool v) {
+    if (m_suspendRender == v) return;
+    m_suspendRender = v;
+    m_fbDirty = true;
+    emit viewChanged();
+    update();
+}
+
+AutobraneFlightItem::TapTile AutobraneFlightItem::buildTapTile(int tapIdx, int nTop) const {
+    TapTile t;
+    if (!m_pack) return t;
+    const auto &pk = *m_pack;
+    if (tapIdx < 0 || tapIdx >= pk.numTaps) return t;
+    t.label = (tapIdx < pk.tapLabels.size()) ? pk.tapLabels[tapIdx] : QStringLiteral("D%1").arg(tapIdx);
+    const int C = pk.numConcepts;
+    if (C <= 0 || static_cast<int>(m_kernOff.size()) != C + 1) return t;
+
+    if (m_steps.empty()) {
+        t.coarse.assign(kCoarseGrid, 0.f);
+        if (static_cast<int>(m_coarseCan.size()) == kCoarseGrid) {
+            for (int g = 0; g < kCoarseGrid; ++g) t.coarse[static_cast<std::size_t>(g)] = m_coarseCan[static_cast<std::size_t>(g)] * 0.52f;
+        }
+        t.valid = true;
+        return t;
+    }
+
+    const double tSel = std::clamp(m_playT, 0.0, double(m_steps.size() - 1));
+    std::vector<float> z;
+    sampleZ(tSel, double(tapIdx), z);
+    const int KPack = pk.kDim;
+    const int K = std::min<int>(KPack, static_cast<int>(z.size()));
+    if (K <= 0) return t;
+
+    std::vector<float> sims(static_cast<std::size_t>(C));
+    std::vector<float> res(static_cast<std::size_t>(C));
+    const float *uBase = pk.uXeno.data();
+    float meanR = 0.f;
+    for (int i = 0; i < C; ++i) {
+        const float *u = uBase + static_cast<std::size_t>(i) * static_cast<std::size_t>(KPack);
+        float dot = 0.f;
+        for (int k = 0; k < K; ++k) dot += u[k] * z[static_cast<std::size_t>(k)];
+        sims[static_cast<std::size_t>(i)] = dot;
+        meanR += dot;
+    }
+    meanR /= float(C);
+    float maxEx = 0.08f;
+    for (int i = 0; i < C; ++i) {
+        const float ex = std::max(0.f, sims[static_cast<std::size_t>(i)] - meanR);
+        res[static_cast<std::size_t>(i)] = ex;
+        maxEx = std::max(maxEx, ex);
+    }
+    const float invE = 1.f / maxEx;
+    for (auto &v : res) {
+        if (v > 1e-5f) {
+            const float u = v * invE;
+            v = u * std::sqrt(u);
+        } else {
+            v = 0.f;
+        }
+    }
+    evalCoarseField(res, t.coarse);
+
+    const int nKeep = std::clamp(nTop, 0, std::min(16, C));
+    std::vector<int> idx;
+    idx.reserve(static_cast<std::size_t>(nKeep) + 1);
+    for (int i = 0; i < C; ++i) {
+        const float v = sims[static_cast<std::size_t>(i)];
+        if (static_cast<int>(idx.size()) < nKeep || v > sims[static_cast<std::size_t>(idx.back())]) {
+            auto it = std::upper_bound(idx.begin(), idx.end(), v,
+                                       [&](float val, int j) { return val > sims[static_cast<std::size_t>(j)]; });
+            idx.insert(it, i);
+            if (static_cast<int>(idx.size()) > nKeep) idx.pop_back();
+        }
+    }
+    for (int cid : idx) {
+        t.topIds.push_back(cid);
+        t.topSims.push_back(sims[static_cast<std::size_t>(cid)]);
+        const float lo = (cid < static_cast<int>(pk.lon.size())) ? pk.lon[static_cast<std::size_t>(cid)] : 0.f;
+        const float la = (cid < static_cast<int>(pk.lat.size())) ? pk.lat[static_cast<std::size_t>(cid)] : 0.f;
+        t.topLoc.push_back(QPointF(lo, la));
+        t.topNames << ((cid < static_cast<int>(pk.concepts.size())) ? pk.concepts[static_cast<std::size_t>(cid)].name
+                                                                    : QStringLiteral("#%1").arg(cid));
+    }
+
+    const int sIdx = std::clamp(int(std::round(tSel)), 0, static_cast<int>(m_steps.size()) - 1);
+    const auto &st = m_steps[static_cast<std::size_t>(sIdx)];
+    if (tapIdx < static_cast<int>(st.outOfBrane.size())) t.outOfBrane = st.outOfBrane[static_cast<std::size_t>(tapIdx)];
+    t.tokenText = st.tokText;
+    t.valid = true;
+    t.live = true;
+    return t;
+}
+
 void AutobraneFlightItem::paint(QPainter *painter) {
     if (m_liveFrameDirty && m_liveFollow && !m_playingFlight) {
         m_liveFrameDirty = false;
         syncFrame(false);
+    }
+    if (m_suspendRender) {
+        painter->fillRect(boundingRect(), m_bgColor);
+        return;
     }
     if (displayMode() != "stack") {
         paintReadout(painter, readoutFrame());

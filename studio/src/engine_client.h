@@ -122,6 +122,7 @@ class EngineClient : public QObject {
     Q_PROPERTY(QVariantMap braidState READ braidState NOTIFY braidChanged)
     Q_PROPERTY(QVariantList braidCheckpoints READ braidCheckpoints NOTIFY braidChanged)
     Q_PROPERTY(bool braidBusy READ braidBusy NOTIFY braidChanged)
+    Q_PROPERTY(QVariantMap braidWeaveResult READ braidWeaveResult NOTIFY braidChanged)
     Q_PROPERTY(QVariantMap braidSelvesResult READ braidSelvesResult NOTIFY braidChanged)
     Q_PROPERTY(QVariantMap braidLesionResult READ braidLesionResult NOTIFY braidChanged)
     Q_PROPERTY(QVariantMap braidLinkMass READ braidLinkMass NOTIFY braidChanged)
@@ -234,6 +235,7 @@ public:
     QVariantMap braidState() const { return m_braidState; }
     QVariantList braidCheckpoints() const { return m_braidCheckpoints; }
     bool braidBusy() const { return m_braidBusy; }
+    QVariantMap braidWeaveResult() const { return m_braidWeaveResult; }
     QVariantMap braidSelvesResult() const { return m_braidSelvesResult; }
     QVariantMap braidLesionResult() const { return m_braidLesionResult; }
     QVariantMap braidLinkMass() const { return m_braidLinkMass; }
@@ -655,9 +657,11 @@ private:
     QVariantMap m_braidState;
     QVariantList m_braidCheckpoints;
     bool m_braidBusy = false;
+    QVariantMap m_braidWeaveResult;
     QVariantMap m_braidSelvesResult;
     QVariantMap m_braidLesionResult;
     QVariantMap m_braidLinkMass;
+    bool m_braidStateInFlight = false;
     QVariantMap m_loraByModel;
     bool m_loraBusy = false;
 

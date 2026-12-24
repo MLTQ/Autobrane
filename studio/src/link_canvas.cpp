@@ -39,6 +39,14 @@ void LinkMassCanvas::setStrandK(int k) {
     update();
 }
 
+void LinkMassCanvas::setAliases(const QStringList &a) {
+    if (m_aliases == a)
+        return;
+    m_aliases = a;
+    emit dataChanged();
+    update();
+}
+
 void LinkMassCanvas::setAccent(const QString &c) {
     if (m_accent == c)
         return;
@@ -91,7 +99,8 @@ void LinkMassCanvas::paint(QPainter *p) {
     }
 
     const int nCards = layers.size();
-    const int cols = (W >= 780) ? 3 : ((W >= 460) ? 2 : 1);
+    const int maxCols = (W >= 780) ? 3 : ((W >= 460) ? 2 : 1);
+    const int cols = std::max(1, std::min(nCards, maxCols));
     const int rows = (nCards + cols - 1) / cols;
     const int pad = 8;
     const int cardW = (W - pad * (cols + 1)) / cols;
@@ -99,6 +108,13 @@ void LinkMassCanvas::paint(QPainter *p) {
 
     const int K = std::max(1, m_strandK);
     const QColor acc(m_accent);
+    auto labelFor = [&](int idx, bool wide) -> QString {
+        if (idx >= 0 && idx < m_aliases.size() && !m_aliases[idx].isEmpty()) {
+            const QString &name = m_aliases[idx];
+            return wide ? name.left(10) : name.left(3);
+        }
+        return QString("S%1").arg(idx);
+    };
 
     for (int idx = 0; idx < nCards; ++idx) {
         const int col = idx % cols;
@@ -128,9 +144,11 @@ void LinkMassCanvas::paint(QPainter *p) {
         p->drawText(cx + 8, cy + 16, cardW - 16, 14, Qt::AlignRight | Qt::AlignVCenter,
                     QString("g %1").arg(writeSize, 0, 'f', 2));
 
-        const int gx0 = cx + 26;
+        const bool wideRowLbl = (cardW >= 480 && !m_aliases.isEmpty());
+        const int rowLblW = wideRowLbl ? 76 : 32;
+        const int gx0 = cx + rowLblW + 6;
         const int gy0 = cy + 34;
-        const int gw = cardW - 34;
+        const int gw = cardW - rowLblW - 14;
         const int gh = cardH - 42;
         const int nCols = K + 1;
         const double cellW = double(gw) / nCols;
@@ -145,7 +163,7 @@ void LinkMassCanvas::paint(QPainter *p) {
             QColor sc = (s < K) ? kSelfColors[s % 9] : inkMuted;
             if (light && s < K && sc.lightnessF() > 0.48) sc = sc.darker(155);
             p->setPen(sc);
-            const QString lbl = (s < K) ? QString("S%1").arg(s) : QString("Ø");
+            const QString lbl = (s < K) ? labelFor(s, cellW >= 66) : QString("Ø");
             p->drawText(QRect(x, cy + 20, int(cellW), 13), Qt::AlignCenter, lbl);
         }
 
@@ -154,7 +172,9 @@ void LinkMassCanvas::paint(QPainter *p) {
             QColor rc = kSelfColors[r % 9];
             if (light && rc.lightnessF() > 0.48) rc = rc.darker(155);
             p->setPen(rc);
-            p->drawText(QRect(cx + 4, y, 20, int(cellH)), Qt::AlignCenter, QString("S%1").arg(r));
+            p->drawText(QRect(cx + 4, y, rowLblW, int(cellH)),
+                        wideRowLbl ? (Qt::AlignRight | Qt::AlignVCenter) : Qt::AlignCenter,
+                        labelFor(r, wideRowLbl));
 
             const QVariantList rVals = (r < bySource.size()) ? bySource[r].toList() : QVariantList();
             for (int s = 0; s < nCols; ++s) {

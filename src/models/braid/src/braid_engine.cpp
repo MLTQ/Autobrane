@@ -324,6 +324,7 @@ void BraidEngine::freeModelWeights() {
     m_torus.museJSymHost.clear();
     m_torus.museJAsymHost.clear();
     m_torus.musePresent = false;
+    m_torus.museLinkV2 = false;
     m_torus.museK = 0;
 
     m_torus.present = false;
@@ -883,6 +884,7 @@ bool BraidEngine::loadModel(const std::string &revisionOrLocal, std::string *err
                 m_torus.museMergeGateW = static_cast<float *>(gpuAlloc(tmpF.size() * sizeof(float)));
                 gpuMemcpyH2D(m_torus.museMergeGateW, tmpF.data(), tmpF.size() * sizeof(float), m_gpu.stream);
             }
+            m_torus.museLinkV2 = cj.value("torus_link_v2", false);
             for (int i = m_cfg.torusStart; i < m_cfg.torusEnd; ++i) {
                 std::string mp = "muses.delta." + std::to_string(i) + ".";
                 std::string fp = "muses.ffn." + std::to_string(i) + ".";
@@ -903,6 +905,7 @@ bool BraidEngine::loadModel(const std::string &revisionOrLocal, std::string *err
                     }
                 }
                 if (hasFfn) {
+                    m_torus.museLinkV2 = true;
                     if (const TensorMeta *gm = mSt.meta(fp + "gate_proj")) {
                         if (gm->shape.size() >= 2) td.ffnSize = int(gm->shape[1]);
                     }
@@ -1704,16 +1707,21 @@ bool BraidEngine::forward(const std::vector<int32_t> &ids,
             }
         };
 
-        auto applyMuseLink = [&]() {
+        auto applyMuseLink = [&](uint16_t *targetBuf) {
             if (m_ctrl.strandCut || !m_torus.museLinkWIn || !m_torus.museLinkWOut ||
                 !m_torus.museLinkJSym || !m_torus.museLinkJAsym || !m_torus.museLinkGateU) return;
             int Rl = m_torus.museLinkRank;
-            kRmsNormBF16(m_gpu.stream, m_dPartial, m_torus.museLinkNormW, m_dNorm, N_tok, D, eps);
+            kRmsNormBF16(m_gpu.stream, targetBuf, m_torus.museLinkNormW, m_dNorm, N_tok, D, eps);
             gpuLinearBF16(m_gpu, m_dNorm, m_torus.museLinkWIn, m_dLinkQ, N_tok, Rl, D);
-            kMuseLinkMixBF16(m_gpu.stream, m_dLinkQ, m_torus.museLinkJSym, m_torus.museLinkJAsym,
-                             m_dHearMat, m_torus.museLinkGateU, m_dLinkK, B_ep, K, S, Rl);
+            if (m_torus.museLinkV2) {
+                kMuseLinkMixV2BF16(m_gpu.stream, m_dLinkQ, m_torus.museLinkJSym, m_torus.museLinkJAsym,
+                                   m_dHearMat, m_torus.museLinkGateU, m_dLinkK, B_ep, K, S, Rl);
+            } else {
+                kMuseLinkMixBF16(m_gpu.stream, m_dLinkQ, m_torus.museLinkJSym, m_torus.museLinkJAsym,
+                                 m_dHearMat, m_torus.museLinkGateU, m_dLinkK, B_ep, K, S, Rl);
+            }
             gpuLinearBF16(m_gpu, m_dLinkK, m_torus.museLinkWOut, m_dProjOut, N_tok, D, Rl);
-            kAddInplaceBF16(m_gpu.stream, m_dPartial, m_dProjOut, N_tok * D);
+            kAddInplaceBF16(m_gpu.stream, targetBuf, m_dProjOut, N_tok * D);
         };
 
         auto prepMusePhase = [&](int p) {
@@ -1761,7 +1769,7 @@ bool BraidEngine::forward(const std::vector<int32_t> &ids,
 
         // 2. Recurrent 9-Muse Torus Core (Pass 0 + Anchored Directed-Coupled Laps p = 1..N-1)
         for (int i = coreStart; i < coreEnd; ++i) runMuseLayer(i, 0, B_in, true, activePasses == 1);
-        applyMuseLink();
+        applyMuseLink(m_dPartial);
         if (capXenoMuse) museCoreSnaps.push_back(snapMuseStage(m_dPartial));
         if (activePasses >= 2) {
             gpuMemcpyD2D(m_dTorusPrevPartial, m_dPartial, actBytes, m_gpu.stream);
@@ -1771,9 +1779,15 @@ bool BraidEngine::forward(const std::vector<int32_t> &ids,
                                  m_torus.natBetaH, m_torus.natBetaX, m_torus.natBridgeW,
                                  m_dTorusPhaseVec, m_dPartial, N_tok, D, eps);
                 for (int i = coreStart; i < coreEnd; ++i) runMuseLayer(i, p, B_in, true, p == activePasses - 1);
-                applyMuseLink();
-                kLeakyBlendPerChanBF16(m_gpu.stream, m_dTorusPrevPartial, m_dPartial,
-                                       m_dTorusAlpha, m_dTorusPrevPartial, N_tok, D);
+                if (m_torus.museLinkV2) {
+                    kLeakyBlendPerChanBF16(m_gpu.stream, m_dTorusPrevPartial, m_dPartial,
+                                           m_dTorusAlpha, m_dTorusPrevPartial, N_tok, D);
+                    applyMuseLink(m_dTorusPrevPartial);
+                } else {
+                    applyMuseLink(m_dPartial);
+                    kLeakyBlendPerChanBF16(m_gpu.stream, m_dTorusPrevPartial, m_dPartial,
+                                           m_dTorusAlpha, m_dTorusPrevPartial, N_tok, D);
+                }
                 if (capXenoMuse) museCoreSnaps.push_back(snapMuseStage(m_dTorusPrevPartial));
             }
             gpuMemcpyD2D(m_dPartial, m_dTorusPrevPartial, actBytes, m_gpu.stream);

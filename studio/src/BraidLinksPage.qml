@@ -15,11 +15,20 @@ Item {
     property color accentFgCol: "white"
 
     readonly property var selfColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9"]
-    readonly property int strandK: engine.braidState.strand_k || 5
+    readonly property int strandK: Math.max(1, Number(engine.braidState.strand_k || 5))
+    readonly property var aliases: engine.braidState.aliases || []
     readonly property var hearMatrix: engine.braidState.strand_hear || []
     readonly property var valueOff: engine.braidState.value_off || []
 
     function sCol(k) { return selfColors[k % selfColors.length] }
+    function sShort(k) {
+        if (k >= 0 && k < aliases.length && aliases[k]) return String(aliases[k]).slice(0, 3)
+        return "S" + k
+    }
+    function sName(k) {
+        if (k >= 0 && k < aliases.length && aliases[k]) return String(aliases[k])
+        return "S" + k
+    }
 
     function applyHearPreset(kind) {
         var K = root.strandK
@@ -65,7 +74,7 @@ Item {
             // ── TOP ROW: K×K strand_hear MATRIX + value_off & EGV LEVERS ─────────────────────
             GridLayout {
                 Layout.fillWidth: true
-                columns: root.width >= 960 ? 2 : 1
+                columns: root.width >= 1080 ? 2 : 1
                 columnSpacing: 12; rowSpacing: 12
 
                 // K x K strand_hear matrix card
@@ -80,7 +89,12 @@ Item {
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Text { text: qsTr("Inter-self hearing"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                            Text {
+                                text: root.aliases.length >= 9
+                                      ? qsTr("Inter-Muse hearing (%1×%1)").arg(root.strandK)
+                                      : qsTr("Inter-self hearing (%1×%1)").arg(root.strandK)
+                                font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
+                            }
                             Item { Layout.fillWidth: true }
                             Text { text: qsTr("row = reader, col = source"); font.pixelSize: 12; color: theme.textMuted }
                         }
@@ -91,8 +105,8 @@ Item {
                                 model: [
                                     { id: "all",        label: qsTr("All hear all") },
                                     { id: "ring",       label: qsTr("Ring") },
-                                    { id: "broadcast0", label: qsTr("S0 broadcast") },
-                                    { id: "mute0",      label: qsTr("Mute S0") },
+                                    { id: "broadcast0", label: qsTr("%1 broadcast").arg(root.sShort(0)) },
+                                    { id: "mute0",      label: qsTr("Mute %1").arg(root.sShort(0)) },
                                     { id: "none",       label: qsTr("Isolate all") }
                                 ]
                                 delegate: Rectangle {
@@ -107,12 +121,17 @@ Item {
                         GridLayout {
                             Layout.fillWidth: true
                             columns: root.strandK + 1
-                            columnSpacing: 4; rowSpacing: 4
+                            columnSpacing: 3; rowSpacing: 3
 
-                            Text { text: "R \\ S"; Layout.preferredWidth: 50; Layout.maximumWidth: 60; font.pixelSize: 12; color: theme.textMuted; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                            Text { text: "R \\ S"; Layout.preferredWidth: 52; font.pixelSize: 11; color: theme.textMuted; horizontalAlignment: Text.AlignHCenter }
                             Repeater {
                                 model: root.strandK
-                                delegate: Text { text: "S" + index; font.family: "monospace"; font.pixelSize: 12; font.bold: true; color: root.sCol(index); horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true }
+                                delegate: Text {
+                                    text: root.sShort(index)
+                                    font.family: "monospace"; font.pixelSize: 11; font.bold: true
+                                    color: root.sCol(index)
+                                    horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true
+                                }
                             }
 
                             Repeater {
@@ -130,7 +149,10 @@ Item {
                                             return root.hearMatrix[r][src] > 0.5
                                         return true
                                     }
-                                    Layout.fillWidth: true; Layout.preferredWidth: isRowHdr ? 50 : 100; Layout.preferredHeight: 28; radius: 0
+                                    Layout.fillWidth: !isRowHdr
+                                    Layout.preferredWidth: isRowHdr ? 52 : 44
+                                    Layout.preferredHeight: root.strandK > 6 ? 24 : 28
+                                    radius: 0
                                     color: isRowHdr ? "transparent"
                                            : (diag ? theme.well
                                               : (canHear ? Qt.rgba(Qt.color(root.sCol(src)).r, Qt.color(root.sCol(src)).g, Qt.color(root.sCol(src)).b, theme.lightMode ? 0.16 : 0.22)
@@ -140,8 +162,8 @@ Item {
 
                                     Text {
                                         anchors.centerIn: parent
-                                        text: isRowHdr ? ("S" + r) : (diag ? "·" : (canHear ? "ON" : "MUTE"))
-                                        font.family: "monospace"; font.pixelSize: 11; font.bold: isRowHdr || !diag
+                                        text: isRowHdr ? root.sShort(r) : (diag ? "·" : (canHear ? "ON" : "MUTE"))
+                                        font.family: "monospace"; font.pixelSize: root.strandK > 6 ? 10 : 11; font.bold: isRowHdr || !diag
                                         color: isRowHdr ? root.sCol(r) : (diag ? theme.textMuted : (canHear ? theme.textPrimary : theme.crimson))
                                     }
                                     MouseArea {
@@ -167,21 +189,26 @@ Item {
 
                         Text { text: qsTr("Value-off ablation & EGV"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
 
-                        RowLayout {
-                            Layout.fillWidth: true; spacing: 6
-                            Text { text: qsTr("value_off:"); font.pixelSize: 12; color: theme.textMuted }
+                        Flow {
+                            Layout.fillWidth: true; spacing: 5
                             Repeater {
                                 model: root.strandK
                                 delegate: Rectangle {
                                     readonly property bool off: index < root.valueOff.length ? (root.valueOff[index] > 0) : false
-                                    height: 24; Layout.fillWidth: true; radius: 0
+                                    height: 24; width: voTxt.implicitWidth + 14; radius: 0
                                     color: off ? Qt.rgba(theme.crimson.r, theme.crimson.g, theme.crimson.b, theme.lightMode ? 0.14 : 0.24) : root.cellCol
                                     border.width: 1; border.color: off ? theme.crimson : root.sCol(index)
-                                    Text { anchors.centerIn: parent; text: "S" + index + (off ? " OFF" : " ON"); font.family: "monospace"; font.pixelSize: 11; font.bold: off; color: off ? theme.crimson : theme.textPrimary }
+                                    Text {
+                                        id: voTxt; anchors.centerIn: parent
+                                        text: root.sShort(index) + (off ? " OFF" : " ON")
+                                        font.family: "monospace"; font.pixelSize: 11; font.bold: off
+                                        color: off ? theme.crimson : theme.textPrimary
+                                    }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
-                                            var v = (engine.braidState.value_off || [0,0,0,0,0]).slice()
+                                            var v = (engine.braidState.value_off || []).slice()
+                                            while (v.length < root.strandK) v.push(0)
                                             v[index] = v[index] > 0 ? 0 : 1
                                             engine.patchBraidControl({ value_off: v })
                                         }
@@ -257,18 +284,24 @@ Item {
 
             // ── LIVE LINK ATTENTION MASS CANVAS ──────────────────────────────────────────────
             Rectangle {
-                Layout.fillWidth: true; Layout.preferredHeight: 340
+                Layout.fillWidth: true; Layout.preferredHeight: root.strandK > 6 ? 420 : 340
                 radius: 0
                 color: root.panelCol; border.width: 1; border.color: root.borderCol
 
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
-                    Text { text: qsTr("StrandLink mass"); font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary }
+                    Text {
+                        text: root.aliases.length >= 9
+                              ? qsTr("MuseLink v2 directed coupling mass (J_sym + J_asym)")
+                              : qsTr("StrandLink mass")
+                        font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary
+                    }
                     LinkMassCanvas {
                         Layout.fillWidth: true; Layout.fillHeight: true
                         bgColor: theme.well
                         linkMass: engine.braidLinkMass
                         strandK: root.strandK
+                        aliases: root.aliases
                         accent: root.accentCol
                     }
                 }

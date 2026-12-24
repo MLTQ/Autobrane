@@ -51,6 +51,7 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(bool selfIeEnabled READ selfIeEnabled WRITE setSelfIeEnabled NOTIFY viewChanged)
     Q_PROPERTY(bool modelLoaded READ modelLoaded WRITE setModelLoaded NOTIFY viewChanged)
     Q_PROPERTY(bool generationBusy READ generationBusy WRITE setGenerationBusy NOTIFY viewChanged)
+    Q_PROPERTY(bool suspendRender READ suspendRender WRITE setSuspendRender NOTIFY viewChanged)
     Q_PROPERTY(bool peakDecodeBusy READ peakDecodeBusy NOTIFY hoverChanged)
     Q_PROPERTY(QColor accentColor READ accentColor WRITE setAccentColor NOTIFY accentColorChanged)
     Q_PROPERTY(QColor secondaryColor READ secondaryColor WRITE setSecondaryColor NOTIFY accentColorChanged)
@@ -132,6 +133,23 @@ class AutobraneFlightItem : public FlightCanvas {
 
 public:
     static constexpr int kMaxTaps = 64;
+    static constexpr int kTileLon = 64;   // == kCoarseLon
+    static constexpr int kTileLat = 32;   // == kCoarseLat
+
+    // Lightweight per-tap 2D snapshot used by StrandBraneTile (Strands 3xN grid view).
+    struct TapTile {
+        bool valid = false;
+        bool live = false;
+        QString label;
+        QString tokenText;
+        float outOfBrane = -1.f;
+        std::vector<float> coarse;    // [kTileLon * kTileLat], row-major, lat ascending
+        std::vector<int> topIds;
+        std::vector<float> topSims;
+        std::vector<QPointF> topLoc;  // normalized (lon, lat) in [-1, 1]
+        QStringList topNames;
+    };
+    TapTile buildTapTile(int tapIdx, int nTop = 4) const;
 
     explicit AutobraneFlightItem(QQuickItem *parent = nullptr);
     ~AutobraneFlightItem() override;
@@ -169,6 +187,9 @@ public:
 
     bool generationBusy() const { return m_generationBusy; }
     void setGenerationBusy(bool v);
+
+    bool suspendRender() const { return m_suspendRender; }
+    void setSuspendRender(bool v);
 
     bool peakDecodeBusy() const { return m_peakReply != nullptr; }
 
@@ -619,6 +640,7 @@ private:
     std::vector<int> m_attrLandmarks;           // <=512 stratified concept indices for fast ribbon attractor
     std::vector<std::vector<float>> m_tapPinv;  // [numTaps][kDim * H] lazy ridge pseudoinverse W_PK^+
     bool m_generationBusy = false;
+    bool m_suspendRender = false;
     bool m_liveFrameDirty = false;
     bool m_tokenListDirty = false;
     QElapsedTimer m_lastFrameSyncTimer;

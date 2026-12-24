@@ -280,15 +280,21 @@ AutobraneConfig build_default_config() {
     ProfileConfig m;
     m.id = "braid";
     m.family = "braid";
-    m.display_name = "Braid Toroid";
-    m.model_id = "braid-toroid-520m";
+    m.display_name = "Braid-1.15B Toroid";
+    m.model_id = "braid-1.15b-muses-chat";
     m.model_dir = first_existing({
+        cfg.data_dir / "models/braid-1.15b-chat-muses",
+        home / "Code/Braid/checkpoints/braid-1.15b-chat-muses",
+        home / "Code/Braid/checkpoints/braid-1.15b-final",
         cfg.data_dir / "models/braid-520m-chat",
         cfg.data_dir / "models/braid",
         home / "Code/Braid/checkpoints/braid-520m-chat",
         home / "Code/Braid/checkpoints/braid-520m-base-80k",
     });
     m.autobrane_pack_path = first_existing({
+        home / "Code/Braid/results/xenobrane/braid-1.15b-strand-11sheet-fhk-10k-256d-autobrane.bin",
+        home / "Code/Braid/results/xenobrane/braid-1.15b-choir-10sheet-fhk-10k-256d-autobrane.bin",
+        home / "Code/Braid/results/xenobrane/braid-1.15b-chat-muses-fhk-10k-256d-autobrane.bin",
         cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k_256d-autobrane.bin",
         cfg.data_dir / "xenobrane/autobrane_packs/braid-fhk-10k-autobrane.bin",
         cfg.data_dir / "autobrane/braid-fhk-10000-autobrane.bin",
@@ -303,7 +309,7 @@ AutobraneConfig build_default_config() {
     if (m.space_pack_path.empty()) m.space_pack_path = cfg.data_dir / "space/braid-520m-space.bin";
     m.steering_dir = cfg.data_dir / "steering/braid";
     m.max_ctx = 4096;
-    m.loop_passes = 6;
+    m.loop_passes = 4;
     m.kv_format = "bf16";
     m.experts_quant = "bf16";
     m.legacy_port = 8011;

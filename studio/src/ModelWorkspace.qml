@@ -64,6 +64,19 @@ Item {
         }
     }
 
+    onLoadedNowChanged: {
+        if (loadedNow && isBraid) {
+            engine.fetchBraidState()
+            engine.fetchBraidCheckpoints()
+        }
+    }
+
+    onCurrentSubPageChanged: {
+        if (isBraid && currentSubPage >= 8) {
+            engine.fetchBraidState()
+        }
+    }
+
     Connections {
         target: engine
         function onLoomAutobraneFlightReady(mid, meta, bf16Taps) {

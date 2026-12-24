@@ -200,6 +200,61 @@ Item {
 
     property bool opticsExpanded: false
 
+    // ── Strand models (Braid Muses, Kotodama Strands, any K-strand model): Trunk / Strands / Mix ──
+    // The backend streams K + 2 sheets: [Trunk, Strand_0 .. Strand_{K-1}, Mix].
+    readonly property var strandPalette: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA",
+                                          "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#60A5FA",
+                                          "#4ADE80", "#FACC15", "#FB7185", "#22D3EE", "#818CF8", "#A3E635"]
+    readonly property bool isStrandModel: {
+        var l = flight.tapLabels
+        return Boolean(l) && l.length >= 3 && String(l[0]) === "Trunk" && String(l[l.length - 1]) === "Mix"
+    }
+    readonly property int strandCount: isStrandModel ? Math.max(0, flight.numTaps - 2) : 0
+    property string strandView: "strands"   // "trunk" | "strands" | "mix"
+    property int strandFocusIdx: -1         // tap index of a strand opened in 3D from the grid (-1 = grid)
+    readonly property bool strandGridActive: isStrandModel && strandView === "strands" && strandFocusIdx < 0
+
+    function strandColor(k) { return strandPalette[((k % strandPalette.length) + strandPalette.length) % strandPalette.length] }
+
+    function applyStrandView() {
+        if (!isStrandModel) {
+            flight.suspendRender = false
+            return
+        }
+        if (strandGridActive) {
+            flight.suspendRender = true
+            return
+        }
+        flight.suspendRender = false
+        flight.fullStack = false
+        flight.showAdjGhosts = false
+        if (strandView === "trunk") flight.depthT = 0
+        else if (strandView === "mix") flight.depthT = Math.max(0, flight.numTaps - 1)
+        else if (strandFocusIdx >= 0) flight.depthT = strandFocusIdx
+    }
+
+    function stepStrandFocus(delta) {
+        if (strandCount <= 0) return
+        var k = Math.max(1, strandFocusIdx) - 1
+        k = ((k + delta) % strandCount + strandCount) % strandCount
+        strandFocusIdx = k + 1
+    }
+
+    onStrandViewChanged: {
+        strandFocusIdx = -1
+        applyStrandView()
+    }
+    onStrandFocusIdxChanged: applyStrandView()
+    onIsStrandModelChanged: applyStrandView()
+
+    Connections {
+        target: flight
+        function onPackChanged() {
+            if (root.strandFocusIdx > root.strandCount) root.strandFocusIdx = -1
+            root.applyStrandView()
+        }
+    }
+
     Connections {
         target: engine
         function onSculptLocksReady(mid, locks) {
@@ -290,9 +345,12 @@ Item {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // ── Far-Left Vertical Cortical Layer Depth Rail (width: 76) ──────────────────────
+                // ── Far-Left Vertical Cortical Layer Depth Rail (widens for 10-sheet Braid Muse Choir) ──
                 Rectangle {
-                    Layout.preferredWidth: 76
+                    readonly property var braidMuseColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#C084FC"]
+                    readonly property bool isMuseStack: root.modelId === "braid" && flight.numTaps >= 10
+                    visible: !root.isStrandModel
+                    Layout.preferredWidth: isMuseStack ? 110 : 76
                     Layout.fillHeight: true
                     color: root.panelCol
 
@@ -384,9 +442,13 @@ Item {
                                         color: isCur ? theme.hover : (tickMa.containsMouse ? theme.hover : "transparent")
 
                                         Rectangle {
-                                            visible: isCur
+                                            readonly property bool showMuseBar: root.modelId === "braid" && nL >= 10
+                                            readonly property var musePalette: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#C084FC"]
+                                            visible: isCur || showMuseBar
                                             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                            width: 2; color: theme.borderStrong
+                                            width: isCur ? 3 : 2
+                                            color: showMuseBar ? musePalette[layerIdx % musePalette.length] : theme.borderStrong
+                                            opacity: isCur ? 1.0 : 0.65
                                         }
 
                                         Text {
@@ -458,6 +520,73 @@ Item {
 
                     ReadoutPointer { surface: flight }
 
+                    // ── Strands view: 3 x N grid of separate, labeled per-strand branes (scrolls past 9) ──
+                    Rectangle {
+                        id: strandGrid
+                        objectName: "autobraneStrandGrid"
+                        visible: root.strandGridActive
+                        anchors.fill: parent
+                        anchors.topMargin: topHud.y + topHud.height + 6
+                        color: theme.well
+
+                        Flickable {
+                            id: strandFlick
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            clip: true
+                            contentWidth: width
+                            contentHeight: strandGridInner.height
+                            boundsBehavior: Flickable.StopAtBounds
+                            interactive: contentHeight > height
+                            ScrollBar.vertical: ScrollBar {
+                                policy: strandFlick.contentHeight > strandFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                            }
+
+                            Grid {
+                                id: strandGridInner
+                                readonly property bool scrolls: strandFlick.contentHeight > strandFlick.height + 1
+                                readonly property int nRows: Math.max(1, Math.ceil(root.strandCount / 3))
+                                readonly property real tileW: Math.floor((width - 2 * spacing) / 3)
+                                readonly property real tileH: Math.max(170, Math.floor((strandFlick.height - 2 * spacing) / 3))
+                                width: strandFlick.width - (scrolls ? 12 : 0)
+                                height: nRows * tileH + (nRows - 1) * spacing
+                                columns: 3
+                                spacing: 8
+
+                                Repeater {
+                                    model: root.strandCount
+                                    delegate: Item {
+                                        id: strandCell
+                                        required property int index
+                                        width: strandGridInner.tileW
+                                        height: strandGridInner.tileH
+
+                                        StrandBraneTile {
+                                            id: sTile
+                                            anchors.fill: parent
+                                            surface: flight
+                                            tapIndex: strandCell.index + 1
+                                            modelKey: root.modelId
+                                            title: root.layerLabelAt(strandCell.index + 1)
+                                            subtitle: qsTr("Strand %1 of %2").arg(strandCell.index + 1).arg(root.strandCount)
+                                            accentColor: root.strandColor(strandCell.index)
+                                            bgColor: theme.well
+                                            inkColor: theme.textPrimary
+                                            onActivated: function(tap) { root.strandFocusIdx = tap }
+                                        }
+
+                                        StudioTip {
+                                            visible: sTile.hoverTip.length > 0
+                                            stripeColor: root.strandColor(strandCell.index)
+                                            heading: root.layerLabelAt(strandCell.index + 1).toUpperCase()
+                                            text: sTile.hoverTip
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Rectangle {
                         id: topHud
                         anchors.top: parent.top
@@ -476,9 +605,91 @@ Item {
                             anchors.margins: 5
                             spacing: 6
 
+                            // Trunk / Strands / Mix selector (any strand model: Braid Muses, Kotodama Strands, ...)
+                            Row {
+                                objectName: "strandViewBar"
+                                visible: root.isStrandModel
+                                spacing: -1
+                                Repeater {
+                                    model: [
+                                        { id: "trunk", head: qsTr("TRUNK"),
+                                          tip: qsTr("The shared base model before it splits into strands. One brane.") },
+                                        { id: "strands", head: qsTr("STRANDS"),
+                                          tip: qsTr("Each strand's own pre-merge residual as a separate labeled brane, 3 per row. Click a brane to open it in 3D.") },
+                                        { id: "mix", head: qsTr("MIX"),
+                                          tip: qsTr("The combined model after the strands are merged. One brane.") }
+                                    ]
+                                    StudioButton {
+                                        required property var modelData
+                                        objectName: "strandView_" + modelData.id
+                                        text: modelData.id === "trunk" ? qsTr("Trunk")
+                                              : modelData.id === "mix" ? qsTr("Mix")
+                                              : qsTr("Strands · %1").arg(root.strandCount)
+                                        compact: true
+                                        solidActive: true
+                                        active: root.strandView === modelData.id
+                                        tipHeading: modelData.head
+                                        tip: modelData.tip
+                                        onClicked: {
+                                            if (root.strandView === modelData.id) root.strandFocusIdx = -1
+                                            else root.strandView = modelData.id
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Focused single strand (opened from the grid): prev / label / next / back to grid
+                            Row {
+                                visible: root.isStrandModel && root.strandView === "strands" && root.strandFocusIdx >= 0
+                                spacing: 4
+                                StudioButton {
+                                    compact: true
+                                    text: "<"
+                                    tipHeading: qsTr("PREVIOUS STRAND")
+                                    tip: qsTr("Open the previous strand's brane.")
+                                    onClicked: root.stepStrandFocus(-1)
+                                }
+                                Rectangle {
+                                    height: 24
+                                    width: focusStrandTxt.implicitWidth + 18
+                                    radius: 0
+                                    color: root.groundCol
+                                    border.width: 1
+                                    border.color: root.borderCol
+                                    Rectangle {
+                                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                        width: 3
+                                        color: root.strandColor(Math.max(0, root.strandFocusIdx - 1))
+                                    }
+                                    Text {
+                                        id: focusStrandTxt
+                                        anchors.centerIn: parent
+                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                        color: theme.textPrimary
+                                        text: qsTr("%1 · %2/%3").arg(root.layerLabelAt(root.strandFocusIdx))
+                                                                 .arg(root.strandFocusIdx).arg(root.strandCount)
+                                    }
+                                }
+                                StudioButton {
+                                    compact: true
+                                    text: ">"
+                                    tipHeading: qsTr("NEXT STRAND")
+                                    tip: qsTr("Open the next strand's brane.")
+                                    onClicked: root.stepStrandFocus(1)
+                                }
+                                StudioButton {
+                                    compact: true
+                                    text: qsTr("Grid")
+                                    tipHeading: qsTr("BACK TO STRAND GRID")
+                                    tip: qsTr("Return to the 3 x N grid of all strands.")
+                                    onClicked: root.strandFocusIdx = -1
+                                }
+                            }
+
                             FlightTools {
                                 id: tools
                                 objectName: "flightTools"
+                                visible: !root.strandGridActive
                                 surface: flight
                                 accent: root.accentCol
                             }

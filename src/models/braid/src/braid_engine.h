@@ -130,6 +130,7 @@ struct TorusWeights {
 
     // Phase-2 Nine Greek Muses Toroid Choir overlay (torus_arch == "toroid_v2_muses")
     bool musePresent = false;
+    bool museLinkV2 = false;           // Braid-1.15B exact parity: tanh(J@m)*sig(u) post-blend
     int museK = 0;
     int museDeltaRank = 32;
     int museLinkRank = 64;

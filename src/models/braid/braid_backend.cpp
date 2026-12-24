@@ -34,8 +34,51 @@ double vec_rms(const float* v, int dim) {
   return std::sqrt(s / double(dim) + 1e-12);
 }
 
+bool is_strand_model(const braid::ModelConfig& cfg) {
+  return cfg.strandK > 0 && cfg.numLayers >= 4;
+}
+
+int strand_trunk_layer(const braid::ModelConfig& cfg) {
+  if (cfg.torusArch == "toroid_v2_muses") {
+    return std::clamp(cfg.torusStart - 1, 0, std::max(0, cfg.numLayers - 1));
+  }
+  if (cfg.strandBandStart > 0) {
+    return std::clamp(cfg.strandBandStart - 1, 0, std::max(0, cfg.numLayers - 1));
+  }
+  return 0;
+}
+
+int strand_premerge_layer(const braid::ModelConfig& cfg) {
+  if (cfg.torusArch == "toroid_v2_muses") {
+    return std::clamp(cfg.torusEnd - 1, 0, std::max(0, cfg.numLayers - 1));
+  }
+  const int merge_l = (cfg.strandMergeLayer > 0) ? cfg.strandMergeLayer
+                                                 : std::max(1, (3 * cfg.numLayers) / 4);
+  return std::clamp(merge_l - 1, 0, std::max(0, cfg.numLayers - 1));
+}
+
+std::vector<int> strand_phys_layers(const braid::ModelConfig& cfg) {
+  std::vector<int> out;
+  const int l_trunk = strand_trunk_layer(cfg);
+  const int l_strand = strand_premerge_layer(cfg);
+  const int l_mix = std::max(0, cfg.numLayers - 1);
+  for (int l : {l_trunk, l_strand, l_mix}) {
+    if (std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
+  }
+  return out;
+}
+
 std::vector<int> compute_default_tap_layers(int num_layers, const braid::ModelConfig& cfg) {
   if (num_layers <= 0) return {0, 2, 5, 8, 9};
+  if (is_strand_model(cfg)) {
+    // Generalized strand layout: [Trunk (0), Strand_0..Strand_{K-1} (1..K), Mix (K+1)]
+    // Works for Braid-1.15B (9 Muses), Kotodama-Strands (5 Strands), and any K-strand model.
+    const int n_taps = cfg.strandK + 2;
+    std::vector<int> out;
+    out.reserve(size_t(n_taps));
+    for (int i = 0; i < n_taps; ++i) out.push_back(i);
+    return out;
+  }
   if (cfg.torusArch == "toroid_v2_native" || cfg.torusArch == "toroid_v2_muses") {
     std::vector<int> out;
     int pre = std::clamp(cfg.torusStart - 1, 0, num_layers - 1);
@@ -48,7 +91,7 @@ std::vector<int> compute_default_tap_layers(int num_layers, const braid::ModelCo
     }
     return out;
   }
-  // Standard 40L Braid Kotodama canonical 4-depth taps
+  // Standard non-strand 4-depth taps
   std::vector<int> cand = {
       std::clamp(num_layers / 4, 0, num_layers - 1),
       std::clamp(num_layers / 2, 0, num_layers - 1),
@@ -62,26 +105,101 @@ std::vector<int> compute_default_tap_layers(int num_layers, const braid::ModelCo
   return out;
 }
 
-std::vector<std::string> compute_tap_labels(const std::vector<int>& layers) {
+std::vector<std::string> compute_tap_labels(const std::vector<int>& layers,
+                                            const braid::ModelConfig* cfg = nullptr,
+                                            const std::vector<std::string>* aliases = nullptr) {
+  if (cfg && is_strand_model(*cfg) && int(layers.size()) == cfg->strandK + 2) {
+    std::vector<std::string> labels;
+    labels.reserve(size_t(cfg->strandK + 2));
+    labels.push_back("Trunk");
+    for (int k = 0; k < cfg->strandK; ++k) {
+      if (aliases && k < int(aliases->size()) && !(*aliases)[size_t(k)].empty()) {
+        labels.push_back((*aliases)[size_t(k)]);
+      } else {
+        labels.push_back("Strand " + std::to_string(k));
+      }
+    }
+    labels.push_back("Mix");
+    return labels;
+  }
   std::vector<std::string> labels;
   labels.reserve(layers.size());
   for (int l : layers) labels.push_back("L" + std::to_string(l));
   return labels;
 }
 
-// Collapse [B_at_layer, S, D] -> [S, D] by averaging across strands when B_at_layer > 1.
-std::vector<float> pool_strands_to_single(const std::vector<float>& cap, int S, int D) {
+// Collapse [B_at_layer, S, D] -> [S, D], weighting by live MuseMerge weights when available
+// instead of smearing distinct Strands with a flat 1/K average.
+std::vector<float> pool_strands_to_single(const std::vector<float>& cap, int S, int D,
+                                          const std::vector<float>* merge_w = nullptr) {
   const size_t row_elems = size_t(S) * size_t(D);
   if (row_elems == 0 || cap.size() < row_elems) return {};
   if (cap.size() == row_elems) return cap;
   const int B = int(cap.size() / row_elems);
   std::vector<float> out(row_elems, 0.0f);
+  const bool use_w = (merge_w != nullptr && merge_w->size() == size_t(S) * size_t(B));
+  if (use_w) {
+    for (int t = 0; t < S; ++t) {
+      float* dst = out.data() + size_t(t) * D;
+      for (int b = 0; b < B; ++b) {
+        const float w = (*merge_w)[size_t(t) * B + b];
+        if (w <= 0.0f) continue;
+        const float* src = cap.data() + (size_t(b) * S + t) * D;
+        for (int d = 0; d < D; ++d) dst[d] += src[d] * w;
+      }
+    }
+    return out;
+  }
   const float invB = 1.0f / float(std::max(1, B));
   for (int b = 0; b < B; ++b) {
     const float* src = cap.data() + size_t(b) * row_elems;
     for (size_t i = 0; i < row_elems; ++i) out[i] += src[i] * invB;
   }
   return out;
+}
+
+// Extract K + 2 distinct sheets for any strand model (Braid Muses, Kotodama Strands, or any K-strand):
+//   sheets[0]      = Base Trunk pre-split residual ([S, D])
+//   sheets[1..K]   = Each individual strand k's own un-averaged pre-merge residual ([S, D])
+//   sheets[K + 1]  = Combined Mix post-merge final residual ([S, D])
+std::vector<std::vector<float>> extract_strand_sheets(const braid::ForwardOutput& out,
+                                                      const braid::ModelConfig& cfg,
+                                                      int S, int D) {
+  const int K = std::max(1, cfg.strandK);
+  const int l_trunk = strand_trunk_layer(cfg);
+  const int l_strand = strand_premerge_layer(cfg);
+  const int l_mix = std::max(0, cfg.numLayers - 1);
+  const size_t row_elems = size_t(S) * size_t(D);
+  std::vector<std::vector<float>> sheets(size_t(K + 2));
+
+  // Sheet 0: Shared base Trunk (pre-split stem; strand 0 is identical across all K copies)
+  auto it_tr = out.captured.find(l_trunk);
+  if (it_tr != out.captured.end() && it_tr->second.size() >= row_elems) {
+    sheets[0].assign(it_tr->second.data(), it_tr->second.data() + row_elems);
+  } else {
+    sheets[0].assign(row_elems, 0.0f);
+  }
+
+  // Sheets 1..K: Each strand's un-averaged pre-merge residual
+  auto it_st = out.captured.find(l_strand);
+  if (it_st != out.captured.end() && it_st->second.size() >= size_t(K) * row_elems) {
+    for (int k = 0; k < K; ++k) {
+      const float* src = it_st->second.data() + size_t(k) * row_elems;
+      sheets[size_t(1 + k)].assign(src, src + row_elems);
+    }
+  } else {
+    for (int k = 0; k < K; ++k) sheets[size_t(1 + k)].assign(row_elems, 0.0f);
+  }
+
+  // Sheet K + 1: Combined Mix post-merge final residual
+  auto it_mx = out.captured.find(l_mix);
+  if (it_mx != out.captured.end()) {
+    sheets[size_t(K + 1)] = pool_strands_to_single(it_mx->second, S, D, &out.mergeW);
+  }
+  if (sheets[size_t(K + 1)].size() != row_elems) {
+    sheets[size_t(K + 1)].assign(row_elems, 0.0f);
+  }
+  return sheets;
 }
 
 std::vector<LogitLensTokenProb> topk_from_logits(
@@ -148,8 +266,9 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     info_.hidden_dim = 2048;
     info_.vocab_size = 49152;
     info_.max_ctx = cfg_.max_ctx > 0 ? cfg_.max_ctx : 4096;
-    info_.default_tap_layers = {1, 3, 5, 7, 9};
-    info_.tap_labels = compute_tap_labels(info_.default_tap_layers);
+    info_.default_tap_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    info_.tap_labels = {"Trunk", "Calliope", "Clio", "Urania", "Polyhymnia", "Erato",
+                        "Thalia", "Melpomene", "Euterpe", "Terpsichore", "Mix"};
     info_.caps = kCapText | kCapSteering | kCapAblation | kCapSelfIE | kCapLexotomy |
                  kCapLogitLens | kCapJacobianLens | kCapLoopDepth | kCapMultiSelfStrands;
   }
@@ -356,7 +475,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     }
 
     const bool want_taps = (tap_streamer_ != nullptr && params.stream_taps && !tap_streamer_->suppressed());
+    const bool use_strand_sheets = want_taps && is_strand_model(mcfg);
     const std::vector<int> tap_layers = want_taps ? info_.default_tap_layers : std::vector<int>{};
+    const std::vector<int> phys_tap_layers =
+        use_strand_sheets ? strand_phys_layers(mcfg) : tap_layers;
 
     engine_.clearKvCache();
     std::vector<int32_t> pre_ids;
@@ -372,7 +494,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     pre_opts.useKvCache = true;
     pre_opts.posOffset = 0;
     pre_opts.promptLen = int(prompt_ids.size());
-    pre_opts.captureLayers = tap_layers;
+    pre_opts.captureLayers = phys_tap_layers;
     pre_opts.recordMass = fronted && (params.max_new_tokens <= 1);
 
     braid::ForwardOutput out;
@@ -385,7 +507,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
 
     if (want_taps) {
       tap_streamer_->emit_tokens(TapPhase::Prefill, 0, prompt_ids);
-      emit_captured_taps_locked(out.captured, tap_layers, int(prompt_ids.size()), D,
+      emit_captured_taps_locked(out, tap_layers, use_strand_sheets, int(prompt_ids.size()), D,
                                 TapPhase::Prefill, prompt_ids, 0, params.sampling.temperature);
     }
 
@@ -471,7 +593,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       step_opts.useKvCache = true;
       step_opts.posOffset = pos;
       step_opts.promptLen = int(prompt_ids.size());
-      step_opts.captureLayers = tap_layers;
+      step_opts.captureLayers = phys_tap_layers;
       step_opts.recordMass = fronted && (step + 2 >= max_new);
 
       if (!engine_.forward(step_ids, B_in, 1, {}, {}, step_opts, out, &err)) {
@@ -481,7 +603,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       if (want_taps) {
         const int32_t tid_arr[1] = {sr.tokenId};
         tap_streamer_->emit_tokens(TapPhase::Decode, pos, tid_arr);
-        emit_captured_taps_locked(out.captured, tap_layers, 1, D, TapPhase::Decode,
+        emit_captured_taps_locked(out, tap_layers, use_strand_sheets, 1, D, TapPhase::Decode,
                                   {sr.tokenId}, pos, params.sampling.temperature);
       }
       pos++;
@@ -761,13 +883,20 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     const int D = mcfg.hiddenSize;
 
     std::vector<int> layers = req.layers.empty() ? info_.default_tap_layers : req.layers;
-    for (int& l : layers) l = std::clamp(l, 0, std::max(0, mcfg.numLayers - 1));
+    const bool use_strand_sheets =
+        is_strand_model(mcfg) && (req.layers.empty() || layers == info_.default_tap_layers);
+    if (!use_strand_sheets) {
+      for (int& l : layers) l = std::clamp(l, 0, std::max(0, mcfg.numLayers - 1));
+    }
+    const std::vector<int> phys_layers =
+        use_strand_sheets ? strand_phys_layers(mcfg) : layers;
 
     ResidualBatch batch;
     batch.num_layers = int(layers.size());
     batch.hidden_dim = D;
     batch.layer_indices = layers;
-    batch.layer_labels = compute_tap_labels(layers);
+    batch.layer_labels = use_strand_sheets ? compute_tap_labels(layers, &mcfg, &engine_.aliases())
+                                           : compute_tap_labels(layers);
 
     const std::size_t total_p = req.prompts.size();
     for (std::size_t pi = 0; pi < total_p; ++pi) {
@@ -787,22 +916,26 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       fo.useStrands = fronted;
       fo.mergeMid = fronted;
       fo.useKvCache = false;
-      fo.captureLayers = layers;
+      fo.captureLayers = phys_layers;
       braid::ForwardOutput out;
       std::string err;
       if (!engine_.forward(batch_ids, B_in, S, {}, {}, fo, out, &err)) {
         throw std::runtime_error("Braid extract_residuals failed: " + err);
       }
 
-      // Pool each layer capture from [B_at_layer, S, D] -> [S, D]
-      std::vector<std::vector<float>> layer_mats(layers.size());
-      for (size_t li = 0; li < layers.size(); ++li) {
-        auto it = out.captured.find(layers[li]);
-        if (it != out.captured.end()) {
-          layer_mats[li] = pool_strands_to_single(it->second, S, D);
-        }
-        if (layer_mats[li].size() != size_t(S) * D) {
-          layer_mats[li].assign(size_t(S) * D, 0.0f);
+      std::vector<std::vector<float>> layer_mats;
+      if (use_strand_sheets) {
+        layer_mats = extract_strand_sheets(out, mcfg, S, D);
+      } else {
+        layer_mats.resize(layers.size());
+        for (size_t li = 0; li < layers.size(); ++li) {
+          auto it = out.captured.find(layers[li]);
+          if (it != out.captured.end()) {
+            layer_mats[li] = pool_strands_to_single(it->second, S, D, &out.mergeW);
+          }
+          if (layer_mats[li].size() != size_t(S) * D) {
+            layer_mats[li].assign(size_t(S) * D, 0.0f);
+          }
         }
       }
 
@@ -962,6 +1095,9 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     sync_external_steers_locked();
 
     const auto tap_layers = info_.default_tap_layers;
+    const bool use_strand_sheets = is_strand_model(mcfg);
+    const std::vector<int> phys_tap_layers =
+        use_strand_sheets ? strand_phys_layers(mcfg) : tap_layers;
     std::vector<int32_t> pre_ids;
     pre_ids.reserve(size_t(B_in) * prefix.size());
     for (int r = 0; r < B_in; ++r) pre_ids.insert(pre_ids.end(), prefix.begin(), prefix.end());
@@ -972,7 +1108,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     pre_opts.mergeMid = fronted;
     pre_opts.useKvCache = true;
     pre_opts.posOffset = 0;
-    pre_opts.captureLayers = tap_layers;
+    pre_opts.captureLayers = phys_tap_layers;
 
     braid::ForwardOutput out;
     std::string err;
@@ -1004,19 +1140,31 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       res.text += tok.decodeOne(sr.tokenId);
 
       // Append taps for this step
-      for (int l : tap_layers) {
-        auto it = out.captured.find(l);
-        if (it != out.captured.end()) {
-          const int cur_s = (step == 0) ? int(prefix.size()) : 1;
-          auto pooled = pool_strands_to_single(it->second, cur_s, D);
-          if (pooled.size() >= size_t(D)) {
-            const float* tail = pooled.data() + (pooled.size() - size_t(D));
+      const int cur_s = (step == 0) ? int(prefix.size()) : 1;
+      if (use_strand_sheets) {
+        auto sheets = extract_strand_sheets(out, mcfg, cur_s, D);
+        for (const auto& sh : sheets) {
+          if (sh.size() >= size_t(D)) {
+            const float* tail = sh.data() + (sh.size() - size_t(D));
             res.taps_flat.insert(res.taps_flat.end(), tail, tail + D);
           } else {
             res.taps_flat.insert(res.taps_flat.end(), size_t(D), 0.0f);
           }
-        } else {
-          res.taps_flat.insert(res.taps_flat.end(), size_t(D), 0.0f);
+        }
+      } else {
+        for (int l : tap_layers) {
+          auto it = out.captured.find(l);
+          if (it != out.captured.end()) {
+            auto pooled = pool_strands_to_single(it->second, cur_s, D, &out.mergeW);
+            if (pooled.size() >= size_t(D)) {
+              const float* tail = pooled.data() + (pooled.size() - size_t(D));
+              res.taps_flat.insert(res.taps_flat.end(), tail, tail + D);
+            } else {
+              res.taps_flat.insert(res.taps_flat.end(), size_t(D), 0.0f);
+            }
+          } else {
+            res.taps_flat.insert(res.taps_flat.end(), size_t(D), 0.0f);
+          }
         }
       }
 
@@ -1027,7 +1175,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       s_opts.mergeMid = fronted;
       s_opts.useKvCache = true;
       s_opts.posOffset = pos++;
-      s_opts.captureLayers = tap_layers;
+      s_opts.captureLayers = phys_tap_layers;
       if (!engine_.forward(step_ids, B_in, 1, {}, {}, s_opts, out, &err)) break;
     }
 
@@ -1572,7 +1720,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     info_.vocab_size = mc.vocabSize;
     info_.max_ctx = (cfg_.max_ctx > 0) ? std::min(cfg_.max_ctx, mc.maxPos) : mc.maxPos;
     info_.default_tap_layers = compute_default_tap_layers(mc.numLayers, mc);
-    info_.tap_labels = compute_tap_labels(info_.default_tap_layers);
+    info_.tap_labels = compute_tap_labels(info_.default_tap_layers, &mc, &engine_.aliases());
   }
 
   void sync_external_steers_locked() {
@@ -1611,22 +1759,28 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     return tok.encodeWithSpecials(prompt.raw_text);
   }
 
-  void emit_captured_taps_locked(const std::unordered_map<int, std::vector<float>>& captured,
-                                 const std::vector<int>& tap_layers, int S, int D,
-                                 TapPhase phase, const std::vector<int32_t>& token_ids,
+  void emit_captured_taps_locked(const braid::ForwardOutput& out,
+                                 const std::vector<int>& tap_layers, bool use_strand_sheets,
+                                 int S, int D, TapPhase phase, const std::vector<int32_t>& token_ids,
                                  int pos_offset, float eff_temp) {
     if (!tap_streamer_ || tap_layers.empty() || S <= 0) return;
-    const int nt = int(tap_layers.size());
-    std::vector<std::vector<float>> pooled(nt);
-    for (int li = 0; li < nt; ++li) {
-      auto it = captured.find(tap_layers[li]);
-      if (it != captured.end()) {
-        pooled[li] = pool_strands_to_single(it->second, S, D);
-      }
-      if (pooled[li].size() != size_t(S) * D) {
-        pooled[li].assign(size_t(S) * D, 0.0f);
+    std::vector<std::vector<float>> pooled;
+    if (use_strand_sheets) {
+      pooled = extract_strand_sheets(out, engine_.config(), S, D);
+    } else {
+      const int nt = int(tap_layers.size());
+      pooled.resize(size_t(nt));
+      for (int li = 0; li < nt; ++li) {
+        auto it = out.captured.find(tap_layers[li]);
+        if (it != out.captured.end()) {
+          pooled[li] = pool_strands_to_single(it->second, S, D, &out.mergeW);
+        }
+        if (pooled[li].size() != size_t(S) * D) {
+          pooled[li].assign(size_t(S) * D, 0.0f);
+        }
       }
     }
+    const int nt = int(pooled.size());
     std::vector<float> packet(size_t(nt) * D);
     const uint32_t meta = pack_tap_meta(eff_temp, false, 0.0f);
     for (int t = 0; t < S; ++t) {

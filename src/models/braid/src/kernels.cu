@@ -1824,6 +1824,50 @@ void kMuseLinkMixBF16(void *stream,
         reinterpret_cast<__nv_bfloat16 *>(C), B_ep, K, S, R);
 }
 
+__global__ void museLinkMixV2Kernel(const __nv_bfloat16 *__restrict__ M,
+                                    const float *__restrict__ jSym,
+                                    const float *__restrict__ jAsym,
+                                    const float *__restrict__ hearMask,
+                                    const float *__restrict__ gateU,
+                                    __nv_bfloat16 *__restrict__ C,
+                                    int B_ep, int K, int S, int R) {
+    // 1 block per (b, s, k); threads stride over arbitrary R (e.g. R=512)
+    int idx = blockIdx.x;
+    int k = idx % K;
+    int bs = idx / K;
+    int s = bs % S;
+    int b = bs / S;
+    if (b >= B_ep) return;
+
+    const float *uRow = gateU + size_t(k) * R;
+    __nv_bfloat16 *cOut = C + ((size_t(b) * K + k) * S + s) * R;
+    for (int r = threadIdx.x; r < R; r += blockDim.x) {
+        float acc = 0.0f;
+        for (int j = 0; j < K; ++j) {
+            if (j == k) continue;
+            float js = 0.5f * (jSym[k * K + j] + jSym[j * K + k]);
+            float ja = 0.5f * (jAsym[k * K + j] - jAsym[j * K + k]);
+            float hm = hearMask ? hearMask[k * K + j] : 1.0f;
+            float w = hm * (js + ja);
+            const __nv_bfloat16 *mJ = M + ((size_t(b) * K + j) * S + s) * R;
+            acc += w * __bfloat162float(mJ[r]);
+        }
+        float g = 1.0f / (1.0f + expf(-uRow[r]));
+        cOut[r] = __float2bfloat16(tanhf(acc) * g);
+    }
+}
+
+void kMuseLinkMixV2BF16(void *stream,
+                        const uint16_t *M, const float *jSym, const float *jAsym,
+                        const float *hearMask, const float *gateU,
+                        uint16_t *C, int B_ep, int K, int S, int R) {
+    int total = B_ep * S * K;
+    if (total <= 0 || R <= 0) return;
+    museLinkMixV2Kernel<<<total, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        reinterpret_cast<const __nv_bfloat16 *>(M), jSym, jAsym, hearMask, gateU,
+        reinterpret_cast<__nv_bfloat16 *>(C), B_ep, K, S, R);
+}
+
 __global__ void museMergeFwdKernel(const __nv_bfloat16 *__restrict__ hIn,
                                    const float *__restrict__ gateW,
                                    const float *__restrict__ presentMask,

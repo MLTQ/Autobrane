@@ -307,6 +307,7 @@ void EngineClient::pollXenobraneBuilds() {
 }
 
 void EngineClient::ingestStatusJson(const QJsonObject &obj) {
+    const QString prevActive = m_activeModel;
     m_activeModel = obj.value(QStringLiteral("active_model")).toString();
     m_swapping = obj.value(QStringLiteral("swapping")).toBool();
     m_activeOperation = obj.value(QStringLiteral("active_operation")).toString();
@@ -363,6 +364,14 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
     if (cfgChanged)
         emit serverConfigChanged();
     emit statusChanged();
+
+    // Auto-refresh Braid state whenever Braid becomes active or is loaded without synced strand_k/aliases.
+    const bool braidLoaded = isModelLoaded(QStringLiteral("braid"));
+    if (braidLoaded && !m_braidStateInFlight &&
+        (prevActive != QStringLiteral("braid") || m_braidState.value(QStringLiteral("strand_k")).toInt(0) <= 0)) {
+        fetchBraidState();
+        fetchBraidCheckpoints();
+    }
 }
 
 void EngineClient::ingestHardwareJson(const QJsonObject &obj) {
@@ -482,9 +491,21 @@ void EngineClient::ingestBraidStateJson(const QJsonObject &obj) {
     QVariantMap next = obj.toVariantMap();
     for (auto it = next.constBegin(); it != next.constEnd(); ++it)
         m_braidState.insert(it.key(), it.value());
+    // Flatten nested `control` object so QML reads present, mix, strand_hear, value_off, strand_cut, EGV directly.
+    if (next.contains(QStringLiteral("control")) &&
+        next.value(QStringLiteral("control")).canConvert<QVariantMap>()) {
+        const QVariantMap ctrl = next.value(QStringLiteral("control")).toMap();
+        for (auto it = ctrl.constBegin(); it != ctrl.constEnd(); ++it)
+            m_braidState.insert(it.key(), it.value());
+    }
     if (next.contains(QStringLiteral("link_mass")) &&
         next.value(QStringLiteral("link_mass")).canConvert<QVariantMap>()) {
-        m_braidLinkMass = next.value(QStringLiteral("link_mass")).toMap();
+        const QVariantMap lm = next.value(QStringLiteral("link_mass")).toMap();
+        if (!lm.isEmpty()) m_braidLinkMass = lm;
+    } else if (next.contains(QStringLiteral("last_link_mass")) &&
+               next.value(QStringLiteral("last_link_mass")).canConvert<QVariantMap>()) {
+        const QVariantMap lm = next.value(QStringLiteral("last_link_mass")).toMap();
+        if (!lm.isEmpty()) m_braidLinkMass = lm;
     }
     emit braidChanged();
 }
@@ -3308,9 +3329,13 @@ void EngineClient::injectSpaceAtomsForTest(const QString &modelId, const QVarian
 }
 
 void EngineClient::fetchBraidState() {
+    if (m_braidStateInFlight)
+        return;
+    m_braidStateInFlight = true;
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/state"));
     QNetworkReply *reply = m_net.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_braidStateInFlight = false;
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError)
             return;
@@ -3368,6 +3393,7 @@ void EngineClient::runBraidWeave(const QVariantMap &reqMap) {
             emit toast(tr("Braid weave failed: %1").arg(reply->errorString()), true);
         } else if (doc.isObject()) {
             const QVariantMap m = doc.object().toVariantMap();
+            m_braidWeaveResult = m;
             if (m.contains(QStringLiteral("link_mass")))
                 m_braidLinkMass = m.value(QStringLiteral("link_mass")).toMap();
         }
