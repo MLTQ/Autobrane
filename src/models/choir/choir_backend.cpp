@@ -1,7 +1,7 @@
-#include "braid_backend.h"
+#include "choir_backend.h"
 
 #include "autobrane/decision_api.h"
-#include "braid_engine.h"
+#include "choir_engine.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -34,11 +34,11 @@ double vec_rms(const float* v, int dim) {
   return std::sqrt(s / double(dim) + 1e-12);
 }
 
-bool is_strand_model(const braid::ModelConfig& cfg) {
+bool is_strand_model(const choir::ModelConfig& cfg) {
   return cfg.strandK > 0 && cfg.numLayers >= 4;
 }
 
-int strand_trunk_layer(const braid::ModelConfig& cfg) {
+int strand_trunk_layer(const choir::ModelConfig& cfg) {
   if (cfg.torusArch == "toroid_v2_muses") {
     return std::clamp(cfg.torusStart - 1, 0, std::max(0, cfg.numLayers - 1));
   }
@@ -48,7 +48,7 @@ int strand_trunk_layer(const braid::ModelConfig& cfg) {
   return 0;
 }
 
-int strand_premerge_layer(const braid::ModelConfig& cfg) {
+int strand_premerge_layer(const choir::ModelConfig& cfg) {
   if (cfg.torusArch == "toroid_v2_muses") {
     return std::clamp(cfg.torusEnd - 1, 0, std::max(0, cfg.numLayers - 1));
   }
@@ -57,7 +57,7 @@ int strand_premerge_layer(const braid::ModelConfig& cfg) {
   return std::clamp(merge_l - 1, 0, std::max(0, cfg.numLayers - 1));
 }
 
-std::vector<int> strand_phys_layers(const braid::ModelConfig& cfg) {
+std::vector<int> strand_phys_layers(const choir::ModelConfig& cfg) {
   std::vector<int> out;
   const int l_trunk = strand_trunk_layer(cfg);
   const int l_strand = strand_premerge_layer(cfg);
@@ -68,11 +68,11 @@ std::vector<int> strand_phys_layers(const braid::ModelConfig& cfg) {
   return out;
 }
 
-std::vector<int> compute_default_tap_layers(int num_layers, const braid::ModelConfig& cfg) {
+std::vector<int> compute_default_tap_layers(int num_layers, const choir::ModelConfig& cfg) {
   if (num_layers <= 0) return {0, 2, 5, 8, 9};
   if (is_strand_model(cfg)) {
     // Generalized strand layout: [Trunk (0), Strand_0..Strand_{K-1} (1..K), Mix (K+1)]
-    // Works for Braid-1.15B (9 Muses), Kotodama-Strands (5 Strands), and any K-strand model.
+    // Works for Choir-1.15B (9 Muses), Kotodama-Strands (5 Strands), and any K-strand model.
     const int n_taps = cfg.strandK + 2;
     std::vector<int> out;
     out.reserve(size_t(n_taps));
@@ -106,7 +106,7 @@ std::vector<int> compute_default_tap_layers(int num_layers, const braid::ModelCo
 }
 
 std::vector<std::string> compute_tap_labels(const std::vector<int>& layers,
-                                            const braid::ModelConfig* cfg = nullptr,
+                                            const choir::ModelConfig* cfg = nullptr,
                                             const std::vector<std::string>* aliases = nullptr) {
   if (cfg && is_strand_model(*cfg) && int(layers.size()) == cfg->strandK + 2) {
     std::vector<std::string> labels;
@@ -158,12 +158,12 @@ std::vector<float> pool_strands_to_single(const std::vector<float>& cap, int S, 
   return out;
 }
 
-// Extract K + 2 distinct sheets for any strand model (Braid Muses, Kotodama Strands, or any K-strand):
+// Extract K + 2 distinct sheets for any strand model (Choir Muses, Kotodama Strands, or any K-strand):
 //   sheets[0]      = Base Trunk pre-split residual ([S, D])
 //   sheets[1..K]   = Each individual strand k's own un-averaged pre-merge residual ([S, D])
 //   sheets[K + 1]  = Combined Mix post-merge final residual ([S, D])
-std::vector<std::vector<float>> extract_strand_sheets(const braid::ForwardOutput& out,
-                                                      const braid::ModelConfig& cfg,
+std::vector<std::vector<float>> extract_strand_sheets(const choir::ForwardOutput& out,
+                                                      const choir::ModelConfig& cfg,
                                                       int S, int D) {
   const int K = std::max(1, cfg.strandK);
   const int l_trunk = strand_trunk_layer(cfg);
@@ -254,13 +254,13 @@ std::string render_chatml_from_messages_json(const std::string& messages_json) {
   }
 }
 
-class BraidBackend final : public ModelBackend, public BraidExtension, public LoopExtension {
+class ChoirBackend final : public ModelBackend, public ChoirExtension, public LoopExtension {
  public:
-  explicit BraidBackend(ProfileConfig cfg) : cfg_(std::move(cfg)) {
-    info_.id = cfg_.id.empty() ? "braid" : cfg_.id;
-    info_.family = cfg_.family.empty() ? "braid" : cfg_.family;
-    info_.display_name = cfg_.display_name.empty() ? "Braid Toroid" : cfg_.display_name;
-    info_.model_id = cfg_.model_id.empty() ? "braid-toroid-520m" : cfg_.model_id;
+  explicit ChoirBackend(ProfileConfig cfg) : cfg_(std::move(cfg)) {
+    info_.id = cfg_.id.empty() ? "choir" : cfg_.id;
+    info_.family = cfg_.family.empty() ? "choir" : cfg_.family;
+    info_.display_name = cfg_.display_name.empty() ? "Choir Toroid" : cfg_.display_name;
+    info_.model_id = cfg_.model_id.empty() ? "choir-toroid-520m" : cfg_.model_id;
     info_.theme_hex = "#C084FC";
     info_.num_layers = 10;
     info_.hidden_dim = 2048;
@@ -273,7 +273,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
                  kCapLogitLens | kCapJacobianLens | kCapLoopDepth | kCapMultiSelfStrands;
   }
 
-  ~BraidBackend() override { unload(); }
+  ~ChoirBackend() override { unload(); }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────────────────────
 
@@ -303,7 +303,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       }
     }
     if (weight_bytes == 0) {
-      weight_bytes = 1200ULL << 20;  // ~1.2 GiB default estimate for Braid 520M BF16
+      weight_bytes = 1200ULL << 20;  // ~1.2 GiB default estimate for Choir 520M BF16
     }
 
     const int max_ctx = cfg.max_ctx > 0 ? cfg.max_ctx : 4096;
@@ -312,7 +312,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     r.primary_vram_required_bytes = weight_bytes + kv_and_scratch;
     r.host_ram_required_bytes = 256ULL << 20;
     r.fits = (!gpu) || (r.primary_vram_required_bytes <= r.primary_vram_available_bytes + (256ULL << 20));
-    r.summary = "Braid Toroid BF16 CUDA: ~" +
+    r.summary = "Choir Toroid BF16 CUDA: ~" +
                 std::to_string(r.primary_vram_required_bytes / (1024 * 1024)) + " MiB primary VRAM";
     if (!r.fits) {
       r.warnings.push_back("Estimated VRAM exceeds currently free primary GPU VRAM.");
@@ -326,7 +326,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     primary_device_ = hw.primary_device;
     last_error_.clear();
 
-    if (progress) progress(0.05, "Initializing Braid CUDA engine");
+    if (progress) progress(0.05, "Initializing Choir CUDA engine");
 
     // Derive repoRoot + extra search roots from cfg_.model_dir cleanly (zero hardcoded GPU names)
     std::vector<std::string> extra_roots;
@@ -347,21 +347,21 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     const char* home = std::getenv("HOME");
     if (home) {
       const std::filesystem::path home_p(home);
-      extra_roots.push_back((home_p / ".local/share/autobrane/models/braid").string());
-      extra_roots.push_back((home_p / "Code/Braid").string());
-      if (repo_root.empty()) repo_root = (home_p / "Code/Braid").string();
+      extra_roots.push_back((home_p / ".local/share/autobrane/models/choir").string());
+      extra_roots.push_back((home_p / "Code/Choir").string());
+      if (repo_root.empty()) repo_root = (home_p / "Code/Choir").string();
     }
 
-    engine_.setLogCallback([](const std::string& msg) { spdlog::info("[braid] {}", msg); });
+    engine_.setLogCallback([](const std::string& msg) { spdlog::info("[choir] {}", msg); });
     engine_.setExtraSearchRoots(extra_roots);
 
     std::string err;
     if (!engine_.init(repo_root, primary_device_, &err)) {
       last_error_ = err;
-      throw std::runtime_error("BraidEngine::init failed: " + err);
+      throw std::runtime_error("ChoirEngine::init failed: " + err);
     }
 
-    if (progress) progress(0.30, "Loading Braid checkpoint weights to GPU");
+    if (progress) progress(0.30, "Loading Choir checkpoint weights to GPU");
 
     // Determine initial checkpoint target (prefer cfg_.model_dir if valid, else "main")
     std::string target = cfg_.model_dir.string();
@@ -379,7 +379,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         })) {
       engine_.shutdown();
       last_error_ = err;
-      throw std::runtime_error("BraidEngine::loadModel failed: " + err);
+      throw std::runtime_error("ChoirEngine::loadModel failed: " + err);
     }
 
     refresh_info_locked();
@@ -398,7 +398,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         rs_pack_.load(rs_path, info_.num_layers, info_.hidden_dim);
         info_.caps |= kCapRSLensPack;
       } catch (const std::exception& ex) {
-        spdlog::warn("[braid] Failed to load rs_lens.safetensors: {}", ex.what());
+        spdlog::warn("[choir] Failed to load rs_lens.safetensors: {}", ex.what());
       }
     }
 
@@ -406,7 +406,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       tap_streamer_->reconfigure(info_.hidden_dim, int32_t(info_.default_tap_layers.size()));
     }
 
-    if (progress) progress(1.0, "Braid ready");
+    if (progress) progress(1.0, "Choir ready");
   }
 
   void unload() override {
@@ -488,7 +488,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     }
 
     auto t_pre0 = std::chrono::steady_clock::now();
-    braid::ForwardOptions pre_opts;
+    choir::ForwardOptions pre_opts;
     pre_opts.useStrands = fronted;
     pre_opts.mergeMid = fronted;
     pre_opts.useKvCache = true;
@@ -497,11 +497,11 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     pre_opts.captureLayers = phys_tap_layers;
     pre_opts.recordMass = fronted && (params.max_new_tokens <= 1);
 
-    braid::ForwardOutput out;
+    choir::ForwardOutput out;
     std::string err;
     if (!engine_.forward(pre_ids, B_in, int(prompt_ids.size()), {}, {}, pre_opts, out, &err)) {
       last_error_ = err;
-      throw std::runtime_error("Braid prefill forward failed: " + err);
+      throw std::runtime_error("Choir prefill forward failed: " + err);
     }
     auto t_pre1 = std::chrono::steady_clock::now();
 
@@ -587,7 +587,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       if (step + 1 >= max_new && !want_taps) break;
 
       std::vector<int32_t> step_ids(B_in, sr.tokenId);
-      braid::ForwardOptions step_opts;
+      choir::ForwardOptions step_opts;
       step_opts.useStrands = fronted;
       step_opts.mergeMid = fronted;
       step_opts.useKvCache = true;
@@ -651,14 +651,14 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     pre_ids.reserve(size_t(B_in) * prompt_ids.size());
     for (int r = 0; r < B_in; ++r) pre_ids.insert(pre_ids.end(), prompt_ids.begin(), prompt_ids.end());
 
-    braid::ForwardOptions fo;
+    choir::ForwardOptions fo;
     fo.useStrands = fronted;
     fo.mergeMid = fronted;
     fo.useKvCache = false;
-    braid::ForwardOutput base_out;
+    choir::ForwardOutput base_out;
     std::string err;
     if (!engine_.forward(pre_ids, B_in, int(prompt_ids.size()), {}, {}, fo, base_out, &err)) {
-      throw std::runtime_error("Braid eval_decisions forward failed: " + err);
+      throw std::runtime_error("Choir eval_decisions forward failed: " + err);
     }
 
     DecisionResult res;
@@ -679,7 +679,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         batch_ids.reserve(size_t(B_in) * full_seq.size());
         for (int r = 0; r < B_in; ++r) batch_ids.insert(batch_ids.end(), full_seq.begin(), full_seq.end());
 
-        braid::ForwardOutput full_out;
+        choir::ForwardOutput full_out;
         if (engine_.forward(batch_ids, B_in, int(full_seq.size()), {}, {}, fo, full_out, &err)) {
           const int D = mcfg.hiddenSize;
           const int start_pos = int(prompt_ids.size());
@@ -770,7 +770,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     out.questions.reserve(req.questions.size());
 
     const auto t0 = std::chrono::steady_clock::now();
-    braid::ForwardOptions fo;
+    choir::ForwardOptions fo;
     fo.useStrands = fronted;
     fo.mergeMid = fronted;
     fo.useKvCache = false;
@@ -801,10 +801,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       }
 
       engine_.clearKvCache();
-      braid::ForwardOutput fout;
+      choir::ForwardOutput fout;
       std::string err;
       if (!engine_.forward(batch_ids, B_in, static_cast<int>(full_ids.size()), {}, {}, fo, fout, &err)) {
-        throw std::runtime_error("Braid score_decision_batch failed: " + err);
+        throw std::runtime_error("Choir score_decision_batch failed: " + err);
       }
 
       const auto raw = decision_api::summarize_vocab_logits(fout.logitsLast.data(), V, q.option_token_ids);
@@ -837,21 +837,21 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     for (int r = 0; r < B_in; ++r) ids.insert(ids.end(), tokens.begin(), tokens.end());
 
     engine_.clearKvCache();
-    braid::ForwardOptions fo;
+    choir::ForwardOptions fo;
     fo.useStrands = fronted;
     fo.mergeMid = fronted;
     fo.useKvCache = false;
-    braid::ForwardOutput out;
+    choir::ForwardOutput out;
     std::string err;
     if (!engine_.forward(ids, B_in, S, {}, {}, fo, out, &err)) {
-      throw std::runtime_error("Braid eval_nll forward failed: " + err);
+      throw std::runtime_error("Choir eval_nll forward failed: " + err);
     }
 
     // out.hiddenLast is already final-RMSNormed [S, D] (or [B_out*S, D] -> take first S rows)
     std::vector<float> logits_all;
     if (!engine_.projectHiddenToLogits(out.hiddenLast.data(), S - 1, /*applyFinalNorm=*/false,
                                        logits_all, &err)) {
-      throw std::runtime_error("Braid eval_nll LM head failed: " + err);
+      throw std::runtime_error("Choir eval_nll LM head failed: " + err);
     }
 
     double nll_sum = 0.0;
@@ -912,15 +912,15 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       for (int r = 0; r < B_in; ++r) batch_ids.insert(batch_ids.end(), ids.begin(), ids.end());
 
       engine_.clearKvCache();
-      braid::ForwardOptions fo;
+      choir::ForwardOptions fo;
       fo.useStrands = fronted;
       fo.mergeMid = fronted;
       fo.useKvCache = false;
       fo.captureLayers = phys_layers;
-      braid::ForwardOutput out;
+      choir::ForwardOutput out;
       std::string err;
       if (!engine_.forward(batch_ids, B_in, S, {}, {}, fo, out, &err)) {
-        throw std::runtime_error("Braid extract_residuals failed: " + err);
+        throw std::runtime_error("Choir extract_residuals failed: " + err);
       }
 
       std::vector<std::vector<float>> layer_mats;
@@ -1014,7 +1014,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     for (int r = 0; r < B_in; ++r) pre_ids.insert(pre_ids.end(), prompt_ids.begin(), prompt_ids.end());
 
     engine_.clearKvCache();
-    braid::ForwardOptions pre_opts;
+    choir::ForwardOptions pre_opts;
     pre_opts.useStrands = fronted;
     pre_opts.mergeMid = fronted;
     pre_opts.useKvCache = true;
@@ -1026,10 +1026,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     pre_opts.patch.replaceRmsMatched = true;
     pre_opts.patch.vecHost = req.residual.data();
 
-    braid::ForwardOutput out;
+    choir::ForwardOutput out;
     std::string err;
     if (!engine_.forward(pre_ids, B_in, int(prompt_ids.size()), {}, {}, pre_opts, out, &err)) {
-      throw std::runtime_error("Braid SelfIE prefill failed: " + err);
+      throw std::runtime_error("Choir SelfIE prefill failed: " + err);
     }
 
     SelfIEResult res;
@@ -1045,7 +1045,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       if (step + 1 >= max_tok) break;
 
       std::vector<int32_t> step_ids(B_in, sr.tokenId);
-      braid::ForwardOptions s_opts;
+      choir::ForwardOptions s_opts;
       s_opts.useStrands = fronted;
       s_opts.mergeMid = fronted;
       s_opts.useKvCache = true;
@@ -1103,19 +1103,19 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     for (int r = 0; r < B_in; ++r) pre_ids.insert(pre_ids.end(), prefix.begin(), prefix.end());
 
     engine_.clearKvCache();
-    braid::ForwardOptions pre_opts;
+    choir::ForwardOptions pre_opts;
     pre_opts.useStrands = fronted;
     pre_opts.mergeMid = fronted;
     pre_opts.useKvCache = true;
     pre_opts.posOffset = 0;
     pre_opts.captureLayers = phys_tap_layers;
 
-    braid::ForwardOutput out;
+    choir::ForwardOutput out;
     std::string err;
     if (!engine_.forward(pre_ids, B_in, int(prefix.size()), {}, {}, pre_opts, out, &err)) {
       sculpt_locks_ = saved_locks;
       sync_external_steers_locked();
-      throw std::runtime_error("Braid branch_steer prefill failed: " + err);
+      throw std::runtime_error("Choir branch_steer prefill failed: " + err);
     }
 
     // If impulse mode, clear the temporary pins right after the branch point prefill
@@ -1170,7 +1170,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
 
       if (step + 1 >= max_new) break;
       std::vector<int32_t> step_ids(B_in, sr.tokenId);
-      braid::ForwardOptions s_opts;
+      choir::ForwardOptions s_opts;
       s_opts.useStrands = fronted;
       s_opts.mergeMid = fronted;
       s_opts.useKvCache = true;
@@ -1236,15 +1236,15 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     for (int r = 0; r < B_in; ++r) batch_ids.insert(batch_ids.end(), ids.begin(), ids.end());
 
     engine_.clearKvCache();
-    braid::ForwardOptions fo;
+    choir::ForwardOptions fo;
     fo.useStrands = fronted;
     fo.mergeMid = fronted;
     fo.useKvCache = false;
     fo.captureLayers = layers;
-    braid::ForwardOutput out;
+    choir::ForwardOutput out;
     std::string err;
     if (!engine_.forward(batch_ids, B_in, S, {}, {}, fo, out, &err)) {
-      throw std::runtime_error("Braid run_logit_lens forward failed: " + err);
+      throw std::runtime_error("Choir run_logit_lens forward failed: " + err);
     }
 
     // Project final-layer normalized hidden states for trailing `max_pos` tokens -> final_probs
@@ -1258,7 +1258,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     std::vector<float> final_logits;
     if (!engine_.projectHiddenToLogits(final_rows.data(), max_pos, /*applyFinalNorm=*/false,
                                        final_logits, &err)) {
-      throw std::runtime_error("Braid run_logit_lens final LM head failed: " + err);
+      throw std::runtime_error("Choir run_logit_lens final LM head failed: " + err);
     }
     std::vector<std::vector<float>> final_probs(static_cast<size_t>(max_pos));
     for (int p = 0; p < max_pos; ++p) {
@@ -1291,7 +1291,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         }
         if (!engine_.projectHiddenToLogits(rows.data(), max_pos, /*applyFinalNorm=*/true,
                                            layer_logits, &err)) {
-          throw std::runtime_error("Braid run_logit_lens layer LM head failed: " + err);
+          throw std::runtime_error("Choir run_logit_lens layer LM head failed: " + err);
         }
       }
       for (int p = 0; p < max_pos; ++p) {
@@ -1339,7 +1339,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     auto eval_perturbed_at = [&](int layer_site, int p_pos, const float* vec, float scale,
                                  int cap_layer) -> std::vector<float> {
       engine_.clearKvCache();
-      braid::ForwardOptions fo;
+      choir::ForwardOptions fo;
       fo.useStrands = fronted;
       fo.mergeMid = fronted;
       fo.useKvCache = false;
@@ -1352,10 +1352,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
         fo.patch.replaceRmsMatched = false;
         fo.patch.vecHost = vec;
       }
-      braid::ForwardOutput out;
+      choir::ForwardOutput out;
       std::string err;
       if (!engine_.forward(batch_ids, B_in, S, {}, {}, fo, out, &err)) {
-        throw std::runtime_error("Braid Jacobian JVP forward failed: " + err);
+        throw std::runtime_error("Choir Jacobian JVP forward failed: " + err);
       }
       if (cap_layer == mcfg.numLayers - 1 && out.captured.find(cap_layer) == out.captured.end()) {
         return pool_strands_to_single(out.hiddenLast, S, D);
@@ -1548,13 +1548,13 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     float sc = req.scale;
     if (req.directional_ablate && src_l >= 0 && static_cast<int>(delta.size()) == D) {
       engine_.clearKvCache();
-      braid::ForwardOptions fo;
+      choir::ForwardOptions fo;
       fo.useStrands = fronted;
       fo.mergeMid = fronted;
       fo.useKvCache = false;
       fo.applyExternalSteer = false;
       fo.captureLayers = {src_l};
-      braid::ForwardOutput base_out;
+      choir::ForwardOutput base_out;
       std::string err;
       if (engine_.forward(batch_ids, B_in, S, {}, {}, fo, base_out, &err) &&
           base_out.captured.count(src_l)) {
@@ -1569,7 +1569,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     for (int& l : cap_layers) l = std::clamp(l, 0, L - 1);
 
     engine_.clearKvCache();
-    braid::ForwardOptions fo;
+    choir::ForwardOptions fo;
     fo.useStrands = fronted;
     fo.mergeMid = fronted;
     fo.useKvCache = false;
@@ -1582,7 +1582,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       fo.patch.replaceRmsMatched = false;
       fo.patch.vecHost = delta.data();
     }
-    braid::ForwardOutput fwd_out;
+    choir::ForwardOutput fwd_out;
     std::string err;
     if (!engine_.forward(batch_ids, B_in, S, {}, {}, fo, fwd_out, &err)) {
       return out;
@@ -1620,7 +1620,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
 
   // ── Optional Extensions ─────────────────────────────────────────────────────────────────────
 
-  BraidExtension* braid_ext() override { return this; }
+  ChoirExtension* choir_ext() override { return this; }
   LoopExtension* loop_ext() override { return this; }
 
   // LoopExtension
@@ -1640,7 +1640,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     engine_.setLoopPasses(passes);
   }
 
-  // BraidExtension
+  // ChoirExtension
   std::string state_json() const override {
     std::lock_guard<std::mutex> lk(mu_);
     json st = engine_.stateJson();
@@ -1708,7 +1708,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
  private:
   void require_loaded_locked() const {
     if (!engine_.isLoaded()) {
-      throw std::runtime_error("Braid backend is not loaded");
+      throw std::runtime_error("Choir backend is not loaded");
     }
     if (primary_device_ >= 0) cudaSetDevice(primary_device_);
   }
@@ -1724,10 +1724,10 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
   }
 
   void sync_external_steers_locked() {
-    std::vector<braid::ExternalSteerItem> items;
+    std::vector<choir::ExternalSteerItem> items;
     items.reserve(steering_specs_.size() + sculpt_locks_.size());
     for (const auto& s : steering_specs_) {
-      braid::ExternalSteerItem it;
+      choir::ExternalSteerItem it;
       it.direction = s.direction;
       it.strength = s.strength;
       it.layerStart = s.layer_start;
@@ -1737,7 +1737,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
       items.push_back(std::move(it));
     }
     for (const auto& l : sculpt_locks_) {
-      braid::ExternalSteerItem it;
+      choir::ExternalSteerItem it;
       it.direction = l.direction;
       it.strength = l.strength;
       it.layerStart = l.layer_start;
@@ -1759,7 +1759,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
     return tok.encodeWithSpecials(prompt.raw_text);
   }
 
-  void emit_captured_taps_locked(const braid::ForwardOutput& out,
+  void emit_captured_taps_locked(const choir::ForwardOutput& out,
                                  const std::vector<int>& tap_layers, bool use_strand_sheets,
                                  int S, int D, TapPhase phase, const std::vector<int32_t>& token_ids,
                                  int pos_offset, float eff_temp) {
@@ -1797,7 +1797,7 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
   ProfileConfig cfg_;
   ModelInfo info_;
   int primary_device_ = 0;
-  braid::BraidEngine engine_;
+  choir::ChoirEngine engine_;
   RSLensPack rs_pack_;
   TapStreamer* tap_streamer_ = nullptr;
 
@@ -1816,8 +1816,8 @@ class BraidBackend final : public ModelBackend, public BraidExtension, public Lo
 
 }  // namespace
 
-std::unique_ptr<ModelBackend> create_braid_backend(const ProfileConfig& cfg) {
-  return std::make_unique<BraidBackend>(cfg);
+std::unique_ptr<ModelBackend> create_choir_backend(const ProfileConfig& cfg) {
+  return std::make_unique<ChoirBackend>(cfg);
 }
 
 }  // namespace autobrane

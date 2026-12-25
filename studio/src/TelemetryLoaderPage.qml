@@ -24,7 +24,7 @@ Item {
     readonly property bool isLoaded: engine.activeModel === root.modelId || Boolean(tel && tel.loaded)
 
     readonly property bool isTieredMoE: root.modelId === "nemochonk" || root.modelId === "deepseek" || root.modelId === "cascade"
-    readonly property bool isLoopModel: root.modelId === "inkling" || root.modelId === "braid"
+    readonly property bool isLoopModel: root.modelId === "inkling" || root.modelId === "choir"
     readonly property bool supportsSpec: root.modelId === "qwen4" || root.modelId === "deepseek"
     readonly property bool supportsVision: root.modelId === "qwen4" || root.modelId === "muse"
     readonly property bool configDirty: Boolean(info && info.config_dirty)
@@ -62,7 +62,7 @@ Item {
     property bool decisionPmi: false
 
     function ctxPresets() {
-        if (root.modelId === "braid") {
+        if (root.modelId === "choir") {
             return [
                 { lbl: "2K",  val: 2048 },
                 { lbl: "4K",  val: 4096 },
@@ -93,13 +93,13 @@ Item {
         if (root.modelId === "nemochonk") return ["auto", "bf16", "fp8", "k8v4"]
         if (root.modelId === "deepseek")  return ["auto", "bf16", "fp8", "q4"]
         if (root.modelId === "inkling")   return ["auto", "bf16", "loopdelta"]
-        if (root.modelId === "braid")     return ["auto", "bf16", "tq4"]
+        if (root.modelId === "choir")     return ["auto", "bf16", "tq4"]
         return ["auto", "bf16", "fp8", "q4"]
     }
 
     function loopPresets() {
         if (root.modelId === "inkling") return [3, 4, 5]
-        if (root.modelId === "braid")   return [1, 2, 3, 4, 6, 8]
+        if (root.modelId === "choir")   return [1, 2, 3, 4, 6, 8]
         return []
     }
 
@@ -721,7 +721,7 @@ Item {
                             }
                         }
 
-                        // Recursive Loop Passes (Inkling & Braid live hot-swap!)
+                        // Recursive Loop Passes (Inkling & Choir live hot-swap!)
                         Row {
                             visible: root.isLoopModel
                             spacing: 4

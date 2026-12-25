@@ -26,7 +26,7 @@ Item {
     property color secondaryCol: theme.tabSecondary
     property color accentFgCol: theme.invertedFg
 
-    readonly property bool isBraid: modelId === "braid"
+    readonly property bool isChoir: modelId === "choir"
     readonly property var modelMeta: (engine.backends && engine.backends[modelId])
                                      ? engine.backends[modelId] : ({})
     readonly property bool loadedNow: engine.activeModel === modelId || Boolean(modelMeta && modelMeta.telemetry && modelMeta.telemetry.loaded)
@@ -57,23 +57,23 @@ Item {
         if (isActive) {
             autobranePage.refreshLocks()
             engine.fetchLora(modelId)
-            if (isBraid) {
-                engine.fetchBraidState()
-                engine.fetchBraidCheckpoints()
+            if (isChoir) {
+                engine.fetchChoirState()
+                engine.fetchChoirCheckpoints()
             }
         }
     }
 
     onLoadedNowChanged: {
-        if (loadedNow && isBraid) {
-            engine.fetchBraidState()
-            engine.fetchBraidCheckpoints()
+        if (loadedNow && isChoir) {
+            engine.fetchChoirState()
+            engine.fetchChoirCheckpoints()
         }
     }
 
     onCurrentSubPageChanged: {
-        if (isBraid && currentSubPage >= 8) {
-            engine.fetchBraidState()
+        if (isChoir && currentSubPage >= 8) {
+            engine.fetchChoirState()
         }
     }
 
@@ -107,10 +107,10 @@ Item {
             { id: "decisions", label: qsTr("Decisions"), head: qsTr("ZERO-TOKEN DECISION ENGINE"),
               tip: qsTr("Zero-output-token PMI rubric calibration and Continuous Auto-Think router.") }
         ]
-        if (isBraid) {
-            list.push({ id: "selves", label: qsTr("Selves"), head: qsTr("BRAID SELVES"),
+        if (isChoir) {
+            list.push({ id: "selves", label: qsTr("Selves"), head: qsTr("CHOIR SELVES"),
                         tip: qsTr("Per-stream StrandDelta state and toroidal self controls.") })
-            list.push({ id: "links",  label: qsTr("Links"),  head: qsTr("BRAID LINKS"),
+            list.push({ id: "links",  label: qsTr("Links"),  head: qsTr("CHOIR LINKS"),
                         tip: qsTr("Simplex energy routing weights and StrandLink topology.") })
         }
         return list
@@ -166,7 +166,7 @@ Item {
                         tipHeading: modelData.head
                         tip: modelData.tip
                         selected: ws.currentSubPage === index
-                        compact: ws.isBraid ? ws.width < 1380 : ws.width < 1220
+                        compact: ws.isChoir ? ws.width < 1380 : ws.width < 1220
                         Layout.fillHeight: true
                         accent: ws.accentCol
                         badge: {
@@ -373,8 +373,8 @@ Item {
                 accentFgCol: ws.accentFgCol
             }
 
-            BraidSelvesPage {
-                visible: ws.isBraid
+            ChoirSelvesPage {
+                visible: ws.isChoir
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol
@@ -384,8 +384,8 @@ Item {
                 accentFgCol: ws.accentFgCol
             }
 
-            BraidLinksPage {
-                visible: ws.isBraid
+            ChoirLinksPage {
+                visible: ws.isChoir
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol

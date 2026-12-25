@@ -10,7 +10,7 @@
 namespace autobrane {
 
 struct ProfileConfig {
-  std::string id;                   // "qwen4", "nemochonk", "deepseek", "muse", "inkling", "braid", "cascade"
+  std::string id;                   // "qwen4", "nemochonk", "deepseek", "muse", "inkling", "choir", "cascade"
   std::string family;               // Backend family identifier
   std::string display_name;         // Human-readable model name (e.g. "Qwen 4", "NVIDIA Nemotron Cascade 3")
   std::string model_id;             // Exposed OpenAI /v1/models ID

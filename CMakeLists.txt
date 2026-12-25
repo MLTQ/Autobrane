@@ -30,7 +30,7 @@ option(ENABLE_NEMOCHONK "Enable Mistral NemoChonk backend" ON)
 option(ENABLE_QWEN4     "Enable Qwen4 backend" ON)
 option(ENABLE_DEEPSEEK  "Enable DeepSeek-V4.1 backend" ON)
 option(ENABLE_INKLING   "Enable Inkling-2 backend" ON)
-option(ENABLE_BRAID     "Enable Braid Kotodama/Toroid inference backend" ON)
+option(ENABLE_CHOIR     "Enable Choir Kotodama/Toroid inference backend" ON)
 option(ENABLE_CASCADE   "Enable NVIDIA Nemotron Cascade 3 backend" ON)
 option(ENABLE_SIDECAR   "Compile optional sm_75+ secondary-GPU sidecar kernels" ON)
 

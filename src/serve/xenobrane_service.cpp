@@ -31,7 +31,7 @@ std::string theme_for_model(const std::string& id) {
   if (id == "deepseek") return "#38BDF8";
   if (id == "muse") return "#0866FF";
   if (id == "inkling") return "#F472B6";
-  if (id == "braid") return "#A78BFA";
+  if (id == "choir") return "#A78BFA";
   if (id == "cascade") return "#76B900";
   return "#F59E0B";
 }

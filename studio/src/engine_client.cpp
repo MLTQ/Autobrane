@@ -64,7 +64,7 @@ void EngineClient::initDefaultModelStubs() {
         {"deepseek", "deepseek_v4", "DeepSeek-V4.1", "deepseek-v4.1-flash", "", 8015, 60, 5120},
         {"muse", "muse_glimmer", "Meta Muse Glimmer 1.5", "Muse-Glimmer-1.5-30B-INT4", "", 8018, 52, 6656},
         {"inkling", "inkling", "Inkling-2", "inkling-2-mini-abliterated", "", 8013, 32, 3072},
-        {"braid", "braid", "Braid Toroid", "braid-toroid-520m", "", 8011, 32, 1024},
+        {"choir", "choir", "Choir Toroid", "choir-toroid-520m", "", 8011, 32, 1024},
         {"cascade", "nemotron_cascade", "NVIDIA Nemotron Cascade 3",
          "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
          "nvidia/Nemotron-Labs-Cascade-3-30B-A3B", 8019, 52, 2688},
@@ -91,7 +91,7 @@ void EngineClient::initDefaultModelStubs() {
         m_backends.insert(QString::fromUtf8(s.id), m);
     }
 
-    // Initialize clean default Braid state so the Braid pages render without undefined bindings.
+    // Initialize clean default Choir state so the Choir pages render without undefined bindings.
     QVariantList hear;
     QVariantList voff;
     QVariantList pres;
@@ -105,18 +105,18 @@ void EngineClient::initDefaultModelStubs() {
         pres.append(1);
         mix.append(0.2);
     }
-    m_braidState.insert(QStringLiteral("strand_k"), 5);
-    m_braidState.insert(QStringLiteral("strand_hear"), hear);
-    m_braidState.insert(QStringLiteral("value_off"), voff);
-    m_braidState.insert(QStringLiteral("present"), pres);
-    m_braidState.insert(QStringLiteral("mix"), mix);
-    m_braidState.insert(QStringLiteral("strand_cut"), false);
-    m_braidState.insert(QStringLiteral("strand_delta_off"), false);
-    m_braidState.insert(QStringLiteral("loop_passes"), 6);
-    m_braidState.insert(QStringLiteral("v7"), 0.0);
-    m_braidState.insert(QStringLiteral("vrep"), 0.0);
-    m_braidState.insert(QStringLiteral("vmargin"), 0.0);
-    m_braidState.insert(QStringLiteral("veos"), 0.0);
+    m_choirState.insert(QStringLiteral("strand_k"), 5);
+    m_choirState.insert(QStringLiteral("strand_hear"), hear);
+    m_choirState.insert(QStringLiteral("value_off"), voff);
+    m_choirState.insert(QStringLiteral("present"), pres);
+    m_choirState.insert(QStringLiteral("mix"), mix);
+    m_choirState.insert(QStringLiteral("strand_cut"), false);
+    m_choirState.insert(QStringLiteral("strand_delta_off"), false);
+    m_choirState.insert(QStringLiteral("loop_passes"), 6);
+    m_choirState.insert(QStringLiteral("v7"), 0.0);
+    m_choirState.insert(QStringLiteral("vrep"), 0.0);
+    m_choirState.insert(QStringLiteral("vmargin"), 0.0);
+    m_choirState.insert(QStringLiteral("veos"), 0.0);
 }
 
 void EngineClient::setApiBaseUrl(const QString &url) {
@@ -365,12 +365,12 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
         emit serverConfigChanged();
     emit statusChanged();
 
-    // Auto-refresh Braid state whenever Braid becomes active or is loaded without synced strand_k/aliases.
-    const bool braidLoaded = isModelLoaded(QStringLiteral("braid"));
-    if (braidLoaded && !m_braidStateInFlight &&
-        (prevActive != QStringLiteral("braid") || m_braidState.value(QStringLiteral("strand_k")).toInt(0) <= 0)) {
-        fetchBraidState();
-        fetchBraidCheckpoints();
+    // Auto-refresh Choir state whenever Choir becomes active or is loaded without synced strand_k/aliases.
+    const bool choirLoaded = isModelLoaded(QStringLiteral("choir"));
+    if (choirLoaded && !m_choirStateInFlight &&
+        (prevActive != QStringLiteral("choir") || m_choirState.value(QStringLiteral("strand_k")).toInt(0) <= 0)) {
+        fetchChoirState();
+        fetchChoirCheckpoints();
     }
 }
 
@@ -487,27 +487,27 @@ void EngineClient::ingestBuildJobsJson(const QJsonObject &obj) {
     emit xenoChanged();
 }
 
-void EngineClient::ingestBraidStateJson(const QJsonObject &obj) {
+void EngineClient::ingestChoirStateJson(const QJsonObject &obj) {
     QVariantMap next = obj.toVariantMap();
     for (auto it = next.constBegin(); it != next.constEnd(); ++it)
-        m_braidState.insert(it.key(), it.value());
+        m_choirState.insert(it.key(), it.value());
     // Flatten nested `control` object so QML reads present, mix, strand_hear, value_off, strand_cut, EGV directly.
     if (next.contains(QStringLiteral("control")) &&
         next.value(QStringLiteral("control")).canConvert<QVariantMap>()) {
         const QVariantMap ctrl = next.value(QStringLiteral("control")).toMap();
         for (auto it = ctrl.constBegin(); it != ctrl.constEnd(); ++it)
-            m_braidState.insert(it.key(), it.value());
+            m_choirState.insert(it.key(), it.value());
     }
     if (next.contains(QStringLiteral("link_mass")) &&
         next.value(QStringLiteral("link_mass")).canConvert<QVariantMap>()) {
         const QVariantMap lm = next.value(QStringLiteral("link_mass")).toMap();
-        if (!lm.isEmpty()) m_braidLinkMass = lm;
+        if (!lm.isEmpty()) m_choirLinkMass = lm;
     } else if (next.contains(QStringLiteral("last_link_mass")) &&
                next.value(QStringLiteral("last_link_mass")).canConvert<QVariantMap>()) {
         const QVariantMap lm = next.value(QStringLiteral("last_link_mass")).toMap();
-        if (!lm.isEmpty()) m_braidLinkMass = lm;
+        if (!lm.isEmpty()) m_choirLinkMass = lm;
     }
-    emit braidChanged();
+    emit choirChanged();
 }
 
 QVariantMap EngineClient::modelInfo(const QString &modelId) const {
@@ -540,7 +540,7 @@ QString EngineClient::spacePackPath(const QString &modelId) const {
 QVariantList EngineClient::legacyPortTable() const {
     static const QStringList kOrder = {QStringLiteral("qwen4"),     QStringLiteral("nemochonk"),
                                        QStringLiteral("deepseek"),  QStringLiteral("muse"),
-                                       QStringLiteral("inkling"),   QStringLiteral("braid"),
+                                       QStringLiteral("inkling"),   QStringLiteral("choir"),
                                        QStringLiteral("cascade")};
     QVariantList rows;
     for (const QString &id : kOrder) {
@@ -3328,25 +3328,25 @@ void EngineClient::injectSpaceAtomsForTest(const QString &modelId, const QVarian
     emit spaceAtomsReady(modelId, atoms);
 }
 
-void EngineClient::fetchBraidState() {
-    if (m_braidStateInFlight)
+void EngineClient::fetchChoirState() {
+    if (m_choirStateInFlight)
         return;
-    m_braidStateInFlight = true;
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/state"));
+    m_choirStateInFlight = true;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/state"));
     QNetworkReply *reply = m_net.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
-        m_braidStateInFlight = false;
+        m_choirStateInFlight = false;
         reply->deleteLater();
         if (reply->error() != QNetworkReply::NoError)
             return;
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (doc.isObject())
-            ingestBraidStateJson(doc.object());
+            ingestChoirStateJson(doc.object());
     });
 }
 
-void EngineClient::fetchBraidCheckpoints() {
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/checkpoints"));
+void EngineClient::fetchChoirCheckpoints() {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/checkpoints"));
     QNetworkReply *reply = m_net.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
@@ -3354,97 +3354,97 @@ void EngineClient::fetchBraidCheckpoints() {
             return;
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (doc.isObject()) {
-            m_braidCheckpoints =
+            m_choirCheckpoints =
                 doc.object().value(QStringLiteral("checkpoints")).toArray().toVariantList();
-            emit braidChanged();
+            emit choirChanged();
         }
     });
 }
 
-void EngineClient::patchBraidControl(const QVariantMap &patch) {
+void EngineClient::patchChoirControl(const QVariantMap &patch) {
     // Optimistically reflect local state so interactive toggles respond instantly.
     for (auto it = patch.constBegin(); it != patch.constEnd(); ++it)
-        m_braidState.insert(it.key(), it.value());
-    emit braidChanged();
+        m_choirState.insert(it.key(), it.value());
+    emit choirChanged();
 
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/control"));
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/control"));
     QNetworkReply *reply =
         m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(patch)).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() == QNetworkReply::NoError && doc.isObject())
-            ingestBraidStateJson(doc.object());
+            ingestChoirStateJson(doc.object());
     });
 }
 
 void EngineClient::runBraidWeave(const QVariantMap &reqMap) {
-    m_braidBusy = true;
-    emit braidChanged();
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/weave"));
+    m_choirBusy = true;
+    emit choirChanged();
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/weave"));
     req.setTransferTimeout(120000);
     QNetworkReply *reply =
         m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(reqMap)).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
-        m_braidBusy = false;
+        m_choirBusy = false;
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() != QNetworkReply::NoError) {
-            emit toast(tr("Braid weave failed: %1").arg(reply->errorString()), true);
+            emit toast(tr("Choir weave failed: %1").arg(reply->errorString()), true);
         } else if (doc.isObject()) {
             const QVariantMap m = doc.object().toVariantMap();
-            m_braidWeaveResult = m;
+            m_choirWeaveResult = m;
             if (m.contains(QStringLiteral("link_mass")))
-                m_braidLinkMass = m.value(QStringLiteral("link_mass")).toMap();
+                m_choirLinkMass = m.value(QStringLiteral("link_mass")).toMap();
         }
-        emit braidChanged();
+        emit choirChanged();
     });
 }
 
 void EngineClient::runBraidSelves(const QVariantMap &reqMap) {
-    m_braidBusy = true;
-    emit braidChanged();
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/selves"));
+    m_choirBusy = true;
+    emit choirChanged();
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/selves"));
     req.setTransferTimeout(120000);
     QNetworkReply *reply =
         m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(reqMap)).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
-        m_braidBusy = false;
+        m_choirBusy = false;
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() != QNetworkReply::NoError) {
-            emit toast(tr("Braid selves probe failed: %1").arg(reply->errorString()), true);
+            emit toast(tr("Choir selves probe failed: %1").arg(reply->errorString()), true);
         } else if (doc.isObject()) {
-            m_braidSelvesResult = doc.object().toVariantMap();
-            if (m_braidSelvesResult.contains(QStringLiteral("link_mass")))
-                m_braidLinkMass = m_braidSelvesResult.value(QStringLiteral("link_mass")).toMap();
+            m_choirSelvesResult = doc.object().toVariantMap();
+            if (m_choirSelvesResult.contains(QStringLiteral("link_mass")))
+                m_choirLinkMass = m_choirSelvesResult.value(QStringLiteral("link_mass")).toMap();
         }
-        emit braidChanged();
+        emit choirChanged();
     });
 }
 
 void EngineClient::runBraidLesion(const QVariantMap &reqMap) {
-    m_braidBusy = true;
-    emit braidChanged();
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/lesion"));
+    m_choirBusy = true;
+    emit choirChanged();
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/lesion"));
     req.setTransferTimeout(120000);
     QNetworkReply *reply =
         m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(reqMap)).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
-        m_braidBusy = false;
+        m_choirBusy = false;
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() != QNetworkReply::NoError) {
-            emit toast(tr("Braid lesion matrix failed: %1").arg(reply->errorString()), true);
+            emit toast(tr("Choir lesion matrix failed: %1").arg(reply->errorString()), true);
         } else if (doc.isObject()) {
-            m_braidLesionResult = doc.object().toVariantMap();
+            m_choirLesionResult = doc.object().toVariantMap();
         }
-        emit braidChanged();
+        emit choirChanged();
     });
 }
 
-void EngineClient::switchBraidCheckpoint(const QString &revision) {
-    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/braid/switch"));
+void EngineClient::switchChoirCheckpoint(const QString &revision) {
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/choir/switch"));
     QJsonObject body{{QStringLiteral("revision"), revision}};
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
     connect(reply, &QNetworkReply::finished, this, [this, reply, revision] {
@@ -3452,8 +3452,8 @@ void EngineClient::switchBraidCheckpoint(const QString &revision) {
         if (reply->error() != QNetworkReply::NoError) {
             emit toast(tr("Checkpoint switch failed: %1").arg(reply->errorString()), true);
         } else {
-            emit toast(tr("Switched Braid checkpoint -> %1").arg(revision), false);
-            fetchBraidState();
+            emit toast(tr("Switched Choir checkpoint -> %1").arg(revision), false);
+            fetchChoirState();
         }
     });
 }

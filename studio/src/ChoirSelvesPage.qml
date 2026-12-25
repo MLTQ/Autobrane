@@ -14,9 +14,9 @@ Item {
     property color accentFgCol: "white"
 
     readonly property var selfColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9"]
-    readonly property int strandK: Math.max(1, Number(engine.braidState.strand_k || 5))
-    readonly property var aliases: engine.braidState.aliases || []
-    readonly property bool isMuseChoir: (engine.braidState.torus_arch === "toroid_v2_muses") || aliases.length >= 9
+    readonly property int strandK: Math.max(1, Number(engine.choirState.strand_k || 5))
+    readonly property var aliases: engine.choirState.aliases || []
+    readonly property bool isMuseChoir: (engine.choirState.torus_arch === "toroid_v2_muses") || aliases.length >= 9
 
     property var selfTexts: [
         "Calliope: Every empire collapses when its archive forgets how to read itself.",
@@ -41,9 +41,9 @@ Item {
         return "S" + k
     }
 
-    // BraidEngine `present` is a list of active strand indices (empty [] = all active).
+    // ChoirEngine `present` is a list of active strand indices (empty [] = all active).
     function activeIndices() {
-        var p = engine.braidState.present || []
+        var p = engine.choirState.present || []
         if (!p || p.length === 0) {
             var all = []
             for (var i = 0; i < root.strandK; ++i) all.push(i)
@@ -53,7 +53,7 @@ Item {
     }
 
     function isPresent(k) {
-        var p = engine.braidState.present || []
+        var p = engine.choirState.present || []
         if (!p || p.length === 0) return true
         for (var i = 0; i < p.length; ++i) {
             if (Number(p[i]) === k) return true
@@ -71,17 +71,17 @@ Item {
             cur.push(k)
             cur.sort(function(a, b) { return a - b })
         }
-        engine.patchBraidControl({ present: cur })
+        engine.patchChoirControl({ present: cur })
     }
 
     function soloMuse(k) {
-        engine.patchBraidControl({ present: [k], strand_cut: true })
+        engine.patchChoirControl({ present: [k], strand_cut: true })
     }
 
     function enableAllChoir() {
         var all = []
         for (var i = 0; i < root.strandK; ++i) all.push(i)
-        engine.patchBraidControl({ present: all, strand_cut: false })
+        engine.patchChoirControl({ present: all, strand_cut: false })
     }
 
     function launchWeave() {
@@ -119,7 +119,7 @@ Item {
     }
 
     function buildWeaveRichHtml() {
-        var res = engine.braidWeaveResult
+        var res = engine.choirWeaveResult
         if (!res || !res.tokens || res.tokens.length === 0) return ""
         var out = ""
         for (var i = 0; i < res.tokens.length; ++i) {
@@ -158,7 +158,7 @@ Item {
                             text: root.isMuseChoir
                                   ? qsTr("Nine-Muse Toroid Choir  (%1 voices · %2 passes)")
                                       .arg(root.strandK)
-                                      .arg(engine.braidState.loop_passes || engine.braidState.torus_passes || 4)
+                                      .arg(engine.choirState.loop_passes || engine.choirState.torus_passes || 4)
                                   : qsTr("Multi-self choir  (%1 strands)").arg(root.strandK)
                             font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
                         }
@@ -170,8 +170,8 @@ Item {
                         }
                         Rectangle {
                             height: 24; width: 114; radius: 0; color: root.accentCol
-                            Text { anchors.centerIn: parent; text: engine.braidBusy ? qsTr("Weaving…") : qsTr("Weave Choir"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchWeave() }
+                            Text { anchors.centerIn: parent; text: engine.choirBusy ? qsTr("Weaving…") : qsTr("Weave Choir"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.choirBusy; onClicked: root.launchWeave() }
                         }
                     }
 
@@ -187,14 +187,14 @@ Item {
                                 text: "Why does a dead empire leave better architecture than a living bureaucracy?"
                                 font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                                 verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                onAccepted: if (!engine.braidBusy) root.launchWeave()
+                                onAccepted: if (!engine.choirBusy) root.launchWeave()
                             }
                         }
                     }
 
                     // Color-coded live Weave output (each token tinted by its winning Muse)
                     Rectangle {
-                        visible: Boolean(engine.braidWeaveResult && engine.braidWeaveResult.tokens && engine.braidWeaveResult.tokens.length > 0)
+                        visible: Boolean(engine.choirWeaveResult && engine.choirWeaveResult.tokens && engine.choirWeaveResult.tokens.length > 0)
                         Layout.fillWidth: true
                         Layout.preferredHeight: weaveOutCol.implicitHeight + 16
                         radius: 0
@@ -208,7 +208,7 @@ Item {
                                 Layout.fillWidth: true; spacing: 10
                                 Text {
                                     text: {
-                                        var r = engine.braidWeaveResult || {}
+                                        var r = engine.choirWeaveResult || {}
                                         var lc = r.lead_counts || []
                                         var tot = 0
                                         for (var i = 0; i < lc.length; ++i) tot += Number(lc[i])
@@ -223,8 +223,8 @@ Item {
                                     elide: Text.ElideRight; Layout.fillWidth: true
                                 }
                                 Text {
-                                    text: engine.braidWeaveResult && engine.braidWeaveResult.tok_per_s
-                                          ? (Number(engine.braidWeaveResult.tok_per_s).toFixed(1) + " tok/s")
+                                    text: engine.choirWeaveResult && engine.choirWeaveResult.tok_per_s
+                                          ? (Number(engine.choirWeaveResult.tok_per_s).toFixed(1) + " tok/s")
                                           : ""
                                     font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
                                 }
@@ -263,18 +263,18 @@ Item {
                         Item { Layout.fillWidth: true }
                         Rectangle {
                             height: 24; width: 104; radius: 0; color: root.accentCol
-                            Text { anchors.centerIn: parent; text: engine.braidBusy ? qsTr("Probing…") : qsTr("Probe logits"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchSelves(0) }
+                            Text { anchors.centerIn: parent; text: engine.choirBusy ? qsTr("Probing…") : qsTr("Probe logits"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentFgCol }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.choirBusy; onClicked: root.launchSelves(0) }
                         }
                         Rectangle {
                             height: 24; width: 104; radius: 0; color: root.secondaryCol
                             Text { anchors.centerIn: parent; text: qsTr("Generate 32T"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.cellCol }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchSelves(32) }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.choirBusy; onClicked: root.launchSelves(32) }
                         }
                         Rectangle {
                             height: 24; width: 118; radius: 0; color: root.cellCol; border.width: 1; border.color: root.accentCol
                             Text { anchors.centerIn: parent; text: qsTr("4-way lesion"); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentCol }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.braidBusy; onClicked: root.launchLesionMatrix() }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !engine.choirBusy; onClicked: root.launchLesionMatrix() }
                         }
                     }
 
@@ -381,9 +381,9 @@ Item {
                             Text { text: qsTr("Muse dial  ·  Presence, Solo & readout mix"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
                             Item { Layout.fillWidth: true }
                             Text {
-                                text: engine.braidState.strand_cut ? qsTr("LINKS CUT") : qsTr("LINKS LIVE")
+                                text: engine.choirState.strand_cut ? qsTr("LINKS CUT") : qsTr("LINKS LIVE")
                                 font.family: "monospace"; font.pixelSize: 10; font.bold: true
-                                color: engine.braidState.strand_cut ? theme.crimson : root.secondaryCol
+                                color: engine.choirState.strand_cut ? theme.crimson : root.secondaryCol
                             }
                         }
 
@@ -391,13 +391,13 @@ Item {
                             model: root.strandK
                             delegate: RowLayout {
                                 Layout.fillWidth: true; spacing: 6
-                                readonly property var mixArr: engine.braidState.mix || []
+                                readonly property var mixArr: engine.choirState.mix || []
                                 readonly property bool isPres: {
-                                    var _dep = engine.braidState
+                                    var _dep = engine.choirState
                                     return root.isPresent(index)
                                 }
                                 readonly property bool isSolo: {
-                                    var p = engine.braidState.present || []
+                                    var p = engine.choirState.present || []
                                     return p.length === 1 && Number(p[0]) === index
                                 }
                                 readonly property double mixVal: index < mixArr.length ? Number(mixArr[index]) : (1.0 / root.strandK)
@@ -434,10 +434,10 @@ Item {
                                 StudioSlider {
                                     Layout.fillWidth: true; from: 0.0; to: 1.0; value: mixVal
                                     onMoved: {
-                                        var m = (engine.braidState.mix || []).slice()
+                                        var m = (engine.choirState.mix || []).slice()
                                         while (m.length < root.strandK) m.push(1.0 / root.strandK)
                                         m[index] = value
-                                        engine.patchBraidControl({ mix: m })
+                                        engine.patchChoirControl({ mix: m })
                                     }
                                 }
                                 Text {
@@ -468,8 +468,8 @@ Item {
                                         anchors.fill: parent; anchors.margins: 6; spacing: 2
                                         Text { text: modelData.label; font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: root.secondaryCol }
                                         Text {
-                                            text: (engine.braidLesionResult && engine.braidLesionResult[modelData.key])
-                                                  ? JSON.stringify(engine.braidLesionResult[modelData.key])
+                                            text: (engine.choirLesionResult && engine.choirLesionResult[modelData.key])
+                                                  ? JSON.stringify(engine.choirLesionResult[modelData.key])
                                                   : qsTr("Run 4-Way Lesion to measure causal recall")
                                             font.pixelSize: 12; color: theme.textMuted
                                             elide: Text.ElideRight; Layout.fillWidth: true

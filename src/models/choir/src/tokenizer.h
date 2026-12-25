@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace braid {
+namespace choir {
 
 // Native C++ SmolLM2 Byte-Level BPE tokenizer (loads HuggingFace tokenizer.json directly, zero Qt).
 class BpeTokenizer {
@@ -41,4 +41,4 @@ private:
     uint64_t m_loadGen = 0;
 };
 
-} // namespace braid
+} // namespace choir

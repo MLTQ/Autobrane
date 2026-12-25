@@ -38,7 +38,7 @@ enum ModelCaps : uint64_t {
 };
 
 struct ModelInfo {
-  std::string id;               // Registry key: "qwen4", "nemochonk", "deepseek", "muse", "inkling", "braid", "cascade"
+  std::string id;               // Registry key: "qwen4", "nemochonk", "deepseek", "muse", "inkling", "choir", "cascade"
   std::string family;           // Architecture family
   std::string display_name;     // Model brand name (no runner slang)
   std::string model_id;         // OpenAI /v1/models ID
@@ -121,7 +121,7 @@ class ModelBackend {
   }
 
   // Optional family extensions
-  virtual BraidExtension* braid_ext() { return nullptr; }
+  virtual ChoirExtension* choir_ext() { return nullptr; }
   virtual LoopExtension* loop_ext() { return nullptr; }
   virtual LoraExtension* lora_ext() { return nullptr; }
 };
@@ -146,7 +146,7 @@ class BackendRegistry {
   std::map<std::string, BackendFactoryFn> factories_;
 };
 
-// Registers all compiled-in backends (muse_glimmer, nemochonk, qwen4, deepseek_v4, inkling, braid, nemotron_cascade).
+// Registers all compiled-in backends (muse_glimmer, nemochonk, qwen4, deepseek_v4, inkling, choir, nemotron_cascade).
 void register_builtin_backends();
 
 }  // namespace autobrane

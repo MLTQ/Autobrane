@@ -118,14 +118,14 @@ class EngineClient : public QObject {
     Q_PROPERTY(bool loomBusy READ loomBusy NOTIFY loomBusyChanged)
     Q_PROPERTY(bool loomAutobraneBusy READ loomAutobraneBusy NOTIFY loomAutobraneBusyChanged)
 
-    // Braid multi-self extension
-    Q_PROPERTY(QVariantMap braidState READ braidState NOTIFY braidChanged)
-    Q_PROPERTY(QVariantList braidCheckpoints READ braidCheckpoints NOTIFY braidChanged)
-    Q_PROPERTY(bool braidBusy READ braidBusy NOTIFY braidChanged)
-    Q_PROPERTY(QVariantMap braidWeaveResult READ braidWeaveResult NOTIFY braidChanged)
-    Q_PROPERTY(QVariantMap braidSelvesResult READ braidSelvesResult NOTIFY braidChanged)
-    Q_PROPERTY(QVariantMap braidLesionResult READ braidLesionResult NOTIFY braidChanged)
-    Q_PROPERTY(QVariantMap braidLinkMass READ braidLinkMass NOTIFY braidChanged)
+    // Choir multi-self extension
+    Q_PROPERTY(QVariantMap choirState READ choirState NOTIFY choirChanged)
+    Q_PROPERTY(QVariantList choirCheckpoints READ choirCheckpoints NOTIFY choirChanged)
+    Q_PROPERTY(bool choirBusy READ choirBusy NOTIFY choirChanged)
+    Q_PROPERTY(QVariantMap choirWeaveResult READ choirWeaveResult NOTIFY choirChanged)
+    Q_PROPERTY(QVariantMap choirSelvesResult READ choirSelvesResult NOTIFY choirChanged)
+    Q_PROPERTY(QVariantMap choirLesionResult READ choirLesionResult NOTIFY choirChanged)
+    Q_PROPERTY(QVariantMap choirLinkMass READ choirLinkMass NOTIFY choirChanged)
 
     // Universal PEFT LoRA Adapter Management (/v1/lora*)
     Q_PROPERTY(QVariantMap loraByModel READ loraByModel NOTIFY loraChanged)
@@ -232,13 +232,13 @@ public:
     bool loomBusy() const { return m_loomBusyCount > 0; }
     bool loomAutobraneBusy() const { return m_loomAutobraneBusy; }
 
-    QVariantMap braidState() const { return m_braidState; }
-    QVariantList braidCheckpoints() const { return m_braidCheckpoints; }
-    bool braidBusy() const { return m_braidBusy; }
-    QVariantMap braidWeaveResult() const { return m_braidWeaveResult; }
-    QVariantMap braidSelvesResult() const { return m_braidSelvesResult; }
-    QVariantMap braidLesionResult() const { return m_braidLesionResult; }
-    QVariantMap braidLinkMass() const { return m_braidLinkMass; }
+    QVariantMap choirState() const { return m_choirState; }
+    QVariantList choirCheckpoints() const { return m_choirCheckpoints; }
+    bool choirBusy() const { return m_choirBusy; }
+    QVariantMap choirWeaveResult() const { return m_choirWeaveResult; }
+    QVariantMap choirSelvesResult() const { return m_choirSelvesResult; }
+    QVariantMap choirLesionResult() const { return m_choirLesionResult; }
+    QVariantMap choirLinkMass() const { return m_choirLinkMass; }
     QVariantMap loraByModel() const { return m_loraByModel; }
     bool loraBusy() const { return m_loraBusy; }
 
@@ -449,14 +449,14 @@ public:
     Q_INVOKABLE void injectLoomAutobraneFlightForTest(const QString &modelId, const QVariantMap &meta,
                                                       const QByteArray &bf16Taps);
 
-    // Braid Multi-Self Extension API
-    Q_INVOKABLE void fetchBraidState();
-    Q_INVOKABLE void fetchBraidCheckpoints();
-    Q_INVOKABLE void patchBraidControl(const QVariantMap &patch);
+    // Choir Multi-Self Extension API
+    Q_INVOKABLE void fetchChoirState();
+    Q_INVOKABLE void fetchChoirCheckpoints();
+    Q_INVOKABLE void patchChoirControl(const QVariantMap &patch);
     Q_INVOKABLE void runBraidWeave(const QVariantMap &req);
     Q_INVOKABLE void runBraidSelves(const QVariantMap &req);
     Q_INVOKABLE void runBraidLesion(const QVariantMap &req);
-    Q_INVOKABLE void switchBraidCheckpoint(const QString &revision);
+    Q_INVOKABLE void switchChoirCheckpoint(const QString &revision);
 
     // Deterministic JSON ingestion helpers (also used directly in unit tests)
     void ingestStatusJson(const QJsonObject &obj);
@@ -466,7 +466,7 @@ public:
     void ingestSetupJobsJson(const QJsonObject &obj);
     void ingestBundlesJson(const QJsonObject &obj);
     void ingestBuildJobsJson(const QJsonObject &obj);
-    void ingestBraidStateJson(const QJsonObject &obj);
+    void ingestChoirStateJson(const QJsonObject &obj);
     void ingestSteeringJson(const QString &modelId, const QJsonObject &obj);
     void ingestSpaceJobsJson(const QJsonObject &obj);
     void ingestAutobraneJobsJson(const QJsonObject &obj);
@@ -499,7 +499,7 @@ signals:
     void autobraneJobsChanged();
     void autobranePackReady(const QString &modelId, const QString &path);
     void xenoChanged();
-    void braidChanged();
+    void choirChanged();
     void loraChanged();
 
     void logitLensReady(const QString &modelId, const QVariantMap &result);
@@ -654,14 +654,14 @@ private:
     int m_loomBusyCount = 0;
     bool m_loomAutobraneBusy = false;
 
-    QVariantMap m_braidState;
-    QVariantList m_braidCheckpoints;
-    bool m_braidBusy = false;
-    QVariantMap m_braidWeaveResult;
-    QVariantMap m_braidSelvesResult;
-    QVariantMap m_braidLesionResult;
-    QVariantMap m_braidLinkMass;
-    bool m_braidStateInFlight = false;
+    QVariantMap m_choirState;
+    QVariantList m_choirCheckpoints;
+    bool m_choirBusy = false;
+    QVariantMap m_choirWeaveResult;
+    QVariantMap m_choirSelvesResult;
+    QVariantMap m_choirLesionResult;
+    QVariantMap m_choirLinkMass;
+    bool m_choirStateInFlight = false;
     QVariantMap m_loraByModel;
     bool m_loraBusy = false;
 

@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-namespace braid {
+namespace choir {
 
 // Pure C++ interface to CUDA/cuBLAS inference & mechinterp kernels.
 // All BF16 device buffers are typed as uint16_t* (raw 16-bit IEEE bfloat16 representation).
@@ -237,7 +237,7 @@ void kMuseLinkMixBF16(void *stream,
                       const float *hearMask, const float *gateU,
                       uint16_t *C, int B_ep, int K, int S, int R);
 
-// Braid-1.15B MuseLink v2 exact parity:
+// Choir-1.15B MuseLink v2 exact parity:
 // c[b,k,s,r] = tanh(sum_{j!=k} hearMask[k,j] * (J_sym + J_asym)[k,j] * M[b,j,s,r]) * sigmoid(gateU[k,r])
 void kMuseLinkMixV2BF16(void *stream,
                         const uint16_t *M, const float *jSym, const float *jAsym,
@@ -268,4 +268,4 @@ void kDirectionalAblateBF16(void *stream, uint16_t *dst, const float *unitDirF32
 void kAddRmsScaledVecBF16(void *stream, uint16_t *dst, const float *vecF32,
                           int N_rows, int D, float scale);
 
-} // namespace braid
+} // namespace choir

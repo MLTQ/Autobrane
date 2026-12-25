@@ -15,7 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace braid {
+namespace choir {
 
 struct ModelConfig {
     int hiddenSize = 1024;
@@ -79,7 +79,7 @@ struct TorusLayerDelta {
     uint16_t *downA = nullptr; // v1: [maxPasses, r, FFN]| v2: [K, r, FFN]
     uint16_t *downB = nullptr; // v1: [maxPasses, D, r]  | v2: [K, D, r]
     int rank = 0;
-    // Braid-800M Private SwiGLU Muse Expert FFN
+    // Choir-800M Private SwiGLU Muse Expert FFN
     uint16_t *ffnGate = nullptr; // [K, ffnSize, D]
     uint16_t *ffnUp   = nullptr; // [K, ffnSize, D]
     uint16_t *ffnDown = nullptr; // [K, D, ffnSize]
@@ -130,7 +130,7 @@ struct TorusWeights {
 
     // Phase-2 Nine Greek Muses Toroid Choir overlay (torus_arch == "toroid_v2_muses")
     bool musePresent = false;
-    bool museLinkV2 = false;           // Braid-1.15B exact parity: tanh(J@m)*sig(u) post-blend
+    bool museLinkV2 = false;           // Choir-1.15B exact parity: tanh(J@m)*sig(u) post-blend
     int museK = 0;
     int museDeltaRank = 32;
     int museLinkRank = 64;
@@ -269,10 +269,10 @@ struct ForwardOutput {
     int xenoNumTaps = 0;
 };
 
-class BraidEngine {
+class ChoirEngine {
 public:
-    BraidEngine();
-    ~BraidEngine();
+    ChoirEngine();
+    ~ChoirEngine();
 
     bool init(const std::string &repoRoot, int preferredGpu = -1, std::string *err = nullptr);
     void shutdown();
@@ -319,7 +319,7 @@ public:
     bool projectHiddenToLogits(const float *hiddenF32, int nRows, bool applyFinalNorm,
                                std::vector<float> &logitsOut, std::string *err = nullptr);
 
-    // Sampling helper (public so BraidBackend::generate can reuse exact sampler + lexotomy)
+    // Sampling helper (public so ChoirBackend::generate can reuse exact sampler + lexotomy)
     struct SampleResult {
         int32_t tokenId = 0;
         float entropy = 0.0f;
@@ -330,7 +330,7 @@ public:
                                  float repPenalty, const std::vector<int32_t> &seen,
                                  uint64_t &rngState) const;
 
-    // High-level endpoints matching Braid UI & API 1:1
+    // High-level endpoints matching Choir UI & API 1:1
     using XenoTapCallback = std::function<void(const std::vector<float> &tapsNxH,
                                                int numTaps, int hiddenDim,
                                                int tokenId, const std::string &tokText,
@@ -348,14 +348,14 @@ public:
     nlohmann::json runLesion(const nlohmann::json &req);
     nlohmann::json runLensTrace(const nlohmann::json &req);
 
-    // Affect Lab (in braid_analysis.cpp)
+    // Affect Lab (in choir_analysis.cpp)
     bool ensureAffectBank(std::string *err = nullptr,
                           std::function<void(const std::string &)> logCb = nullptr);
     nlohmann::json affectBankJson() const;
     void setAffectMatrix(const nlohmann::json &patch);
     nlohmann::json runAffectPreview(const nlohmann::json &req);
 
-    // EGV Lever Bank (in braid_analysis.cpp)
+    // EGV Lever Bank (in choir_analysis.cpp)
     bool ensureEgvBank(std::string *err = nullptr,
                        std::function<void(const std::string &)> logCb = nullptr);
     nlohmann::json egvInfoJson() const;
@@ -518,4 +518,4 @@ private:
     XenoTapCallback m_xenoTapCb;
 };
 
-} // namespace braid
+} // namespace choir

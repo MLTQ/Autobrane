@@ -169,7 +169,7 @@ The one scientifically faithful way to render un-emitted activations as coherent
   2. **Knockout Fork:** Directionally ablate the winning circuit via `branch_steer` (`directional_ablate = true`) so the model's own weights reveal its fallback trajectory.
   3. **De-Inhibition / Atom-Rescue Fork:** Ablate the suppressing direction or boost a Lane-2/3 suppressed full-$H$ direction / `ξ`-atom.
 - **Mandatory Anti-LARP Control:** Every causal Loom branch reports its intervention spec, branch perplexity (to detect steering collapse immediately), and supports a side-by-side **Matched-Norm Random Orthogonal Control** fork + KL-divergence ratio.
-- **Cross-Model Sidecar Translation (Future Braid Track):** Rather than zero-shot lifting through 64D, a dedicated multi-strand **Braid** translator trained with hard-negative `[NO_SIGNAL / SUB-THRESHOLD]` abstention controls and round-trip causal consistency loss can eventually narrate high-SNR trajectories in real time on a sidecar GPU.
+- **Cross-Model Sidecar Translation (Future Choir Track):** Rather than zero-shot lifting through 64D, a dedicated multi-strand **Choir** translator trained with hard-negative `[NO_SIGNAL / SUB-THRESHOLD]` abstention controls and round-trip causal consistency loss can eventually narrate high-SNR trajectories in real time on a sidecar GPU.
 
 ---
 

@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
     for (const auto& f : autobrane::BackendRegistry::instance().families()) {
       std::cout << " " << f;
     }
-    std::cout << "\nUsage: autobrane-bench --model <qwen4|nemochonk|deepseek|muse|inkling|braid|cascade> [--prompt ...] [--max-tokens 64]\n";
+    std::cout << "\nUsage: autobrane-bench --model <qwen4|nemochonk|deepseek|muse|inkling|choir|cascade> [--prompt ...] [--max-tokens 64]\n";
     return 0;
   }
 

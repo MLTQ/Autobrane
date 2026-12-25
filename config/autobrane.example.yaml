@@ -108,18 +108,18 @@ models:
     legacy_port: 8013
     provider_aliases: ["inkling", "custom:inkling"]
 
-  - id: "braid"
-    family: "braid"
-    display_name: "Braid Toroid"
-    model_id: "braid-toroid-520m"
-    model_dir: "~/.local/share/autobrane/models/braid-520m-chat"
+  - id: "choir"
+    family: "choir"
+    display_name: "Choir Toroid"
+    model_id: "choir-toroid-520m"
+    model_dir: "~/.local/share/autobrane/models/choir-520m-chat"
     preferred_primary_gpu: -1
     max_ctx: 4096
     loop_passes: 6
     kv_format: "bf16"
     experts_quant: "bf16"
     legacy_port: 8011
-    provider_aliases: ["braid", "toroid", "custom:braid"]
+    provider_aliases: ["choir", "toroid", "custom:choir"]
 
   - id: "cascade"
     family: "nemotron_cascade"

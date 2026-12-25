@@ -68,7 +68,7 @@ struct LoraDescriptor {
   std::filesystem::path path;
   std::filesystem::path weights_path;
   std::string base_model;
-  std::string model_family;  // "inkling", "qwen4", "nemochonk", "deepseek_v4", "muse_glimmer", "braid", "nemotron_cascade", or ""
+  std::string model_family;  // "inkling", "qwen4", "nemochonk", "deepseek_v4", "muse_glimmer", "choir", "nemotron_cascade", or ""
   int rank = 0;
   float alpha = 0.0f;
   bool use_rslora = false;

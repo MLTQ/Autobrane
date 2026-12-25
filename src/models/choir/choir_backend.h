@@ -7,6 +7,6 @@
 
 namespace autobrane {
 
-std::unique_ptr<ModelBackend> create_braid_backend(const ProfileConfig& cfg);
+std::unique_ptr<ModelBackend> create_choir_backend(const ProfileConfig& cfg);
 
 }  // namespace autobrane

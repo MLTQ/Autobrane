@@ -200,7 +200,7 @@ Item {
 
     property bool opticsExpanded: false
 
-    // ── Strand models (Braid Muses, Kotodama Strands, any K-strand model): Trunk / Strands / Mix ──
+    // ── Strand models (Choir Muses, Kotodama Strands, any K-strand model): Trunk / Strands / Mix ──
     // The backend streams K + 2 sheets: [Trunk, Strand_0 .. Strand_{K-1}, Mix].
     readonly property var strandPalette: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA",
                                           "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#60A5FA",
@@ -345,10 +345,10 @@ Item {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // ── Far-Left Vertical Cortical Layer Depth Rail (widens for 10-sheet Braid Muse Choir) ──
+                // ── Far-Left Vertical Cortical Layer Depth Rail (widens for 10-sheet Choir Muse Choir) ──
                 Rectangle {
-                    readonly property var braidMuseColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#C084FC"]
-                    readonly property bool isMuseStack: root.modelId === "braid" && flight.numTaps >= 10
+                    readonly property var choirMuseColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#C084FC"]
+                    readonly property bool isMuseStack: root.modelId === "choir" && flight.numTaps >= 10
                     visible: !root.isStrandModel
                     Layout.preferredWidth: isMuseStack ? 110 : 76
                     Layout.fillHeight: true
@@ -442,7 +442,7 @@ Item {
                                         color: isCur ? theme.hover : (tickMa.containsMouse ? theme.hover : "transparent")
 
                                         Rectangle {
-                                            readonly property bool showMuseBar: root.modelId === "braid" && nL >= 10
+                                            readonly property bool showMuseBar: root.modelId === "choir" && nL >= 10
                                             readonly property var musePalette: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9", "#C084FC"]
                                             visible: isCur || showMuseBar
                                             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
@@ -605,7 +605,7 @@ Item {
                             anchors.margins: 5
                             spacing: 6
 
-                            // Trunk / Strands / Mix selector (any strand model: Braid Muses, Kotodama Strands, ...)
+                            // Trunk / Strands / Mix selector (any strand model: Choir Muses, Kotodama Strands, ...)
                             Row {
                                 objectName: "strandViewBar"
                                 visible: root.isStrandModel

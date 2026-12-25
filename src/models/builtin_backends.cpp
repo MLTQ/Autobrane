@@ -18,8 +18,8 @@
 #ifdef AUTOBRANE_ENABLE_INKLING
 #include "models/inkling/inkling_backend.h"
 #endif
-#ifdef AUTOBRANE_ENABLE_BRAID
-#include "models/braid/braid_backend.h"
+#ifdef AUTOBRANE_ENABLE_CHOIR
+#include "models/choir/choir_backend.h"
 #endif
 
 namespace autobrane {
@@ -44,8 +44,9 @@ void register_builtin_backends() {
 #ifdef AUTOBRANE_ENABLE_INKLING
   reg.register_family("inkling", create_inkling_backend);
 #endif
-#ifdef AUTOBRANE_ENABLE_BRAID
-  reg.register_family("braid", create_braid_backend);
+#ifdef AUTOBRANE_ENABLE_CHOIR
+  reg.register_family("choir", create_choir_backend);
+  reg.register_family("braid", create_choir_backend);
 #endif
 }
 

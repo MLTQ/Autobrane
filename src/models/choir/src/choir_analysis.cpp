@@ -1,4 +1,4 @@
-#include "braid_engine.h"
+#include "choir_engine.h"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 #include <numeric>
 #include <vector>
 
-namespace braid {
+namespace choir {
 
 namespace {
 
@@ -280,7 +280,7 @@ static const std::vector<AxisPrompts> &affectCatalog() {
 
 // ── [7] LENS: 3D Surprisal Sphere, Waveform, Depth Bifurcation, Cohesion ──────
 
-nlohmann::json BraidEngine::runLensTrace(const nlohmann::json &req) {
+nlohmann::json ChoirEngine::runLensTrace(const nlohmann::json &req) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
     nlohmann::json res = nlohmann::json::object();
@@ -588,7 +588,7 @@ nlohmann::json BraidEngine::runLensTrace(const nlohmann::json &req) {
 
 // ── [8] AFFECT: Native Contrastive Affect Bank + Per-Strand Emotional Steering ─
 
-bool BraidEngine::ensureAffectBank(std::string *err, std::function<void(const std::string &)> logCb) {
+bool ChoirEngine::ensureAffectBank(std::string *err, std::function<void(const std::string &)> logCb) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
     if (!m_loaded) {
@@ -739,7 +739,7 @@ bool BraidEngine::ensureAffectBank(std::string *err, std::function<void(const st
     return true;
 }
 
-void BraidEngine::syncAffectToGpu() {
+void ChoirEngine::syncAffectToGpu() {
     gpuBindDevice(m_gpu.deviceId);
     if (!m_affectLoaded || !m_loaded) {
         m_affectActive = false;
@@ -791,7 +791,7 @@ void BraidEngine::syncAffectToGpu() {
     }
 }
 
-void BraidEngine::setAffectMatrix(const nlohmann::json &patch) {
+void ChoirEngine::setAffectMatrix(const nlohmann::json &patch) {
     bool needBuild = false;
     {
         std::lock_guard<std::mutex> lk(m_mutex);
@@ -820,7 +820,7 @@ void BraidEngine::setAffectMatrix(const nlohmann::json &patch) {
     }
 }
 
-nlohmann::json BraidEngine::affectBankJson() const {
+nlohmann::json ChoirEngine::affectBankJson() const {
     std::lock_guard<std::mutex> lk(m_mutex);
     nlohmann::json o = nlohmann::json::object();
     o["bank_loaded"] = m_affectLoaded;
@@ -848,7 +848,7 @@ nlohmann::json BraidEngine::affectBankJson() const {
     return o;
 }
 
-nlohmann::json BraidEngine::runAffectPreview(const nlohmann::json &req) {
+nlohmann::json ChoirEngine::runAffectPreview(const nlohmann::json &req) {
     if (!m_loaded) return nlohmann::json{{"error", "No model loaded"}};
     if (!m_affectLoaded) ensureAffectBank();
     return runWeave(req);
@@ -856,7 +856,7 @@ nlohmann::json BraidEngine::runAffectPreview(const nlohmann::json &req) {
 
 // ── [4] LEVERS: Native EGV Bank Builder (V7, Vrep⊥V7, Vmargin⊥, Veos⊥) ───────
 
-bool BraidEngine::ensureEgvBank(std::string *err, std::function<void(const std::string &)> logCb) {
+bool ChoirEngine::ensureEgvBank(std::string *err, std::function<void(const std::string &)> logCb) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
     if (!m_loaded) {
@@ -1007,7 +1007,7 @@ bool BraidEngine::ensureEgvBank(std::string *err, std::function<void(const std::
     return true;
 }
 
-nlohmann::json BraidEngine::egvInfoJson() const {
+nlohmann::json ChoirEngine::egvInfoJson() const {
     std::lock_guard<std::mutex> lk(m_mutex);
     return nlohmann::json{
         {"loaded", m_egvLoaded},
@@ -1016,4 +1016,4 @@ nlohmann::json BraidEngine::egvInfoJson() const {
     };
 }
 
-} // namespace braid
+} // namespace choir

@@ -97,8 +97,8 @@ void Theme::initTabPalettes() {
          QStringLiteral("#F472B6"), QStringLiteral("#A855F7"),
          QStringLiteral("#BE185D"), QStringLiteral("#7E22CE")},
 
-        {QStringLiteral("braid"), QStringLiteral("Braid Toroid"), QStringLiteral("BRD"),
-         QStringLiteral("logo_braid"),
+        {QStringLiteral("choir"), QStringLiteral("Choir Toroid"), QStringLiteral("CHR"),
+         QStringLiteral("logo_choir"),
          QStringLiteral("#A78BFA"), QStringLiteral("#38BDF8"),
          QStringLiteral("#4F46E5"), QStringLiteral("#0284C7")},
 

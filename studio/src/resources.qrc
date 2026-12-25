@@ -23,8 +23,8 @@
         <file alias="ConsolePage.qml">ConsolePage.qml</file>
         <file alias="LoomPage.qml">LoomPage.qml</file>
         <file alias="DecisionLabPage.qml">DecisionLabPage.qml</file>
-        <file alias="BraidSelvesPage.qml">BraidSelvesPage.qml</file>
-        <file alias="BraidLinksPage.qml">BraidLinksPage.qml</file>
+        <file alias="ChoirSelvesPage.qml">ChoirSelvesPage.qml</file>
+        <file alias="ChoirLinksPage.qml">ChoirLinksPage.qml</file>
 
         <file alias="assets/autobrane.svg">assets/autobrane.svg</file>
         <file alias="assets/autobrane_mark.svg">assets/autobrane_mark.svg</file>
@@ -33,7 +33,7 @@
         <file alias="assets/logo_deepseek.svg">assets/logo_deepseek.svg</file>
         <file alias="assets/logo_meta.svg">assets/logo_meta.svg</file>
         <file alias="assets/logo_inkling.svg">assets/logo_inkling.svg</file>
-        <file alias="assets/logo_braid.svg">assets/logo_braid.svg</file>
+        <file alias="assets/logo_choir.svg">assets/logo_choir.svg</file>
         <file alias="assets/logo_nvidia.svg">assets/logo_nvidia.svg</file>
 
         <file alias="assets/ic_power.svg">assets/ic_power.svg</file>

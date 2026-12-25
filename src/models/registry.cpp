@@ -50,7 +50,7 @@ std::string detect_checkpoint_family(const std::filesystem::path& model_dir) {
         return "inkling";
       }
       if (j.contains("torus_arch") || j.contains("strand_k") || j.contains("attn_res")) {
-        return "braid";
+        return "choir";
       }
     } catch (...) {
     }

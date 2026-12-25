@@ -1,4 +1,4 @@
-#include "braid_engine.h"
+#include "choir_engine.h"
 
 #include <algorithm>
 #include <chrono>
@@ -12,7 +12,7 @@
 #include <random>
 #include <unordered_set>
 
-namespace braid {
+namespace choir {
 
 namespace {
 
@@ -71,7 +71,7 @@ static uint16_t *uploadTensorBF16(const SafeTensorsFile &st, const std::string &
     if (!src) return nullptr;
     size_t n = size_t(m->numel());
     if (expectedElems > 0 && n != expectedElems) {
-        fprintf(stderr, "[braid] Shape mismatch for %s: got %zu, expected %zu\n", key.c_str(), n, expectedElems);
+        fprintf(stderr, "[choir] Shape mismatch for %s: got %zu, expected %zu\n", key.c_str(), n, expectedElems);
     }
     uint16_t *dst = static_cast<uint16_t *>(gpuAlloc(n * sizeof(uint16_t)));
     if (m->dtype == "BF16") {
@@ -141,29 +141,29 @@ static float randUniform01(uint64_t &state) {
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
 
-BraidEngine::BraidEngine() = default;
+ChoirEngine::ChoirEngine() = default;
 
-BraidEngine::~BraidEngine() {
+ChoirEngine::~ChoirEngine() {
     shutdown();
 }
 
-void BraidEngine::emitLog(const std::string &msg) {
+void ChoirEngine::emitLog(const std::string &msg) {
     if (m_logCb) m_logCb(msg);
 }
 
-void BraidEngine::setExtraSearchRoots(const std::vector<std::string> &roots) {
+void ChoirEngine::setExtraSearchRoots(const std::vector<std::string> &roots) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_extraRoots = roots;
 }
 
-int BraidEngine::activeLoopPasses() const {
+int ChoirEngine::activeLoopPasses() const {
     std::lock_guard<std::mutex> lk(m_mutex);
     if (m_ctrl.loopMode == "none") return 1;
     if (m_ctrl.loopPasses > 0) return m_ctrl.loopPasses;
     return std::max(1, m_cfg.torusPasses);
 }
 
-void BraidEngine::setLoopPasses(int passes) {
+void ChoirEngine::setLoopPasses(int passes) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_ctrl.loopPasses = std::clamp(passes, 1, 64);
     if (m_ctrl.loopPasses <= 1) {
@@ -175,7 +175,7 @@ void BraidEngine::setLoopPasses(int passes) {
     }
 }
 
-bool BraidEngine::init(const std::string &repoRoot, int preferredGpu, std::string *err) {
+bool ChoirEngine::init(const std::string &repoRoot, int preferredGpu, std::string *err) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_repoRoot = repoRoot;
     if (!gpuInit(m_gpu, preferredGpu, err)) {
@@ -198,7 +198,7 @@ bool BraidEngine::init(const std::string &repoRoot, int preferredGpu, std::strin
     return true;
 }
 
-void BraidEngine::freeExternalSteers() {
+void ChoirEngine::freeExternalSteers() {
     gpuBindDevice(m_gpu.deviceId);
     for (auto &s : m_extSteersGpu) {
         gpuFree(s.dVec);
@@ -206,7 +206,7 @@ void BraidEngine::freeExternalSteers() {
     m_extSteersGpu.clear();
 }
 
-void BraidEngine::shutdown() {
+void ChoirEngine::shutdown() {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
     freeModelWeights();
@@ -229,7 +229,7 @@ void BraidEngine::shutdown() {
     m_loaded = false;
 }
 
-void BraidEngine::freeModelWeights() {
+void ChoirEngine::freeModelWeights() {
     gpuFree(m_embedW); m_embedW = nullptr;
     gpuFree(m_finalNormW); m_finalNormW = nullptr;
     gpuFree(m_finalResQw); m_finalResQw = nullptr;
@@ -334,7 +334,7 @@ void BraidEngine::freeModelWeights() {
     m_loaded = false;
 }
 
-void BraidEngine::freeScratchAndCache() {
+void ChoirEngine::freeScratchAndCache() {
     gpuFree(m_dIds); m_dIds = nullptr;
     gpuFree(m_dTicks); m_dTicks = nullptr;
     for (int i = 0; i < 8; ++i) {
@@ -408,7 +408,7 @@ static bool hasCheckpointWeights(const std::string &dir) {
            std::filesystem::exists(std::filesystem::path(dir) / "overlay.safetensors", ec);
 }
 
-bool BraidEngine::resolveTokenizerPath(std::string &outPath, std::string *err,
+bool ChoirEngine::resolveTokenizerPath(std::string &outPath, std::string *err,
                                        std::function<void(const std::string &)>) const {
     std::error_code ec;
     namespace fs = std::filesystem;
@@ -446,7 +446,7 @@ bool BraidEngine::resolveTokenizerPath(std::string &outPath, std::string *err,
     }
 
     // 4. Fallback standard local locations
-    if (tryFile(fs::path(homeDir()) / "Code/Braid/tokenizer.json")) return true;
+    if (tryFile(fs::path(homeDir()) / "Code/Choir/tokenizer.json")) return true;
 
     if (err) {
         *err = "SmolLM2 tokenizer.json not found in model_dir, repoRoot, or HuggingFace cache (" +
@@ -455,7 +455,7 @@ bool BraidEngine::resolveTokenizerPath(std::string &outPath, std::string *err,
     return false;
 }
 
-bool BraidEngine::resolveModelDir(const std::string &rev, std::string &outDir, std::string *err,
+bool ChoirEngine::resolveModelDir(const std::string &rev, std::string &outDir, std::string *err,
                                   std::function<void(const std::string &)>) const {
     std::error_code ec;
     namespace fs = std::filesystem;
@@ -476,8 +476,8 @@ bool BraidEngine::resolveModelDir(const std::string &rev, std::string &outDir, s
             if (tryDir((fs::path(root) / "checkpoints" / name).string())) return true;
             if (tryDir((fs::path(root) / name).string())) return true;
         }
-        if (tryDir((fs::path(homeDir()) / "Code/Braid/checkpoints" / name).string())) return true;
-        if (tryDir((fs::path(homeDir()) / ".local/share/autobrane/models/braid" / name).string())) return true;
+        if (tryDir((fs::path(homeDir()) / "Code/Choir/checkpoints" / name).string())) return true;
+        if (tryDir((fs::path(homeDir()) / ".local/share/autobrane/models/choir" / name).string())) return true;
         if (err) *err = "Local checkpoint not found: " + name;
         return false;
     }
@@ -494,7 +494,7 @@ bool BraidEngine::resolveModelDir(const std::string &rev, std::string &outDir, s
         if (tryDir((fs::path(root) / "checkpoints" / rev).string())) return true;
         if (tryDir((fs::path(root) / rev).string())) return true;
     }
-    if (tryDir((fs::path(homeDir()) / "Code/Braid/checkpoints" / rev).string())) return true;
+    if (tryDir((fs::path(homeDir()) / "Code/Choir/checkpoints" / rev).string())) return true;
 
     // 4. HF local hub cache
     fs::path hubBase = fs::path(homeDir()) / ".cache/huggingface/hub/models--LuxiaSL--kotodama-strands-500m";
@@ -513,13 +513,13 @@ bool BraidEngine::resolveModelDir(const std::string &rev, std::string &outDir, s
     }
 
     if (err) {
-        *err = "Braid checkpoint '" + rev + "' not found locally or in HuggingFace cache (" +
+        *err = "Choir checkpoint '" + rev + "' not found locally or in HuggingFace cache (" +
                hubBase.string() + ")";
     }
     return false;
 }
 
-nlohmann::json BraidEngine::listAvailableModels() const {
+nlohmann::json ChoirEngine::listAvailableModels() const {
     nlohmann::json out = nlohmann::json::array();
     auto addEntry = [&](const std::string &id, const std::string &label, const std::string &kind,
                         int k, const std::string &role) {
@@ -545,7 +545,7 @@ nlohmann::json BraidEngine::listAvailableModels() const {
         scanDirs.push_back(fs::path(r) / "checkpoints");
         scanDirs.push_back(fs::path(r));
     }
-    scanDirs.push_back(fs::path(homeDir()) / "Code/Braid/checkpoints");
+    scanDirs.push_back(fs::path(homeDir()) / "Code/Choir/checkpoints");
 
     std::unordered_set<std::string> seen;
     for (const auto &ckptDir : scanDirs) {
@@ -571,7 +571,7 @@ nlohmann::json BraidEngine::listAvailableModels() const {
                 k = c.value("strand_k", 0);
             }
             nlohmann::json m;
-            if (readJsonFile((sub / "braid_meta.json").string(), m) && m.is_object()) {
+            if (readJsonFile((sub / "choir_meta.json").string(), m) && m.is_object()) {
                 std::string r = m.value("role", std::string());
                 if (!r.empty()) {
                     role = r;
@@ -590,7 +590,7 @@ nlohmann::json BraidEngine::listAvailableModels() const {
 
 // ── Model Loader ──────────────────────────────────────────────────────────────
 
-bool BraidEngine::loadModel(const std::string &revisionOrLocal, std::string *err,
+bool ChoirEngine::loadModel(const std::string &revisionOrLocal, std::string *err,
                             std::function<void(const std::string &)> logCb) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
@@ -623,7 +623,7 @@ bool BraidEngine::loadModel(const std::string &revisionOrLocal, std::string *err
     } else if (std::filesystem::exists(dir + "/overlay.safetensors", ec)) {
         if (baseModelRef.empty()) {
             nlohmann::json mf;
-            if (readJsonFile(dir + "/braid_meta.json", mf) && mf.is_object()) {
+            if (readJsonFile(dir + "/choir_meta.json", mf) && mf.is_object()) {
                 baseModelRef = mf.value("base_model", std::string("main"));
             } else {
                 baseModelRef = "main";
@@ -1035,7 +1035,7 @@ bool BraidEngine::loadModel(const std::string &revisionOrLocal, std::string *err
     return true;
 }
 
-bool BraidEngine::ensureScratch(int maxB, int maxS) {
+bool ChoirEngine::ensureScratch(int maxB, int maxS) {
     if (maxB <= m_scratchMaxB && maxS <= m_scratchMaxS) return true;
     int newB = std::max(maxB, std::max(m_cfg.strandK, 1));
     int newS = std::max(maxS, 256);
@@ -1130,7 +1130,7 @@ bool BraidEngine::ensureScratch(int maxB, int maxS) {
     return true;
 }
 
-bool BraidEngine::ensureKvCache(int maxB, int maxSeq, int maxPasses, int loopStart, int loopEnd) {
+bool ChoirEngine::ensureKvCache(int maxB, int maxSeq, int maxPasses, int loopStart, int loopEnd) {
     maxPasses = std::clamp(maxPasses, 1, 64);
     const int nL = m_cfg.numLayers;
     const int reqLS = (loopStart >= 0) ? loopStart : m_cfg.strandBandStart;
@@ -1195,7 +1195,7 @@ bool BraidEngine::ensureKvCache(int maxB, int maxSeq, int maxPasses, int loopSta
     return true;
 }
 
-void BraidEngine::resetKvCache() {
+void ChoirEngine::resetKvCache() {
     m_kvUsedTokens = 0;
     if (m_dLinkValidCache && m_kvMaxB > 0 && m_kvMaxSeq > 0) {
         gpuMemsetZero(m_dLinkValidCache, size_t(m_kvMaxB) * m_kvMaxSeq * sizeof(int32_t), m_gpu.stream);
@@ -1203,7 +1203,7 @@ void BraidEngine::resetKvCache() {
 }
 
 
-void BraidEngine::clearKvCache() {
+void ChoirEngine::clearKvCache() {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
     resetKvCache();
@@ -1211,12 +1211,12 @@ void BraidEngine::clearKvCache() {
 
 // ── Control State ─────────────────────────────────────────────────────────────
 
-ControlState BraidEngine::controlState() const {
+ControlState ChoirEngine::controlState() const {
     std::lock_guard<std::mutex> lk(m_mutex);
     return m_ctrl;
 }
 
-void BraidEngine::resetControl() {
+void ChoirEngine::resetControl() {
     m_ctrl = ControlState{};
     m_ctrl.energySteps = m_cfg.energySteps;
     m_hearDirty = true;
@@ -1224,7 +1224,7 @@ void BraidEngine::resetControl() {
     m_egvActive = false;
 }
 
-void BraidEngine::setExternalSteers(const std::vector<ExternalSteerItem> &items) {
+void ChoirEngine::setExternalSteers(const std::vector<ExternalSteerItem> &items) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_extSteersHost = items;
     freeExternalSteers();
@@ -1254,7 +1254,7 @@ void BraidEngine::setExternalSteers(const std::vector<ExternalSteerItem> &items)
     }
 }
 
-void BraidEngine::setLexotomy(const std::vector<int32_t> &tokenIds, const std::vector<float> &biases) {
+void ChoirEngine::setLexotomy(const std::vector<int32_t> &tokenIds, const std::vector<float> &biases) {
     std::lock_guard<std::mutex> lk(m_mutex);
     m_lexotomyBiases.clear();
     const size_t n = std::min(tokenIds.size(), biases.size());
@@ -1263,7 +1263,7 @@ void BraidEngine::setLexotomy(const std::vector<int32_t> &tokenIds, const std::v
     }
 }
 
-void BraidEngine::setControl(const nlohmann::json &patch) {
+void ChoirEngine::setControl(const nlohmann::json &patch) {
     bool needEgvBuild = false;
     bool hasAffectPatch = false;
     nlohmann::json affectPatch;
@@ -1406,7 +1406,7 @@ void BraidEngine::setControl(const nlohmann::json &patch) {
     }
 }
 
-void BraidEngine::applyExternalHooksAtLayer(int layerIdx, int passIdx, int B_run, int S, int D,
+void ChoirEngine::applyExternalHooksAtLayer(int layerIdx, int passIdx, int B_run, int S, int D,
                                             bool applySteer, const LayerPatchSpec &patch,
                                             const float *dPatchVec, bool hasCommittedStack,
                                             int nCommitted) {
@@ -1475,7 +1475,7 @@ void BraidEngine::applyExternalHooksAtLayer(int layerIdx, int passIdx, int B_run
     }
 }
 
-bool BraidEngine::projectHiddenToLogits(const float *hiddenF32, int nRows, bool applyFinalNorm,
+bool ChoirEngine::projectHiddenToLogits(const float *hiddenF32, int nRows, bool applyFinalNorm,
                                         std::vector<float> &logitsOut, std::string *err) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
@@ -1525,7 +1525,7 @@ bool BraidEngine::projectHiddenToLogits(const float *hiddenF32, int nRows, bool 
     return true;
 }
 
-void BraidEngine::syncControlToGpu() {
+void ChoirEngine::syncControlToGpu() {
     gpuBindDevice(m_gpu.deviceId);
     if (!m_hearDirty || m_cfg.strandK <= 0) return;
     int K = m_cfg.strandK;
@@ -1560,7 +1560,7 @@ void BraidEngine::syncControlToGpu() {
 
 // ── Core Forward Pass (Exact Block AttnRes + Strands + Full KV-Cache) ─────────
 
-bool BraidEngine::forward(const std::vector<int32_t> &ids,
+bool ChoirEngine::forward(const std::vector<int32_t> &ids,
                           int B_in, int S,
                           const std::vector<int32_t> &ticks,
                           const std::vector<int32_t> &valid,
@@ -2738,7 +2738,7 @@ bool BraidEngine::forward(const std::vector<int32_t> &ids,
 
 // ── Sampling & Geometric Health ───────────────────────────────────────────────
 
-BraidEngine::SampleResult BraidEngine::sampleNextToken(const float *logits, int V,
+ChoirEngine::SampleResult ChoirEngine::sampleNextToken(const float *logits, int V,
                                                        float temperature, int topK, float topP, float minP,
                                                        float repPenalty, const std::vector<int32_t> &seen,
                                                        uint64_t &rngState) const {
@@ -2832,7 +2832,7 @@ BraidEngine::SampleResult BraidEngine::sampleNextToken(const float *logits, int 
 }
 
 
-nlohmann::json BraidEngine::computeHealth(const std::vector<float> &vecs, int N, int D) {
+nlohmann::json ChoirEngine::computeHealth(const std::vector<float> &vecs, int N, int D) {
     nlohmann::json o = nlohmann::json::object();
     if (N < 2 || D <= 0) {
         o["rankme"] = 1.0;
@@ -2914,7 +2914,7 @@ nlohmann::json BraidEngine::computeHealth(const std::vector<float> &vecs, int N,
 
 // ── State JSON ────────────────────────────────────────────────────────────────
 
-nlohmann::json BraidEngine::formatLinkMassJson(const std::unordered_map<int, std::vector<std::vector<float>>> &lm) const {
+nlohmann::json ChoirEngine::formatLinkMassJson(const std::unordered_map<int, std::vector<std::vector<float>>> &lm) const {
     nlohmann::json out = nlohmann::json::object();
     for (const auto &kv : lm) {
         nlohmann::json bySrc = nlohmann::json::array();
@@ -2940,7 +2940,7 @@ nlohmann::json BraidEngine::formatLinkMassJson(const std::unordered_map<int, std
     return out;
 }
 
-nlohmann::json BraidEngine::stateJson() const {
+nlohmann::json ChoirEngine::stateJson() const {
     std::lock_guard<std::mutex> lk(m_mutex);
     nlohmann::json o = nlohmann::json::object();
     o["loaded"] = m_loaded;
@@ -3005,7 +3005,7 @@ nlohmann::json BraidEngine::stateJson() const {
 
 // ── [1] WEAVE: KV-Cached Fronted / Plain Generation ───────────────────────────
 
-nlohmann::json BraidEngine::runWeave(const nlohmann::json &req,
+nlohmann::json ChoirEngine::runWeave(const nlohmann::json &req,
                                      std::function<void(const nlohmann::json &)> tokenCb) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
@@ -3189,7 +3189,7 @@ nlohmann::json BraidEngine::runWeave(const nlohmann::json &req,
 
 // ── Live Multi-Depth Xenobrane Mean-Pooled Extraction ─────────────────────────
 
-nlohmann::json BraidEngine::extractXenoMeanTaps(const std::vector<std::string> &prompts,
+nlohmann::json ChoirEngine::extractXenoMeanTaps(const std::vector<std::string> &prompts,
                                                 std::vector<float> &outFlat,
                                                 int &outNumTaps, int &outHiddenDim,
                                                 std::function<void(int, int)> progressCb) {
@@ -3254,7 +3254,7 @@ nlohmann::json BraidEngine::extractXenoMeanTaps(const std::vector<std::string> &
 
 // ── [2] SELVES: Multi-Self Memory Lab ─────────────────────────────────────────
 
-nlohmann::json BraidEngine::runSelves(const nlohmann::json &req) {
+nlohmann::json ChoirEngine::runSelves(const nlohmann::json &req) {
     std::lock_guard<std::mutex> lk(m_mutex);
     gpuBindDevice(m_gpu.deviceId);
     nlohmann::json res = nlohmann::json::object();
@@ -3441,7 +3441,7 @@ nlohmann::json BraidEngine::runSelves(const nlohmann::json &req) {
 
 // ── [1] WEAVE 4-Way Lesion Matrix ─────────────────────────────────────────────
 
-nlohmann::json BraidEngine::runLesion(const nlohmann::json &req) {
+nlohmann::json ChoirEngine::runLesion(const nlohmann::json &req) {
     nlohmann::json res = nlohmann::json::object();
     if (!m_loaded) {
         res["error"] = "No model loaded";
@@ -3510,4 +3510,4 @@ nlohmann::json BraidEngine::runLesion(const nlohmann::json &req) {
     return res;
 }
 
-} // namespace braid
+} // namespace choir

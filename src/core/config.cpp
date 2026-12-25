@@ -275,45 +275,45 @@ AutobraneConfig build_default_config() {
     cfg.models.push_back(std::move(m));
   }
 
-  // 6. Braid / Kotodama Toroid (braid)
+  // 6. Choir / Kotodama Toroid (choir)
   {
     ProfileConfig m;
-    m.id = "braid";
-    m.family = "braid";
-    m.display_name = "Braid-1.15B Toroid";
-    m.model_id = "braid-1.15b-muses-chat";
+    m.id = "choir";
+    m.family = "choir";
+    m.display_name = "Choir-1.15B Toroid";
+    m.model_id = "choir-1.15b-muses-chat";
     m.model_dir = first_existing({
-        cfg.data_dir / "models/braid-1.15b-chat-muses",
-        home / "Code/Braid/checkpoints/braid-1.15b-chat-muses",
-        home / "Code/Braid/checkpoints/braid-1.15b-final",
-        cfg.data_dir / "models/braid-520m-chat",
-        cfg.data_dir / "models/braid",
-        home / "Code/Braid/checkpoints/braid-520m-chat",
-        home / "Code/Braid/checkpoints/braid-520m-base-80k",
+        cfg.data_dir / "models/choir-1.15b-chat-muses",
+        home / "Code/Choir/checkpoints/choir-1.15b-chat-muses",
+        home / "Code/Choir/checkpoints/choir-1.15b-final",
+        cfg.data_dir / "models/choir-520m-chat",
+        cfg.data_dir / "models/choir",
+        home / "Code/Choir/checkpoints/choir-520m-chat",
+        home / "Code/Choir/checkpoints/choir-520m-base-80k",
     });
     m.autobrane_pack_path = first_existing({
-        home / "Code/Braid/results/xenobrane/braid-1.15b-strand-11sheet-fhk-10k-256d-autobrane.bin",
-        home / "Code/Braid/results/xenobrane/braid-1.15b-choir-10sheet-fhk-10k-256d-autobrane.bin",
-        home / "Code/Braid/results/xenobrane/braid-1.15b-chat-muses-fhk-10k-256d-autobrane.bin",
-        cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k_256d-autobrane.bin",
-        cfg.data_dir / "xenobrane/autobrane_packs/braid-fhk-10k-autobrane.bin",
-        cfg.data_dir / "autobrane/braid-fhk-10000-autobrane.bin",
-        cfg.data_dir / "xenobrane/autobrane_packs/braid-frontier_xenobrane_10k-autobrane.bin",
-        home / "Code/Braid/results/xenobrane/braid-520m-chat-fhk-10k-xenobrane.bin",
-        home / "Code/Braid/results/xenobrane/braid-520m-fhk-10k-xenobrane.bin",
+        home / "Code/Choir/results/xenobrane/choir-1.15b-strand-11sheet-fhk-10k-256d-autobrane.bin",
+        home / "Code/Choir/results/xenobrane/choir-1.15b-choir-10sheet-fhk-10k-256d-autobrane.bin",
+        home / "Code/Choir/results/xenobrane/choir-1.15b-chat-muses-fhk-10k-256d-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/choir-frontier_xenobrane_10k_256d-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/choir-fhk-10k-autobrane.bin",
+        cfg.data_dir / "autobrane/choir-fhk-10000-autobrane.bin",
+        cfg.data_dir / "xenobrane/autobrane_packs/choir-frontier_xenobrane_10k-autobrane.bin",
+        home / "Code/Choir/results/xenobrane/choir-520m-chat-fhk-10k-xenobrane.bin",
+        home / "Code/Choir/results/xenobrane/choir-520m-fhk-10k-xenobrane.bin",
     });
     m.space_pack_path = first_existing({
-        cfg.data_dir / "space/braid-520m-space.bin",
-        home / "Code/Braid/results/space/braid-520m-space.bin",
+        cfg.data_dir / "space/choir-520m-space.bin",
+        home / "Code/Choir/results/space/choir-520m-space.bin",
     });
-    if (m.space_pack_path.empty()) m.space_pack_path = cfg.data_dir / "space/braid-520m-space.bin";
-    m.steering_dir = cfg.data_dir / "steering/braid";
+    if (m.space_pack_path.empty()) m.space_pack_path = cfg.data_dir / "space/choir-520m-space.bin";
+    m.steering_dir = cfg.data_dir / "steering/choir";
     m.max_ctx = 4096;
     m.loop_passes = 4;
     m.kv_format = "bf16";
     m.experts_quant = "bf16";
     m.legacy_port = 8011;
-    m.provider_aliases = {"braid", "kotodama", "toroid", "custom:braid"};
+    m.provider_aliases = {"choir", "braid", "kotodama", "toroid", "custom:choir", "custom:braid"};
     m.tap_socket_path = cfg.tap_socket;
     cfg.models.push_back(std::move(m));
   }

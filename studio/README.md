@@ -9,7 +9,7 @@ Choose Xenobrane or a model from the logo bar. Hover over a logo for its name an
 - **Build & atlas** aligns two to seven models against the same probes. Switch between mutual 25-nearest-neighbor overlap and linear CKA. The mean excludes self-comparisons. Hover over a cell for its pair and precise score. The labeled preview uses sample data. Opening an XBRN v2 file reads its saved alignment matrices locally.
 - **Multi-model flight** and **Autobrane** share camera presets, globe and flat views, a full layer stack, and an optional legend. Use **Inspector** to make room for the surface. **Adjust** opens the display sliders. Hover over a ranked concept to locate it, click to highlight it, or use **+** to add a sculpt pin. **Sculpt & port pins** transfers pins to selected model workspaces.
 - **Telemetry** shows memory use, throughput, per-token perplexity, and live output. **Model setup** opens the download and NVFP4 controls. **Configure** reveals the runtime settings. Pending changes and active setup jobs stay visible.
-- **Affect lab**, **Lens lab**, **Space**, and **Console** provide steering, logit and Jacobian analysis, vocabulary exploration, and server diagnostics. Braid also has **Selves** and **Links** for per-stream controls.
+- **Affect lab**, **Lens lab**, **Space**, and **Console** provide steering, logit and Jacobian analysis, vocabulary exploration, and server diagnostics. Choir also has **Selves** and **Links** for per-stream controls.
 
 ### Reading a flight
 

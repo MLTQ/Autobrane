@@ -8,7 +8,7 @@
 #include <climits>
 #include <fstream>
 
-namespace braid {
+namespace choir {
 
 namespace {
 std::atomic<uint64_t> g_tokLoadGen{1};
@@ -446,4 +446,4 @@ std::string BpeTokenizer::decode(const std::vector<int32_t> &ids) const {
     return out;
 }
 
-} // namespace braid
+} // namespace choir

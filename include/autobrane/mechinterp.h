@@ -228,7 +228,7 @@ class LoopExtension {
   virtual void set_loop_passes(int passes) = 0;
 };
 
-struct BraidControlState {
+struct ChoirControlState {
   bool strand_cut = false;
   bool strand_delta_off = false;
   std::vector<std::vector<float>> hear;
@@ -240,9 +240,9 @@ struct BraidControlState {
   float v7 = 0.0f, vrep = 0.0f, vmargin = 0.0f, veos = 0.0f;
 };
 
-class BraidExtension {
+class ChoirExtension {
  public:
-  virtual ~BraidExtension() = default;
+  virtual ~ChoirExtension() = default;
   virtual std::string state_json() const = 0;
   virtual std::string set_control_json(const std::string& patch_json) = 0;
   virtual std::string run_weave_json(const std::string& req_json) = 0;

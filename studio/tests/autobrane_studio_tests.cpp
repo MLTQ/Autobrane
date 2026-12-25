@@ -1653,25 +1653,25 @@ private slots:
         grab(QStringLiteral("19_autobrane_focus.png"));
         click(QStringLiteral("toggleInspector"));
 
-        // 4. Mistral NemoChonk (Crimson/Gold theme) + Braid Toroid (Links tab) + NVIDIA Cascade 3 (Volt Green)
+        // 4. Mistral NemoChonk (Crimson/Gold theme) + Choir Toroid (Links tab) + NVIDIA Cascade 3 (Volt Green)
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
                                   Q_ARG(QVariant, QStringLiteral("nemochonk")), Q_ARG(QVariant, 0));
         QTest::qWait(260);
         grab(QStringLiteral("08_mistral_crimson_gold.png"));
 
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",
-                                  Q_ARG(QVariant, QStringLiteral("braid")), Q_ARG(QVariant, 0));
+                                  Q_ARG(QVariant, QStringLiteral("choir")), Q_ARG(QVariant, 0));
         QTest::qWait(260);
-        auto selectBraidTab = [&](const QString &name) {
-            const QString tab = QStringLiteral("workspace_braid_") + name;
+        auto selectChoirTab = [&](const QString &name) {
+            const QString tab = QStringLiteral("workspace_choir_") + name;
             click(tab);
             QTRY_VERIFY(find(tab) && find(tab)->property("selected").toBool());
         };
-        selectBraidTab(QStringLiteral("links"));
-        grab(QStringLiteral("09_braid_links.png"));
-        selectBraidTab(QStringLiteral("selves"));
-        grab(QStringLiteral("20_braid_selves.png"));
-        selectBraidTab(QStringLiteral("console"));
+        selectChoirTab(QStringLiteral("links"));
+        grab(QStringLiteral("09_choir_links.png"));
+        selectChoirTab(QStringLiteral("selves"));
+        grab(QStringLiteral("20_choir_selves.png"));
+        selectChoirTab(QStringLiteral("console"));
         grab(QStringLiteral("21_console.png"));
 
         QMetaObject::invokeMethod(win, "jumpToModelSubPage",

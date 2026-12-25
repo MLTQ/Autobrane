@@ -184,8 +184,8 @@ std::string infer_lora_model_family(const std::string& base_model,
   if (bm.find("muse") != std::string::npos || bm.find("glimmer") != std::string::npos) {
     return "muse_glimmer";
   }
-  if (bm.find("braid") != std::string::npos || bm.find("toroid") != std::string::npos) {
-    return "braid";
+  if (bm.find("choir") != std::string::npos || bm.find("toroid") != std::string::npos) {
+    return "choir";
   }
   if (bm.find("nemotron") != std::string::npos || bm.find("cascade") != std::string::npos) {
     return "nemotron_cascade";

@@ -9,17 +9,17 @@
 #include <cstring>
 #include <algorithm>
 
-namespace braid {
+namespace choir {
 
 static inline void checkCuda(cudaError_t err, const char *what) {
     if (err != cudaSuccess) {
-        fprintf(stderr, "[braid-cuda] %s failed: %s\n", what, cudaGetErrorString(err));
+        fprintf(stderr, "[choir-cuda] %s failed: %s\n", what, cudaGetErrorString(err));
     }
 }
 
 static inline void checkCublas(cublasStatus_t st, const char *what) {
     if (st != CUBLAS_STATUS_SUCCESS) {
-        fprintf(stderr, "[braid-cublas] %s failed: status=%d\n", what, int(st));
+        fprintf(stderr, "[choir-cublas] %s failed: status=%d\n", what, int(st));
     }
 }
 
@@ -148,7 +148,7 @@ void *gpuAlloc(size_t bytes) {
     void *ptr = nullptr;
     cudaError_t ce = cudaMalloc(&ptr, bytes);
     if (ce != cudaSuccess) {
-        fprintf(stderr, "[braid-cuda] cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(ce));
+        fprintf(stderr, "[choir-cuda] cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(ce));
         return nullptr;
     }
     return ptr;
@@ -1632,7 +1632,7 @@ void kFlashGqaFwdBF16(void *stream,
             reinterpret_cast<__nv_bfloat16 *>(out),
             lseOut, B, S, Hq, Hkv);
     } else {
-        fprintf(stderr, "[braid-cuda] kFlashGqaFwdBF16 unsupported Dh=%d\n", Dh);
+        fprintf(stderr, "[choir-cuda] kFlashGqaFwdBF16 unsupported Dh=%d\n", Dh);
     }
 }
 
@@ -2069,4 +2069,4 @@ void kAddRmsScaledVecBF16(void *stream, uint16_t *dst, const float *vecF32,
         reinterpret_cast<__nv_bfloat16 *>(dst), vecF32, N_rows, D, scale);
 }
 
-} // namespace braid
+} // namespace choir

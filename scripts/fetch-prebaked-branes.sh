@@ -25,7 +25,7 @@ Options:
   --all               Download the 10K 256D Xenobrane + all Autobrane packs (default)
   --xenobrane-only    Download only frontier_xenobrane_10k_256d.xbrn2 (353 MB)
   --autobranes-only   Download only per-model Autobrane packs
-  --models LIST       Comma-separated subset of models: qwen4,cascade,nemochonk,deepseek,muse,braid
+  --models LIST       Comma-separated subset of models: qwen4,cascade,nemochonk,deepseek,muse,choir
   --dir PATH          Target Autobrane data directory (default: ~/.local/share/autobrane)
   --tag TAG           Release tag to fetch from (default: ${TAG})
   --no-verify         Skip SHA-256 checksum verification
@@ -144,7 +144,7 @@ if [[ "${FETCH_AUTO}" -eq 1 ]]; then
     "nemochonk:nemochonk-frontier_xenobrane_10k_256d-autobrane.bin" \
     "deepseek:deepseek-frontier_xenobrane_10k_256d-autobrane.bin" \
     "muse:muse-frontier_xenobrane_10k_256d-autobrane.bin" \
-    "braid:braid-fhk-10k-autobrane.bin"
+    "choir:choir-fhk-10k-autobrane.bin"
   do
     mid="${pair%%:*}"
     fname="${pair#*:}"

@@ -15,10 +15,10 @@ Item {
     property color accentFgCol: "white"
 
     readonly property var selfColors: ["#38BDF8", "#F472B6", "#FBBF24", "#34D399", "#A78BFA", "#FB923C", "#2DD4BF", "#F87171", "#E879F9"]
-    readonly property int strandK: Math.max(1, Number(engine.braidState.strand_k || 5))
-    readonly property var aliases: engine.braidState.aliases || []
-    readonly property var hearMatrix: engine.braidState.strand_hear || []
-    readonly property var valueOff: engine.braidState.value_off || []
+    readonly property int strandK: Math.max(1, Number(engine.choirState.strand_k || 5))
+    readonly property var aliases: engine.choirState.aliases || []
+    readonly property var hearMatrix: engine.choirState.strand_hear || []
+    readonly property var valueOff: engine.choirState.value_off || []
 
     function sCol(k) { return selfColors[k % selfColors.length] }
     function sShort(k) {
@@ -46,7 +46,7 @@ Item {
             }
             mat.push(row)
         }
-        engine.patchBraidControl({ strand_hear: mat })
+        engine.patchChoirControl({ strand_hear: mat })
     }
 
     function toggleHear(r, c) {
@@ -62,7 +62,7 @@ Item {
             }
             mat.push(row)
         }
-        engine.patchBraidControl({ strand_hear: mat })
+        engine.patchChoirControl({ strand_hear: mat })
     }
 
     ScrollView {
@@ -207,10 +207,10 @@ Item {
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
-                                            var v = (engine.braidState.value_off || []).slice()
+                                            var v = (engine.choirState.value_off || []).slice()
                                             while (v.length < root.strandK) v.push(0)
                                             v[index] = v[index] > 0 ? 0 : 1
-                                            engine.patchBraidControl({ value_off: v })
+                                            engine.patchChoirControl({ value_off: v })
                                         }
                                     }
                                 }
@@ -221,8 +221,8 @@ Item {
                             Layout.fillWidth: true; spacing: 8
                             Repeater {
                                 model: [
-                                    { key: "strand_cut",       lbl: "strand_cut",       on: !!engine.braidState.strand_cut },
-                                    { key: "strand_delta_off", lbl: "strand_delta_off", on: !!engine.braidState.strand_delta_off }
+                                    { key: "strand_cut",       lbl: "strand_cut",       on: !!engine.choirState.strand_cut },
+                                    { key: "strand_delta_off", lbl: "strand_delta_off", on: !!engine.choirState.strand_delta_off }
                                 ]
                                 delegate: Rectangle {
                                     required property var modelData
@@ -240,7 +240,7 @@ Item {
                                         onClicked: {
                                             var p = {}
                                             p[modelData.key] = !modelData.on
-                                            engine.patchBraidControl(p)
+                                            engine.patchChoirControl(p)
                                         }
                                     }
                                 }
@@ -264,15 +264,15 @@ Item {
                                         Layout.fillWidth: true
                                         Text { text: modelData.label; font.pixelSize: 12; color: theme.textMuted }
                                         Item { Layout.fillWidth: true }
-                                        Text { text: Number(engine.braidState[modelData.key] || 0).toFixed(2); font.family: "monospace"; font.pixelSize: 11; color: root.accentCol }
+                                        Text { text: Number(engine.choirState[modelData.key] || 0).toFixed(2); font.family: "monospace"; font.pixelSize: 11; color: root.accentCol }
                                     }
                                     StudioSlider {
                                         Layout.fillWidth: true; from: -2.0; to: 2.0
-                                        value: Number(engine.braidState[modelData.key] || 0)
+                                        value: Number(engine.choirState[modelData.key] || 0)
                                         onMoved: {
                                             var p = {}
                                             p[modelData.key] = value
-                                            engine.patchBraidControl(p)
+                                            engine.patchChoirControl(p)
                                         }
                                     }
                                 }
@@ -299,7 +299,7 @@ Item {
                     LinkMassCanvas {
                         Layout.fillWidth: true; Layout.fillHeight: true
                         bgColor: theme.well
-                        linkMass: engine.braidLinkMass
+                        linkMass: engine.choirLinkMass
                         strandK: root.strandK
                         aliases: root.aliases
                         accent: root.accentCol

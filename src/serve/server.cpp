@@ -1589,7 +1589,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
-  // Recursive Loop-Pass Depth Control (/v1/loop for Inkling & Braid)
+  // Recursive Loop-Pass Depth Control (/v1/loop for Inkling & Choir)
   svr.Get("/v1/loop", [this, pinned_model_key](const httplib::Request& req,
                                                httplib::Response& res) {
     try {
@@ -3103,32 +3103,34 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
-  // ── Braid Multi-Self Extension Routes (/v1/braid/*) ──────────────────────────────────────────
-  // Non-disruptive GET endpoints (never trigger VRAM swaps when browsing Braid tab!)
-  svr.Get("/v1/braid/state", [this](const httplib::Request&, httplib::Response& res) {
+  // ── Choir Multi-Self Extension Routes (/v1/choir/* + legacy /v1/braid/* aliases) ──────────────
+  // Non-disruptive GET endpoints (never trigger VRAM swaps when browsing Choir tab!)
+  auto choir_get_state = [this](const httplib::Request&, httplib::Response& res) {
     try {
-      auto* b = coord_.find_backend("braid");
+      auto* b = coord_.find_backend("choir");
+      if (!b) b = coord_.find_backend("braid");
       if (!b || !b->is_loaded()) {
         res.set_content(json({{"ok", true}, {"loaded", false}, {"strand_k", 5}}).dump(-1, ' ', false, json::error_handler_t::replace),
                         "application/json");
         return;
       }
-      if (auto* ext = b->braid_ext()) {
+      if (auto* ext = b->choir_ext()) {
         res.set_content(ext->state_json(), "application/json");
         return;
       }
-      res.set_content(json({{"ok", false}, {"error", "Braid extension unavailable"}}).dump(-1, ' ', false, json::error_handler_t::replace),
+      res.set_content(json({{"ok", false}, {"error", "Choir extension unavailable"}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
-  });
-  svr.Get("/v1/braid/checkpoints", [this](const httplib::Request&, httplib::Response& res) {
+  };
+  auto choir_get_checkpoints = [this](const httplib::Request&, httplib::Response& res) {
     try {
-      auto* b = coord_.find_backend("braid");
+      auto* b = coord_.find_backend("choir");
+      if (!b) b = coord_.find_backend("braid");
       if (b) {
-        if (auto* ext = b->braid_ext()) {
+        if (auto* ext = b->choir_ext()) {
           res.set_content(ext->list_checkpoints_json(), "application/json");
           return;
         }
@@ -3139,14 +3141,19 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
-  });
+  };
+  svr.Get("/v1/choir/state", choir_get_state);
+  svr.Get("/v1/choir/checkpoints", choir_get_checkpoints);
+  svr.Get("/v1/braid/state", choir_get_state);
+  svr.Get("/v1/braid/checkpoints", choir_get_checkpoints);
 
-  auto braid_post = [this](const char* op, const httplib::Request& req, httplib::Response& res) {
+  auto choir_post = [this](const char* op, const httplib::Request& req, httplib::Response& res) {
     try {
+      const std::string target_id = coord_.find_backend("choir") ? "choir" : "braid";
       const std::string out = coord_.with_model(
-          "braid", std::string("braid:") + op, [&](ModelBackend& b, std::atomic<bool>&) -> std::string {
-            auto* ext = b.braid_ext();
-            if (!ext) throw std::runtime_error("Braid extension not available on backend");
+          target_id, std::string("choir:") + op, [&](ModelBackend& b, std::atomic<bool>&) -> std::string {
+            auto* ext = b.choir_ext();
+            if (!ext) throw std::runtime_error("Choir extension not available on backend");
             if (std::strcmp(op, "control") == 0) return ext->set_control_json(req.body);
             if (std::strcmp(op, "weave") == 0) return ext->run_weave_json(req.body);
             if (std::strcmp(op, "selves") == 0) return ext->run_selves_json(req.body);
@@ -3163,11 +3170,16 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
   };
-  svr.Post("/v1/braid/control", [braid_post](const auto& req, auto& res) { braid_post("control", req, res); });
-  svr.Post("/v1/braid/weave", [braid_post](const auto& req, auto& res) { braid_post("weave", req, res); });
-  svr.Post("/v1/braid/selves", [braid_post](const auto& req, auto& res) { braid_post("selves", req, res); });
-  svr.Post("/v1/braid/lesion", [braid_post](const auto& req, auto& res) { braid_post("lesion", req, res); });
-  svr.Post("/v1/braid/switch", [braid_post](const auto& req, auto& res) { braid_post("switch", req, res); });
+  svr.Post("/v1/choir/control", [choir_post](const auto& req, auto& res) { choir_post("control", req, res); });
+  svr.Post("/v1/choir/weave", [choir_post](const auto& req, auto& res) { choir_post("weave", req, res); });
+  svr.Post("/v1/choir/selves", [choir_post](const auto& req, auto& res) { choir_post("selves", req, res); });
+  svr.Post("/v1/choir/lesion", [choir_post](const auto& req, auto& res) { choir_post("lesion", req, res); });
+  svr.Post("/v1/choir/switch", [choir_post](const auto& req, auto& res) { choir_post("switch", req, res); });
+  svr.Post("/v1/braid/control", [choir_post](const auto& req, auto& res) { choir_post("control", req, res); });
+  svr.Post("/v1/braid/weave", [choir_post](const auto& req, auto& res) { choir_post("weave", req, res); });
+  svr.Post("/v1/braid/selves", [choir_post](const auto& req, auto& res) { choir_post("selves", req, res); });
+  svr.Post("/v1/braid/lesion", [choir_post](const auto& req, auto& res) { choir_post("lesion", req, res); });
+  svr.Post("/v1/braid/switch", [choir_post](const auto& req, auto& res) { choir_post("switch", req, res); });
 
   // ── Native First-Time Setup & GPU NVFP4 Packing (/v1/setup/*) ────────────────────────────────
   svr.Post("/v1/setup/prepare", [this](const httplib::Request& req, httplib::Response& res) {

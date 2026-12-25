@@ -53,9 +53,9 @@ int main(int argc, char** argv) {
   std::filesystem::path probe_json;
   std::filesystem::path bundle_out;
   std::filesystem::path packs_out_dir;
-  std::string bundle_id = "braid_strands_xeno";
-  std::string bundle_name = "Braid Strands Xenobrane";
-  std::string prefix = "braid-1.15b";
+  std::string bundle_id = "choir_strands_xeno";
+  std::string bundle_name = "Choir Strands Xenobrane";
+  std::string prefix = "choir-1.15b";
   int k_dim = 256;
   int max_concepts = 0;
   bool build_space = false;

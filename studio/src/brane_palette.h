@@ -200,8 +200,8 @@ inline Profile profileFor(const QString &modelKey, bool light) {
         };
     }
 
-    // Braid Toroid: mineral slate, deep toroid indigo & prism cyan-violet highlights
-    if (k == QLatin1String("braid")) {
+    // Choir Toroid: mineral slate, deep toroid indigo & prism cyan-violet highlights
+    if (k == QLatin1String("choir") || k == QLatin1String("braid")) {
         if (light) {
             return {
                 {hex(0xD8DBE6), hex(0x8C93CE), hex(0x4338CA), hex(0x0284C7), hex(0x67E8F9)},

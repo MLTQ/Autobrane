@@ -107,7 +107,7 @@
 | 3 | **DeepSeek-V4.1** | `deepseek_v4` | 4-stream Sinkhorn-20 HC, Compressed Latent MLA + 2-level indexer, RHT + RTR + Hot-MXFP4 3-tier cache, NVMe Engram, LM6 head, DSpark |
 | 4 | **Meta Muse Glimmer 1.5** | `muse_glimmer` | W4A8 MMA, DFlash2 block-16 drafter, Q4/FP8/BF16 KV rings, 50-layer ViT-G/14 vision encoder |
 | 5 | **Inkling-2** | `inkling` | 3–5× mid-stack looped decoder (`LoopExtension`), TQ4/LoopDelta-TQ/BMS KV, DSpark, ViT-20 vision, ModalityBus, runtime MoE/dense LoRA |
-| 6 | **Braid Toroid** | `braid` | Pure C++20/CUDA, 40L Block AttnRes 2-step Simplex Energy Routing, `StrandDelta`, `StrandLink`, `StrandMerge`, Selves & Links |
+| 6 | **Choir Toroid** | `choir` | Pure C++20/CUDA, 40L Block AttnRes 2-step Simplex Energy Routing, `StrandDelta`, `StrandLink`, `StrandMerge`, Selves & Links |
 | 7 | **NVIDIA Nemotron Cascade 3** | `nemotron_cascade` | Hybrid Mamba-2 (`M`) + NoPE GQA (`*`) + ReLU² 128-expert top-6 MoE (`E`) with built-in native HTTPS downloader & GPU BF16 → NVFP4 first-time packer |
 
 ---
@@ -145,7 +145,7 @@ Produces:
 - `build/apps/inspect/autobrane-inspect` — Hardware probe + checkpoint family auto-detector
 - `build/apps/bench/autobrane-bench` — Throughput benchmark CLI
 
-Individual model families can be toggled via CMake options (`-DENABLE_QWEN4=ON`, `-DENABLE_NEMOCHONK=ON`, `-DENABLE_DEEPSEEK=ON`, `-DENABLE_MUSE=ON`, `-DENABLE_INKLING=ON`, `-DENABLE_BRAID=ON`, `-DENABLE_CASCADE=ON`, `-DENABLE_SIDECAR=ON`).
+Individual model families can be toggled via CMake options (`-DENABLE_QWEN4=ON`, `-DENABLE_NEMOCHONK=ON`, `-DENABLE_DEEPSEEK=ON`, `-DENABLE_MUSE=ON`, `-DENABLE_INKLING=ON`, `-DENABLE_CHOIR=ON`, `-DENABLE_CASCADE=ON`, `-DENABLE_SIDECAR=ON`).
 
 ### 2. First-Time Setup for NVIDIA Nemotron Cascade 3 (Zero Python)
 
@@ -180,7 +180,7 @@ To explore the **prebaked 10,000-concept · 256D Xenobrane & Autobrane packs** i
 | `nemochonk-frontier_xenobrane_10k_256d-autobrane.bin` | 35 MB | Mistral NemoChonk — 10K · 256D Autobrane (`XBRN v1`) |
 | `deepseek-frontier_xenobrane_10k_256d-autobrane.bin` | 51 MB | DeepSeek-V4.1 — 10K · 256D Autobrane (`XBRN v1`) |
 | `muse-frontier_xenobrane_10k_256d-autobrane.bin` | 63 MB | Meta Muse Glimmer 1.5 — 10K · 256D Autobrane (`XBRN v1`) |
-| `braid-fhk-10k-autobrane.bin` | 6.4 MB | Braid Toroid 520M — 10K Autobrane (`XBRN v1`) |
+| `choir-fhk-10k-autobrane.bin` | 6.4 MB | Choir Toroid 520M — 10K Autobrane (`XBRN v1`) |
 
 ### 4. Native Qt6 Quick Desktop Studio
 

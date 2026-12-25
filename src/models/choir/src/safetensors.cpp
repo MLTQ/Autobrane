@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace braid {
+namespace choir {
 
 SafeTensorsFile::~SafeTensorsFile() { close(); }
 
@@ -173,4 +173,4 @@ bool writeSafeTensors(const std::string &path, const std::vector<WriteTensor> &t
     return true;
 }
 
-} // namespace braid
+} // namespace choir

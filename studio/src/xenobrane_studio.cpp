@@ -227,7 +227,7 @@ QColor XenobraneStudioItem::colorForModelId(const QString &modelId) {
     if (k == QLatin1String("deepseek")) return QColor(QStringLiteral("#38BDF8"));
     if (k == QLatin1String("muse")) return QColor(QStringLiteral("#0866FF"));
     if (k == QLatin1String("inkling")) return QColor(QStringLiteral("#F472B6"));
-    if (k == QLatin1String("braid")) return QColor(QStringLiteral("#A78BFA"));
+    if (k == QLatin1String("choir")) return QColor(QStringLiteral("#A78BFA"));
     if (k == QLatin1String("cascade")) return QColor(QStringLiteral("#76B900"));
     return QColor(QStringLiteral("#F59E0B"));
 }
@@ -239,7 +239,7 @@ QString XenobraneStudioItem::displayNameForModelId(const QString &modelId) {
     if (k == QLatin1String("deepseek")) return QStringLiteral("DeepSeek-V4.1");
     if (k == QLatin1String("muse")) return QStringLiteral("Meta Muse Glimmer 1.5");
     if (k == QLatin1String("inkling")) return QStringLiteral("Inkling-2");
-    if (k == QLatin1String("braid")) return QStringLiteral("Braid Toroid");
+    if (k == QLatin1String("choir")) return QStringLiteral("Choir Toroid");
     if (k == QLatin1String("cascade")) return QStringLiteral("NVIDIA Nemotron Cascade 3");
     return modelId;
 }

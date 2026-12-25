@@ -348,11 +348,11 @@ std::filesystem::path find_tokenizer_json(const std::filesystem::path& model_dir
   if (std::filesystem::exists(direct)) return direct;
   const auto parent = model_dir.parent_path() / "tokenizer.json";
   if (std::filesystem::exists(parent)) return parent;
-  // Braid SmolLM2 fallback
+  // Choir SmolLM2 fallback
   const char* home = std::getenv("HOME");
   if (home) {
-    const std::filesystem::path braid_tok = std::filesystem::path(home) / "Code/Braid/tokenizer.json";
-    if (std::filesystem::exists(braid_tok)) return braid_tok;
+    const std::filesystem::path choir_tok = std::filesystem::path(home) / "Code/Choir/tokenizer.json";
+    if (std::filesystem::exists(choir_tok)) return choir_tok;
     const std::filesystem::path hf_hub = std::filesystem::path(home) / ".cache/huggingface/hub";
     if (std::filesystem::exists(hf_hub)) {
       std::error_code ec;

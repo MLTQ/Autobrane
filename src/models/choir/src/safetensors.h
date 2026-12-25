@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace braid {
+namespace choir {
 
 struct TensorMeta {
     std::string name;
@@ -57,4 +57,4 @@ struct WriteTensor {
 // Atomic SafeTensors writer (writes .tmp then renames).
 bool writeSafeTensors(const std::string &path, const std::vector<WriteTensor> &tensors, std::string *err = nullptr);
 
-} // namespace braid
+} // namespace choir
