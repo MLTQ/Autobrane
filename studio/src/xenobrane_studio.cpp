@@ -247,6 +247,9 @@ XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : FlightCanvas(pare
     setAntialiasing(true);
 
     m_coarseAct.assign(kCoarseGrid, 0.f);
+    m_targetCoarseAct.assign(kCoarseGrid, 0.f);
+    m_renderCoarseAct.assign(kCoarseGrid, 0.f);
+    m_targetRenderCoarseAct.assign(kCoarseGrid, 0.f);
     m_curZAct.assign(kNGrid, 0.f);
 
     buildDefaultAtlas();
@@ -776,7 +779,7 @@ void XenobraneStudioItem::rebuildModelOutputs() {
 
 void XenobraneStudioItem::sampleVecZ(const std::vector<float> &zBuf, int numTokens, int numTaps,
                                      int kDim, double tFrac, double dFrac,
-                                     std::vector<float> &outZ) {
+                                     std::vector<float> &outZ, double smoothAmt) {
     outZ.assign(static_cast<std::size_t>(std::max(0, kDim)), 0.f);
     if (numTokens <= 0 || numTaps <= 0 || kDim <= 0 || zBuf.empty()) return;
 
@@ -799,6 +802,45 @@ void XenobraneStudioItem::sampleVecZ(const std::vector<float> &zBuf, int numToke
     const float *z11 = ptr(t1, d1);
     if (!z00 || !z10 || !z01 || !z11) return;
 
+    const float smoothBlend = float(std::clamp(smoothAmt, 0.0, 1.0));
+    if (smoothBlend > 0.01f && numTokens >= 3 && t0 != t1 && ut > 1e-4f && ut < 0.9999f) {
+        const int tm1 = std::max(0, t0 - 1);
+        const int tp1 = std::min(numTokens - 1, t1 + 1);
+        const float *zm0 = ptr(tm1, d0);
+        const float *zm1 = ptr(tm1, d1);
+        const float *zp0 = ptr(tp1, d0);
+        const float *zp1 = ptr(tp1, d1);
+        if (zm0 && zm1 && zp0 && zp1) {
+            const float u = ut;
+            const float u2 = u * u;
+            const float u3 = u2 * u;
+            const float h00 = 2.f * u3 - 3.f * u2 + 1.f;
+            const float h10 = u3 - 2.f * u2 + u;
+            const float h01 = -2.f * u3 + 3.f * u2;
+            const float h11 = u3 - u2;
+            const float oneMinusUd = 1.f - ud;
+            const float oneMinusU = 1.f - u;
+            const float oneMinusS = 1.f - smoothBlend;
+            float sq = 0.f;
+            for (int k = 0; k < kDim; ++k) {
+                const float p0 = zm0[k] * oneMinusUd + zm1[k] * ud;
+                const float p1 = z00[k] * oneMinusUd + z01[k] * ud;
+                const float p2 = z10[k] * oneMinusUd + z11[k] * ud;
+                const float p3 = zp0[k] * oneMinusUd + zp1[k] * ud;
+                const float m1 = 0.5f * (p2 - p0);
+                const float m2 = 0.5f * (p3 - p1);
+                const float vCubic = h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2;
+                const float vLin = p1 * oneMinusU + p2 * u;
+                const float v = vLin * oneMinusS + vCubic * smoothBlend;
+                outZ[static_cast<std::size_t>(k)] = v;
+                sq += v * v;
+            }
+            const float inv = 1.f / std::max(1e-8f, std::sqrt(sq));
+            for (int k = 0; k < kDim; ++k) outZ[static_cast<std::size_t>(k)] *= inv;
+            return;
+        }
+    }
+
     float sq = 0.f;
     for (int k = 0; k < kDim; ++k) {
         const float v0 = z00[k] * (1.f - ut) + z10[k] * ut;
@@ -813,7 +855,7 @@ void XenobraneStudioItem::sampleVecZ(const std::vector<float> &zBuf, int numToke
 
 void XenobraneStudioItem::sampleTraceZ(const ModelTrace &tr, double tFrac, double dFrac,
                                        std::vector<float> &outZ) const {
-    sampleVecZ(tr.zEma, tr.numTokens, tr.numTaps, tr.kDim, tFrac, dFrac, outZ);
+    sampleVecZ(tr.zEma, tr.numTokens, tr.numTaps, tr.kDim, tFrac, dFrac, outZ, m_temporalSmoothing);
 }
 
 void XenobraneStudioItem::evalZToCoarse(const float *z, int zDim, std::vector<float> &outCoarse,
@@ -1298,14 +1340,90 @@ XenobraneStudioItem::TileSnapshot XenobraneStudioItem::buildAutobraneTile(const 
     return snap;
 }
 
-void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
+void XenobraneStudioItem::resetMembraneSmoothing() {
+    m_smoothValid = false;
+    m_membraneMorphing = false;
+    m_targetGhosts.clear();
+}
+
+void XenobraneStudioItem::snapMembraneToTarget() {
+    if (m_targetCoarseAct.size() == kCoarseGrid) {
+        m_coarseAct = m_targetCoarseAct;
+    }
+    if (m_targetRenderCoarseAct.size() == kCoarseGrid) {
+        m_renderCoarseAct = m_targetRenderCoarseAct;
+        BraneAtlas::upsampleBicubic(m_renderCoarseAct, kCoarseLon, kCoarseLat,
+                                    m_curZAct, kNLon, kNLat, m_curTerrainDiverging);
+    }
+    m_activeGhosts = m_targetGhosts;
+    m_smoothDiverging = m_curTerrainDiverging;
+    m_smoothValid = (m_coarseAct.size() == kCoarseGrid && m_renderCoarseAct.size() == kCoarseGrid);
+    m_membraneMorphing = false;
+    m_fbDirty = true;
+}
+
+bool XenobraneStudioItem::stepMembraneSmoothing(double dt) {
+    if (!m_membraneMorphing || !m_smoothValid) return false;
+    if (m_targetCoarseAct.size() != kCoarseGrid || m_targetRenderCoarseAct.size() != kCoarseGrid) {
+        m_membraneMorphing = false;
+        return false;
+    }
+    if (m_coarseAct.size() != kCoarseGrid || m_renderCoarseAct.size() != kCoarseGrid ||
+        m_temporalSmoothing <= 0.001 || m_smoothDiverging != m_curTerrainDiverging) {
+        snapMembraneToTarget();
+        return true;
+    }
+
+    const double s = std::clamp(m_temporalSmoothing, 0.0, 1.0);
+    const double tau = 0.016 + 0.074 * s * s;
+    const float alpha = float(1.0 - std::exp(-std::max(0.001, dt) / tau));
+
+    float maxDiff = 0.f;
+    for (int g = 0; g < kCoarseGrid; ++g) {
+        const std::size_t gi = static_cast<std::size_t>(g);
+        const float dc = m_targetCoarseAct[gi] - m_coarseAct[gi];
+        maxDiff = std::max(maxDiff, std::abs(dc));
+        m_coarseAct[gi] += dc * alpha;
+
+        const float dr = m_targetRenderCoarseAct[gi] - m_renderCoarseAct[gi];
+        maxDiff = std::max(maxDiff, std::abs(dr));
+        m_renderCoarseAct[gi] += dr * alpha;
+    }
+
+    const std::size_t nG = std::min(m_activeGhosts.size(), m_targetGhosts.size());
+    for (std::size_t i = 0; i < nG; ++i) {
+        auto &curG = m_activeGhosts[i];
+        const auto &tgtG = m_targetGhosts[i];
+        if (curG.coarse.size() == kCoarseGrid && tgtG.coarse.size() == kCoarseGrid) {
+            for (int g = 0; g < kCoarseGrid; ++g) {
+                const std::size_t gi = static_cast<std::size_t>(g);
+                const float d = tgtG.coarse[gi] - curG.coarse[gi];
+                maxDiff = std::max(maxDiff, std::abs(d));
+                curG.coarse[gi] += d * alpha;
+            }
+        }
+    }
+
+    if (maxDiff < 8e-4f) {
+        snapMembraneToTarget();
+    } else {
+        BraneAtlas::upsampleBicubic(m_renderCoarseAct, kCoarseLon, kCoarseLat,
+                                    m_curZAct, kNLon, kNLat, m_curTerrainDiverging);
+        m_fbDirty = true;
+    }
+    return true;
+}
+
+void XenobraneStudioItem::recomputeActiveFields(bool emitSignals, bool snapImmediate) {
     syncActiveAtlas();
     auto &atlas = activeAtlas();
     if (atlas.canopyDirty) atlas.rebuildCanopyField(float(m_fmriSharpness));
     if (atlas.fidelityDirty) atlas.rebuildFidelityField(float(m_fmriSharpness));
 
     m_traceSummaries.clear();
+    std::vector<GhostLayer> prevGhosts = std::move(m_activeGhosts);
     m_activeGhosts.clear();
+    m_targetGhosts.clear();
     const bool inAutobraneSpace = (m_braneSpace == QLatin1String("autobrane"));
     const int C = atlas.conceptCount();
     const int KAct = atlas.kDim;
@@ -1353,7 +1471,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
 
             // Evaluate Xenobrane trace if present
             if (tr.hasXenobrane && tr.numTaps > 0 && tr.kDim > 0 && m_xenoAtlas) {
-                sampleVecZ(tr.zEma, tr.numTokens, tr.numTaps, tr.kDim, m_tokenFrac, m_depthFrac, tmpZ);
+                sampleVecZ(tr.zEma, tr.numTokens, tr.numTaps, tr.kDim, m_tokenFrac, m_depthFrac, tmpZ, m_temporalSmoothing);
                 m_xenoAtlas->evalZToCoarse(tmpZ.data(), tr.kDim, float(m_fmriSharpness), tr.activeCoarse,
                                            nullptr, nullptr, nullptr, &tr.topConceptName, &tr.peakResonance);
                 const int dIdx = std::clamp(int(std::round(m_depthFrac * (tr.numTaps - 1))), 0, tr.numTaps - 1);
@@ -1395,7 +1513,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
             if (tr.hasAutobrane && tr.autobraneAtlas && tr.autobraneNumTaps > 0 && tr.autobraneKDim > 0 &&
                 !tr.autobraneZEma.empty()) {
                 sampleVecZ(tr.autobraneZEma, tr.numTokens, tr.autobraneNumTaps, tr.autobraneKDim,
-                           m_tokenFrac, m_depthFrac, tmpZ);
+                           m_tokenFrac, m_depthFrac, tmpZ, m_temporalSmoothing);
                 tr.autobraneAtlas->evalZToCoarse(tmpZ.data(), tr.autobraneKDim, float(m_fmriSharpness),
                                                  tmpCoarse, nullptr, nullptr, nullptr,
                                                  &tr.autobraneTopConcept, &tr.autobranePeak);
@@ -1478,9 +1596,9 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
             const auto &lbls = useDistinct ? abTr->autobraneTapLabels : abTr->tapLabels;
 
             std::vector<float> activeZ;
-            sampleVecZ(zBuf, abTr->numTokens, abT, abK, m_tokenFrac, m_depthFrac, activeZ);
-            evalZToCoarse(activeZ.data(), abK, m_coarseAct, true);
-            BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
+            sampleVecZ(zBuf, abTr->numTokens, abT, abK, m_tokenFrac, m_depthFrac, activeZ, m_temporalSmoothing);
+            evalZToCoarse(activeZ.data(), abK, m_targetCoarseAct, true);
+            m_targetRenderCoarseAct = m_targetCoarseAct;
 
             const int tIdx = std::clamp(int(std::round(m_tokenFrac * (abTr->numTokens - 1))), 0, abTr->numTokens - 1);
             const int dIdx = std::clamp(int(std::round(m_depthFrac * (abT - 1))), 0, abT - 1);
@@ -1516,7 +1634,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
                 auto buildAbGhost = [&](int li, float yOff, float fade) {
                     std::vector<float> layerZ;
                     const double lf = double(li) / double(std::max(1, abT - 1));
-                    sampleVecZ(zBuf, abTr->numTokens, abT, abK, m_tokenFrac, lf, layerZ);
+                    sampleVecZ(zBuf, abTr->numTokens, abT, abK, m_tokenFrac, lf, layerZ, m_temporalSmoothing);
                     GhostLayer gl;
                     gl.layerIdx = li;
                     gl.yOff = yOff;
@@ -1528,7 +1646,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
                     gl.alpha = int(fade * 255.f);
                     gl.label = (li < lbls.size()) ? lbls[li] : QStringLiteral("D%1").arg(li);
                     evalZToCoarse(layerZ.data(), abK, gl.coarse, false);
-                    m_activeGhosts.push_back(std::move(gl));
+                    m_targetGhosts.push_back(std::move(gl));
                 };
                 if (m_fullStack) {
                     for (int li = 0; li < abT; ++li) {
@@ -1550,9 +1668,9 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
             }
         } else {
             m_top10.clear();
-            m_coarseAct = atlas.coarseCan;
-            for (float &v : m_coarseAct) v *= 0.55f;
-            BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
+            m_targetCoarseAct = atlas.coarseCan;
+            for (float &v : m_targetCoarseAct) v *= 0.55f;
+            m_targetRenderCoarseAct = m_targetCoarseAct;
             m_liveOutOfBrane = -1.0;
             scopeTag = abTr ? QStringLiteral("Autobrane · %1").arg(abTr->displayName)
                             : QStringLiteral("Autobrane");
@@ -1607,34 +1725,32 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
 
         if (m_compareMode == QLatin1String("diff") && traceA && traceB &&
             traceA->activeCoarse.size() == kCoarseGrid && traceB->activeCoarse.size() == kCoarseGrid) {
-            evalZToCoarse(activeZ.data(), KAct, m_coarseAct, true);
-            std::vector<float> diffCoarse(kCoarseGrid, 0.f);
+            evalZToCoarse(activeZ.data(), KAct, m_targetCoarseAct, true);
+            m_targetRenderCoarseAct.assign(kCoarseGrid, 0.f);
             for (int g = 0; g < kCoarseGrid; ++g) {
-                diffCoarse[g] = clampf((traceA->activeCoarse[g] - traceB->activeCoarse[g]) * 1.45f, -1.f, 1.f);
+                m_targetRenderCoarseAct[g] = clampf((traceA->activeCoarse[g] - traceB->activeCoarse[g]) * 1.45f, -1.f, 1.f);
             }
-            BraneAtlas::upsampleBicubic(diffCoarse, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, true);
             m_curTerrainDiverging = true;
             m_divPosCol = traceA->color;
             m_divNegCol = traceB->color;
         } else if (m_compareMode == QLatin1String("consensus_delta") && traceA &&
                    traceA->activeCoarse.size() == kCoarseGrid) {
-            evalZToCoarse(activeZ.data(), KAct, m_coarseAct, true);
-            std::vector<float> deltaCoarse(kCoarseGrid, 0.f);
+            evalZToCoarse(activeZ.data(), KAct, m_targetCoarseAct, true);
+            m_targetRenderCoarseAct.assign(kCoarseGrid, 0.f);
             for (int g = 0; g < kCoarseGrid; ++g) {
-                deltaCoarse[g] = clampf((traceA->activeCoarse[g] - m_coarseAct[g]) * 1.55f, -1.f, 1.f);
+                m_targetRenderCoarseAct[g] = clampf((traceA->activeCoarse[g] - m_targetCoarseAct[g]) * 1.55f, -1.f, 1.f);
             }
-            BraneAtlas::upsampleBicubic(deltaCoarse, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, true);
             m_curTerrainDiverging = true;
             m_divPosCol = traceA->color;
             m_divNegCol = QColor(QStringLiteral("#F59E0B"));
         } else if (nVisXeno > 0 || focusTr) {
-            evalZToCoarse(activeZ.data(), KAct, m_coarseAct, true);
-            BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
+            evalZToCoarse(activeZ.data(), KAct, m_targetCoarseAct, true);
+            m_targetRenderCoarseAct = m_targetCoarseAct;
         } else {
             m_top10.clear();
-            m_coarseAct = atlas.coarseCan;
-            for (float &v : m_coarseAct) v *= 0.55f;
-            BraneAtlas::upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat, false);
+            m_targetCoarseAct = atlas.coarseCan;
+            for (float &v : m_targetCoarseAct) v *= 0.55f;
+            m_targetRenderCoarseAct = m_targetCoarseAct;
         }
 
         if (nL > 1 && (nVisXeno > 0 || focusTr)) {
@@ -1672,7 +1788,7 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
                 gl.alpha = int(fade * 255.f);
                 gl.label = (li < labels.size()) ? labels[li] : QStringLiteral("D%1").arg(li);
                 evalZToCoarse(layerZ.data(), KAct, gl.coarse, false);
-                m_activeGhosts.push_back(std::move(gl));
+                m_targetGhosts.push_back(std::move(gl));
             };
 
             if (m_fullStack) {
@@ -1698,6 +1814,30 @@ void XenobraneStudioItem::recomputeActiveFields(bool emitSignals) {
                            : QStringLiteral("Xenobrane Consensus (%1M)").arg(nVisXeno);
         m_activeBraneKind = focusTr ? QStringLiteral("Xenobrane · %1").arg(focusTr->displayName)
                                     : QStringLiteral("Xenobrane · Consensus (%1M)").arg(nVisXeno);
+    }
+
+    const bool shouldSnap = snapImmediate || !m_smoothValid || m_temporalSmoothing <= 0.001 ||
+                            m_draggingPinIdx >= 0 || m_smoothDiverging != m_curTerrainDiverging ||
+                            m_coarseAct.size() != kCoarseGrid ||
+                            m_renderCoarseAct.size() != kCoarseGrid ||
+                            m_targetCoarseAct.size() != kCoarseGrid ||
+                            m_targetRenderCoarseAct.size() != kCoarseGrid;
+    if (shouldSnap) {
+        snapMembraneToTarget();
+    } else {
+        m_activeGhosts.reserve(m_targetGhosts.size());
+        for (const auto &tg : m_targetGhosts) {
+            GhostLayer dg = tg;
+            for (const auto &pg : prevGhosts) {
+                if (pg.layerIdx == tg.layerIdx && pg.coarse.size() == kCoarseGrid) {
+                    dg.coarse = pg.coarse;
+                    break;
+                }
+            }
+            m_activeGhosts.push_back(std::move(dg));
+        }
+        m_membraneMorphing = true;
+        stepMembraneSmoothing(0.016);
     }
 
     // 5. Populate Top-10 Live Neuralese Mind Reader
@@ -1817,6 +1957,10 @@ void XenobraneStudioItem::tickAnimation() {
     if (dirtyField) {
         recomputeActiveFields(true);
         needUpdate = true;
+    } else if (m_membraneMorphing) {
+        if (stepMembraneSmoothing(dt)) {
+            needUpdate = true;
+        }
     }
     if (std::abs(m_wrapAmt - m_wrapTarget) > 0.001) {
         const double s = m_wrapTarget > m_wrapAmt ? 1.0 : -1.0;
@@ -2085,7 +2229,8 @@ void XenobraneStudioItem::clearFlight() {
     m_sweepingLayers = false;
     m_playT = 0.0;
     m_tokenFrac = 0.0;
-    recomputeActiveFields(true);
+    resetMembraneSmoothing();
+    recomputeActiveFields(true, true);
     update();
 }
 
@@ -2093,7 +2238,7 @@ void XenobraneStudioItem::setStackGap(double v) {
     v = std::clamp(v, 0.08, 0.72);
     if (std::abs(m_stackGap - v) < 1e-4) return;
     m_stackGap = v;
-    recomputeActiveFields(false);
+    recomputeActiveFields(false, true);
     emit viewChanged();
     update();
 }
@@ -2106,6 +2251,17 @@ void XenobraneStudioItem::setEmaBeta(double v) {
     recomputeActiveFields(true);
     emit viewChanged();
     update();
+}
+
+void XenobraneStudioItem::setTemporalSmoothing(double v) {
+    v = std::clamp(v, 0.0, 1.0);
+    if (std::abs(m_temporalSmoothing - v) < 1e-4) return;
+    m_temporalSmoothing = v;
+    if (m_temporalSmoothing <= 0.001 && m_membraneMorphing) {
+        snapMembraneToTarget();
+        update();
+    }
+    emit viewChanged();
 }
 
 void XenobraneStudioItem::setFlightSpeed(double v) {
@@ -2128,7 +2284,7 @@ void XenobraneStudioItem::setFmriSharpness(double v) {
         m_activeAtlas->fidelityDirty = true;
         m_activeAtlas->matingDirty = true;
     }
-    recomputeActiveFields(false);
+    recomputeActiveFields(false, true);
     emit viewChanged();
     update();
 }
@@ -4467,10 +4623,19 @@ ThickBraneSnapshot XenobraneStudioItem::extractThickBraneSnapshot(int tapIdx, in
 
     constexpr int GX = ThickBraneSnapshot::kGridX;
     constexpr int GZ = ThickBraneSnapshot::kGridZ;
-    const auto &srcGrid = (static_cast<int>(m_curZAct.size()) == kNGrid) ? m_curZAct : xAtlas.curZCan;
     snap.crustGrid.assign(static_cast<std::size_t>(GX * GZ), 0.f);
-    if (static_cast<int>(srcGrid.size()) == GX * GZ) {
-        for (std::size_t i = 0; i < srcGrid.size(); ++i) snap.crustGrid[i] = std::max(0.f, srcGrid[i]);
+    if (m_membraneMorphing && static_cast<int>(m_targetRenderCoarseAct.size()) == kCoarseGrid) {
+        std::vector<float> tgtGrid;
+        BraneAtlas::upsampleBicubic(m_targetRenderCoarseAct, kCoarseLon, kCoarseLat,
+                                    tgtGrid, GX, GZ, m_curTerrainDiverging);
+        if (static_cast<int>(tgtGrid.size()) == GX * GZ) {
+            for (std::size_t i = 0; i < tgtGrid.size(); ++i) snap.crustGrid[i] = std::max(0.f, tgtGrid[i]);
+        }
+    } else {
+        const auto &srcGrid = (static_cast<int>(m_curZAct.size()) == kNGrid) ? m_curZAct : xAtlas.curZCan;
+        if (static_cast<int>(srcGrid.size()) == GX * GZ) {
+            for (std::size_t i = 0; i < srcGrid.size(); ++i) snap.crustGrid[i] = std::max(0.f, srcGrid[i]);
+        }
     }
 
     std::vector<int> chosenIds;

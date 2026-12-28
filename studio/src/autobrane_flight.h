@@ -89,6 +89,7 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(bool wrapGlobe READ wrapGlobe WRITE setWrapGlobe NOTIFY viewChanged)
     Q_PROPERTY(double depthT READ depthT WRITE setDepthT NOTIFY flightChanged)
     Q_PROPERTY(double emaBeta READ emaBeta WRITE setEmaBeta NOTIFY viewChanged)
+    Q_PROPERTY(double temporalSmoothing READ temporalSmoothing WRITE setTemporalSmoothing NOTIFY viewChanged)
     Q_PROPERTY(double fmriSharpness READ fmriSharpness WRITE setFmriSharpness NOTIFY viewChanged)
     Q_PROPERTY(double flightSpeed READ flightSpeed WRITE setFlightSpeed NOTIFY viewChanged)
     Q_PROPERTY(double wireBoldness READ wireBoldness WRITE setWireBoldness NOTIFY viewChanged)
@@ -274,6 +275,14 @@ public:
 
     double emaBeta() const { return m_emaBeta; }
     void setEmaBeta(double v);
+
+    double temporalSmoothing() const { return m_temporalSmoothing; }
+    void setTemporalSmoothing(double v);
+    bool isMembraneMorphing() const {
+        return m_membraneMorphing || m_liveWindowActive ||
+               (m_liveFrameDirty && m_liveFollow && !m_playingFlight);
+    }
+    const std::vector<float> &displayTerrain() const { return m_curZAct; }
 
     double fmriSharpness() const { return m_fmriSharpness; }
     void setFmriSharpness(double v);
@@ -558,6 +567,10 @@ private:
         std::vector<std::array<float, 3>> pos3;         // [numTaps]
         std::vector<std::vector<std::uint16_t>> rawH16; // [numTaps][H] unit-normed native residual (FP16)
         std::vector<float> rawHNorm;                    // [numTaps] original L2 norm of native residual
+        int saeCacheTap = -1;
+        std::uint64_t saeCacheGen = 0;
+        bool saeCacheReady = false;
+        std::vector<std::pair<int, float>> saeTopCache; // cached Top-K (featIdx, rawAct) for pop-free 60 FPS blend
     };
 
     struct PeakDecodeEntry {
@@ -650,6 +663,7 @@ private:
     void ensureKernel(float deg);
     void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
     void sampleZ(double tVal, double lVal, std::vector<float> &outZ) const;
+    void sampleLiveBurstZ(int tStart, int tEnd, double lVal, std::vector<float> &outZ) const;
     void evalZToCoarse(const float *z, int kDim, std::vector<float> &outCoarse, bool captureTop10);
     void rebuildCanopyGrid();
     void rebuildFidelityGrid();
@@ -657,7 +671,10 @@ private:
     void adaptPreviewPackForLive(int numTapsIn, int hiddenDim);
     void rebuildAllEma();
     void computeAttractorFromZ(const float *z, int kDim, float out3[3]) const;
-    void syncFrame(bool forceUi);
+    void syncFrame(bool forceUi, bool snapImmediate = false);
+    void resetMembraneSmoothing();
+    void snapMembraneToTarget();
+    bool stepMembraneSmoothing(double dt);
     float sampleGrid(const std::vector<float> &grid, float lonN, float latN) const;
     float sampleCoarseGrid(const std::vector<float> &grid, float lonN, float latN) const;
     void tickAnimation();
@@ -733,6 +750,7 @@ private:
 
     std::vector<float> m_coarseCan;  // [kCoarseGrid]
     std::vector<float> m_coarseAct;  // [kCoarseGrid]
+    std::vector<float> m_targetCoarseAct;  // [kCoarseGrid] target field for continuous membrane morphing
     std::vector<float> m_coarseFid;     // [kCoarseGrid]
     std::vector<float> m_coarseMating;  // [kCoarseGrid]
     std::vector<float> m_curZCan;       // [kNGrid]
@@ -743,6 +761,7 @@ private:
     std::vector<float> m_rawSims;    // [C] (active layer cosines)
     std::vector<float> m_tmpSims;    // [C] (scratch buffer for ghost layers)
     std::vector<GhostLayer> m_activeGhosts;
+    std::vector<GhostLayer> m_targetGhosts;
 
     struct DeferredTap {
         std::vector<float> tapsNxH;
@@ -768,6 +787,7 @@ private:
     QElapsedTimer m_lastFrameSyncTimer;
     QElapsedTimer m_lastTokenListTimer;
     std::array<float, 3> m_curBeaconU3{1.f, 0.f, 0.f};
+    std::array<float, 3> m_targetBeaconU3{1.f, 0.f, 0.f};
     std::vector<int> m_top10;
     std::vector<LayerTagHit> m_layerTagHits;
 
@@ -776,6 +796,14 @@ private:
     double m_wrapAmt = 0.0;
     double m_depthT = 2.0;        // Default conceptual apex layer (D2)
     double m_emaBeta = 0.55;
+    double m_temporalSmoothing = 0.45;  // Continuous brane deformation smoothing [0.0..1.0]
+    enum class SmoothProfile { Live, Playback, Jump };
+    SmoothProfile m_smoothProfile = SmoothProfile::Playback;
+    int m_lastLiveRenderedSeq = -1;
+    int m_liveBurstCount = 1;
+    bool m_liveWindowActive = false;
+    bool m_smoothValid = false;
+    bool m_membraneMorphing = false;
     double m_fmriSharpness = 8.5; // degrees (3..24)
     double m_flightSpeed = 1.0;
     double m_wireBoldness = 1.0;
@@ -964,8 +992,12 @@ private:
     };
     void loadSaeEncoderForPack();
     void discoverSiblingPacks();
+    void encodeSaeResidualTopK(const float *hRaw, std::vector<std::pair<int, float>> &outTop) const;
+    const std::vector<std::pair<int, float>> &ensureStepSaeTop(int stepIdx, int tapIdx);
+    bool evalSaeBurstToCoarse(int tStart, int tEnd, int tapIdx, std::vector<float> &outCoarse);
     bool evalSaeSparseToCoarse(int t0, int t1, float ut, int tapIdx, std::vector<float> &outCoarse);
     std::shared_ptr<SaeEncoderData> m_sae;
+    std::uint64_t m_saeGen = 0;
     bool m_useLiveSae = true;
     QString m_saeStatus;
     QString m_saePackPath;

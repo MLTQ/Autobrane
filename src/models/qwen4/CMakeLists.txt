@@ -32,7 +32,7 @@ set_target_properties(autobrane_qwen4_sidecar_kernels PROPERTIES
 )
 target_compile_options(autobrane_qwen4_sidecar_kernels PRIVATE
   $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr --extra-device-vectorization>
-  $<$<COMPILE_LANGUAGE:CXX>:-march=native>
+  $<$<COMPILE_LANGUAGE:CXX>:${AUTOBRANE_HOST_ARCH_FLAG}>
 )
 target_compile_definitions(autobrane_qwen4_sidecar_kernels PRIVATE ${_qwen4_sm_defs})
 target_include_directories(autobrane_qwen4_sidecar_kernels PRIVATE
@@ -91,7 +91,7 @@ set_target_properties(autobrane_qwen4_runtime PROPERTIES
 )
 target_compile_options(autobrane_qwen4_runtime PRIVATE
   $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr --extra-device-vectorization>
-  $<$<COMPILE_LANGUAGE:CXX>:-march=native>
+  $<$<COMPILE_LANGUAGE:CXX>:${AUTOBRANE_HOST_ARCH_FLAG}>
 )
 target_compile_definitions(autobrane_qwen4_runtime PRIVATE ${_qwen4_sm_defs})
 target_include_directories(autobrane_qwen4_runtime PRIVATE

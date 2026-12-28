@@ -1956,7 +1956,7 @@ Item {
                                             compact: true
                                             active: root.opticsExpanded
                                             tipHeading: qsTr("OPTICS SLIDERS")
-                                            tip: qsTr("Show or hide layer gap, EMA smoothing, playback speed, sharpness, and wire weight controls.")
+                                            tip: qsTr("Show or hide layer gap, EMA, brane motion smoothing, playback speed, sharpness, and wire weight controls.")
                                             onClicked: root.opticsExpanded = !root.opticsExpanded
                                         }
                                     }
@@ -1976,6 +1976,12 @@ Item {
                                             Text { text: qsTr("EMA"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
                                             StudioSlider { Layout.fillWidth: true; from: 0.0; to: 0.85; stepSize: 0.05; value: xenoCanvas.emaBeta; onMoved: xenoCanvas.emaBeta = value }
                                             Text { text: xenoCanvas.emaBeta.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                        }
+                                        RowLayout {
+                                            Layout.fillWidth: true; spacing: 6
+                                            Text { text: qsTr("Smooth"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                            StudioSlider { objectName: "xenoSmoothSlider"; Layout.fillWidth: true; from: 0.0; to: 1.0; stepSize: 0.05; value: xenoCanvas.temporalSmoothing; onMoved: xenoCanvas.temporalSmoothing = value }
+                                            Text { text: xenoCanvas.temporalSmoothing.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
                                         }
                                         RowLayout {
                                             Layout.fillWidth: true; spacing: 6

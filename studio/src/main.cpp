@@ -34,7 +34,7 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("autobrane"));
     app.setApplicationDisplayName(QStringLiteral("Autobrane"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral("0.2.0"));
 
     // Matches the window to autobrane.desktop, so the compositor (Wayland app_id)
     // and the Omarchy launcher pick up the installed flying-carpet brane icon.

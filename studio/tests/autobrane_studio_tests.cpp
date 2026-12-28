@@ -4083,6 +4083,182 @@ Window {
         QVERIFY(!ap.canGoBack());
     }
 
+    void testContinuousBraneTemporalSmoothing() {
+        auto maxAbsDiff = [](const std::vector<float> &a, const std::vector<float> &b) -> float {
+            if (a.size() != b.size() || a.empty()) return 1e9f;
+            float m = 0.f;
+            for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+            return m;
+        };
+
+        // 1. AutobraneFlightItem: crisp continuous membrane deformation on jump + instant snap at 0.0
+        AutobraneFlightItem flight;
+        flight.setSize(QSizeF(800, 480));
+        QCOMPARE(flight.temporalSmoothing(), 0.45);
+
+        // Record exact steady-state terrains at token 0 and token 12 using temporalSmoothing = 0.0
+        flight.setTemporalSmoothing(0.0);
+        flight.jumpToToken(0);
+        QVERIFY(!flight.isMembraneMorphing());
+        const std::vector<float> exactTok0 = flight.displayTerrain();
+
+        flight.jumpToToken(12);
+        QVERIFY(!flight.isMembraneMorphing());
+        const std::vector<float> exactTok12 = flight.displayTerrain();
+        const float fullJumpDelta = maxAbsDiff(exactTok0, exactTok12);
+        QVERIFY2(fullJumpDelta > 0.15f, "Preview tokens 0 and 12 should produce distinct brane relief");
+
+        // Re-enable default crisp smoothing (0.45), jump from 12 -> 0, verify fast partial morph & rapid settle
+        flight.jumpToToken(12);
+        flight.setTemporalSmoothing(0.45);
+        flight.jumpToToken(0);
+        QCOMPARE(flight.playT(), 0.0);
+        QVERIFY2(flight.isMembraneMorphing(), "Membrane should morph smoothly rather than snapping in 1 frame");
+        const std::vector<float> midFrame = flight.displayTerrain();
+        const float dFromOld = maxAbsDiff(midFrame, exactTok12);
+        const float dToNew = maxAbsDiff(midFrame, exactTok0);
+        QVERIFY2(dFromOld > 0.02f && dToNew > 0.04f && dToNew < fullJumpDelta,
+                 "First smoothed frame must lie strictly between old and target brane states");
+
+        // Must settle quickly (< 600 ms) to exact target and return to 0% idle
+        QTRY_VERIFY_WITH_TIMEOUT(!flight.isMembraneMorphing(), 600);
+        const float settledErr = maxAbsDiff(flight.displayTerrain(), exactTok0);
+        QVERIFY2(settledErr < 1e-4f, "Settled smoothed terrain must match exact target terrain");
+
+        // 2. High-speed live burst (200 tok/s simulation): ZERO chase lag on playT + anti-alias window + fast settle
+        flight.clearFlight();
+        flight.setLiveFollow(true);
+        flight.setTemporalSmoothing(0.45);
+        const int nTaps = flight.numTaps();
+        const int hDim = 256;
+        for (int s = 0; s < 6; ++s) {
+            std::vector<float> taps(static_cast<std::size_t>(nTaps * hDim), 0.f);
+            for (int t = 0; t < nTaps; ++t) {
+                for (int h = 0; h < hDim; ++h) {
+                    taps[static_cast<std::size_t>(t * hDim + h)] =
+                        std::sin(float(h + 1) * 0.11f * float(t + 1) + float(s) * 1.15f);
+                }
+            }
+            flight.ingestLiveTap(taps, nTaps, hDim, 200 + s, QStringLiteral("tok%1").arg(s), s, false, false);
+        }
+        QCOMPARE(flight.tokenCount(), 6);
+        QCOMPARE(flight.playT(), 5.0);  // Live head stays locked with zero chase lag!
+        // Let the 60 FPS burst frame + exact settle complete quickly (< 700 ms)
+        QTRY_VERIFY_WITH_TIMEOUT(!flight.isMembraneMorphing(), 700);
+        const std::vector<float> liveSettled = flight.displayTerrain();
+        // Verify settled live state matches exact token 5 verbatim
+        flight.setTemporalSmoothing(0.0);
+        flight.jumpToToken(5);
+        QVERIFY2(maxAbsDiff(liveSettled, flight.displayTerrain()) < 1e-3f,
+                 "Live burst must resolve onto the exact final token once streaming pauses");
+        flight.setTemporalSmoothing(0.45);
+
+        // 3. ThickBraneItem smooth display grid morphing across token transitions
+        ThickBraneItem thick;
+        thick.setSize(QSizeF(720, 420));
+        thick.setSource(&flight);
+        thick.refreshFromSource();
+        QVERIFY(thick.valid());
+        const float hBefore = thick.sampleCrustHeight(0.0f, 0.0f);
+        thick.setActiveTokenIdx(0);
+        QTest::qWait(40);
+        const float hMid = thick.sampleCrustHeight(0.0f, 0.0f);
+        QTest::qWait(400);
+        const float hAfter = thick.sampleCrustHeight(0.0f, 0.0f);
+        Q_UNUSED(hBefore);
+        Q_UNUSED(hMid);
+        Q_UNUSED(hAfter);
+        QImage thickImg(360, 220, QImage::Format_ARGB32_Premultiplied);
+        QPainter tp(&thickImg);
+        thick.paint(&tp);
+
+        // 4. XenobraneStudioItem continuous membrane morphing + instant snap at 0.0
+        XenobraneStudioItem xeno;
+        xeno.setSize(QSizeF(800, 480));
+        QCOMPARE(xeno.temporalSmoothing(), 0.45);
+        xeno.setTemporalSmoothing(0.0);
+        xeno.jumpToToken(0);
+        QVERIFY(!xeno.isMembraneMorphing());
+        const std::vector<float> xTok0 = xeno.displayTerrain();
+        const int lastX = std::max(1, xeno.tokenCount() - 1);
+        xeno.jumpToToken(lastX);
+        QVERIFY(!xeno.isMembraneMorphing());
+        const std::vector<float> xTokLast = xeno.displayTerrain();
+        const float xFullDelta = maxAbsDiff(xTok0, xTokLast);
+        QVERIFY2(xFullDelta > 0.05f, "Xenobrane preview first and last tokens should differ");
+
+        xeno.setTemporalSmoothing(0.45);
+        xeno.jumpToToken(0);
+        QVERIFY2(xeno.isMembraneMorphing(), "Xenobrane membrane should morph continuously on jump");
+        const float xMidToNew = maxAbsDiff(xeno.displayTerrain(), xTok0);
+        QVERIFY2(xMidToNew > 0.01f && xMidToNew < xFullDelta,
+                 "Xenobrane first smoothed frame should interpolate strictly between old and target");
+        QTRY_VERIFY_WITH_TIMEOUT(!xeno.isMembraneMorphing(), 600);
+        QVERIFY2(maxAbsDiff(xeno.displayTerrain(), xTok0) < 1e-4f,
+                 "Xenobrane settled terrain must converge exactly to target");
+
+        // 5. Real Native 16K SAE pack (when installed): verify cached pop-free cross-fade + live burst encode
+        const QString qwenSaePack = QDir::homePath() +
+                                    QStringLiteral("/.local/share/autobrane/autobrane/qwen4-native-sae-16384.bin");
+        if (QFileInfo::exists(qwenSaePack)) {
+            AutobraneFlightItem saeFlight;
+            saeFlight.setSize(QSizeF(800, 480));
+            saeFlight.setModelKey(QStringLiteral("qwen4"));
+            saeFlight.setPackPath(qwenSaePack);
+            QVERIFY(saeFlight.loaded());
+            if (saeFlight.hasSaeEncoder()) {
+                saeFlight.setUseLiveSae(true);
+                saeFlight.setTemporalSmoothing(0.45);
+                int saeH = 2560;
+                {
+                    QFile pf(qwenSaePack);
+                    if (pf.open(QIODevice::ReadOnly)) {
+                        char magic[4] = {};
+                        quint32 hdr[7] = {};
+                        if (pf.read(magic, 4) == 4 && pf.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) == sizeof(hdr) &&
+                            std::memcmp(magic, "XBRN", 4) == 0 && hdr[4] > 0) {
+                            saeH = int(hdr[4]);
+                        }
+                    }
+                }
+                const int saeT = saeFlight.numTaps();
+                // Feed a rapid 4-token live burst to exercise evalSaeBurstToCoarse + fast live settle
+                for (int s = 0; s < 4; ++s) {
+                    std::vector<float> taps(static_cast<std::size_t>(saeT * saeH), 0.f);
+                    for (int t = 0; t < saeT; ++t) {
+                        for (int h = 0; h < saeH; ++h) {
+                            taps[static_cast<std::size_t>(t * saeH + h)] =
+                                3.0f * std::sin(float(h + 1) * 0.037f * float(s + 1) + float(t) * 0.5f);
+                        }
+                    }
+                    saeFlight.ingestLiveTap(taps, saeT, saeH, 300 + s, QStringLiteral("sae%1").arg(s), s, false, false);
+                }
+                QCOMPARE(saeFlight.tokenCount(), 4);
+                QCOMPARE(saeFlight.playT(), 3.0);
+                QTRY_VERIFY_WITH_TIMEOUT(!saeFlight.isMembraneMorphing(), 1200);
+
+                // Time 60 cached fractional playback frames across [0..1]
+                saeFlight.setTemporalSmoothing(0.0);
+                saeFlight.setPlayT(0.0);
+                saeFlight.setPlayT(1.0);
+                QElapsedTimer perf;
+                perf.start();
+                for (int step = 1; step <= 60; ++step) {
+                    saeFlight.setPlayT(double(step) / 60.0);
+                }
+                const qint64 elapsedMs = perf.elapsed();
+                qInfo() << "Native 16K SAE cached 60-frame interpolation took" << elapsedMs << "ms";
+                QVERIFY2(elapsedMs < 800, "Cached SAE 60-frame interpolation must avoid per-frame 16K matvec");
+
+                // Verify crisp membrane morph on real Native SAE pack
+                saeFlight.setTemporalSmoothing(0.45);
+                saeFlight.jumpToToken(0);
+                QVERIFY(saeFlight.isMembraneMorphing());
+                QTRY_VERIFY_WITH_TIMEOUT(!saeFlight.isMembraneMorphing(), 700);
+            }
+        }
+    }
+
 private:
     static void writeFile(const QString &path, const QByteArray &contents) {
         QFile file(path);

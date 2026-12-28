@@ -280,8 +280,12 @@ ThickBraneItem::ThickBraneItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
             }
             dirty = true;
         }
+        if (m_dispMorphing && stepDisplayGrids(dt)) {
+            dirty = true;
+            emit sliceRedrawRequested();
+        }
         if (dirty) update();
-        else if (!m_playingFlight && !m_autoSpin) m_animTimer.stop();
+        else if (!m_playingFlight && !m_autoSpin && !m_dispMorphing) m_animTimer.stop();
     });
 
     m_syncDebounce.setSingleShot(true);
@@ -300,6 +304,68 @@ ThickBraneItem::~ThickBraneItem() {
 
 void ThickBraneItem::ensureAnimTimer() {
     if (!m_animTimer.isActive()) m_animTimer.start();
+}
+
+double ThickBraneItem::effectiveSmoothing() const {
+    if (m_source) {
+        const QVariant v = m_source->property("temporalSmoothing");
+        if (v.isValid()) return std::clamp(v.toDouble(), 0.0, 1.0);
+    }
+    return 0.45;
+}
+
+void ThickBraneItem::syncDisplayGrids(bool snapImmediate) {
+    const bool sizeMatch =
+        m_dispGridsValid &&
+        m_dispCrustGrid.size() == m_snap.crustGrid.size() &&
+        m_dispUpperGrid.size() == m_upperGrid.size() &&
+        m_dispLowerGrid.size() == m_lowerGrid.size();
+    if (snapImmediate || !sizeMatch || effectiveSmoothing() <= 0.001) {
+        m_dispCrustGrid = m_snap.crustGrid;
+        m_dispUpperGrid = m_upperGrid;
+        m_dispLowerGrid = m_lowerGrid;
+        m_dispGridsValid = !m_snap.crustGrid.empty() && !m_upperGrid.empty() && !m_lowerGrid.empty();
+        m_dispMorphing = false;
+        return;
+    }
+    m_dispMorphing = true;
+    stepDisplayGrids(0.016f);
+    if (m_dispMorphing) ensureAnimTimer();
+}
+
+bool ThickBraneItem::stepDisplayGrids(float dt) {
+    if (!m_dispMorphing || !m_dispGridsValid) return false;
+    const double s = effectiveSmoothing();
+    if (s <= 0.001 ||
+        m_dispCrustGrid.size() != m_snap.crustGrid.size() ||
+        m_dispUpperGrid.size() != m_upperGrid.size() ||
+        m_dispLowerGrid.size() != m_lowerGrid.size()) {
+        syncDisplayGrids(true);
+        return true;
+    }
+
+    const double tau = 0.016 + 0.074 * s * s;
+    const float alpha = float(1.0 - std::exp(-std::max(0.001, double(dt)) / tau));
+    float maxDiff = 0.f;
+    auto blendVec = [&](std::vector<float> &cur, const std::vector<float> &tgt) {
+        const std::size_t n = std::min(cur.size(), tgt.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            const float d = tgt[i] - cur[i];
+            maxDiff = std::max(maxDiff, std::abs(d));
+            cur[i] += d * alpha;
+        }
+    };
+    blendVec(m_dispCrustGrid, m_snap.crustGrid);
+    blendVec(m_dispUpperGrid, m_upperGrid);
+    blendVec(m_dispLowerGrid, m_lowerGrid);
+
+    if (maxDiff < 8e-4f) {
+        m_dispCrustGrid = m_snap.crustGrid;
+        m_dispUpperGrid = m_upperGrid;
+        m_dispLowerGrid = m_lowerGrid;
+        m_dispMorphing = false;
+    }
+    return true;
 }
 
 bool ThickBraneItem::isLightPalette() const {
@@ -524,6 +590,10 @@ void ThickBraneItem::setActiveTokenIdx(int idx) {
             }
         } else if (auto *xb = qobject_cast<XenobraneStudioItem *>(m_source.data())) {
             xb->jumpToToken(globalStepIdx);
+            const auto fresh = xb->extractThickBraneSnapshot(m_depthIndex, 64);
+            if (fresh.valid && fresh.crustGrid.size() == m_snap.crustGrid.size()) {
+                m_snap.crustGrid = fresh.crustGrid;
+            }
         }
         m_syncingFromSource = false;
     }
@@ -562,6 +632,11 @@ void ThickBraneItem::refreshFromSource() {
         m_nodes.clear();
         m_sheafTears.clear();
         m_tokenList.clear();
+        m_dispCrustGrid.clear();
+        m_dispUpperGrid.clear();
+        m_dispLowerGrid.clear();
+        m_dispGridsValid = false;
+        m_dispMorphing = false;
         m_activeSplit = ThickEnergySplit{};
         m_statusText = tr("Load an Autobrane pack or generate tokens to inspect Thick Brane occupancy.");
         m_syncingFromSource = false;
@@ -587,6 +662,10 @@ void ThickBraneItem::refreshFromSource() {
 }
 
 void ThickBraneItem::setSnapshotDirect(const ThickBraneSnapshot &snap) {
+    if (m_snap.modelKey != snap.modelKey || !snap.valid) {
+        m_dispGridsValid = false;
+        m_dispMorphing = false;
+    }
     m_snap = snap;
     m_depthIndex = m_snap.activeTapIdx;
     m_activeTokenIdx = std::clamp(m_snap.activeTokenIdx, 0, std::max(0, static_cast<int>(m_snap.steps.size()) - 1));
@@ -1098,6 +1177,7 @@ void ThickBraneItem::rebuildBulkCoordsAndFields() {
                 std::clamp(0.05f + 0.50f * lPeak + 0.34f * lAvg, 0.04f, 0.86f);
         }
     }
+    syncDisplayGrids(false);
 }
 
 void ThickBraneItem::rebuildTokenList() {
@@ -1446,17 +1526,18 @@ void ThickBraneItem::selectNodeById(const QString &id) {
 float ThickBraneItem::sampleCrustHeight(float u, float v) const {
     constexpr int GX = ThickBraneSnapshot::kGridX;
     constexpr int GZ = ThickBraneSnapshot::kGridZ;
-    if (static_cast<int>(m_snap.crustGrid.size()) != GX * GZ) return 0.f;
+    const auto &grid = (static_cast<int>(m_dispCrustGrid.size()) == GX * GZ) ? m_dispCrustGrid : m_snap.crustGrid;
+    if (static_cast<int>(grid.size()) != GX * GZ) return 0.f;
     const float fx = std::clamp((u + 1.f) * 0.5f * float(GX - 1), 0.f, float(GX - 1));
     const float fz = std::clamp((v + 1.f) * 0.5f * float(GZ - 1), 0.f, float(GZ - 1));
     const int x0 = std::min(GX - 2, int(fx));
     const int z0 = std::min(GZ - 2, int(fz));
     const float tx = fx - float(x0);
     const float tz = fz - float(z0);
-    const float c00 = m_snap.crustGrid[static_cast<std::size_t>(z0 * GX + x0)];
-    const float c10 = m_snap.crustGrid[static_cast<std::size_t>(z0 * GX + x0 + 1)];
-    const float c01 = m_snap.crustGrid[static_cast<std::size_t>((z0 + 1) * GX + x0)];
-    const float c11 = m_snap.crustGrid[static_cast<std::size_t>((z0 + 1) * GX + x0 + 1)];
+    const float c00 = grid[static_cast<std::size_t>(z0 * GX + x0)];
+    const float c10 = grid[static_cast<std::size_t>(z0 * GX + x0 + 1)];
+    const float c01 = grid[static_cast<std::size_t>((z0 + 1) * GX + x0)];
+    const float c11 = grid[static_cast<std::size_t>((z0 + 1) * GX + x0 + 1)];
     const float raw = (c00 * (1.f - tx) + c10 * tx) * (1.f - tz) + (c01 * (1.f - tx) + c11 * tx) * tz;
     // Full mountainous relief matching the main 120x60 Autobrane cortical terrain
     return std::clamp(raw, 0.f, 1.f) * 0.76f;
@@ -1465,34 +1546,36 @@ float ThickBraneItem::sampleCrustHeight(float u, float v) const {
 float ThickBraneItem::sampleUpperThickness(float u, float v) const {
     constexpr int GX = ThickBraneSnapshot::kGridX;
     constexpr int GZ = ThickBraneSnapshot::kGridZ;
-    if (static_cast<int>(m_upperGrid.size()) != GX * GZ) return 0.10f;
+    const auto &grid = (static_cast<int>(m_dispUpperGrid.size()) == GX * GZ) ? m_dispUpperGrid : m_upperGrid;
+    if (static_cast<int>(grid.size()) != GX * GZ) return 0.10f;
     const float fx = std::clamp((u + 1.f) * 0.5f * float(GX - 1), 0.f, float(GX - 1));
     const float fz = std::clamp((v + 1.f) * 0.5f * float(GZ - 1), 0.f, float(GZ - 1));
     const int x0 = std::min(GX - 2, int(fx));
     const int z0 = std::min(GZ - 2, int(fz));
     const float tx = fx - float(x0);
     const float tz = fz - float(z0);
-    const float c00 = m_upperGrid[static_cast<std::size_t>(z0 * GX + x0)];
-    const float c10 = m_upperGrid[static_cast<std::size_t>(z0 * GX + x0 + 1)];
-    const float c01 = m_upperGrid[static_cast<std::size_t>((z0 + 1) * GX + x0)];
-    const float c11 = m_upperGrid[static_cast<std::size_t>((z0 + 1) * GX + x0 + 1)];
+    const float c00 = grid[static_cast<std::size_t>(z0 * GX + x0)];
+    const float c10 = grid[static_cast<std::size_t>(z0 * GX + x0 + 1)];
+    const float c01 = grid[static_cast<std::size_t>((z0 + 1) * GX + x0)];
+    const float c11 = grid[static_cast<std::size_t>((z0 + 1) * GX + x0 + 1)];
     return (c00 * (1.f - tx) + c10 * tx) * (1.f - tz) + (c01 * (1.f - tx) + c11 * tx) * tz;
 }
 
 float ThickBraneItem::sampleLowerThickness(float u, float v) const {
     constexpr int GX = ThickBraneSnapshot::kGridX;
     constexpr int GZ = ThickBraneSnapshot::kGridZ;
-    if (static_cast<int>(m_lowerGrid.size()) != GX * GZ) return 0.10f;
+    const auto &grid = (static_cast<int>(m_dispLowerGrid.size()) == GX * GZ) ? m_dispLowerGrid : m_lowerGrid;
+    if (static_cast<int>(grid.size()) != GX * GZ) return 0.10f;
     const float fx = std::clamp((u + 1.f) * 0.5f * float(GX - 1), 0.f, float(GX - 1));
     const float fz = std::clamp((v + 1.f) * 0.5f * float(GZ - 1), 0.f, float(GZ - 1));
     const int x0 = std::min(GX - 2, int(fx));
     const int z0 = std::min(GZ - 2, int(fz));
     const float tx = fx - float(x0);
     const float tz = fz - float(z0);
-    const float c00 = m_lowerGrid[static_cast<std::size_t>(z0 * GX + x0)];
-    const float c10 = m_lowerGrid[static_cast<std::size_t>(z0 * GX + x0 + 1)];
-    const float c01 = m_lowerGrid[static_cast<std::size_t>((z0 + 1) * GX + x0)];
-    const float c11 = m_lowerGrid[static_cast<std::size_t>((z0 + 1) * GX + x0 + 1)];
+    const float c00 = grid[static_cast<std::size_t>(z0 * GX + x0)];
+    const float c10 = grid[static_cast<std::size_t>(z0 * GX + x0 + 1)];
+    const float c01 = grid[static_cast<std::size_t>((z0 + 1) * GX + x0)];
+    const float c11 = grid[static_cast<std::size_t>((z0 + 1) * GX + x0 + 1)];
     return (c00 * (1.f - tx) + c10 * tx) * (1.f - tz) + (c01 * (1.f - tx) + c11 * tx) * tz;
 }
 

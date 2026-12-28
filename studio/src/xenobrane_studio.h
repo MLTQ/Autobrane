@@ -69,6 +69,7 @@ class XenobraneStudioItem : public FlightCanvas {
 
     Q_PROPERTY(double stackGap READ stackGap WRITE setStackGap NOTIFY viewChanged)
     Q_PROPERTY(double emaBeta READ emaBeta WRITE setEmaBeta NOTIFY viewChanged)
+    Q_PROPERTY(double temporalSmoothing READ temporalSmoothing WRITE setTemporalSmoothing NOTIFY viewChanged)
     Q_PROPERTY(double flightSpeed READ flightSpeed WRITE setFlightSpeed NOTIFY viewChanged)
     Q_PROPERTY(double fmriSharpness READ fmriSharpness WRITE setFmriSharpness NOTIFY viewChanged)
     Q_PROPERTY(double wireBoldness READ wireBoldness WRITE setWireBoldness NOTIFY viewChanged)
@@ -217,6 +218,11 @@ public:
 
     double emaBeta() const { return m_emaBeta; }
     void setEmaBeta(double v);
+
+    double temporalSmoothing() const { return m_temporalSmoothing; }
+    void setTemporalSmoothing(double v);
+    bool isMembraneMorphing() const { return m_membraneMorphing; }
+    const std::vector<float> &displayTerrain() const { return m_curZAct; }
 
     double flightSpeed() const { return m_flightSpeed; }
     void setFlightSpeed(double v);
@@ -464,12 +470,16 @@ private:
     void rebuildModelOutputs();
     ModelTrace parseTraceMap(const QVariantMap &tm, int defaultKDim) const;
     static void sampleVecZ(const std::vector<float> &zBuf, int numTokens, int numTaps, int kDim,
-                           double tFrac, double dFrac, std::vector<float> &outZ);
+                           double tFrac, double dFrac, std::vector<float> &outZ,
+                           double smoothAmt = 0.0);
     void sampleTraceZ(const ModelTrace &tr, double tFrac, double dFrac, std::vector<float> &outZ) const;
     void evalZToCoarse(const float *z, int kDim, std::vector<float> &outCoarse,
                        bool captureActiveSims, QString *topConceptOut = nullptr,
                        float *peakOut = nullptr);
-    void recomputeActiveFields(bool emitSignals = false);
+    void recomputeActiveFields(bool emitSignals = false, bool snapImmediate = false);
+    void resetMembraneSmoothing();
+    void snapMembraneToTarget();
+    bool stepMembraneSmoothing(double dt);
     void refreshSearchResults();
     void updateSurfaceHover(bool triggerRepaint = true);
     void tickAnimation();
@@ -510,6 +520,9 @@ private:
     QSharedPointer<BraneAtlas> m_activeAtlas;
 
     std::vector<float> m_coarseAct;     // [kCoarseGrid]
+    std::vector<float> m_targetCoarseAct;        // [kCoarseGrid]
+    std::vector<float> m_renderCoarseAct;        // [kCoarseGrid] display coarse field (signed in diff/delta)
+    std::vector<float> m_targetRenderCoarseAct;  // [kCoarseGrid] target display coarse field
     std::vector<float> m_curZAct;       // [kNGrid] (signed in diff/delta modes, [0..1] in overlay)
     bool m_showFidelityOverlay = false;
     bool m_showMatingOverlay = false;
@@ -523,6 +536,7 @@ private:
     std::vector<float> m_curRes;        // [C] active spike weights
     std::vector<int> m_top10;
     std::vector<GhostLayer> m_activeGhosts;
+    std::vector<GhostLayer> m_targetGhosts;
     std::vector<LayerTagHit> m_layerTagHits;
 
     std::vector<ModelTrace> m_traces;
@@ -555,6 +569,10 @@ private:
     double m_wrapAmt = 0.0;
     double m_stackGap = 0.48;
     double m_emaBeta = 0.55;
+    double m_temporalSmoothing = 0.45;
+    bool m_smoothValid = false;
+    bool m_smoothDiverging = false;
+    bool m_membraneMorphing = false;
     double m_flightSpeed = 1.0;
     double m_fmriSharpness = 8.5;
     double m_wireBoldness = 1.0;

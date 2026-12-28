@@ -1944,7 +1944,7 @@ Item {
                                     compact: true
                                     active: root.opticsExpanded
                                     tipHeading: qsTr("OPTICS SLIDERS")
-                                    tip: qsTr("Adjust layer gap, EMA smoothing, playback speed, terrain sharpness, and wire weight.")
+                                    tip: qsTr("Adjust layer gap, EMA, brane motion smoothing, playback speed, terrain sharpness, and wire weight.")
                                     onClicked: root.opticsExpanded = !root.opticsExpanded
                                 }
                             }
@@ -1964,6 +1964,12 @@ Item {
                                     Text { text: qsTr("EMA"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
                                     StudioSlider { Layout.fillWidth: true; from: 0.0; to: 0.85; stepSize: 0.05; value: flight.emaBeta; onMoved: flight.emaBeta = value }
                                     Text { text: flight.emaBeta.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("Smooth"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted; Layout.preferredWidth: 42 }
+                                    StudioSlider { objectName: "smoothSlider"; Layout.fillWidth: true; from: 0.0; to: 1.0; stepSize: 0.05; value: flight.temporalSmoothing; onMoved: flight.temporalSmoothing = value }
+                                    Text { text: flight.temporalSmoothing.toFixed(2); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.preferredWidth: 34; horizontalAlignment: Text.AlignRight }
                                 }
                                 RowLayout {
                                     Layout.fillWidth: true; spacing: 6

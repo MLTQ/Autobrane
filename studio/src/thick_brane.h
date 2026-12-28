@@ -374,6 +374,9 @@ private:
     void rebuildTokenList();
     void updateHoverAt(const QPointF &pos);
     void ensureAnimTimer();
+    double effectiveSmoothing() const;
+    void syncDisplayGrids(bool snapImmediate = false);
+    bool stepDisplayGrids(float dt);
     void mapPoint3D(float u, float v, float yOff, float wAmt, float &ox, float &oy, float &oz) const;
     bool project3D(float wx, float wy, float wz, float W, float H,
                    float &sx, float &sy, float &depth, float &scale) const;
@@ -400,6 +403,11 @@ private:
     std::vector<QPointF> m_bulkPcaCoords;  // [N] intrinsic h_perp (PC1, PC2) in [-0.90, 0.90]
     std::vector<float> m_upperGrid;        // [kGridX * kGridZ] empirical upper occupancy field
     std::vector<float> m_lowerGrid;        // [kGridX * kGridZ] empirical lower occupancy field
+    std::vector<float> m_dispCrustGrid;    // [kGridX * kGridZ] smoothed display crust field
+    std::vector<float> m_dispUpperGrid;    // [kGridX * kGridZ] smoothed display upper field
+    std::vector<float> m_dispLowerGrid;    // [kGridX * kGridZ] smoothed display lower field
+    bool m_dispGridsValid = false;
+    bool m_dispMorphing = false;
     ThickEnergySplit m_activeSplit;
     std::vector<StateNode> m_nodes;
     std::vector<SheafTearArc> m_sheafTears;

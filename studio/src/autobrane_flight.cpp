@@ -384,6 +384,7 @@ AutobraneFlightItem::AutobraneFlightItem(QQuickItem *parent)
     m_kernDen.assign(kCoarseGrid, 0.f);
     m_coarseCan.assign(kCoarseGrid, 0.f);
     m_coarseAct.assign(kCoarseGrid, 0.f);
+    m_targetCoarseAct.assign(kCoarseGrid, 0.f);
     m_coarseFid.assign(kCoarseGrid, 0.f);
     m_coarseMating.assign(kCoarseGrid, 0.f);
     m_curZCan.assign(kNGrid, 0.f);
@@ -564,8 +565,12 @@ void AutobraneFlightItem::setGenerationBusy(bool v) {
             m_tokenListDirty = false;
             rebuildTokenList();
         }
-        if ((m_liveFrameDirty || (m_fullStack && numTaps() > 4)) && m_liveFollow && !m_playingFlight) {
+        if ((m_liveFrameDirty || m_liveWindowActive || (m_fullStack && numTaps() > 4)) && m_liveFollow && !m_playingFlight) {
             m_liveFrameDirty = false;
+            m_liveBurstCount = 1;
+            m_liveWindowActive = false;
+            m_smoothProfile = SmoothProfile::Live;
+            if (!m_steps.empty()) m_lastLiveRenderedSeq = m_steps.back().seq;
             syncFrame(true);
             update();
         }
@@ -872,9 +877,10 @@ void AutobraneFlightItem::buildPreviewAtlas() {
     }
     rebuildAllEma();
     m_playT = double(m_steps.size() - 1);
+    resetMembraneSmoothing();
     rebuildTokenList();
     refreshSearchResults();
-    syncFrame(true);
+    syncFrame(true, true);
     emit packChanged();
     emit viewChanged();
     update();
@@ -1182,6 +1188,7 @@ void AutobraneFlightItem::loadPackFile() {
     m_playingFlight = false;
     m_playingOrbit = false;
     m_playT = 0.0;
+    resetMembraneSmoothing();
     m_pinnedConceptId = -1;
     m_sidebarHoverId = -1;
     m_hoverSurfaceValid = false;
@@ -1254,7 +1261,7 @@ void AutobraneFlightItem::loadPackFile() {
         m_showMatingOverlay = false;
     }
     refreshSearchResults();
-    syncFrame(true);
+    syncFrame(true, true);
     emit flightTokensChanged();
     emit packChanged();
     emit displayChanged();
@@ -1400,6 +1407,50 @@ void AutobraneFlightItem::sampleZ(double tVal, double lVal, std::vector<float> &
         return;
     }
 
+    // Smooth C^1 Catmull-Rom spherical spline across tokens when temporal smoothing is active.
+    // Passes identically through every integer token (ut == 0 / ut == 1) and reduces to exact linear at 0.0.
+    const float smoothBlend = float(std::clamp(m_temporalSmoothing, 0.0, 1.0));
+    const bool useCubic = (smoothBlend > 0.01f && nT >= 3 && t0 != t1 && ut > 1e-4f && ut < 0.9999f);
+    if (useCubic) {
+        const int tm1 = std::max(0, t0 - 1);
+        const int tp1 = std::min(nT - 1, t1 + 1);
+        const auto &zm0 = m_steps[static_cast<std::size_t>(tm1)].emaZ[static_cast<std::size_t>(l0)];
+        const auto &zm1 = m_steps[static_cast<std::size_t>(tm1)].emaZ[static_cast<std::size_t>(l1)];
+        const auto &zp0 = m_steps[static_cast<std::size_t>(tp1)].emaZ[static_cast<std::size_t>(l0)];
+        const auto &zp1 = m_steps[static_cast<std::size_t>(tp1)].emaZ[static_cast<std::size_t>(l1)];
+        if (static_cast<int>(zm0.size()) >= K && static_cast<int>(zm1.size()) >= K &&
+            static_cast<int>(zp0.size()) >= K && static_cast<int>(zp1.size()) >= K) {
+            const float u = ut;
+            const float u2 = u * u;
+            const float u3 = u2 * u;
+            const float h00 = 2.f * u3 - 3.f * u2 + 1.f;
+            const float h10 = u3 - 2.f * u2 + u;
+            const float h01 = -2.f * u3 + 3.f * u2;
+            const float h11 = u3 - u2;
+            const float oneMinusUl = 1.f - ul;
+            const float oneMinusU = 1.f - u;
+            const float oneMinusS = 1.f - smoothBlend;
+            float sq = 0.f;
+            for (int k = 0; k < K; ++k) {
+                const std::size_t ki = static_cast<std::size_t>(k);
+                const float p0 = zm0[ki] * oneMinusUl + zm1[ki] * ul;
+                const float p1 = z00[ki] * oneMinusUl + z01[ki] * ul;
+                const float p2 = z10[ki] * oneMinusUl + z11[ki] * ul;
+                const float p3 = zp0[ki] * oneMinusUl + zp1[ki] * ul;
+                const float m1 = 0.5f * (p2 - p0);
+                const float m2 = 0.5f * (p3 - p1);
+                const float vCubic = h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2;
+                const float vLin = p1 * oneMinusU + p2 * u;
+                const float v = vLin * oneMinusS + vCubic * smoothBlend;
+                outZ[ki] = v;
+                sq += v * v;
+            }
+            const float inv = 1.f / std::max(1e-8f, std::sqrt(sq));
+            for (int k = 0; k < K; ++k) outZ[static_cast<std::size_t>(k)] *= inv;
+            return;
+        }
+    }
+
     float sq = 0.f;
     for (int k = 0; k < K; ++k) {
         const std::size_t ki = static_cast<std::size_t>(k);
@@ -1409,6 +1460,48 @@ void AutobraneFlightItem::sampleZ(double tVal, double lVal, std::vector<float> &
         outZ[ki] = v;
         sq += v * v;
     }
+    const float inv = 1.f / std::max(1e-8f, std::sqrt(sq));
+    for (int k = 0; k < K; ++k) outZ[static_cast<std::size_t>(k)] *= inv;
+}
+
+void AutobraneFlightItem::sampleLiveBurstZ(int tStart, int tEnd, double lVal,
+                                           std::vector<float> &outZ) const {
+    if (!m_pack || m_steps.empty()) {
+        const int K = m_pack ? m_pack->kDim : 64;
+        outZ.assign(static_cast<std::size_t>(K), 0.f);
+        return;
+    }
+    const int nT = static_cast<int>(m_steps.size());
+    tStart = std::clamp(tStart, 0, nT - 1);
+    tEnd = std::clamp(tEnd, tStart, nT - 1);
+    if (tStart == tEnd) {
+        sampleZ(double(tEnd), lVal, outZ);
+        return;
+    }
+
+    const int K = m_pack->kDim;
+    const int nL = m_pack->numTaps;
+    const double cl = std::clamp(lVal, 0.0, double(std::max(0, nL - 1)));
+    const int l0 = std::clamp(int(std::floor(cl)), 0, nL - 1);
+    const int l1 = std::min(nL - 1, l0 + 1);
+    const float ul = float(cl - double(l0));
+    const float oneMinusUl = 1.f - ul;
+
+    // 1-frame anti-aliasing integration across tokens arrived within the current 16 ms monitor frame
+    // (recency-weighted so newer tokens dominate while preventing 200 tok/s Nyquist aliasing strobes).
+    outZ.assign(static_cast<std::size_t>(K), 0.f);
+    for (int ti = tStart; ti <= tEnd; ++ti) {
+        const float w = std::exp(-0.40f * float(tEnd - ti));
+        const auto &z0 = m_steps[static_cast<std::size_t>(ti)].emaZ[static_cast<std::size_t>(l0)];
+        const auto &z1 = m_steps[static_cast<std::size_t>(ti)].emaZ[static_cast<std::size_t>(l1)];
+        if (static_cast<int>(z0.size()) < K || static_cast<int>(z1.size()) < K) continue;
+        for (int k = 0; k < K; ++k) {
+            const std::size_t ki = static_cast<std::size_t>(k);
+            outZ[ki] += w * (z0[ki] * oneMinusUl + z1[ki] * ul);
+        }
+    }
+    float sq = 0.f;
+    for (int k = 0; k < K; ++k) sq += outZ[static_cast<std::size_t>(k)] * outZ[static_cast<std::size_t>(k)];
     const float inv = 1.f / std::max(1e-8f, std::sqrt(sq));
     for (int k = 0; k < K; ++k) outZ[static_cast<std::size_t>(k)] *= inv;
 }
@@ -1847,6 +1940,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         m_hasPreviewSteps = false;
         m_lastIngestedPos = -1;
         m_playT = 0.0;
+        resetMembraneSmoothing();
         m_playingFlight = false;
         m_liveFollow = true;
         if (!m_ghostRibbon.empty() || m_branchStepIdx >= 0) {
@@ -1867,6 +1961,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         probes()->reset();
         m_steps.clear();
         m_playT = 0.0;
+        resetMembraneSmoothing();
         if (!m_loomChainSegments.isEmpty()) {
             m_loomSessionId.clear();
             m_loomNodeId.clear();
@@ -1903,7 +1998,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         }
     }
 
-    // Coalesce expensive 10K-concept kernel sync + 120-item QML token ribbon rebuilds during 70+ tok/s streaming!
+    // Coalesce 120-item QML token ribbon rebuilds (~4.5 Hz during fast streaming).
     // When reviewing an earlier token (!m_liveFollow), NEVER re-rasterize the 3D terrain on background token arrivals.
     const bool firstStep = (m_steps.size() == 1);
     if (firstStep || !m_lastTokenListTimer.isValid() || m_lastTokenListTimer.elapsed() >= 220) {
@@ -1914,21 +2009,28 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
     }
 
     if (m_liveFollow && !m_playingFlight) {
+        // Stay locked right on the live token head (zero chase lag behind live text!).
         m_playT = double(m_steps.size() - 1);
         if (displayMode() == QStringLiteral("mapper")) {
             // Fast path for live 3D Mapper-Reeb: skip 10K-concept terrain rasterization completely!
             emit liveMapperStepArrived(static_cast<int>(m_steps.size()) - 1, newGenReset || firstStep);
             return;
         }
-        if (firstStep || !m_lastFrameSyncTimer.isValid() || m_lastFrameSyncTimer.elapsed() >= 65) {
+        if (firstStep) {
+            m_lastLiveRenderedSeq = m_steps.back().seq;
+            m_liveBurstCount = 1;
+            m_liveWindowActive = false;
+            m_smoothProfile = SmoothProfile::Live;
             m_liveFrameDirty = false;
-            syncFrame(true);
+            syncFrame(true, true);
             update();
         } else {
+            // Hand off to the 60 FPS (16 ms) tickAnimation() loop so high-speed 150-200 tok/s
+            // bursts render at full monitor refresh with 1-frame anti-aliasing and fast micro-flow.
             m_liveFrameDirty = true;
         }
     } else if (firstStep) {
-        syncFrame(true);
+        syncFrame(true, true);
         update();
     }
     emit liveMapperStepArrived(static_cast<int>(m_steps.size()) - 1, newGenReset || firstStep);
@@ -2093,11 +2195,12 @@ bool AutobraneFlightItem::ingestLoomChainFlight(const QVariantMap &meta, const Q
 
     // Begin at token 0 and play through the chain so the user immediately sees it evolve!
     m_playT = 0.0;
+    resetMembraneSmoothing();
     m_playingFlight = (m_steps.size() > 1);
     rebuildTokenList();
     emit sculptChanged();
     emit loomChainChanged();
-    syncFrame(true);
+    syncFrame(true, true);
     update();
     return true;
 }
@@ -2360,7 +2463,98 @@ void AutobraneFlightItem::refreshSearchResults() {
     update();
 }
 
-void AutobraneFlightItem::syncFrame(bool forceUi) {
+void AutobraneFlightItem::resetMembraneSmoothing() {
+    m_smoothValid = false;
+    m_membraneMorphing = false;
+    m_lastLiveRenderedSeq = -1;
+    m_liveBurstCount = 1;
+    m_liveWindowActive = false;
+    m_targetGhosts.clear();
+}
+
+void AutobraneFlightItem::snapMembraneToTarget() {
+    if (m_targetCoarseAct.size() == kCoarseGrid) {
+        m_coarseAct = m_targetCoarseAct;
+        upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat);
+    }
+    m_activeGhosts = m_targetGhosts;
+    m_curBeaconU3 = m_targetBeaconU3;
+    m_smoothValid = (m_coarseAct.size() == kCoarseGrid);
+    m_membraneMorphing = false;
+    m_fbDirty = true;
+}
+
+bool AutobraneFlightItem::stepMembraneSmoothing(double dt) {
+    if (!m_membraneMorphing || !m_smoothValid) return false;
+    if (m_targetCoarseAct.size() != kCoarseGrid) {
+        m_membraneMorphing = false;
+        return false;
+    }
+    if (m_coarseAct.size() != kCoarseGrid || m_temporalSmoothing <= 0.001) {
+        snapMembraneToTarget();
+        return true;
+    }
+
+    const double s = std::clamp(m_temporalSmoothing, 0.0, 1.0);
+    // Crisp, profile-aware viscous relaxation (no soupy lag!):
+    //   Live:     10..46 ms  (~26 ms at default s=0.45 -> ~85% settled in 3 frames / 48 ms)
+    //   Playback: 16..90 ms  (~31 ms at default s=0.45, complementary to Catmull-Rom + SAE cross-fade)
+    //   Jump:     20..108 ms (~38 ms at default s=0.45 -> quick tactile deformation on token click)
+    double tau = 0.016 + 0.074 * s * s;
+    if (m_smoothProfile == SmoothProfile::Live) {
+        tau = 0.010 + 0.036 * s;
+    } else if (m_smoothProfile == SmoothProfile::Jump) {
+        tau = 0.020 + 0.088 * s * s;
+    }
+    const float alpha = float(1.0 - std::exp(-std::max(0.001, dt) / tau));
+
+    float maxDiff = 0.f;
+    for (int g = 0; g < kCoarseGrid; ++g) {
+        const std::size_t gi = static_cast<std::size_t>(g);
+        const float d = m_targetCoarseAct[gi] - m_coarseAct[gi];
+        maxDiff = std::max(maxDiff, std::abs(d));
+        m_coarseAct[gi] += d * alpha;
+    }
+
+    const std::size_t nG = std::min(m_activeGhosts.size(), m_targetGhosts.size());
+    for (std::size_t i = 0; i < nG; ++i) {
+        auto &curG = m_activeGhosts[i];
+        const auto &tgtG = m_targetGhosts[i];
+        if (curG.coarse.size() == kCoarseGrid && tgtG.coarse.size() == kCoarseGrid) {
+            for (int g = 0; g < kCoarseGrid; ++g) {
+                const std::size_t gi = static_cast<std::size_t>(g);
+                const float d = tgtG.coarse[gi] - curG.coarse[gi];
+                maxDiff = std::max(maxDiff, std::abs(d));
+                curG.coarse[gi] += d * alpha;
+            }
+        }
+    }
+
+    float bx = 0.f, by = 0.f, bz = 0.f;
+    for (int a = 0; a < 3; ++a) {
+        const float d = m_targetBeaconU3[a] - m_curBeaconU3[a];
+        maxDiff = std::max(maxDiff, std::abs(d));
+        const float nv = m_curBeaconU3[a] + d * alpha;
+        if (a == 0) bx = nv; else if (a == 1) by = nv; else bz = nv;
+    }
+    const float bLen = std::sqrt(bx * bx + by * by + bz * bz);
+    if (bLen > 1e-6f) {
+        const float invB = 1.f / bLen;
+        m_curBeaconU3 = {bx * invB, by * invB, bz * invB};
+    } else {
+        m_curBeaconU3 = m_targetBeaconU3;
+    }
+
+    if (maxDiff < 8e-4f) {
+        snapMembraneToTarget();
+    } else {
+        upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat);
+        m_fbDirty = true;
+    }
+    return true;
+}
+
+void AutobraneFlightItem::syncFrame(bool forceUi, bool snapImmediate) {
     if (!m_pack) return;
     const auto &pk = *m_pack;
     const int nL = pk.numTaps;
@@ -2376,7 +2570,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     if (m_fidelityDirty) rebuildFidelityGrid();
     if (m_matingDirty) rebuildMatingGrid();
 
+    // Preserve previous display ghosts keyed by layerIdx so each cortical sheet morphs smoothly
+    std::vector<GhostLayer> prevGhosts = std::move(m_activeGhosts);
     m_activeGhosts.clear();
+    m_targetGhosts.clear();
 
     // Helper: choose which layers to show in Full Stack (all layers for <=12, or nearest +/-4 + strided overview up to 12)
     auto shouldDrawFullLayer = [&](int li) -> bool {
@@ -2390,6 +2587,13 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
 
     if (m_steps.empty()) {
         // Ambient idle state: showcase the frozen continent topography + full-model cortical stack preview
+        m_coarseAct.resize(kCoarseGrid);
+        for (int g = 0; g < kCoarseGrid; ++g) {
+            m_coarseAct[static_cast<std::size_t>(g)] = m_coarseCan[static_cast<std::size_t>(g)] * 0.46f;
+        }
+        m_targetCoarseAct = m_coarseAct;
+        m_smoothValid = false;
+        m_membraneMorphing = false;
         for (int g = 0; g < kNGrid; ++g) {
             m_curZAct[g] = m_curZCan[g] * 0.46f;
         }
@@ -2497,10 +2701,24 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     const int d1 = std::min(std::max(0, nL - 1), d0 + 1);
     const float ud = float(clampedD - double(d0));
 
+    // When live generation exceeds monitor refresh (e.g. 150-200 tok/s -> 2-6 tokens per 16 ms frame),
+    // anti-alias integrate across the tokens generated during this single monitor frame so rapid
+    // punctuation/function tokens never cause Nyquist aliasing strobing while staying at 0 lag.
+    const bool useLiveBurst =
+        m_liveFollow && !m_playingFlight && m_liveBurstCount >= 2 &&
+        m_temporalSmoothing > 0.001 && !m_sculptPreviewActive &&
+        t0 == nT - 1 && t1 == nT - 1;
+    const int burstEnd = nT - 1;
+    const int burstStart = useLiveBurst ? std::max(0, burstEnd - std::min(m_liveBurstCount, 6) + 1) : burstEnd;
+
     // 1. Active scrubbed layer L(d) -> coarse 64x32 + bicubic 120x60 solid 3D brane + Top-10
     const int K = pk.kDim;
     std::vector<float> curZ(static_cast<std::size_t>(K), 0.f);
-    sampleZ(clampedT, clampedD, curZ);
+    if (useLiveBurst) {
+        sampleLiveBurstZ(burstStart, burstEnd, clampedD, curZ);
+    } else {
+        sampleZ(clampedT, clampedD, curZ);
+    }
     if (m_sculptPreviewActive && !m_sculptPins.empty()) {
         for (const auto &pin : m_sculptPins) {
             if (std::abs(pin.strength) < 0.03f || static_cast<int>(pin.zVec.size()) < K) continue;
@@ -2533,17 +2751,18 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     const bool usedLiveSae =
         m_useLiveSae && m_sae && !m_sculptPreviewActive &&
         std::abs(clampedD - double(m_sae->apexTapIdx)) <= 0.55 &&
-        evalSaeSparseToCoarse(t0, t1, ut, m_sae->apexTapIdx, m_coarseAct);
+        (useLiveBurst
+             ? evalSaeBurstToCoarse(burstStart, burstEnd, m_sae->apexTapIdx, m_targetCoarseAct)
+             : evalSaeSparseToCoarse(t0, t1, ut, m_sae->apexTapIdx, m_targetCoarseAct));
     if (!usedLiveSae) {
-        evalZToCoarse(curZ.data(), K, m_coarseAct, true);
+        evalZToCoarse(curZ.data(), K, m_targetCoarseAct, true);
     }
-    upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat);
 
     // 2. Adjacent moving Higher (L+1) & Lower (L-1) Ghost Branes — OR Full Exploded Cortical Stack!
     if (nL > 1) {
         std::vector<float> ghostZ(static_cast<std::size_t>(K), 0.f);
         if (m_fullStack) {
-            const bool fastLive = (m_generationBusy || m_playingFlight) && nL > 4;
+            const bool fastLive = (m_generationBusy || m_playingFlight || useLiveBurst) && nL > 4;
             for (int li = 0; li < nL; ++li) {
                 if (!shouldDrawFullLayer(li)) continue;
                 const float diff = float(li) - float(clampedD);
@@ -2559,9 +2778,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.b = isUp ? 248 : 107;
                 gl.alpha = int(fade * 255.f);
                 gl.label = pk.tapLabels[li];
-                sampleZ(clampedT, double(li), ghostZ);
+                if (useLiveBurst) sampleLiveBurstZ(burstStart, burstEnd, double(li), ghostZ);
+                else sampleZ(clampedT, double(li), ghostZ);
                 evalZToCoarse(ghostZ.data(), K, gl.coarse, false);
-                m_activeGhosts.push_back(std::move(gl));
+                m_targetGhosts.push_back(std::move(gl));
             }
         } else if (m_showAdjGhosts) {
             if (clampedD > 0.05) {
@@ -2574,9 +2794,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.r = 250; gl.g = 122; gl.b = 107;
                 gl.alpha = int(fadeDn * 255.f);
                 gl.label = pk.tapLabels[gl.layerIdx];
-                sampleZ(clampedT, lDn, ghostZ);
+                if (useLiveBurst) sampleLiveBurstZ(burstStart, burstEnd, lDn, ghostZ);
+                else sampleZ(clampedT, lDn, ghostZ);
                 evalZToCoarse(ghostZ.data(), K, gl.coarse, false);
-                m_activeGhosts.push_back(std::move(gl));
+                m_targetGhosts.push_back(std::move(gl));
             }
             if (clampedD < maxD - 0.05) {
                 const double lUp = std::min(maxD, clampedD + 1.0);
@@ -2588,9 +2809,10 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
                 gl.r = 56; gl.g = 189; gl.b = 248;
                 gl.alpha = int(fadeUp * 255.f);
                 gl.label = pk.tapLabels[gl.layerIdx];
-                sampleZ(clampedT, lUp, ghostZ);
+                if (useLiveBurst) sampleLiveBurstZ(burstStart, burstEnd, lUp, ghostZ);
+                else sampleZ(clampedT, lUp, ghostZ);
                 evalZToCoarse(ghostZ.data(), K, gl.coarse, false);
-                m_activeGhosts.push_back(std::move(gl));
+                m_targetGhosts.push_back(std::move(gl));
             }
         }
     }
@@ -2613,16 +2835,51 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     const bool oobChanged = (std::abs(nextOob - m_liveOutOfBrane) > 1e-4);
     m_liveOutOfBrane = nextOob;
 
-    // Bilinear beacon position
+    // Target beacon position (anti-aliased across burst window when streaming > 60 tok/s)
     float bx = 0.f, by = 0.f, bz = 0.f;
-    for (int a = 0; a < 3; ++a) {
-        const float v0 = m_steps[t0].pos3[d0][a] * (1.f - ut) + m_steps[t1].pos3[d0][a] * ut;
-        const float v1 = m_steps[t0].pos3[d1][a] * (1.f - ut) + m_steps[t1].pos3[d1][a] * ut;
-        const float v = v0 * (1.f - ud) + v1 * ud;
-        if (a == 0) bx = v; else if (a == 1) by = v; else bz = v;
+    if (useLiveBurst) {
+        for (int ti = burstStart; ti <= burstEnd; ++ti) {
+            const float w = std::exp(-0.40f * float(burstEnd - ti));
+            for (int a = 0; a < 3; ++a) {
+                const float v = m_steps[static_cast<std::size_t>(ti)].pos3[d0][a] * (1.f - ud) +
+                                m_steps[static_cast<std::size_t>(ti)].pos3[d1][a] * ud;
+                if (a == 0) bx += w * v; else if (a == 1) by += w * v; else bz += w * v;
+            }
+        }
+    } else {
+        for (int a = 0; a < 3; ++a) {
+            const float v0 = m_steps[t0].pos3[d0][a] * (1.f - ut) + m_steps[t1].pos3[d0][a] * ut;
+            const float v1 = m_steps[t0].pos3[d1][a] * (1.f - ut) + m_steps[t1].pos3[d1][a] * ut;
+            const float v = v0 * (1.f - ud) + v1 * ud;
+            if (a == 0) bx = v; else if (a == 1) by = v; else bz = v;
+        }
     }
     const float bInv = 1.f / std::max(1e-8f, std::sqrt(bx * bx + by * by + bz * bz));
-    m_curBeaconU3 = {bx * bInv, by * bInv, bz * bInv};
+    m_targetBeaconU3 = {bx * bInv, by * bInv, bz * bInv};
+
+    // Continuous 60 FPS membrane relaxation: snap immediately on first frame / smoothing=0 / pin drag,
+    // otherwise smoothly deform m_coarseAct, ghost sheets, and beacon toward target fields.
+    const bool shouldSnap = snapImmediate || !m_smoothValid || m_temporalSmoothing <= 0.001 ||
+                            m_draggingPinIdx >= 0 ||
+                            m_coarseAct.size() != kCoarseGrid ||
+                            m_targetCoarseAct.size() != kCoarseGrid;
+    if (shouldSnap) {
+        snapMembraneToTarget();
+    } else {
+        m_activeGhosts.reserve(m_targetGhosts.size());
+        for (const auto &tg : m_targetGhosts) {
+            GhostLayer dg = tg;
+            for (const auto &pg : prevGhosts) {
+                if (pg.layerIdx == tg.layerIdx && pg.coarse.size() == kCoarseGrid) {
+                    dg.coarse = pg.coarse;
+                    break;
+                }
+            }
+            m_activeGhosts.push_back(std::move(dg));
+        }
+        m_membraneMorphing = true;
+        stepMembraneSmoothing(0.016);
+    }
 
     // Top-10 Live Neuralese Mind Reader
     QVariantList topList;
@@ -2722,6 +2979,9 @@ void AutobraneFlightItem::setDepthT(double v) {
     }
     if (std::abs(m_depthT - v) < 1e-4 && !stoppedMotion) return;
     m_depthT = v;
+    m_liveBurstCount = 1;
+    m_liveWindowActive = false;
+    m_smoothProfile = SmoothProfile::Jump;
     syncFrame(true);
     update();
 }
@@ -2741,6 +3001,25 @@ void AutobraneFlightItem::setEmaBeta(double v) {
     update();
 }
 
+void AutobraneFlightItem::setTemporalSmoothing(double v) {
+    v = std::clamp(v, 0.0, 1.0);
+    if (std::abs(m_temporalSmoothing - v) < 1e-4) return;
+    m_temporalSmoothing = v;
+    if (m_temporalSmoothing <= 0.001) {
+        m_liveBurstCount = 1;
+        m_liveWindowActive = false;
+        if (m_liveFollow && !m_playingFlight && !m_steps.empty()) {
+            m_playT = double(m_steps.size() - 1);
+            m_lastLiveRenderedSeq = m_steps.back().seq;
+            syncFrame(true, true);
+        } else if (m_membraneMorphing) {
+            snapMembraneToTarget();
+        }
+        update();
+    }
+    emit viewChanged();
+}
+
 void AutobraneFlightItem::setFmriSharpness(double v) {
     v = std::clamp(v, 3.0, 24.0);
     if (std::abs(m_fmriSharpness - v) < 1e-4) return;
@@ -2748,7 +3027,7 @@ void AutobraneFlightItem::setFmriSharpness(double v) {
     m_canopyDirty = true;
     m_fidelityDirty = true;
     m_matingDirty = true;
-    syncFrame(false);
+    syncFrame(false, true);
     emit viewChanged();
     update();
 }
@@ -2772,7 +3051,7 @@ void AutobraneFlightItem::setWireBoldness(double v) {
 void AutobraneFlightItem::setShowAdjGhosts(bool v) {
     if (m_showAdjGhosts == v) return;
     m_showAdjGhosts = v;
-    syncFrame(false);
+    syncFrame(false, true);
     emit viewChanged();
     update();
 }
@@ -2792,7 +3071,7 @@ void AutobraneFlightItem::setFullStack(bool v) {
             if (m_zoom > idealZoom + 0.04) m_zoom = idealZoom;
         }
     }
-    syncFrame(false);
+    syncFrame(false, true);
     emit viewChanged();
     update();
 }
@@ -2801,7 +3080,7 @@ void AutobraneFlightItem::setStackGap(double v) {
     v = std::clamp(v, 0.08, 0.72);
     if (std::abs(m_stackGap - v) < 1e-4) return;
     m_stackGap = v;
-    syncFrame(false);
+    syncFrame(false, true);
     emit viewChanged();
     update();
 }
@@ -3116,6 +3395,10 @@ void AutobraneFlightItem::setLiveFollow(bool v) {
     if (m_liveFollow && !m_steps.empty()) {
         m_playingFlight = false;
         m_playT = double(m_steps.size() - 1);
+        m_lastLiveRenderedSeq = m_steps.back().seq;
+        m_liveBurstCount = 1;
+        m_liveWindowActive = false;
+        m_smoothProfile = SmoothProfile::Jump;
         syncFrame(true);
     } else {
         emit flightChanged();
@@ -3129,6 +3412,9 @@ void AutobraneFlightItem::setPlayT(double v) {
     if (std::abs(m_playT - v) < 1e-4) return;
     m_playT = v;
     m_liveFollow = (v >= double(m_steps.size()) - 1.05);
+    m_liveBurstCount = 1;
+    m_liveWindowActive = false;
+    m_smoothProfile = SmoothProfile::Live;  // Tight, responsive tracking while dragging scrubber
     syncFrame(true);
     update();
 }
@@ -3204,6 +3490,10 @@ void AutobraneFlightItem::jumpToToken(int idx) {
     m_playingFlight = false;
     m_playT = std::clamp(double(idx), 0.0, double(m_steps.size() - 1));
     m_liveFollow = (idx >= static_cast<int>(m_steps.size()) - 1);
+    if (m_liveFollow) m_lastLiveRenderedSeq = m_steps.back().seq;
+    m_liveBurstCount = 1;
+    m_liveWindowActive = false;
+    m_smoothProfile = SmoothProfile::Jump;
     syncFrame(true);
     update();
 }
@@ -3220,6 +3510,7 @@ void AutobraneFlightItem::clearFlight() {
     m_playingFlight = false;
     m_playingOrbit = false;
     m_playT = 0.0;
+    resetMembraneSmoothing();
     m_flightTokens.clear();
     m_ghostRibbon.clear();
     m_branchStepIdx = -1;
@@ -3237,7 +3528,7 @@ void AutobraneFlightItem::clearFlight() {
     emit sculptChanged();
     if (hadLoom) emit loomChainChanged();
     if (hadCausal) emit causalOverlayChanged();
-    syncFrame(true);
+    syncFrame(true, true);
     update();
 }
 
@@ -3261,14 +3552,47 @@ void AutobraneFlightItem::tickAnimation() {
         rebuildTokenList();
     }
 
-    // Coalesce live-follow 3D brane updates (~15 Hz during streaming; skipped entirely when reviewing earlier tokens!)
-    if (m_liveFrameDirty && m_liveFollow && !m_playingFlight &&
-        (!m_lastFrameSyncTimer.isValid() || m_lastFrameSyncTimer.elapsed() >= 65)) {
-        m_liveFrameDirty = false;
-        dirtyFrame = true;
+    // Live-follow at full 60 FPS (16 ms monitor cadence, zero chase lag!):
+    //   - Tracks latest token N-1 immediately.
+    //   - When >=2 tokens arrive within a single 16 ms frame (e.g. 150-200 tok/s), anti-alias
+    //     integrates across that frame's token window + applies ultra-fast live micro-smoothing (~26 ms).
+    //   - The moment streaming pauses, resolves immediately onto the exact single final token.
+    if (m_liveFollow && !m_playingFlight && !m_steps.empty()) {
+        const int latestSeq = m_steps.back().seq;
+        const int newToks = (m_lastLiveRenderedSeq >= 0) ? std::max(0, latestSeq - m_lastLiveRenderedSeq) : 1;
+        if (newToks > 0) {
+            m_playT = double(m_steps.size() - 1);
+            m_lastLiveRenderedSeq = latestSeq;
+            if (newToks >= 2 && m_temporalSmoothing > 0.001) {
+                m_liveBurstCount = std::min(newToks, 6);
+                m_liveWindowActive = true;
+            } else {
+                m_liveBurstCount = 1;
+                m_liveWindowActive = false;
+            }
+            m_smoothProfile = SmoothProfile::Live;
+            m_liveFrameDirty = false;
+            dirtyFrame = true;
+        } else if (m_liveWindowActive) {
+            m_playT = double(m_steps.size() - 1);
+            m_liveBurstCount = 1;
+            m_liveWindowActive = false;
+            m_smoothProfile = SmoothProfile::Live;
+            m_liveFrameDirty = false;
+            dirtyFrame = true;
+        } else if (m_liveFrameDirty) {
+            m_playT = double(m_steps.size() - 1);
+            m_liveBurstCount = 1;
+            m_smoothProfile = SmoothProfile::Live;
+            m_liveFrameDirty = false;
+            dirtyFrame = true;
+        }
     }
 
     if (m_playingFlight && m_steps.size() > 1) {
+        m_liveBurstCount = 1;
+        m_liveWindowActive = false;
+        m_smoothProfile = SmoothProfile::Playback;
         m_playT += dt * 2.4 * m_flightSpeed;
         if (m_playT >= double(m_steps.size() - 1)) {
             if (m_loopPlayback) m_playT = 0.0;
@@ -3280,6 +3604,9 @@ void AutobraneFlightItem::tickAnimation() {
         dirtyFrame = true;
     }
     if (m_playingOrbit && !m_steps.empty() && maxD > 0.0) {
+        m_liveBurstCount = 1;
+        m_liveWindowActive = false;
+        m_smoothProfile = SmoothProfile::Playback;
         m_depthT += dt * 1.1 * m_flightSpeed;
         if (m_depthT >= maxD) {
             if (m_loopPlayback) m_depthT = 0.0;
@@ -3291,6 +3618,9 @@ void AutobraneFlightItem::tickAnimation() {
         dirtyFrame = true;
     }
     if (m_sweepingLayers && maxD > 0.0) {
+        m_liveBurstCount = 1;
+        m_liveWindowActive = false;
+        m_smoothProfile = SmoothProfile::Playback;
         m_depthT += dt * 1.15 * m_flightSpeed * m_sweepDir;
         if (m_depthT >= maxD) {
             m_depthT = maxD;
@@ -3304,6 +3634,10 @@ void AutobraneFlightItem::tickAnimation() {
     if (dirtyFrame) {
         syncFrame(true);
         needUpdate = true;
+    } else if (m_membraneMorphing) {
+        if (stepMembraneSmoothing(dt)) {
+            needUpdate = true;
+        }
     }
     if (std::abs(m_wrapAmt - m_wrapTarget) > 0.001) {
         const double s = m_wrapTarget > m_wrapAmt ? 1.0 : -1.0;
@@ -6183,9 +6517,9 @@ AutobraneFlightItem::TapTile AutobraneFlightItem::buildTapTile(int tapIdx, int n
 }
 
 void AutobraneFlightItem::paint(QPainter *painter) {
-    if (m_liveFrameDirty && m_liveFollow && !m_playingFlight) {
+    if (m_liveFrameDirty && m_liveFollow && !m_playingFlight && m_temporalSmoothing <= 0.001) {
         m_liveFrameDirty = false;
-        syncFrame(false);
+        syncFrame(false, true);
     }
     if (m_suspendRender || displayMode() == QStringLiteral("mapper") ||
         displayMode() == QStringLiteral("concept") || displayMode() == QStringLiteral("thick") ||
@@ -7611,16 +7945,21 @@ ThickBraneSnapshot AutobraneFlightItem::extractThickBraneSnapshot(int tapIdx, in
     snap.hasMatingHonesty = pk.hasMatingHonesty;
     snap.hasSheafGhosts = pk.hasSheafGhosts;
 
-    // Copy full native 120x60 bicubic crust relief grid verbatim (zero downsampling)
+    // Copy full native 120x60 bicubic crust relief grid verbatim (zero downsampling).
+    // When mid-morph, export the exact target crust so ThickBraneItem smoothly deforms on its own clock.
     constexpr int GX = ThickBraneSnapshot::kGridX;
     constexpr int GZ = ThickBraneSnapshot::kGridZ;
-    const auto &srcGrid = (!m_curZAct.empty() && static_cast<int>(m_curZAct.size()) == kNGrid)
-                              ? m_curZAct
-                              : m_curZCan;
-    if (static_cast<int>(srcGrid.size()) == GX * GZ) {
-        snap.crustGrid = srcGrid;
+    if (m_membraneMorphing && static_cast<int>(m_targetCoarseAct.size()) == kCoarseGrid) {
+        upsampleBicubic(m_targetCoarseAct, kCoarseLon, kCoarseLat, snap.crustGrid, GX, GZ);
     } else {
-        snap.crustGrid.assign(static_cast<std::size_t>(GX * GZ), 0.f);
+        const auto &srcGrid = (!m_curZAct.empty() && static_cast<int>(m_curZAct.size()) == kNGrid)
+                                  ? m_curZAct
+                                  : m_curZCan;
+        if (static_cast<int>(srcGrid.size()) == GX * GZ) {
+            snap.crustGrid = srcGrid;
+        } else {
+            snap.crustGrid.assign(static_cast<std::size_t>(GX * GZ), 0.f);
+        }
     }
 
     // Collect representative crust peaks (top active concepts + worst Sheaf-tear Potemkin anchors)
@@ -8493,6 +8832,9 @@ void AutobraneFlightItem::setUseLiveSae(bool v) {
         m_depthT = std::clamp(double(m_sae->apexTapIdx), 0.0,
                               double(std::max(0, m_pack->numTaps - 1)));
     }
+    m_liveBurstCount = 1;
+    m_liveWindowActive = false;
+    m_smoothProfile = SmoothProfile::Jump;
     syncFrame(true);
     emit viewChanged();
     emit frameChanged();
@@ -8579,6 +8921,7 @@ void AutobraneFlightItem::discoverSiblingPacks() {
 
 void AutobraneFlightItem::loadSaeEncoderForPack() {
     m_sae.reset();
+    ++m_saeGen;
     m_saeStatus.clear();
     if (!m_pack || m_isPreviewAtlas || !isNativeSaePack()) return;
     const auto &pk = *m_pack;
@@ -8668,53 +9011,28 @@ void AutobraneFlightItem::loadSaeEncoderForPack() {
     }
     sae->apexTapIdx = std::clamp(bestTap, 0, std::max(0, pk.numTaps - 1));
     m_sae = std::move(sae);
+    ++m_saeGen;
     m_saeStatus = QStringLiteral("Native Top-K SAE · L%1 · %2 features · k=%3")
                       .arg(m_sae->apexLayer)
                       .arg(m_sae->M)
                       .arg(m_sae->topK);
 }
 
-bool AutobraneFlightItem::evalSaeSparseToCoarse(int t0, int t1, float ut, int tapIdx,
-                                                std::vector<float> &outCoarse) {
-    if (!m_sae || !m_pack) return false;
+void AutobraneFlightItem::encodeSaeResidualTopK(const float *hRaw,
+                                                std::vector<std::pair<int, float>> &outTop) const {
+    outTop.clear();
+    if (!m_sae || !hRaw) return;
     const auto &sae = *m_sae;
-    const auto &pk = *m_pack;
     const int M = sae.M;
     const int H = sae.H;
-    const int C = pk.numConcepts;
-    if (M != C || H != pk.hiddenDim || M <= 0 || H <= 0) return false;
-    if (t0 < 0 || t1 < 0 || t0 >= static_cast<int>(m_steps.size()) ||
-        t1 >= static_cast<int>(m_steps.size()) || tapIdx < 0) {
-        return false;
-    }
+    if (M <= 0 || H <= 0) return;
 
-    const auto &s0 = m_steps[static_cast<std::size_t>(t0)];
-    const auto &s1 = m_steps[static_cast<std::size_t>(t1)];
-    if (tapIdx >= static_cast<int>(s0.rawH16.size()) ||
-        tapIdx >= static_cast<int>(s1.rawH16.size()) ||
-        static_cast<int>(s0.rawH16[static_cast<std::size_t>(tapIdx)].size()) != H ||
-        static_cast<int>(s1.rawH16[static_cast<std::size_t>(tapIdx)].size()) != H) {
-        return false;
-    }
-
-    const float n0 = (tapIdx < static_cast<int>(s0.rawHNorm.size()))
-                         ? s0.rawHNorm[static_cast<std::size_t>(tapIdx)]
-                         : 1.f;
-    const float n1 = (tapIdx < static_cast<int>(s1.rawHNorm.size()))
-                         ? s1.rawHNorm[static_cast<std::size_t>(tapIdx)]
-                         : 1.f;
-    const auto *h0 = s0.rawH16[static_cast<std::size_t>(tapIdx)].data();
-    const auto *h1 = s1.rawH16[static_cast<std::size_t>(tapIdx)].data();
-    const float w0 = (1.f - ut) * n0;
-    const float w1 = ut * n1;
-
-    // Reconstruct raw residual h[H], apply dataset mean + RMS normalization + 6.0 outlier cap, subtract b_pre
+    // Apply dataset mean + RMS normalization + 6.0 outlier cap, subtract b_pre
     std::vector<float> xn(static_cast<std::size_t>(H));
     const float invRms = 1.f / sae.rmsScale;
     double normSq = 0.0;
     for (int i = 0; i < H; ++i) {
-        const float hi = f16BitsToF32(h0[i]) * w0 + f16BitsToF32(h1[i]) * w1;
-        const float v = (hi - sae.mean[static_cast<std::size_t>(i)]) * invRms;
+        const float v = (hRaw[i] - sae.mean[static_cast<std::size_t>(i)]) * invRms;
         xn[static_cast<std::size_t>(i)] = v;
         normSq += double(v) * double(v);
     }
@@ -8776,7 +9094,6 @@ bool AutobraneFlightItem::evalSaeSparseToCoarse(int t0, int t1, float ut, int ta
         for (auto &th : pool) th.join();
     }
 
-    // Exact Top-K positive sparse activations (matching TopK + ReLU SAE)
     const int K = std::min(sae.topK, M);
     std::vector<std::pair<float, int>> activeTop;
     activeTop.reserve(static_cast<std::size_t>(K * 2));
@@ -8784,40 +9101,157 @@ bool AutobraneFlightItem::evalSaeSparseToCoarse(int t0, int t1, float ut, int ta
         const float v = pre[static_cast<std::size_t>(j)];
         if (v > 0.f) activeTop.emplace_back(v, j);
     }
-    if (activeTop.empty()) return false;
-
     const int keep = std::min(K, static_cast<int>(activeTop.size()));
-    std::partial_sort(activeTop.begin(), activeTop.begin() + keep, activeTop.end(),
-                      [](const auto &a, const auto &b) { return a.first > b.first; });
-    activeTop.resize(static_cast<std::size_t>(keep));
+    if (keep > 0) {
+        std::partial_sort(activeTop.begin(), activeTop.begin() + keep, activeTop.end(),
+                          [](const auto &a, const auto &b) { return a.first > b.first; });
+        activeTop.resize(static_cast<std::size_t>(keep));
+    }
 
-    const float maxAct = std::max(1e-5f, activeTop.front().first);
+    outTop.reserve(static_cast<std::size_t>(keep));
+    for (const auto &kv : activeTop) {
+        outTop.emplace_back(kv.second, kv.first);  // (featIdx, rawAct)
+    }
+}
+
+const std::vector<std::pair<int, float>> &AutobraneFlightItem::ensureStepSaeTop(int stepIdx, int tapIdx) {
+    static const std::vector<std::pair<int, float>> kEmpty;
+    if (!m_sae || !m_pack) return kEmpty;
+    if (stepIdx < 0 || stepIdx >= static_cast<int>(m_steps.size()) || tapIdx < 0) return kEmpty;
+    auto &st = m_steps[static_cast<std::size_t>(stepIdx)];
+    if (st.saeCacheReady && st.saeCacheTap == tapIdx && st.saeCacheGen == m_saeGen) {
+        return st.saeTopCache;
+    }
+
+    const int H = m_sae->H;
+    if (m_sae->M <= 0 || H <= 0 ||
+        tapIdx >= static_cast<int>(st.rawH16.size()) ||
+        static_cast<int>(st.rawH16[static_cast<std::size_t>(tapIdx)].size()) != H) {
+        return kEmpty;
+    }
+
+    const float rawN = (tapIdx < static_cast<int>(st.rawHNorm.size()))
+                           ? st.rawHNorm[static_cast<std::size_t>(tapIdx)]
+                           : 1.f;
+    const auto *h16 = st.rawH16[static_cast<std::size_t>(tapIdx)].data();
+    std::vector<float> hRaw(static_cast<std::size_t>(H));
+    for (int i = 0; i < H; ++i) hRaw[static_cast<std::size_t>(i)] = f16BitsToF32(h16[i]) * rawN;
+
+    encodeSaeResidualTopK(hRaw.data(), st.saeTopCache);
+    st.saeCacheTap = tapIdx;
+    st.saeCacheGen = m_saeGen;
+    st.saeCacheReady = true;
+    return st.saeTopCache;
+}
+
+bool AutobraneFlightItem::evalSaeBurstToCoarse(int tStart, int tEnd, int tapIdx,
+                                               std::vector<float> &outCoarse) {
+    if (!m_sae || !m_pack) return false;
+    const auto &sae = *m_sae;
+    const auto &pk = *m_pack;
+    const int M = sae.M;
+    const int H = sae.H;
+    const int C = pk.numConcepts;
+    if (M != C || H != pk.hiddenDim || M <= 0 || H <= 0 || tapIdx < 0) return false;
+    const int nT = static_cast<int>(m_steps.size());
+    tStart = std::clamp(tStart, 0, nT - 1);
+    tEnd = std::clamp(tEnd, tStart, nT - 1);
+    if (tStart == tEnd) {
+        return evalSaeSparseToCoarse(tEnd, tEnd, 0.f, tapIdx, outCoarse);
+    }
+
+    // Recency-weighted residual average across tokens arrived within the current 16 ms monitor frame.
+    // Because W_enc is linear, encoding the frame-window residual uses a single matvec while
+    // eliminating 200 tok/s Nyquist aliasing strobes!
+    std::vector<float> hAvg(static_cast<std::size_t>(H), 0.f);
+    float wSum = 0.f;
+    for (int ti = tStart; ti <= tEnd; ++ti) {
+        const auto &st = m_steps[static_cast<std::size_t>(ti)];
+        if (tapIdx >= static_cast<int>(st.rawH16.size()) ||
+            static_cast<int>(st.rawH16[static_cast<std::size_t>(tapIdx)].size()) != H) {
+            continue;
+        }
+        const float rawN = (tapIdx < static_cast<int>(st.rawHNorm.size()))
+                               ? st.rawHNorm[static_cast<std::size_t>(tapIdx)]
+                               : 1.f;
+        const float w = std::exp(-0.40f * float(tEnd - ti));
+        const float scale = w * rawN;
+        const auto *h16 = st.rawH16[static_cast<std::size_t>(tapIdx)].data();
+        for (int i = 0; i < H; ++i) {
+            hAvg[static_cast<std::size_t>(i)] += f16BitsToF32(h16[i]) * scale;
+        }
+        wSum += w;
+    }
+    if (wSum <= 1e-6f) return false;
+    const float invW = 1.f / wSum;
+    for (int i = 0; i < H; ++i) hAvg[static_cast<std::size_t>(i)] *= invW;
+
+    std::vector<std::pair<int, float>> top;
+    encodeSaeResidualTopK(hAvg.data(), top);
+    if (top.empty()) return false;
+
+    const float maxAct = std::max(1e-5f, top.front().second);
     m_rawSims.assign(static_cast<std::size_t>(C), 0.f);
     m_curRes.assign(static_cast<std::size_t>(C), 0.f);
-    for (const auto &kv : activeTop) {
-        const int idx = kv.second;
-        const float val = kv.first;
+    for (const auto &kv : top) {
+        const int idx = kv.first;
+        const float val = kv.second;
         m_rawSims[static_cast<std::size_t>(idx)] = val;
         m_curRes[static_cast<std::size_t>(idx)] = std::pow(val / maxAct, 0.85f);
     }
-
-    const int nTop = std::min(10, keep);
+    const int nTop = std::min(10, static_cast<int>(top.size()));
     m_top10.resize(static_cast<std::size_t>(nTop));
-    for (int r = 0; r < nTop; ++r) {
-        m_top10[static_cast<std::size_t>(r)] = activeTop[static_cast<std::size_t>(r)].second;
-    }
+    for (int r = 0; r < nTop; ++r) m_top10[static_cast<std::size_t>(r)] = top[static_cast<std::size_t>(r)].first;
 
-    // Splat ONLY the K sparse firing SAE features onto the coarse field without dense-background dilution
     outCoarse.assign(kCoarseGrid, 0.f);
     if (static_cast<int>(m_kernOff.size()) == C + 1) {
         const int *off = m_kernOff.data();
         const int *cells = m_kernCell.data();
         const float *kw = m_kernW.data();
         float *out = outCoarse.data();
-        for (const auto &kv : activeTop) {
-            const int p = kv.second;
+        for (const auto &kv : top) {
+            const int p = kv.first;
             const float wp = m_curRes[static_cast<std::size_t>(p)];
-            if (wp <= 1e-4f) continue;
+            if (wp <= 1e-4f || p < 0 || p >= C) continue;
+            const int a = off[p];
+            const int b = off[p + 1];
+            for (int m = a; m < b; ++m) out[cells[m]] += kw[m] * wp;
+        }
+        float mx = 1e-5f;
+        for (int g = 0; g < kCoarseGrid; ++g) mx = std::max(mx, out[g]);
+        const float inv = 1.f / std::max(0.25f, mx);
+        for (int g = 0; g < kCoarseGrid; ++g) out[g] = std::min(1.08f, out[g] * inv);
+    }
+    return true;
+}
+
+bool AutobraneFlightItem::evalSaeSparseToCoarse(int t0, int t1, float ut, int tapIdx,
+                                                std::vector<float> &outCoarse) {
+    if (!m_sae || !m_pack) return false;
+    const auto &sae = *m_sae;
+    const auto &pk = *m_pack;
+    const int M = sae.M;
+    const int H = sae.H;
+    const int C = pk.numConcepts;
+    if (M != C || H != pk.hiddenDim || M <= 0 || H <= 0) return false;
+    if (t0 < 0 || t1 < 0 || t0 >= static_cast<int>(m_steps.size()) ||
+        t1 >= static_cast<int>(m_steps.size()) || tapIdx < 0) {
+        return false;
+    }
+
+    auto splatSingleTop = [&](const std::vector<std::pair<int, float>> &top,
+                              std::vector<float> &dst) {
+        dst.assign(kCoarseGrid, 0.f);
+        if (top.empty() || static_cast<int>(m_kernOff.size()) != C + 1) return;
+        const float maxAct = std::max(1e-5f, top.front().second);
+        const int *off = m_kernOff.data();
+        const int *cells = m_kernCell.data();
+        const float *kw = m_kernW.data();
+        float *out = dst.data();
+        for (const auto &kv : top) {
+            const int p = kv.first;
+            const float wp = std::pow(std::max(0.f, kv.second) / maxAct, 0.85f);
+            if (wp <= 1e-4f || p < 0 || p >= C) continue;
             const int a = off[p];
             const int b = off[p + 1];
             for (int m = a; m < b; ++m) {
@@ -8830,6 +9264,82 @@ bool AutobraneFlightItem::evalSaeSparseToCoarse(int t0, int t1, float ut, int ta
         for (int g = 0; g < kCoarseGrid; ++g) {
             out[g] = std::min(1.08f, out[g] * inv);
         }
+    };
+
+    // Exact integer-token path (O(K) cached, zero redundant 16K x H matvec!)
+    if (t0 == t1 || ut <= 1e-4f || ut >= 0.9999f) {
+        const int tUse = (ut >= 0.9999f) ? t1 : t0;
+        const auto &top = ensureStepSaeTop(tUse, tapIdx);
+        if (top.empty()) return false;
+
+        const float maxAct = std::max(1e-5f, top.front().second);
+        m_rawSims.assign(static_cast<std::size_t>(C), 0.f);
+        m_curRes.assign(static_cast<std::size_t>(C), 0.f);
+        for (const auto &kv : top) {
+            const int idx = kv.first;
+            const float val = kv.second;
+            m_rawSims[static_cast<std::size_t>(idx)] = val;
+            m_curRes[static_cast<std::size_t>(idx)] = std::pow(val / maxAct, 0.85f);
+        }
+        const int nTop = std::min(10, static_cast<int>(top.size()));
+        m_top10.resize(static_cast<std::size_t>(nTop));
+        for (int r = 0; r < nTop; ++r) {
+            m_top10[static_cast<std::size_t>(r)] = top[static_cast<std::size_t>(r)].first;
+        }
+        splatSingleTop(top, outCoarse);
+        return true;
+    }
+
+    // Pop-free inter-token cross-fade over the cached union of t0 and t1 Top-K features.
+    // Eliminates mid-token Top-K rank-swap mountain popping AND mid-token renormalization bulge!
+    const auto &top0 = ensureStepSaeTop(t0, tapIdx);
+    const auto &top1 = ensureStepSaeTop(t1, tapIdx);
+    if (top0.empty() && top1.empty()) return false;
+
+    const float w0 = 1.f - ut;
+    const float w1 = ut;
+
+    m_rawSims.assign(static_cast<std::size_t>(C), 0.f);
+    m_curRes.assign(static_cast<std::size_t>(C), 0.f);
+    std::vector<int> unionIds;
+    unionIds.reserve(top0.size() + top1.size());
+
+    if (!top0.empty()) {
+        const float max0 = std::max(1e-5f, top0.front().second);
+        for (const auto &kv : top0) {
+            const int idx = kv.first;
+            if (idx < 0 || idx >= C) continue;
+            if (m_rawSims[static_cast<std::size_t>(idx)] == 0.f) unionIds.push_back(idx);
+            m_rawSims[static_cast<std::size_t>(idx)] += w0 * kv.second;
+            m_curRes[static_cast<std::size_t>(idx)] += w0 * std::pow(kv.second / max0, 0.85f);
+        }
+    }
+    if (!top1.empty()) {
+        const float max1 = std::max(1e-5f, top1.front().second);
+        for (const auto &kv : top1) {
+            const int idx = kv.first;
+            if (idx < 0 || idx >= C) continue;
+            if (m_rawSims[static_cast<std::size_t>(idx)] == 0.f) unionIds.push_back(idx);
+            m_rawSims[static_cast<std::size_t>(idx)] += w1 * kv.second;
+            m_curRes[static_cast<std::size_t>(idx)] += w1 * std::pow(kv.second / max1, 0.85f);
+        }
+    }
+
+    const int nTop = std::min(10, static_cast<int>(unionIds.size()));
+    std::partial_sort(unionIds.begin(), unionIds.begin() + nTop, unionIds.end(),
+                      [&](int a, int b) {
+                          return m_rawSims[static_cast<std::size_t>(a)] >
+                                 m_rawSims[static_cast<std::size_t>(b)];
+                      });
+    m_top10.assign(unionIds.begin(), unionIds.begin() + nTop);
+
+    std::vector<float> c0, c1;
+    splatSingleTop(top0, c0);
+    splatSingleTop(top1, c1);
+    outCoarse.resize(kCoarseGrid);
+    for (int g = 0; g < kCoarseGrid; ++g) {
+        const std::size_t gi = static_cast<std::size_t>(g);
+        outCoarse[gi] = c0[gi] * w0 + c1[gi] * w1;
     }
     return true;
 }

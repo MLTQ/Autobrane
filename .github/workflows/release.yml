@@ -1,0 +1,230 @@
+name: Release Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-studio:
+    name: Build Studio (Qt6 Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Qt6 and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ make qmake6 \
+            qt6-base-dev qt6-declarative-dev qt6-svg-dev libgl-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-layouts qml6-module-qtquick-templates \
+            qml6-module-qtquick-window qt6-qpa-plugins
+
+      - name: Build Autobrane Studio
+        run: ./studio/bin/build
+
+      - name: Run offscreen Studio smoke tests
+        run: ./studio/bin/test testContinuousBraneTemporalSmoothing
+
+      - name: Package Studio archive
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          STAGE="dist/autobrane-studio-${TAG}-linux-x86_64"
+          mkdir -p "${STAGE}/bin" \
+                   "${STAGE}/share/applications" \
+                   "${STAGE}/share/icons/hicolor/scalable/apps" \
+                   "${STAGE}/share/autobrane/probes"
+          install -m755 studio/build/autobrane "${STAGE}/bin/autobrane"
+          install -m755 scripts/fetch-prebaked-branes.sh "${STAGE}/bin/autobrane-fetch-branes"
+          install -m644 studio/pkgbuild/autobrane.desktop "${STAGE}/share/applications/autobrane.desktop"
+          install -m644 studio/pkgbuild/autobrane.svg "${STAGE}/share/icons/hicolor/scalable/apps/autobrane.svg"
+          install -m644 config/autobrane.example.yaml "${STAGE}/share/autobrane/config.example.yaml"
+          cp data/probes/full_human_knowledge_*.json "${STAGE}/share/autobrane/probes/"
+          install -m644 LICENSE README.md "${STAGE}/"
+          tar -C dist -czf "dist/autobrane-studio-${TAG}-linux-x86_64.tar.gz" "autobrane-studio-${TAG}-linux-x86_64"
+          ls -lh "dist/autobrane-studio-${TAG}-linux-x86_64.tar.gz"
+
+      - name: Upload Studio artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: autobrane-studio-linux-x86_64
+          path: dist/autobrane-studio-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-engine:
+    name: Build Engine (CUDA ${{ matrix.arch_label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: release
+            build_dir: build
+            arch_label: sm89
+          - preset: sm120a
+            build_dir: build-sm120a
+            arch_label: sm120a
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies and CUDA 12.8 toolkit
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            wget ca-certificates gnupg cmake ninja-build \
+            libcurl4-openssl-dev libssl-dev libsqlite3-dev \
+            zlib1g-dev libyaml-cpp-dev liburing-dev
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          rm -f cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cuda-nvcc-12-8 cuda-cudart-dev-12-8 libcublas-dev-12-8 \
+            libcusolver-dev-12-8 cuda-nvtx-12-8
+          /usr/local/cuda-12.8/bin/nvcc --version
+
+      - name: Configure CMake (${{ matrix.preset }})
+        run: |
+          cmake --preset ${{ matrix.preset }} \
+            -DAUTOBRANE_BUILD_TESTS=OFF \
+            -DAUTOBRANE_PORTABLE_RELEASE=ON \
+            -DCUDAToolkit_ROOT=/usr/local/cuda-12.8 \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.8/bin/nvcc
+
+      - name: Build Engine (${{ matrix.preset }})
+        run: cmake --build --preset ${{ matrix.preset }} -j"$(nproc)"
+
+      - name: Package Engine archive
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          BDIR="${{ matrix.build_dir }}"
+          ARCH="${{ matrix.arch_label }}"
+          STAGE="dist/autobrane-engine-${TAG}-linux-x86_64-${ARCH}"
+          mkdir -p "${STAGE}/bin" \
+                   "${STAGE}/lib/systemd/user" \
+                   "${STAGE}/share/autobrane/probes"
+          for bin in serve ctl pack inspect bench; do
+            install -m755 "${BDIR}/apps/${bin}/autobrane-${bin}" "${STAGE}/bin/autobrane-${bin}"
+          done
+          install -m755 scripts/fetch-prebaked-branes.sh "${STAGE}/bin/autobrane-fetch-branes"
+          install -m644 systemd/autobrane-serve.service "${STAGE}/lib/systemd/user/autobrane-serve.service"
+          install -m644 config/autobrane.example.yaml "${STAGE}/share/autobrane/config.example.yaml"
+          cp data/probes/full_human_knowledge_*.json "${STAGE}/share/autobrane/probes/"
+          install -m644 LICENSE README.md "${STAGE}/"
+          tar -C dist -czf "dist/autobrane-engine-${TAG}-linux-x86_64-${ARCH}.tar.gz" "autobrane-engine-${TAG}-linux-x86_64-${ARCH}"
+          ls -lh "dist/autobrane-engine-${TAG}-linux-x86_64-${ARCH}.tar.gz"
+
+      - name: Upload Engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: autobrane-engine-linux-x86_64-${{ matrix.arch_label }}
+          path: dist/autobrane-engine-*-linux-x86_64-${{ matrix.arch_label }}.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-studio, build-engine]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          cat > release-notes.md <<EOF
+          ## Autobrane ${TAG}
+
+          Native C++20/CUDA multi-model inference engine and Qt6 Mechanistic Interpretability Studio.
+
+          ### Highlights in ${TAG}
+          - **Continuous Brane Smoothing & Live Anti-Aliasing:** Zero-lag 60 FPS live streaming with 1-frame burst anti-aliasing (eliminates 200 tok/s aliasing strobes), crisp live micro-smoothing, Catmull-Rom spherical spline playback, pop-free cached Native SAE cross-fading, Thick Brane / Xenobrane deformation smoothing, and a tunable **Smooth** Optics slider.
+          - **Mechanistic Interpretability Observatories:** Native Top-K SAE packs & exact decoder steering, Whole-Field Concept Scan & Click-to-Mine (Super SelfIE), Thick Brane Bipolar OOB Observatory, 3D Live Mapper-Reeb Topology, Individual Concept Space Viewer, Attractor Phase Portrait & Poincaré Hyperbolic Disk, Operational Sheafbrane Mating Honesty & Tear Quivers, and Control-Brane Flow Fields.
+          - **Choir & Daughter Backends + Daylight/Obsidian Studio:** Renamed Choir 9-Muse Toroid stack, Daughter (EIM-1) backend, Daylight Matte Stone & Obsidian Dark wireframe themes, and Loom chain flight import.
+
+          ### Assets
+          - \`autobrane-studio-${TAG}-linux-x86_64.tar.gz\` — Qt6 Desktop Studio + FHK probes + brane fetcher
+          - \`autobrane-engine-${TAG}-linux-x86_64-sm89.tar.gz\` — CUDA engine binaries for Ada Lovelace (RTX 40-series, \`sm_89\`)
+          - \`autobrane-engine-${TAG}-linux-x86_64-sm120a.tar.gz\` — CUDA engine binaries for Blackwell (RTX 50-series, \`sm_120a\`)
+          - \`SHA256SUMS.txt\` — SHA-256 verification checksums
+
+          ### Prebaked 10K · 256D Brane Packs
+          Install the verified 10,000-concept 256D Xenobrane & per-model Autobrane packs from \`v0.1.0\`:
+          \`\`\`bash
+          ./scripts/fetch-prebaked-branes.sh --all
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Autobrane ${TAG}" \
+              --notes-file release-notes.md
+          fi
