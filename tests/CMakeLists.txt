@@ -4,7 +4,7 @@ target_link_libraries(test_core_and_coordinator PRIVATE
   autobrane_core
   autobrane_cache
   autobrane_serve
-  SQLite3::SQLite3
+  SQLite::SQLite3
 )
 add_test(NAME test_core_and_coordinator COMMAND test_core_and_coordinator)
 set_tests_properties(test_core_and_coordinator PROPERTIES LABELS "core")

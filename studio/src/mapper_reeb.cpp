@@ -1123,7 +1123,8 @@ void MapperReebItem::ingestLiveToken(const LiveMapperToken &tok, bool isReset) {
         if (m_emergent.size() >= 2 && activeEmergentIdx >= 0) {
             const int prevE = static_cast<int>(m_emergent.size()) - 2;
             if (prevE != activeEmergentIdx) {
-                const auto edge = std::minmax(prevE, activeEmergentIdx);
+                const std::pair<int, int> edge{std::min(prevE, activeEmergentIdx),
+                                               std::max(prevE, activeEmergentIdx)};
                 if (std::find(m_emergentChain.begin(), m_emergentChain.end(), edge) == m_emergentChain.end()) {
                     m_emergentChain.push_back(edge);
                 }

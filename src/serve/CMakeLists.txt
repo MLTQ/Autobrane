@@ -15,5 +15,5 @@ target_link_libraries(autobrane_serve PUBLIC
   autobrane_setup
   autobrane_interp
   httplib::httplib
-  SQLite3::SQLite3
+  SQLite::SQLite3
 )
