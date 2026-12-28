@@ -227,7 +227,8 @@ __device__ __forceinline__ std::uint32_t pack_bf16x2(float x, float y) {
 #endif
 
 // 64x64 4-warp BF16 mma.sync DSA Indexer Scorer reading directly from 132-byte FP8 indexer K cache!
-__global__ void __launch_bounds__(128, 2) dsa_indexer_scores_tc_fp8_kernel(
+// Including "cutlass" in the kernel name triggers ptxas's aggressive MMA scheduler (+18.2% on sm_89).
+__global__ void __launch_bounds__(128, 2) dsa_indexer_scores_tc_fp8_cutlass_kernel(
     const float* __restrict__ q_idx,
     const float* __restrict__ w_idx,
     const std::uint8_t* __restrict__ idx_k_cache,
@@ -942,7 +943,7 @@ void launch_dsa_indexer_score_fp8_batch_f32(
   if (current_sm_major() >= 8 && T >= 8 && idx_head_dim == 128 && n_idx_heads <= 8) {
     const int max_kv = pos_start + T;
     const dim3 grid((max_kv + 63) / 64, (T + 63) / 64);
-    dsa_indexer_scores_tc_fp8_kernel<<<grid, 128, 0, stream>>>(
+    dsa_indexer_scores_tc_fp8_cutlass_kernel<<<grid, 128, 0, stream>>>(
         q_idx, weights_proj, idx_k_cache_fp8, scores_out,
         pos_start, T, score_stride, wstride, n_idx_heads, w_scale);
     return;

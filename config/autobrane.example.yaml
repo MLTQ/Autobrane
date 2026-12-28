@@ -135,3 +135,16 @@ models:
     embed_cpu: true
     legacy_port: 8019
     provider_aliases: ["cascade", "nemotron", "custom:cascade"]
+
+  - id: "daughter"
+    family: "daughter"
+    display_name: "Daughter (EIM-1)"
+    model_id: "Sauers/daughter-eim1"
+    hf_repo_id: "Sauers/daughter-eim1"
+    model_dir: "~/.local/share/autobrane/models/daughter-eim1"
+    preferred_primary_gpu: -1
+    max_ctx: 128
+    kv_format: "fp64"
+    experts_quant: "fp32"
+    legacy_port: 8020
+    provider_aliases: ["daughter", "daughter-eim1", "eim1", "custom:daughter"]

@@ -261,6 +261,13 @@ struct PleHostRuntime {
     }
     const std::size_t total = static_cast<std::size_t>(T) * static_cast<std::size_t>(total_heads);
     auto* out = static_cast<std::uint8_t*>(dst);
+    // When resident in RAM (`is_int4`) and T <= 2 (<= 32 tiny rows, ~2-4 KB), inline gather takes
+    // ~1-2 us vs ~20-40 us of waking 12 sleeping worker threads via FUTEX_WAKE.
+    if (is_int4 && T <= 2) {
+      gather_slice(ids, out, 0, total);
+      if (ready_flag_host != nullptr) __atomic_store_n(ready_flag_host, seq, __ATOMIC_RELEASE);
+      return;
+    }
     if (T > 16) {
       gather_sync(ids, T, dst);
       if (ready_flag_host != nullptr) __atomic_store_n(ready_flag_host, seq, __ATOMIC_RELEASE);
@@ -1728,6 +1735,42 @@ Weights Weights::load(const RuntimeOptions& opt, cudaStream_t stream) {
       w.cfg.quant.ple_fp8 = ple_w.is_fp8;
       w.ples.push_back(std::move(ple_w));
     }
+  }
+
+  // 3b. Optional MFlashKV distilled lookahead index overlay (e.g. saladday1/Qwen4-35B-A3B-MFlashKV
+  //     weights/qwen4-index.safetensors, 65 MiB): updates ONLY the 10 QSA `idx_qk_proj` weights
+  //     (and optional `attn_hyper_connection.input_mix_weight_up`) with zero extra parameters.
+  if (!opt.index_weights_path.empty() && std::filesystem::exists(opt.index_weights_path)) {
+    SafetensorsModel idx_sf(opt.index_weights_path);
+    int n_idx_overlaid = 0;
+    int n_gr_overlaid = 0;
+    for (int l = 0; l < w.cfg.layers; ++l) {
+      auto& lw = w.layers[static_cast<std::size_t>(l)];
+      if (!lw.is_qsa) continue;
+      const std::string p_bare = "layers." + std::to_string(l);
+      const std::string p_full = pfx + p_bare;
+      const std::string qk_bare = p_bare + ".self_attn.indexer.index_qk_proj";
+      const std::string qk_full = p_full + ".self_attn.indexer.index_qk_proj";
+      if (idx_sf.contains(qk_bare + ".weight")) {
+        lw.qsa.idx_qk_proj = load_linear(idx_sf, qk_bare, /*want_fp8=*/false, scratch, stream);
+        ++n_idx_overlaid;
+      } else if (idx_sf.contains(qk_full + ".weight")) {
+        lw.qsa.idx_qk_proj = load_linear(idx_sf, qk_full, /*want_fp8=*/false, scratch, stream);
+        ++n_idx_overlaid;
+      }
+      const std::string up_bare = p_bare + ".attn_hyper_connection.input_mix_weight_up";
+      const std::string up_full = p_full + ".attn_hyper_connection.input_mix_weight_up";
+      if (idx_sf.contains(up_bare + ".weight")) {
+        lw.attn_gr.up = load_linear(idx_sf, up_bare, opt.dense_fp8, scratch, stream);
+        ++n_gr_overlaid;
+      } else if (idx_sf.contains(up_full + ".weight")) {
+        lw.attn_gr.up = load_linear(idx_sf, up_full, opt.dense_fp8, scratch, stream);
+        ++n_gr_overlaid;
+      }
+    }
+    scratch.flush_dense(stream);
+    spdlog::info("qwunner: overlaid MFlashKV distilled index from {} ({} QSA indexers, {} GR up)",
+                 opt.index_weights_path.string(), n_idx_overlaid, n_gr_overlaid);
   }
 
   // 4. Optional DFlash2 / DMTP block-diffusion drafter & native MTP layer.

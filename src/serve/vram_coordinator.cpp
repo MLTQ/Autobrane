@@ -170,16 +170,22 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
       it->second->set_tap_streamer(tap_streamer_);
     }
     std::vector<SculptLockSpec> locks_to_apply;
+    ControlBraneSpec cb_to_apply;
     PostLoadHook hook_copy;
     {
       std::lock_guard<std::mutex> sl(state_mu_);
       auto lit = armed_locks_.find(canonical);
       if (lit != armed_locks_.end()) locks_to_apply = lit->second;
+      auto cbit = armed_control_branes_.find(canonical);
+      if (cbit != armed_control_branes_.end()) cb_to_apply = cbit->second;
       config_dirty_[canonical] = false;
       hook_copy = post_load_hook_;
     }
     if (!locks_to_apply.empty()) {
       it->second->set_sculpt_locks(locks_to_apply);
+    }
+    if (!cb_to_apply.layers.empty() && it->second->supports_control_brane()) {
+      it->second->set_control_brane(cb_to_apply);
     }
     if (hook_copy) {
       try {
@@ -352,15 +358,23 @@ std::optional<std::string> VRAMCoordinator::resolve_backend(const std::string& b
         for (const auto& mc : cfg_.models) {
           if (mc.legacy_port > 0 && port == mc.legacy_port) return mc.id;
         }
-        if (port == cfg_.port && path.size() > 1) {
-          auto slash = path.find('/', 1);
-          const std::string seg = path.substr(1, slash == std::string::npos ? std::string::npos : slash - 1);
-          if (const auto* mc = cfg_.find_model(seg)) return mc->id;
+        if (port == cfg_.port) {
+          if (path.empty() || path == "/") {
+            // Master port without model prefix: fall through to provider/model lookup.
+          } else {
+            auto slash = path.find('/', 1);
+            const std::string seg =
+                path.substr(1, slash == std::string::npos ? std::string::npos : slash - 1);
+            if (const auto* mc = cfg_.find_model(seg)) return mc->id;
+            if (seg != "v1") return std::nullopt;
+          }
+        } else {
+          return std::nullopt;
         }
+      } else {
+        // Remote host -> cloud model
         return std::nullopt;
       }
-      // Remote host -> cloud model
-      return std::nullopt;
     }
   }
 
@@ -368,7 +382,10 @@ std::optional<std::string> VRAMCoordinator::resolve_backend(const std::string& b
   const std::string prov = to_lower(provider);
   if (!prov.empty()) {
     if (const auto* mc = cfg_.find_model(prov)) return mc->id;
-    if (prov != "custom" && prov != "local" && prov != "auto") return std::nullopt;
+    if (prov != "custom" && prov != "local" && prov != "auto" &&
+        prov != "autobrane" && prov != "custom:autobrane") {
+      return std::nullopt;
+    }
   }
 
   // 3. Check model ID
@@ -403,6 +420,32 @@ std::vector<SculptLockSpec> VRAMCoordinator::armed_sculpt_locks(
   std::lock_guard<std::mutex> sl(state_mu_);
   auto it = armed_locks_.find(canonical);
   return it == armed_locks_.end() ? std::vector<SculptLockSpec>{} : it->second;
+}
+
+void VRAMCoordinator::set_armed_control_brane(const std::string& model_key, ControlBraneSpec spec,
+                                              bool apply_if_loaded) {
+  const auto* profile = cfg_.find_model(model_key);
+  const std::string canonical = profile ? profile->id : model_key;
+  {
+    std::lock_guard<std::mutex> sl(state_mu_);
+    armed_control_branes_[canonical] = spec;
+  }
+  if (apply_if_loaded) {
+    std::lock_guard<std::mutex> lk(swap_mu_);
+    auto it = backends_.find(canonical);
+    if (it != backends_.end() && it->second && it->second->is_loaded() &&
+        it->second->supports_control_brane()) {
+      it->second->set_control_brane(spec);
+    }
+  }
+}
+
+ControlBraneSpec VRAMCoordinator::armed_control_brane(const std::string& model_key) const {
+  const auto* profile = cfg_.find_model(model_key);
+  const std::string canonical = profile ? profile->id : model_key;
+  std::lock_guard<std::mutex> sl(state_mu_);
+  auto it = armed_control_branes_.find(canonical);
+  return it == armed_control_branes_.end() ? ControlBraneSpec{} : it->second;
 }
 
 bool VRAMCoordinator::apply_loop_passes(const std::string& model_key, int passes) {

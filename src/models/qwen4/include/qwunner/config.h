@@ -55,8 +55,10 @@ inline const char* to_string(IdxFormat fmt) {
 
 inline IdxFormat resolve_idx_format(IdxFormat requested, KvFormat kv_fmt, std::int32_t max_ctx) noexcept {
   if (requested != IdxFormat::Auto) return requested;
-  if (max_ctx >= 524288) return IdxFormat::Q4_0;
-  return (kv_fmt == KvFormat::K4V4) ? IdxFormat::FP8 : IdxFormat::BF16;
+  // Keep FP8 at 512K..1M (only 330 MiB across 10L!) so 1M retrieval has zero Q4_0 recall loss.
+  if (max_ctx > 1048576) return IdxFormat::Q4_0;
+  if (max_ctx >= 524288 || kv_fmt == KvFormat::K4V4) return IdxFormat::FP8;
+  return IdxFormat::BF16;
 }
 
 struct SamplingDefaults {

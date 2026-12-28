@@ -84,8 +84,10 @@ struct RuntimeOptions {
   std::int32_t qsa_expand = 0;        // 0 = exact baseline; e.g. 12 = 48-tok contiguous sentence windows
   float qsa_head_bonus = 0.0f;        // 0.0 = exact baseline; >0 adds peak-head diversity bonus
   bool qsa_shared_idx = false;        // false = exact per-token; true = share token-0 history on T<=8
-  std::int32_t kv_slab_tokens = 0;    // >0 => single-GPU K4V4 LRU hot slab + host/mmap cold KV
+  std::int32_t kv_slab_tokens = 0;    // >0 => single-GPU LRU hot slab + host RAM cold KV (zero NVMe writes)
   std::filesystem::path kv_cold_dir;  // optional directory for sparse mmap cold KV backing file
+  std::filesystem::path index_weights_path;  // optional MFlashKV distilled qwen4-index.safetensors (65 MiB)
+  bool mflash_lookahead = false;      // optional L-3 lookahead prefetch + cache-only reselection at L
   std::string tap_socket;      // optional Squidling-compatible ITAP/ITOK AF_UNIX SOCK_DGRAM socket
 
   // Recurrent middle-block layer looping (per-pass isolated GDN & QSA states + optional ES bridge gate).
@@ -227,6 +229,27 @@ struct NeuronLensStatus {
   std::int32_t n_docs = 0;
   float split_half_r = 0.0f;
   float split_half_s = 0.0f;
+};
+
+struct ControlBraneLayer {
+  std::int32_t layer = 0;
+  std::int32_t rank = 0;
+  bool nonlinear = false;
+  bool has_gate = false;
+  float layer_scale = 1.0f;
+  float max_rms_ratio = 0.25f;
+  float gate_b = 0.0f;
+  std::vector<float> mu;
+  std::vector<float> A;
+  std::vector<float> c;
+  std::vector<float> B_T;
+  std::vector<float> bias;
+  std::vector<float> gate_w;
+};
+
+struct ControlBraneConfig {
+  float scale = 0.0f;
+  std::vector<ControlBraneLayer> layers;
 };
 
 struct LensTokenProb {
@@ -381,6 +404,7 @@ class Generator {
 
   // Live CUDA-graph-safe Phase 3 control-plane hooks:
   virtual void set_steering(std::span<const SteeringSpec> specs) = 0;
+  virtual void set_control_brane(const ControlBraneConfig& /*cfg*/) {}
   virtual void set_lexotomy(std::span<const LexotomyRule> rules) = 0;
   virtual LensProbeResult probe_lens(std::span<const std::int32_t> prompt,
                                      std::int32_t top_k = 8) = 0;

@@ -36,6 +36,7 @@ target_link_libraries(autobrane_model_muse PUBLIC
 )
 
 target_link_libraries(autobrane_model_muse PRIVATE
+  autobrane_kernels
   autobrane_utf8proc
   autobrane_stb
   nlohmann_json::nlohmann_json

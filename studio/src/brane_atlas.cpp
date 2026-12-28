@@ -285,6 +285,39 @@ void BraneAtlas::rebuildFidelityField(float sharpnessDeg) {
     fidelityDirty = false;
 }
 
+void BraneAtlas::rebuildMatingField(float sharpnessDeg) {
+    if (concepts.empty() || !hasMatingHonesty) {
+        coarseMating.assign(kCoarseGrid, 0.f);
+        curZMating.assign(kNGrid, 0.f);
+        matingDirty = false;
+        return;
+    }
+    ensureKernel(sharpnessDeg);
+    const int C = conceptCount();
+    coarseMating.assign(kCoarseGrid, 0.f);
+    if (static_cast<int>(kernOff.size()) == C + 1) {
+        const int *off = kernOff.data();
+        const int *cells = kernCell.data();
+        const float *kw = kernW.data();
+        for (int p = 0; p < C; ++p) {
+            const float mv = clampf(concepts[static_cast<std::size_t>(p)].matingHonesty, 0.f, 1.f);
+            const int a = off[p], b = off[p + 1];
+            for (int idx = a; idx < b; ++idx) {
+                coarseMating[static_cast<std::size_t>(cells[idx])] += kw[idx] * mv;
+            }
+        }
+        const float fallback = clampf(meanMatingHonesty >= 0.f ? meanMatingHonesty : 0.5f, 0.f, 1.f);
+        for (int g = 0; g < kCoarseGrid; ++g) {
+            const float den = kernDen[static_cast<std::size_t>(g)];
+            coarseMating[static_cast<std::size_t>(g)] =
+                (den > 1e-4f) ? clampf(coarseMating[static_cast<std::size_t>(g)] / den, 0.f, 1.f) : fallback;
+        }
+    }
+    upsampleBicubic(coarseMating, kCoarseLon, kCoarseLat, curZMating, kNLon, kNLat, false);
+    for (float &v : curZMating) v = clampf(v, 0.f, 1.f);
+    matingDirty = false;
+}
+
 void BraneAtlas::evalZToCoarse(const float *z, int zDim, float sharpnessDeg,
                                std::vector<float> &outCoarse,
                                std::vector<float> *simsOut, std::vector<float> *resOut,
@@ -490,6 +523,55 @@ QSharedPointer<BraneAtlas> BraneAtlas::loadV1Pack(const QString &path, QString *
         }
     }
 
+    // Optional Operational Sheafbrane Mating Honesty & Sheaf Ghost metadata
+    atlas->braneKind = meta.value(QStringLiteral("brane_kind")).toString(QStringLiteral("static_anchor"));
+    auto decodeU8Range = [&](const QString &key, float lo, float hi) -> std::vector<float> {
+        std::vector<float> out;
+        if (!meta.contains(key) || !meta.value(key).isString()) return out;
+        const QByteArray raw = QByteArray::fromBase64(meta.value(key).toString().toLatin1());
+        if (static_cast<std::size_t>(raw.size()) < C) return out;
+        out.resize(C);
+        const float span = hi - lo;
+        for (std::uint32_t i = 0; i < C; ++i) {
+            out[i] = lo + (float(static_cast<std::uint8_t>(raw[int(i)])) / 255.0f) * span;
+        }
+        return out;
+    };
+    auto decodeI16Unit = [&](const QString &key) -> std::vector<float> {
+        std::vector<float> out;
+        if (!meta.contains(key) || !meta.value(key).isString()) return out;
+        const QByteArray raw = QByteArray::fromBase64(meta.value(key).toString().toLatin1());
+        if (static_cast<std::size_t>(raw.size()) < static_cast<std::size_t>(C) * 2) return out;
+        out.resize(C);
+        for (std::uint32_t i = 0; i < C; ++i) {
+            const std::uint16_t u =
+                static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[int(2 * i)])) |
+                (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[int(2 * i + 1)])) << 8);
+            out[i] = clampf(float(static_cast<std::int16_t>(u)) / 32767.0f, -1.f, 1.f);
+        }
+        return out;
+    };
+    const auto honVals = decodeU8Range(QStringLiteral("mating_honesty_u8_b64"), 0.f, 1.f);
+    const auto aeVals = decodeU8Range(QStringLiteral("anti_echo_u8_b64"), 0.f, 2.f);
+    const auto sgVals = decodeU8Range(QStringLiteral("sheaf_gluing_u8_b64"), -1.f, 1.f);
+    const auto oxVals = decodeU8Range(QStringLiteral("op_xeno_u8_b64"), -1.f, 1.f);
+    const auto gLonVals = decodeI16Unit(QStringLiteral("sheaf_ghost_lon_i16_b64"));
+    const auto gLatVals = decodeI16Unit(QStringLiteral("sheaf_ghost_lat_i16_b64"));
+    if (honVals.size() == C) {
+        atlas->hasMatingHonesty = true;
+        double sumH = 0.0;
+        for (float v : honVals) sumH += double(v);
+        atlas->meanMatingHonesty = float(sumH / double(C));
+    }
+    if (meta.contains(QStringLiteral("mean_mating_honesty")) &&
+        meta.value(QStringLiteral("mean_mating_honesty")).isDouble()) {
+        const double mh = meta.value(QStringLiteral("mean_mating_honesty")).toDouble(-1.0);
+        if (mh >= 0.0) atlas->meanMatingHonesty = clampf(float(mh), 0.f, 1.f);
+    }
+    atlas->meanAntiEchoLift = float(meta.value(QStringLiteral("mean_anti_echo_lift")).toDouble(0.0));
+    atlas->meanSheafGluing = float(meta.value(QStringLiteral("mean_sheaf_gluing")).toDouble(0.0));
+    atlas->meanOpXenoAlignment = float(meta.value(QStringLiteral("mean_op_xeno_alignment")).toDouble(0.0));
+
     QHash<QString, int> domByName;
     for (const auto &dv : meta.value(QStringLiteral("domains")).toArray()) {
         const QJsonObject d = dv.toObject();
@@ -526,6 +608,15 @@ QSharedPointer<BraneAtlas> BraneAtlas::loadV1Pack(const QString &path, QString *
         c.lat = lat[i];
         c.canopyH = can[i];
         c.layoutFidelity = (i < fidVals.size()) ? fidVals[i] : -1.f;
+        if (i < honVals.size()) c.matingHonesty = honVals[i];
+        if (i < aeVals.size()) c.antiEchoLift = aeVals[i];
+        if (i < sgVals.size()) c.sheafGluing = sgVals[i];
+        if (i < oxVals.size()) c.opXenoAlignment = oxVals[i];
+        if (i < gLonVals.size() && i < gLatVals.size()) {
+            c.sheafGhostLon = gLonVals[i];
+            c.sheafGhostLat = gLatVals[i];
+            c.hasSheafGhost = true;
+        }
         const float lonR = c.lon * kPi;
         const float latR = c.lat * kLatScale;
         const float cl = std::cos(latR);
@@ -535,6 +626,7 @@ QSharedPointer<BraneAtlas> BraneAtlas::loadV1Pack(const QString &path, QString *
 
     atlas->rebuildCanopyField(8.5f);
     atlas->rebuildFidelityField(8.5f);
+    atlas->rebuildMatingField(8.5f);
     s_cache.insert(path, CachedAtlas{mtimeMs, atlas});
     return atlas;
 }

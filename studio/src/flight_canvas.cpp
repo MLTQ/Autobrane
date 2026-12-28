@@ -81,7 +81,7 @@ int FlightCanvas::nearestConcept(QPointF location, int count, const std::functio
 }
 
 void FlightCanvas::setDisplayMode(const QString &mode) {
-    if (mode == m_mode || (mode != "stack" && mode != "map" && mode != "layers" && mode != "models")) return;
+    if (mode == m_mode || (mode != "stack" && mode != "map" && mode != "layers" && mode != "models" && mode != "concept" && mode != "mapper" && mode != "thick" && mode != "attractor")) return;
     m_mode = mode;
     m_plot = {};
     if (mode != "stack" && mode != "map") m_probing = false;

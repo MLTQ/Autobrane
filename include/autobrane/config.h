@@ -44,7 +44,7 @@ struct ProfileConfig {
   double l2_ram_gb = 0.0;           // 0 = auto from host RAM - OS guard
   int max_pinned_experts = 0;
   int loop_passes = 0;              // 0 = checkpoint default
-  std::string kv_format = "auto";   // "auto", "bf16", "fp8", "k8v4", "q4", "tq4", "loopdelta"
+  std::string kv_format = "auto";   // "auto", "bf16", "fp8", "k8v4", "q4", "tq4", "loopdelta", "selective", "selective_host"
   std::string experts_quant = "auto"; // "auto", "nvfp4", "mxfp4", "bf16", "oq3", "rtr"
   bool spine_fp8 = false;
   bool embed_cpu = true;

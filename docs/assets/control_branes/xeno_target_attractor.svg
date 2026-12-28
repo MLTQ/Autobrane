@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 330" width="1040" height="330">
+  <rect width="1040" height="330" fill="#F6F5F1"/>
+  <rect x="0.5" y="0.5" width="1039" height="329" fill="none" stroke="#D6D3C9"/>
+  <text x="24" y="30" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="11" font-weight="700" letter-spacing="1.4" fill="#5C6470">FIG. 04  /  CROSS-ARCHITECTURE XENOBRANE TRANSFER (QWEN4-35B -&gt; CASCADE-3-30B, ZERO TARGET TEACHER TRACES)</text>
+  <line x1="24" y1="42" x2="1016" y2="42" stroke="#D6D3C9"/>
+  <rect x="24" y="60" width="352" height="236" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="40" y="84" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">WHY TARGET-ATTRACTOR TRANSFER WORKS</text>
+  <text x="40" y="102" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#5C6470">Source: Qwen4-35B (Gated DeltaNet MoE, H=2048, L=40)</text>
+  <text x="40" y="119" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" fill="#5C6470">Target: Cascade-3-30B (Mamba-2 Hybrid MoE, H=2688, L=52)</text>
+  <rect x="40" y="134" width="320" height="44" fill="#F6F5F1" stroke="#D6D3C9"/>
+  <text x="50" y="152" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10" font-weight="700" fill="#9C3D54">Direct Lift (Fails: +0.0158):</text>
+  <text x="50" y="168" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">Inverts Qwen4 Sigma_S != Cascade Sigma_S</text>
+  <rect x="40" y="188" width="320" height="54" fill="rgba(44,122,81,0.07)" stroke="#2C7A51" stroke-width="1.2"/>
+  <text x="50" y="206" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10" font-weight="700" fill="#2C7A51">Target-Attractor OT (Works: -0.0124, p=0.013):</text>
+  <text x="50" y="222" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#16181D">Transport (mu_T, Sigma_T) in 256D Xenobrane,</text>
+  <text x="50" y="235" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#16181D">solve A_OT against Cascade's unlabeled Sigma_S</text>
+  <text x="40" y="264" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">cos(mu_S_casc, mu_T_qwen) across depth:</text>
+  <text x="40" y="280" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#1F6F8B">L12: 0.081   L26: 0.308   L42: 0.110   L51: 0.670</text>
+  <rect x="556" y="84" width="460" height="190" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="556" y="64" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">CASCADE-3-30B HELD-OUT MATH ΔNLL (N = 16, α = 0.15)</text>
+  <text x="556" y="77" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Left = better · 95% bootstrap CI · baseline NLL = 3.6118</text>
+  <line x1="599.8" y1="84" x2="599.8" y2="274" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="599.8" y="290" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.02</text>
+  <line x1="654.6" y1="84" x2="654.6" y2="274" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="654.6" y="290" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.01</text>
+  <line x1="709.3" y1="84" x2="709.3" y2="274" stroke="#16181D" stroke-width="1.3"/>
+  <text x="709.3" y="290" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.00</text>
+  <line x1="764.1" y1="84" x2="764.1" y2="274" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="764.1" y="290" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.01</text>
+  <line x1="818.9" y1="84" x2="818.9" y2="274" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="818.9" y="290" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.02</text>
+  <line x1="873.6" y1="84" x2="873.6" y2="274" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="873.6" y="290" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.03</text>
+  <text x="546" y="111.8" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#16181D">Random Null 256D</text>
+  <rect x="709.3" y="98.8" width="2.5" height="18" fill="#7A828E" opacity="0.85"/>
+  <line x1="631.7" y1="107.8" x2="788.9" y2="107.8" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="631.7" y1="103.8" x2="631.7" y2="111.8" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="788.9" y1="103.8" x2="788.9" y2="111.8" stroke="#16181D" stroke-width="1.4"/>
+  <text x="1008" y="105.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="400" fill="#7A828E">+0.0005 (p=0.940)</text>
+  <text x="1008" y="118.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#5C6470">7/16 imp · OOD +0.016</text>
+  <line x1="392" y1="131.5" x2="1016" y2="131.5" stroke="#E9E6DD"/>
+  <text x="546" y="159.2" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#16181D">Direct Lift (Qwen4 A_OT)</text>
+  <rect x="709.3" y="146.2" width="86.7" height="18" fill="#9C3D54" opacity="0.85"/>
+  <line x1="691.3" y1="155.2" x2="902.0" y2="155.2" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="691.3" y1="151.2" x2="691.3" y2="159.2" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="902.0" y1="151.2" x2="902.0" y2="159.2" stroke="#16181D" stroke-width="1.4"/>
+  <text x="1008" y="153.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="400" fill="#9C3D54">+0.0158 (p=0.175)</text>
+  <text x="1008" y="166.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#5C6470">5/16 imp · OOD -0.017</text>
+  <line x1="392" y1="179.0" x2="1016" y2="179.0" stroke="#E9E6DD"/>
+  <text x="546" y="206.8" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#16181D">Target-Attractor Static</text>
+  <rect x="709.3" y="193.8" width="14.5" height="18" fill="#8A6508" opacity="0.85"/>
+  <line x1="630.6" y1="202.8" x2="814.3" y2="202.8" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="630.6" y1="198.8" x2="630.6" y2="206.8" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="814.3" y1="198.8" x2="814.3" y2="206.8" stroke="#16181D" stroke-width="1.4"/>
+  <text x="1008" y="200.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="400" fill="#8A6508">+0.0026 (p=0.528)</text>
+  <text x="1008" y="213.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#5C6470">7/16 imp · OOD +0.033</text>
+  <line x1="392" y1="226.5" x2="1016" y2="226.5" stroke="#E9E6DD"/>
+  <text x="546" y="254.2" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#16181D">Target-Attractor OT (256D)</text>
+  <rect x="641.4" y="241.2" width="68.0" height="18" fill="#2C7A51" opacity="0.85"/>
+  <line x1="594.3" y1="250.2" x2="688.0" y2="250.2" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="594.3" y1="246.2" x2="594.3" y2="254.2" stroke="#16181D" stroke-width="1.4"/>
+  <line x1="688.0" y1="246.2" x2="688.0" y2="254.2" stroke="#16181D" stroke-width="1.4"/>
+  <text x="1008" y="248.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#2C7A51">-0.0124 (p=0.013*)</text>
+  <text x="1008" y="261.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#5C6470">13/16 imp · OOD +0.005</text>
+  <text x="24" y="315" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Only Target-Attractor OT clears zero CI and random null (13/16 problems improved, p = 0.0131), with Prose OOD unchanged (+0.0047, p = 0.844).</text>
+</svg>

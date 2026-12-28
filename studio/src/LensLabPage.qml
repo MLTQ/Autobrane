@@ -19,7 +19,15 @@ Item {
 
     // 0 = Logit lens, 1 = Jacobian lens, 2 = Swap, 3 = Logit race, 4 = Thought chain, 5 = Live lens canvas
     property int activeLensTab: 0
-    property string jacMode: "spectrum"  // "spectrum" | "token_causal" | "rs_lens"
+    property string jacMode: "grid"       // "grid" | "spectrum" | "token_causal" | "rs_lens"
+    property string jacGridLens: "jacobian" // "jacobian" | "logit"
+    property bool jacGridHubStrip: true
+    property int jacGridGenTokens: 0
+    property string jacReadsScope: "layer"  // "layer" | "cumulative"
+    property var jacPinnedChips: []
+    property bool jacShowArcs: true
+    property int jacArcThresholdPct: 3
+    property bool jacCausalShareMode: false
     property int logitTopKVal: 8
     property int srcLayerVal: 4
     property int dstLayerVal: -1
@@ -93,9 +101,14 @@ Item {
         if (key === "jacobian") {
             if (engine.jacobianLensBusy) return false
             jacCanvas.displayMode = root.jacMode
-            engine.runJacobianLens(root.modelId, p, root.jacMode,
-                                   root.srcLayerVal, root.dstLayerVal, -1,
-                                   root.jacRankVal, 8, 1e-3, true)
+            if (root.jacMode === "grid") {
+                engine.runJacobianGrid(root.modelId, p, root.jacGridLens, 10,
+                                       root.jacGridGenTokens, root.jacGridHubStrip, 1)
+            } else {
+                engine.runJacobianLens(root.modelId, p, root.jacMode,
+                                       root.srcLayerVal, root.dstLayerVal, -1,
+                                       root.jacRankVal, 8, 1e-3, true)
+            }
             return true
         }
         if (key === "race") {
@@ -120,6 +133,53 @@ Item {
         root.sweepQueue = []
         root.pendingRacePos = -1
         root.pendingRaceCands = []
+    }
+
+    function requestSelectedGridCellReads() {
+        if (root.jacMode !== "grid" || !jacCanvas.hasGridData || !root.jacShowArcs)
+            return
+        var sc = jacCanvas.selectedGridCell
+        if (!sc || sc.layer === undefined || sc.pos === undefined)
+            return
+        engine.fetchJacobianCellReads(root.modelId, Number(sc.layer), Number(sc.pos), root.jacReadsScope)
+    }
+
+    function togglePinGridToken(tokId, tokText) {
+        var id = Number(tokId)
+        if (isNaN(id) || id < 0) return
+        var exists = false
+        var list = root.jacPinnedChips ? root.jacPinnedChips.slice() : []
+        for (var i = 0; i < list.length; ++i) {
+            if (Number(list[i].id) === id) { exists = true; break }
+        }
+        if (!exists) {
+            list.push({ id: id, text: String(tokText || "") })
+            root.jacPinnedChips = list
+        }
+        if (jacCanvas.hasPinnedToken && jacCanvas.pinnedTokenId === id) {
+            jacCanvas.clearPinnedToken()
+        } else {
+            jacCanvas.pinGridToken(id, String(tokText || ""))
+            if (jacCanvas.hasGridData)
+                engine.fetchJacobianRanks(root.modelId, id)
+        }
+    }
+
+    function removePinGridChip(tokId) {
+        var id = Number(tokId)
+        var list = []
+        for (var i = 0; i < root.jacPinnedChips.length; ++i) {
+            if (Number(root.jacPinnedChips[i].id) !== id) list.push(root.jacPinnedChips[i])
+        }
+        root.jacPinnedChips = list
+        if (jacCanvas.hasPinnedToken && jacCanvas.pinnedTokenId === id)
+            jacCanvas.clearPinnedToken()
+    }
+
+    function formatWriteStrength(x) {
+        var v = Number(x || 0)
+        if (v < 1.5) return (v * 100).toFixed(0) + "%"
+        return v.toFixed(1) + "×"
     }
 
     function dispatchNextSweepLens() {
@@ -559,6 +619,37 @@ Item {
                 root.markLensPromptReady("jacobian", result && result.prompt ? result.prompt : root.analyzedPrompt)
             }
         }
+        function onJacobianGridReady(mid, result) {
+            if (mid !== root.modelId) return
+            jacCanvas.setGridResult(result)
+            root.markLensPromptReady("jacobian", root.analyzedPrompt || root.sharedPrompt)
+            if (jacCanvas.hasPinnedToken) {
+                engine.fetchJacobianRanks(root.modelId, jacCanvas.pinnedTokenId)
+            }
+            if (!root.sweepRunning) {
+                Qt.callLater(root.requestSelectedGridCellReads)
+            }
+        }
+        function onJacobianRanksReady(mid, result) {
+            if (mid === root.modelId) {
+                jacCanvas.setRankResult(result)
+            }
+        }
+        function onJacobianCellReadsReady(mid, result) {
+            if (mid === root.modelId) {
+                jacCanvas.setCellReads(result)
+            }
+        }
+        function onJacobianPinTokenized(mid, result) {
+            if (mid !== root.modelId || !result || !result.candidates) return
+            var cands = result.candidates
+            if (cands.length === 0) return
+            var pick = cands[0]
+            for (var i = 0; i < cands.length; ++i) {
+                if (Number(cands[i].n_pieces || 1) === 1) { pick = cands[i]; break }
+            }
+            root.togglePinGridToken(Number(pick.id), String(pick.text || ""))
+        }
         function onSwapPatchReady(mid, result) {
             if (mid !== root.modelId) return
             root.swapData = result
@@ -914,7 +1005,7 @@ Item {
             }
 
             // ══════════════════════════════════════════════════════════════════════════════════
-            // TOOL 1: JACOBIAN LENS (GPU JVP Spectrum + Lyapunov + Token Causal + R-S Lens)
+            // TOOL 1: JACOBIAN LENS (Layer x Token Readout Grid + Spectrum + Token Causal + R-S)
             // ══════════════════════════════════════════════════════════════════════════════════
             RowLayout {
                 spacing: 0
@@ -927,17 +1018,18 @@ Item {
                         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
 
                         RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
-                            Text { text: qsTr("Mode:"); font.pixelSize: 12; color: theme.textMuted }
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 6
+                            Text { text: qsTr("Mode:"); font.pixelSize: 11; color: theme.textMuted }
                             Repeater {
                                 model: [
+                                    { id: "grid",         label: qsTr("Grid") },
                                     { id: "spectrum",     label: qsTr("Spectrum") },
                                     { id: "token_causal", label: qsTr("Token causal") },
                                     { id: "rs_lens",      label: qsTr("R-S lens") }
                                 ]
                                 delegate: Rectangle {
                                     readonly property bool on: root.jacMode === modelData.id
-                                    height: 24; width: jmTxt.implicitWidth + 14; radius: 0
+                                    height: 24; width: jmTxt.implicitWidth + 12; radius: 0
                                     color: on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
                                     border.width: 1; border.color: on ? root.secondaryCol : root.borderCol
                                     Text { id: jmTxt; anchors.centerIn: parent; text: modelData.label; font.family: "monospace"; font.pixelSize: 11; color: on ? theme.textPrimary : theme.textMuted }
@@ -947,20 +1039,131 @@ Item {
                                     }
                                 }
                             }
+
+                            // ── Grid-mode controls ───────────────────────────────────────────
+                            Rectangle {
+                                visible: root.jacMode === "grid"
+                                height: 24; width: jacGridLensTxt.implicitWidth + 12; radius: 0
+                                color: root.jacGridLens === "jacobian"
+                                       ? Qt.rgba(0.23, 0.54, 0.90, 0.26)
+                                       : root.cellCol
+                                border.width: 1
+                                border.color: root.jacGridLens === "jacobian" ? "#3B8AE6" : root.borderCol
+                                Text {
+                                    id: jacGridLensTxt
+                                    anchors.centerIn: parent
+                                    text: root.jacGridLens === "jacobian" ? qsTr("J-Lens") : qsTr("Logit")
+                                    font.family: "monospace"; font.pixelSize: 11
+                                    color: theme.textPrimary
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.jacGridLens = (root.jacGridLens === "jacobian") ? "logit" : "jacobian"
+                                        if (jacCanvas.hasGridData && !engine.jacobianLensBusy)
+                                            root.runSingleLens("jacobian")
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                visible: root.jacMode === "grid" && root.jacGridLens === "jacobian"
+                                height: 24; width: jacHubTxt.implicitWidth + 10; radius: 0
+                                color: root.jacGridHubStrip
+                                       ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.20)
+                                       : root.cellCol
+                                border.width: 1
+                                border.color: root.jacGridHubStrip ? root.accentCol : root.borderCol
+                                Text {
+                                    id: jacHubTxt
+                                    anchors.centerIn: parent
+                                    text: root.jacGridHubStrip ? qsTr("hub-strip") : qsTr("raw J")
+                                    font.family: "monospace"; font.pixelSize: 10
+                                    color: root.jacGridHubStrip ? theme.textPrimary : theme.textMuted
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.jacGridHubStrip = !root.jacGridHubStrip
+                                        if (jacCanvas.hasGridData && !engine.jacobianLensBusy)
+                                            root.runSingleLens("jacobian")
+                                    }
+                                }
+                            }
                             TechStepper {
+                                visible: root.jacMode === "grid"
+                                prefix: "+GEN"
+                                value: root.jacGridGenTokens; minVal: 0; maxVal: 16
+                                onStepped: function(v) { root.jacGridGenTokens = v }
+                            }
+
+                            // ── Classic JVP controls (Spectrum / Token causal / R-S) ─────────
+                            TechStepper {
+                                visible: root.jacMode !== "grid"
                                 prefix: "SRC L"
                                 value: root.srcLayerVal; minVal: 0; maxVal: 63
                                 onStepped: function(v) { root.srcLayerVal = v }
                             }
                             TechStepper {
+                                visible: root.jacMode !== "grid"
                                 prefix: "→ DST L"
                                 value: root.dstLayerVal; minVal: -1; maxVal: 63; specialMinText: "END"
                                 onStepped: function(v) { root.dstLayerVal = v }
                             }
                             TechStepper {
                                 prefix: "RANK"
+                                visible: root.jacMode === "spectrum"
                                 value: root.jacRankVal; minVal: 2; maxVal: 24
                                 onStepped: function(v) { root.jacRankVal = v }
+                            }
+                            Rectangle {
+                                visible: root.jacMode === "token_causal"
+                                height: 24; width: jacShareTxt.implicitWidth + 14; radius: 0
+                                color: root.jacCausalShareMode
+                                       ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.24)
+                                       : root.cellCol
+                                border.width: 1
+                                border.color: root.jacCausalShareMode ? root.accentCol : root.borderCol
+                                Text {
+                                    id: jacShareTxt
+                                    anchors.centerIn: parent
+                                    text: root.jacCausalShareMode ? qsTr("% share") : qsTr("raw ‖J‖")
+                                    font.family: "monospace"; font.pixelSize: 11
+                                    color: root.jacCausalShareMode ? theme.textPrimary : theme.textMuted
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.jacCausalShareMode = !root.jacCausalShareMode
+                                }
+                            }
+                            Rectangle {
+                                visible: root.jacMode === "grid" || root.jacMode === "token_causal"
+                                height: 24; width: jacArcsTxt.implicitWidth + 12; radius: 0
+                                color: root.jacShowArcs
+                                       ? Qt.rgba(0.96, 0.62, 0.04, 0.22)
+                                       : root.cellCol
+                                border.width: 1
+                                border.color: root.jacShowArcs ? theme.amber : root.borderCol
+                                Text {
+                                    id: jacArcsTxt
+                                    anchors.centerIn: parent
+                                    text: root.jacShowArcs ? qsTr("arcs") : qsTr("arcs off")
+                                    font.family: "monospace"; font.pixelSize: 11
+                                    color: root.jacShowArcs ? theme.amber : theme.textMuted
+                                }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        root.jacShowArcs = !root.jacShowArcs
+                                        if (root.jacShowArcs && root.jacMode === "grid")
+                                            root.requestSelectedGridCellReads()
+                                    }
+                                }
+                            }
+                            TechStepper {
+                                visible: (root.jacMode === "grid" || root.jacMode === "token_causal") && root.jacShowArcs
+                                prefix: "≥"
+                                value: root.jacArcThresholdPct; minVal: 1; maxVal: 50
+                                onStepped: function(v) { root.jacArcThresholdPct = v }
                             }
                             Item { Layout.fillWidth: true }
                             StudioButton {
@@ -968,8 +1171,60 @@ Item {
                                 compact: true; quiet: true
                                 accent: root.accentCol
                                 enabled: !engine.jacobianLensBusy && !root.sweepRunning
-                                text: engine.jacobianLensBusy ? qsTr("Computing JVP…") : qsTr("Re-run Jacobian")
+                                text: engine.jacobianLensBusy
+                                      ? (root.jacMode === "grid" ? qsTr("Reading layers…") : qsTr("Computing JVP…"))
+                                      : (root.jacMode === "grid" ? qsTr("Run Grid") : qsTr("Re-run Jacobian"))
                                 onClicked: root.runSingleLens("jacobian")
+                            }
+                        }
+                    }
+
+                    // Compact status & continuation strip for Grid mode (matches Lens Screenshot 1!)
+                    Rectangle {
+                        visible: root.jacMode === "grid" && jacCanvas.hasGridData
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        color: root.cellCol
+                        Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: root.borderCol }
+
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
+                            Text {
+                                text: {
+                                    var lensName = jacCanvas.gridLensUsed === "jacobian_r_pack"
+                                                   ? qsTr("Jacobian lens (R-Pack)")
+                                                   : qsTr("Direct readout (Logit)")
+                                    var genPart = jacCanvas.gridPosCount > jacCanvas.gridNPrompt
+                                                  ? qsTr(" · %1 generated greedily in %2 ms")
+                                                    .arg(jacCanvas.gridPosCount - jacCanvas.gridNPrompt)
+                                                    .arg(jacCanvas.gridGenMs.toFixed(0))
+                                                  : ""
+                                    return qsTr("%1 tokens × %2 layers · %3 · %4 ms%5")
+                                           .arg(jacCanvas.gridPosCount)
+                                           .arg(jacCanvas.gridLayerCount)
+                                           .arg(lensName)
+                                           .arg(jacCanvas.gridElapsedMs.toFixed(0))
+                                           .arg(genPart)
+                                }
+                                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                elide: Text.ElideRight; Layout.fillWidth: true
+                            }
+                            Text {
+                                visible: jacCanvas.gridContinuation.length > 0
+                                text: qsTr("→ \"%1\"").arg(jacCanvas.gridContinuation.replace(/\n/g, "↵"))
+                                font.family: "monospace"; font.pixelSize: 10; font.italic: true; color: theme.amber
+                                elide: Text.ElideRight; Layout.maximumWidth: 260
+                            }
+                            Text {
+                                visible: jacCanvas.hasPinnedToken
+                                text: engine.jacobianRanksBusy
+                                      ? qsTr("PIN \"%1\" (ranking…)").arg(jacCanvas.pinnedTokenText)
+                                      : qsTr("PIN \"%1\" ×").arg(jacCanvas.pinnedTokenText)
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.amber
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: jacCanvas.clearPinnedToken()
+                                }
                             }
                         }
                     }
@@ -977,34 +1232,434 @@ Item {
                     JacobianLensCanvas {
                         id: jacCanvas
                         Layout.fillWidth: true; Layout.fillHeight: true
+                        focus: root.activeLensTab === 1 && root.jacMode === "grid"
                         displayMode: root.jacMode
+                        showArcs: root.jacShowArcs
+                        arcThresholdPct: root.jacArcThresholdPct
+                        causalShareMode: root.jacCausalShareMode
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
                         bgColor: theme.well
+                        onGridSelectionChanged: {
+                            if (root.jacMode === "grid" && jacCanvas.hasGridData && !root.sweepRunning) {
+                                root.requestSelectedGridCellReads()
+                            }
+                        }
+                        onGridTokenPinRequested: function(tokId, tokText) {
+                            root.togglePinGridToken(tokId, tokText)
+                        }
+                        Keys.onUpPressed:    if (root.jacMode === "grid") jacCanvas.moveGridSelection(-1, 0)
+                        Keys.onDownPressed:  if (root.jacMode === "grid") jacCanvas.moveGridSelection(1, 0)
+                        Keys.onLeftPressed:  if (root.jacMode === "grid") jacCanvas.moveGridSelection(0, -1)
+                        Keys.onRightPressed: if (root.jacMode === "grid") jacCanvas.moveGridSelection(0, 1)
                     }
                 }
 
-                // Right Jacobian Mode Vocab Chips & RankMe Summary
+                // Right Jacobian Inspector Sidebar (Mode-Aware: Grid / Spectrum / Token Causal / R-S)
                 Rectangle {
-                    Layout.preferredWidth: 280; Layout.fillHeight: true
+                    Layout.preferredWidth: root.jacMode === "grid" ? 340 : 300
+                    Layout.fillHeight: true
                     color: root.panelCol
                     Rectangle { anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left; width: 1; color: root.borderCol }
 
                     ScrollView {
                         anchors.fill: parent; clip: true; contentWidth: availableWidth
                         ColumnLayout {
-                            width: parent.width - 20; x: 10; y: 10; spacing: 10
+                            width: parent.width - 20; x: 10; y: 10; spacing: 9
 
-                            Text { text: qsTr("Jacobian metrics"); font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary }
+                            // ── Mode: GRID (Lens-parity Inspector: Top Readout + Reads + Column Map + Pins)
+                            ColumnLayout {
+                                id: gridInspectorCol
+                                visible: root.jacMode === "grid"
+                                readonly property var sc: jacCanvas.selectedGridCell
+                                readonly property bool hasCell: jacCanvas.hasGridData && sc.layer !== undefined
+                                readonly property var cr: jacCanvas.cellReads
+                                readonly property bool hasReads: cr && cr.ok === true && cr.sources !== undefined
+                                Layout.fillWidth: true; spacing: 8
+
+                                // Cell Header
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text {
+                                        text: gridInspectorCol.hasCell
+                                              ? (gridInspectorCol.sc.isOutput
+                                                 ? qsTr("Model output · position %1 (%2)")
+                                                   .arg(gridInspectorCol.sc.pos).arg(gridInspectorCol.sc.token || "")
+                                                 : qsTr("Layer %1 · position %2 (%3)")
+                                                   .arg(gridInspectorCol.sc.layer).arg(gridInspectorCol.sc.pos)
+                                                   .arg(gridInspectorCol.sc.token || ""))
+                                              : qsTr("Jacobian Readout Grid")
+                                        font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.textPrimary
+                                        elide: Text.ElideRight; Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        text: gridInspectorCol.hasCell
+                                              ? qsTr("entropy %1 nats · %2 · %3")
+                                                .arg(Number(gridInspectorCol.sc.entropy || 0).toFixed(2))
+                                                .arg(gridInspectorCol.sc.depthBand || "—")
+                                                .arg(jacCanvas.gridLensUsed === "jacobian_r_pack" ? "J-Lens R-Pack" : "Direct")
+                                              : qsTr("Click any cell to inspect top readout & conceptual reads.")
+                                        font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                        wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                    }
+                                }
+
+                                // 1. TOP READOUT (matches Screenshot 1 steel-blue bars + pin button!)
+                                Text {
+                                    visible: gridInspectorCol.hasCell
+                                    text: qsTr("TOP READOUT")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                    Layout.topMargin: 2
+                                }
+                                ColumnLayout {
+                                    visible: gridInspectorCol.hasCell
+                                    Layout.fillWidth: true; spacing: 3
+                                    Repeater {
+                                        model: gridInspectorCol.hasCell ? (gridInspectorCol.sc.topK || []) : []
+                                        delegate: Rectangle {
+                                            id: jTopRow
+                                            required property var modelData
+                                            readonly property bool isPinned: jacCanvas.hasPinnedToken && jacCanvas.pinnedTokenId === Number(modelData.id)
+                                            Layout.fillWidth: true; height: 22; radius: 2
+                                            color: isPinned ? Qt.rgba(0.96, 0.50, 0.14, 0.18) : root.cellCol
+                                            border.width: isPinned ? 1 : 0
+                                            border.color: theme.amber
+
+                                            Rectangle {
+                                                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                                width: parent.width * Math.max(0.0, Math.min(1.0, Number(jTopRow.modelData.prob || 0)))
+                                                radius: 2
+                                                color: jTopRow.isPinned
+                                                       ? Qt.rgba(0.96, 0.50, 0.14, 0.45)
+                                                       : Qt.rgba(0.23, 0.54, 0.90, 0.45)
+                                            }
+                                            RowLayout {
+                                                anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 4; spacing: 6
+                                                Text {
+                                                    text: String(jTopRow.modelData.text || "")
+                                                    font.family: "monospace"; font.pixelSize: 11
+                                                    font.bold: jTopRow.isPinned
+                                                    color: theme.textPrimary
+                                                    Layout.fillWidth: true; elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    text: (Number(jTopRow.modelData.prob || 0) * 100).toFixed(1) + "%"
+                                                    font.family: "monospace"; font.pixelSize: 10
+                                                    color: theme.textPrimary
+                                                }
+                                                Rectangle {
+                                                    width: 20; height: 18; radius: 2
+                                                    color: jTopRow.isPinned ? Qt.rgba(0.96, 0.50, 0.14, 0.35) : "transparent"
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: "📌"
+                                                        font.pixelSize: 10
+                                                        opacity: jTopRow.isPinned ? 1.0 : 0.65
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                        onClicked: root.togglePinGridToken(Number(jTopRow.modelData.id), String(jTopRow.modelData.rawText || jTopRow.modelData.text || ""))
+                                                    }
+                                                }
+                                            }
+                                            MouseArea {
+                                                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                                anchors.right: parent.right; anchors.rightMargin: 24
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.togglePinGridToken(Number(jTopRow.modelData.id), String(jTopRow.modelData.rawText || jTopRow.modelData.text || ""))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { visible: gridInspectorCol.hasCell; Layout.fillWidth: true; height: 1; color: root.borderCol }
+
+                                // 2. READS FROM EARLIER POSITIONS (Conceptual Attractions + `carries:`)
+                                RowLayout {
+                                    visible: gridInspectorCol.hasCell
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text {
+                                        text: qsTr("READS FROM EARLIER POSITIONS")
+                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                        Layout.fillWidth: true
+                                    }
+                                    Repeater {
+                                        model: [
+                                            { id: "layer",      label: qsTr("layer") },
+                                            { id: "cumulative", label: qsTr("cumul") }
+                                        ]
+                                        delegate: Rectangle {
+                                            readonly property bool on: root.jacReadsScope === modelData.id
+                                            height: 19; width: rsTxt.implicitWidth + 10; radius: 2
+                                            color: on ? theme.textPrimary : root.cellCol
+                                            border.width: 1; border.color: root.borderCol
+                                            Text {
+                                                id: rsTxt; anchors.centerIn: parent
+                                                text: modelData.label; font.family: "monospace"; font.pixelSize: 10
+                                                color: on ? root.panelCol : theme.textMuted
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    if (root.jacReadsScope !== modelData.id) {
+                                                        root.jacReadsScope = modelData.id
+                                                        root.requestSelectedGridCellReads()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    visible: gridInspectorCol.hasCell
+                                    text: {
+                                        if (engine.jacobianCellReadsBusy)
+                                            return qsTr("Measuring causal source contributions & decoding carried concepts…")
+                                        if (!root.jacShowArcs)
+                                            return qsTr("Enable 'arcs' in the toolbar to compute conceptual reads.")
+                                        if (!gridInspectorCol.hasReads)
+                                            return qsTr("Select a cell to trace which earlier tokens fed into it.")
+                                        var cr = gridInspectorCol.cr
+                                        var scopeTag = cr.scope === "cumulative" ? qsTr("cumulative L0→L%1").arg(cr.layer) : qsTr("causal L%1").arg(cr.layer)
+                                        return qsTr("%1 into pos %2 (%3) · layer write is %4 of incoming residual (%5 ms)")
+                                               .arg(scopeTag)
+                                               .arg(cr.pos)
+                                               .arg(root.cleanTok(String(cr.pos_text || "")))
+                                               .arg(root.formatWriteStrength(cr.write_strength))
+                                               .arg(Number(cr.elapsed_ms || 0).toFixed(0))
+                                    }
+                                    font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                    wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                }
+
+                                Text {
+                                    visible: gridInspectorCol.hasCell && gridInspectorCol.hasReads && !engine.jacobianCellReadsBusy
+                                    text: qsTr("MERGED SOURCES")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                }
+
+                                ColumnLayout {
+                                    visible: gridInspectorCol.hasCell && gridInspectorCol.hasReads && !engine.jacobianCellReadsBusy
+                                    Layout.fillWidth: true; spacing: 4
+                                    Repeater {
+                                        model: gridInspectorCol.hasReads ? (gridInspectorCol.cr.sources || []).slice(0, 8) : []
+                                        delegate: ColumnLayout {
+                                            id: srcReadItem
+                                            required property var modelData
+                                            Layout.fillWidth: true; spacing: 1
+
+                                            Rectangle {
+                                                Layout.fillWidth: true; height: 20; radius: 2
+                                                color: root.cellCol
+                                                Rectangle {
+                                                    anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                                    width: parent.width * Math.max(0.0, Math.min(1.0, Number(srcReadItem.modelData.share || 0)))
+                                                    radius: 2
+                                                    color: srcReadItem.modelData.is_self
+                                                           ? Qt.rgba(0.23, 0.54, 0.90, 0.45)
+                                                           : Qt.rgba(0.96, 0.52, 0.14, 0.40)
+                                                }
+                                                RowLayout {
+                                                    anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6; spacing: 6
+                                                    Text {
+                                                        text: srcReadItem.modelData.is_self
+                                                              ? qsTr("(itself)")
+                                                              : (srcReadItem.modelData.pos + ": " + root.cleanTok(String(srcReadItem.modelData.text || "")))
+                                                        font.family: "monospace"; font.pixelSize: 10
+                                                        color: theme.textPrimary
+                                                        Layout.fillWidth: true; elide: Text.ElideRight
+                                                    }
+                                                    Text {
+                                                        text: (Number(srcReadItem.modelData.share || 0) * 100).toFixed(0) + "%"
+                                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                                        color: theme.textPrimary
+                                                    }
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                    onClicked: jacCanvas.selectGridCell(jacCanvas.selectedGridLayerIdx, Number(srcReadItem.modelData.pos), true)
+                                                }
+                                            }
+                                            Text {
+                                                visible: (srcReadItem.modelData.carries || []).length > 0
+                                                text: {
+                                                    var ws = srcReadItem.modelData.carries || []
+                                                    var cleaned = []
+                                                    for (var i = 0; i < ws.length; ++i) cleaned.push(root.cleanTok(String(ws[i])))
+                                                    return qsTr("carries: ") + cleaned.join(" · ")
+                                                }
+                                                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                                elide: Text.ElideRight; Layout.fillWidth: true; Layout.leftMargin: 6
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle { visible: gridInspectorCol.hasCell; Layout.fillWidth: true; height: 1; color: root.borderCol }
+
+                                // 3. PINNED TOKENS (word search + clickable rank-heatmap chips)
+                                Text {
+                                    text: qsTr("PINNED TOKENS")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    TextField {
+                                        id: jacPinInput
+                                        Layout.fillWidth: true; Layout.preferredHeight: 26
+                                        placeholderText: qsTr("word to pin (e.g. Italy, euro)…")
+                                        font.family: "monospace"; font.pixelSize: 11
+                                        color: theme.textPrimary
+                                        background: Rectangle { color: root.cellCol; border.width: 1; border.color: jacPinInput.activeFocus ? root.accentCol : root.borderCol }
+                                        onAccepted: {
+                                            var w = jacPinInput.text.trim()
+                                            if (w.length > 0) {
+                                                engine.tokenizeJacobianPin(root.modelId, w)
+                                                jacPinInput.text = ""
+                                            }
+                                        }
+                                    }
+                                    StudioButton {
+                                        compact: true; quiet: true; accent: root.accentCol
+                                        text: qsTr("Pin")
+                                        onClicked: {
+                                            var w = jacPinInput.text.trim()
+                                            if (w.length > 0) {
+                                                engine.tokenizeJacobianPin(root.modelId, w)
+                                                jacPinInput.text = ""
+                                            }
+                                        }
+                                    }
+                                }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 4
+                                    Repeater {
+                                        model: root.jacPinnedChips
+                                        delegate: Rectangle {
+                                            id: pinChip
+                                            required property var modelData
+                                            readonly property bool active: jacCanvas.hasPinnedToken && jacCanvas.pinnedTokenId === Number(modelData.id)
+                                            height: 22; width: chipRow.implicitWidth + 12; radius: 10
+                                            color: active ? "#EA6A12" : root.cellCol
+                                            border.width: 1; border.color: active ? "#F59E0B" : root.borderCol
+                                            RowLayout {
+                                                id: chipRow; anchors.centerIn: parent; spacing: 4
+                                                Text {
+                                                    text: root.cleanTok(String(pinChip.modelData.text || ""))
+                                                    font.family: "monospace"; font.pixelSize: 10; font.bold: pinChip.active
+                                                    color: pinChip.active ? "white" : theme.textPrimary
+                                                }
+                                                Text {
+                                                    text: "×"
+                                                    font.family: "monospace"; font.pixelSize: 10
+                                                    color: pinChip.active ? "#FDE68A" : theme.textMuted
+                                                    MouseArea {
+                                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                        onClicked: root.removePinGridChip(Number(pinChip.modelData.id))
+                                                    }
+                                                }
+                                            }
+                                            MouseArea {
+                                                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                                anchors.right: parent.right; anchors.rightMargin: 16
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.togglePinGridToken(Number(pinChip.modelData.id), String(pinChip.modelData.text || ""))
+                                            }
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    visible: jacCanvas.hasPinnedToken
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text { text: qsTr("rank 1"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                    Rectangle {
+                                        Layout.fillWidth: true; height: 7; radius: 3
+                                        gradient: Gradient {
+                                            orientation: Gradient.Horizontal
+                                            GradientStop { position: 0.0; color: "#F48024" }
+                                            GradientStop { position: 1.0; color: root.cellCol }
+                                        }
+                                    }
+                                    Text { text: qsTr("≥10⁴"); font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted }
+                                }
+
+                                Rectangle { visible: gridInspectorCol.hasCell; Layout.fillWidth: true; height: 1; color: root.borderCol }
+
+                                // 4. COLUMN MAP (Vertical layer trajectory of top-4 readouts for selected token)
+                                Text {
+                                    visible: gridInspectorCol.hasCell
+                                    text: gridInspectorCol.hasCell
+                                          ? qsTr("COLUMN · pos %1 (%2)").arg(gridInspectorCol.sc.pos).arg(gridInspectorCol.sc.token || "")
+                                          : ""
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                }
+                                ColumnLayout {
+                                    visible: gridInspectorCol.hasCell
+                                    Layout.fillWidth: true; spacing: 1
+                                    Repeater {
+                                        model: gridInspectorCol.hasCell ? jacCanvas.selectedGridColumn : []
+                                        delegate: Rectangle {
+                                            id: colMapRow
+                                            required property var modelData
+                                            readonly property bool isCur: Number(modelData.layerIdx) === jacCanvas.selectedGridLayerIdx
+                                            Layout.fillWidth: true; height: 16
+                                            color: isCur ? Qt.rgba(1, 1, 1, 0.08) : "transparent"
+                                            border.width: isCur ? 1 : 0; border.color: theme.textPrimary
+                                            RowLayout {
+                                                anchors.fill: parent; spacing: 2
+                                                Text {
+                                                    text: String(colMapRow.modelData.label || "")
+                                                    font.family: "monospace"; font.pixelSize: 9
+                                                    font.bold: colMapRow.isCur
+                                                    color: colMapRow.isCur ? theme.textPrimary : theme.textMuted
+                                                    Layout.preferredWidth: 28; horizontalAlignment: Text.AlignRight
+                                                }
+                                                Repeater {
+                                                    model: (colMapRow.modelData.top || []).slice(0, 4)
+                                                    delegate: Rectangle {
+                                                        required property var modelData
+                                                        Layout.fillWidth: true; Layout.fillHeight: true
+                                                        color: Qt.rgba(0.23, 0.54, 0.90, Math.min(0.75, Math.sqrt(Math.max(0, Number(modelData.prob || 0))) * 0.72))
+                                                        Text {
+                                                            anchors.fill: parent; anchors.leftMargin: 2; anchors.rightMargin: 2
+                                                            text: String(modelData.text || "")
+                                                            font.family: "monospace"; font.pixelSize: 9
+                                                            color: theme.textPrimary; elide: Text.ElideRight
+                                                            verticalAlignment: Text.AlignVCenter
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                onClicked: jacCanvas.selectGridCell(Number(colMapRow.modelData.layerIdx), jacCanvas.selectedGridPosIdx, true)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ── Classic Jacobian metrics header (Spectrum / Token Causal / R-S)
+                            Text {
+                                visible: root.jacMode !== "grid"
+                                text: qsTr("Jacobian metrics")
+                                font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
+                            }
 
                             GridLayout {
+                                visible: root.jacMode !== "grid"
                                 Layout.fillWidth: true; columns: 2; columnSpacing: 6; rowSpacing: 6
                                 Repeater {
                                     model: [
-                                        { k: "RankMe",   v: jacCanvas.hasData ? jacCanvas.rankMe.toFixed(2) : "—" },
-                                        { k: "‖J‖_F",    v: jacCanvas.hasData ? jacCanvas.frobeniusEst.toFixed(2) : "—" },
-                                        { k: "Max σ",    v: jacCanvas.hasData ? jacCanvas.maxContraction.toFixed(2) : "—" },
-                                        { k: "Span",     v: jacCanvas.hasData ? ("L" + jacCanvas.srcLayer + "→L" + jacCanvas.dstLayer) : "—" }
+                                        { k: root.jacMode === "token_causal" ? "Eff. Rank" : "RankMe",
+                                          v: jacCanvas.hasData ? jacCanvas.rankMe.toFixed(2) : "—" },
+                                        { k: "‖J‖_F",
+                                          v: jacCanvas.hasData ? jacCanvas.frobeniusEst.toFixed(2) : "—" },
+                                        { k: root.jacMode === "token_causal" ? "Max ‖J‖" : "Max σ",
+                                          v: jacCanvas.hasData ? jacCanvas.maxContraction.toFixed(2) : "—" },
+                                        { k: "Span",
+                                          v: jacCanvas.hasData ? ("L" + jacCanvas.srcLayer + "→L" + jacCanvas.dstLayer) : "—" }
                                     ]
                                     delegate: Rectangle {
                                         Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 0
@@ -1018,41 +1673,248 @@ Item {
                                 }
                             }
 
-                            Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
+                            Rectangle { visible: root.jacMode !== "grid"; Layout.fillWidth: true; height: 1; color: root.borderCol }
 
-                            Text {
-                                readonly property var sm: jacCanvas.selectedMode
-                                text: jacCanvas.hasData && sm.sigma !== undefined
-                                      ? qsTr("MODE σ%1 = %2  (λ=%3)")
-                                        .arg((sm.index || 0) + 1)
-                                        .arg(Number(sm.sigma).toFixed(3))
-                                        .arg(Number(sm.lyapunov || 0).toFixed(4))
-                                      : qsTr("SINGULAR MODE VOCAB DECODING")
-                                font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
-                            }
+                            // ── Mode: SPECTRUM ─────────────────────────────────────────────
+                            ColumnLayout {
+                                visible: root.jacMode === "spectrum"
+                                Layout.fillWidth: true; spacing: 8
 
-                            Text { text: qsTr("Input  ·  Right singular vector vᵢ"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
-                            Flow {
-                                Layout.fillWidth: true; spacing: 4
-                                Repeater {
-                                    model: jacCanvas.selectedMode.input_vocab || []
-                                    delegate: Rectangle {
-                                        height: 22; width: ivTxt.implicitWidth + 10; radius: 0
-                                        color: root.cellCol; border.width: 1; border.color: root.accentCol
-                                        Text { id: ivTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
+                                Text {
+                                    readonly property var sm: jacCanvas.selectedMode
+                                    text: jacCanvas.hasData && sm.sigma !== undefined
+                                          ? qsTr("MODE σ%1 = %2  (λ=%3)")
+                                            .arg((sm.index || 0) + 1)
+                                            .arg(Number(sm.sigma).toFixed(3))
+                                            .arg(Number(sm.lyapunov || 0).toFixed(4))
+                                          : qsTr("SINGULAR MODE VOCAB DECODING")
+                                    font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.textPrimary
+                                }
+
+                                Text { text: qsTr("Input  ·  Right singular vector vᵢ"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 4
+                                    Repeater {
+                                        model: jacCanvas.selectedMode.input_vocab || []
+                                        delegate: Rectangle {
+                                            height: 22; width: ivTxt.implicitWidth + 10; radius: 0
+                                            color: root.cellCol; border.width: 1; border.color: root.accentCol
+                                            Text { id: ivTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
+                                        }
+                                    }
+                                }
+
+                                Text { text: qsTr("Output  ·  Left singular vector uᵢ"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                Flow {
+                                    Layout.fillWidth: true; spacing: 4
+                                    Repeater {
+                                        model: jacCanvas.selectedMode.output_vocab || []
+                                        delegate: Rectangle {
+                                            height: 22; width: ovTxt.implicitWidth + 10; radius: 0
+                                            color: root.cellCol; border.width: 1; border.color: root.secondaryCol
+                                            Text { id: ovTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol }
+                                        }
                                     }
                                 }
                             }
 
-                            Text { text: qsTr("Output  ·  Left singular vector uᵢ"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
-                            Flow {
-                                Layout.fillWidth: true; spacing: 4
+                            // ── Mode: TOKEN CAUSAL (Lens-style source breakdown) ───────────
+                            ColumnLayout {
+                                id: causalInspectorCol
+                                visible: root.jacMode === "token_causal"
+                                readonly property var cb: jacCanvas.causalBreakdown
+                                readonly property bool hasCb: jacCanvas.causalDim > 0 && cb.dstPos !== undefined
+                                Layout.fillWidth: true; spacing: 8
+
+                                Text {
+                                    text: causalInspectorCol.hasCb
+                                          ? qsTr("Position %1 (%2) ← %3 (%4)")
+                                            .arg(causalInspectorCol.cb.dstPos)
+                                            .arg(causalInspectorCol.cb.dstText || "")
+                                            .arg(causalInspectorCol.cb.srcPos)
+                                            .arg(causalInspectorCol.cb.srcText || "")
+                                          : qsTr("SELECT A CELL TO INSPECT")
+                                    font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.textPrimary
+                                    elide: Text.ElideRight; Layout.fillWidth: true
+                                }
+
+                                Text {
+                                    visible: causalInspectorCol.hasCb
+                                    text: qsTr("‖J‖₂ = %1  ·  %2% of incoming row sensitivity")
+                                          .arg(Number(causalInspectorCol.cb.cellValue || 0).toFixed(3))
+                                          .arg(Number(causalInspectorCol.cb.cellSharePct || 0).toFixed(1))
+                                    font.family: "monospace"; font.pixelSize: 10; color: theme.amber
+                                    Layout.fillWidth: true
+                                }
+
+                                // Self vs cross-position split bar
+                                ColumnLayout {
+                                    id: splitBarCol
+                                    visible: causalInspectorCol.hasCb
+                                    Layout.fillWidth: true; spacing: 3
+                                    readonly property real selfPct: Number(causalInspectorCol.cb.selfSharePct || 0)
+                                    readonly property real crossPct: Number(causalInspectorCol.cb.crossSharePct || 0)
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Text { text: qsTr("SELF %1%").arg(splitBarCol.selfPct.toFixed(0)); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                        Item { Layout.fillWidth: true }
+                                        Text { text: qsTr("EARLIER %1%").arg(splitBarCol.crossPct.toFixed(0)); font.family: "monospace"; font.pixelSize: 10; color: root.secondaryCol }
+                                    }
+                                    Rectangle {
+                                        Layout.fillWidth: true; height: 8; color: root.cellCol
+                                        border.width: 1; border.color: root.borderCol
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0, Math.min(1, splitBarCol.selfPct / 100.0))
+                                            color: Qt.rgba(0.35, 0.52, 0.78, 0.85)
+                                        }
+                                        Rectangle {
+                                            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0, Math.min(1, splitBarCol.crossPct / 100.0))
+                                            color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.85)
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    visible: causalInspectorCol.hasCb
+                                    text: qsTr("READS FROM EARLIER POSITIONS")
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                    Layout.topMargin: 2
+                                }
+
                                 Repeater {
-                                    model: jacCanvas.selectedMode.output_vocab || []
+                                    model: causalInspectorCol.hasCb ? (causalInspectorCol.cb.incoming || []).slice(0, 10) : []
                                     delegate: Rectangle {
-                                        height: 22; width: ovTxt.implicitWidth + 10; radius: 0
-                                        color: root.cellCol; border.width: 1; border.color: root.secondaryCol
-                                        Text { id: ovTxt; anchors.centerIn: parent; text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol }
+                                        required property var modelData
+                                        readonly property bool isSel: Number(modelData.pos) === jacCanvas.selectedCausalCol
+                                        Layout.fillWidth: true; height: 24; radius: 0
+                                        color: isSel ? Qt.rgba(0.96, 0.62, 0.04, 0.16) : root.cellCol
+                                        border.width: 1; border.color: isSel ? theme.amber : root.borderCol
+
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0.0, Math.min(1.0, Number(modelData.sharePct || 0) / 100.0))
+                                            color: modelData.isSelf
+                                                   ? Qt.rgba(0.35, 0.52, 0.78, 0.30)
+                                                   : Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.32)
+                                        }
+                                        RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6; spacing: 4
+                                            Text {
+                                                text: modelData.isSelf ? qsTr("(itself)") : (modelData.pos + ": " + (modelData.text || ""))
+                                                font.family: "monospace"; font.pixelSize: 10
+                                                color: isSel ? theme.amber : theme.textPrimary
+                                                Layout.fillWidth: true; elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                text: Number(modelData.value || 0).toFixed(2)
+                                                font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                            }
+                                            Text {
+                                                text: Number(modelData.sharePct || 0).toFixed(0) + "%"
+                                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                                color: isSel ? theme.amber : theme.textPrimary
+                                            }
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: jacCanvas.selectCausalCell(jacCanvas.causalBreakdown.dstPos, Number(modelData.pos))
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    visible: causalInspectorCol.hasCb && (causalInspectorCol.cb.outgoing || []).length > 1
+                                    text: qsTr("STRONGEST TARGETS FROM pos %1").arg(causalInspectorCol.hasCb ? causalInspectorCol.cb.srcPos : 0)
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                                    Layout.topMargin: 4
+                                }
+
+                                Repeater {
+                                    model: causalInspectorCol.hasCb ? (causalInspectorCol.cb.outgoing || []).slice(0, 6) : []
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        readonly property bool isSel: Number(modelData.pos) === jacCanvas.selectedCausalRow
+                                        Layout.fillWidth: true; height: 22; radius: 0
+                                        color: isSel ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.16) : root.cellCol
+                                        border.width: 1; border.color: isSel ? root.secondaryCol : root.borderCol
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0.0, Math.min(1.0, Number(modelData.sharePct || 0) / 100.0))
+                                            color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
+                                        }
+                                        RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6; spacing: 4
+                                            Text {
+                                                text: modelData.isSelf ? qsTr("(self)") : (modelData.pos + ": " + (modelData.text || ""))
+                                                font.family: "monospace"; font.pixelSize: 10
+                                                color: theme.textPrimary
+                                                Layout.fillWidth: true; elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                text: Number(modelData.value || 0).toFixed(2)
+                                                font.family: "monospace"; font.pixelSize: 9; color: theme.textMuted
+                                            }
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: jacCanvas.selectCausalCell(Number(modelData.pos), jacCanvas.causalBreakdown.srcPos)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // ── Mode: R-S LENS ─────────────────────────────────────────────
+                            ColumnLayout {
+                                visible: root.jacMode === "rs_lens"
+                                Layout.fillWidth: true; spacing: 8
+
+                                Text {
+                                    text: jacCanvas.hasData
+                                          ? qsTr("BAND: %1  ·  SKEW: %2")
+                                            .arg(jacCanvas.depthBand || "—")
+                                            .arg(jacCanvas.vocabSkew.toFixed(3))
+                                          : qsTr("R-S TRANSPORT READOUT")
+                                    font.family: "monospace"; font.pixelSize: 10; color: root.secondaryCol
+                                }
+                                Text { text: qsTr("R-LENS TOP (J_L · x)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted }
+                                Repeater {
+                                    model: (jacCanvas.rLensTop || []).slice(0, 6)
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        Layout.fillWidth: true; height: 22; color: root.cellCol
+                                        border.width: 1; border.color: root.accentCol
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0.0, Math.min(1.0, Number(modelData.prob || 0)))
+                                            color: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.28)
+                                        }
+                                        RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
+                                            Text { text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                            Text { text: (Number(modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                        }
+                                    }
+                                }
+                                Text { text: qsTr("S-LENS TOP (K_Lᵀ · x)"); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted; Layout.topMargin: 4 }
+                                Repeater {
+                                    model: (jacCanvas.sLensTop || []).slice(0, 6)
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        Layout.fillWidth: true; height: 22; color: root.cellCol
+                                        border.width: 1; border.color: root.secondaryCol
+                                        Rectangle {
+                                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                            width: parent.width * Math.max(0.0, Math.min(1.0, Number(modelData.prob || 0)))
+                                            color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.28)
+                                        }
+                                        RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 6; anchors.rightMargin: 6
+                                            Text { text: modelData.text || ""; font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary; Layout.fillWidth: true; elide: Text.ElideRight }
+                                            Text { text: (Number(modelData.prob || 0) * 100).toFixed(1) + "%"; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                        }
                                     }
                                 }
                             }

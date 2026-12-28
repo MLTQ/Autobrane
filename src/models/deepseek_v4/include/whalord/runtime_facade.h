@@ -101,6 +101,32 @@ struct FacadePerturbedEval {
   std::vector<float> logits;
 };
 
+struct FacadeParsedToolCall {
+  std::string id;
+  std::string name;
+  std::string arguments;
+};
+
+struct FacadeParsedCompletion {
+  std::string content;
+  std::vector<FacadeParsedToolCall> tool_calls;
+};
+
+class FacadeDsmlSplitter {
+ public:
+  explicit FacadeDsmlSplitter(bool enabled);
+  ~FacadeDsmlSplitter();
+  FacadeDsmlSplitter(const FacadeDsmlSplitter&) = delete;
+  FacadeDsmlSplitter& operator=(const FacadeDsmlSplitter&) = delete;
+
+  void feed(const std::string& piece, std::string& safe_content_out);
+  FacadeParsedCompletion finish(const std::string& id_prefix, std::string& trailing_content_out);
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
 struct FacadeTelemetry {
   std::size_t primary_vram_used_bytes = 0;
   std::size_t sidecar_vram_used_bytes = 0;

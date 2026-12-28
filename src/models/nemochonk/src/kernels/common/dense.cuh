@@ -214,9 +214,23 @@ inline void launch_bf16_matvec_f32(
   }
 }
 
+__device__ __forceinline__ uint4 dense_ldg_stream_u4(const uint4* ptr) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  uint4 v;
+  asm volatile("ld.global.nc.L1::no_allocate.L2::256B.v4.u32 {%0,%1,%2,%3}, [%4];"
+               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+               : "l"(ptr));
+  return v;
+#else
+  return __ldg(ptr);
+#endif
+}
+
 // ── Block-1x32 MXFP8-E4M3 + UE8M0 GEMV / small-T GEMM (TB=1..4) ──────────────────────────────
-// 100% coalesced 512-byte warp loads (16 FP8 bytes/lane, ZERO sector waste!) + sm_89 hardware
-// fp8x2->half2 decode + exact FP32 accumulation (immune to w2 clamped_relu2 overflow!).
+// 100% coalesced 512-byte warp loads + L2::256B streaming + padded 5-float4 half-block SMEM
+// stride (gcd(5, 8) == 1 -> ZERO LDS.128 bank conflicts!) + sm_89 hardware fp8x2->half2 decode.
+constexpr int kMx8HalfBlockF4 = 5;
+
 template <int TB, int WARPS_PER_BLOCK = 8>
 __global__ void mxfp8_1x32_gemm_small_t_f32_kernel(
     const std::uint8_t* __restrict__ weight_fp8,
@@ -229,22 +243,30 @@ __global__ void mxfp8_1x32_gemm_small_t_f32_kernel(
   extern __shared__ float sm_x[];
   const int tid = static_cast<int>(threadIdx.x);
   constexpr int kThreads = WARPS_PER_BLOCK * 32;
+  const int k_half_blocks = K >> 4;  // 16 FP8 weights = 1 uint4 per lane -> 100% coalesced!
+  const int tok_stride_f4 = k_half_blocks * kMx8HalfBlockF4;
   if (cache_x) {
-    const float4* x4 = reinterpret_cast<const float4*>(x);
     float4* sm4 = reinterpret_cast<float4*>(sm_x);
-    const int total_f4 = (TB * K) >> 2;
-    for (int i = tid; i < total_f4; i += kThreads) sm4[i] = x4[i];
+    const int k4 = K >> 2;
+#pragma unroll
+    for (int t = 0; t < TB; ++t) {
+      const float4* x4 = reinterpret_cast<const float4*>(x + static_cast<std::size_t>(t) * static_cast<std::size_t>(K));
+      float4* sm_t = sm4 + static_cast<std::size_t>(t) * static_cast<std::size_t>(tok_stride_f4);
+      for (int i = tid; i < k4; i += kThreads) {
+        sm_t[(i >> 2) * kMx8HalfBlockF4 + (i & 3)] = x4[i];
+      }
+    }
     __syncthreads();
   }
 
-  const float* xp = cache_x ? sm_x : x;
+  const float4* sm4_ro = reinterpret_cast<const float4*>(sm_x);
+  const float4* x4_ro = reinterpret_cast<const float4*>(x);
   const int warp = tid >> 5;
   const int lane = tid & 31;
   const int row = static_cast<int>(blockIdx.x) * WARPS_PER_BLOCK + warp;
   if (row >= M) return;
 
   const int k_blocks = K >> 5;
-  const int k_half_blocks = K >> 4;  // 16 FP8 weights = 1 uint4 per lane -> 100% coalesced!
   const uint4* w_row4 = reinterpret_cast<const uint4*>(
       weight_fp8 + static_cast<std::size_t>(row) * static_cast<std::size_t>(K));
   const std::uint8_t* s_row =
@@ -255,8 +277,8 @@ __global__ void mxfp8_1x32_gemm_small_t_f32_kernel(
   for (int t = 0; t < TB; ++t) acc[t] = 0.0f;
 
   for (int hb = lane; hb < k_half_blocks; hb += 32) {
-    const uint4 p = w_row4[hb];
-    const float sc = ue8m0_to_f32(s_row[hb >> 1]);
+    const uint4 p = dense_ldg_stream_u4(w_row4 + hb);
+    const float sc = ue8m0_to_f32(__ldg(s_row + (hb >> 1)));
     const std::uint32_t words[4] = {p.x, p.y, p.z, p.w};
 
     float2 w_lo[4];
@@ -270,17 +292,19 @@ __global__ void mxfp8_1x32_gemm_small_t_f32_kernel(
 
 #pragma unroll
     for (int t = 0; t < TB; ++t) {
-      const float4* xb4 = reinterpret_cast<const float4*>(xp + t * K + (hb << 4));
-      float bacc = 0.0f;
+      const float4* xb4 = cache_x
+          ? (sm4_ro + static_cast<std::size_t>(t) * static_cast<std::size_t>(tok_stride_f4) + hb * kMx8HalfBlockF4)
+          : (x4_ro + ((static_cast<std::size_t>(t) * static_cast<std::size_t>(K)) >> 2) + (hb << 2));
+      float bacc0 = 0.0f, bacc1 = 0.0f;
 #pragma unroll
       for (int wi = 0; wi < 4; ++wi) {
         const float4 xv = xb4[wi];
-        bacc = fmaf(w_lo[wi].x, xv.x, bacc);
-        bacc = fmaf(w_lo[wi].y, xv.y, bacc);
-        bacc = fmaf(w_hi[wi].x, xv.z, bacc);
-        bacc = fmaf(w_hi[wi].y, xv.w, bacc);
+        bacc0 = fmaf(w_lo[wi].x, xv.x, bacc0);
+        bacc1 = fmaf(w_lo[wi].y, xv.y, bacc1);
+        bacc0 = fmaf(w_hi[wi].x, xv.z, bacc0);
+        bacc1 = fmaf(w_hi[wi].y, xv.w, bacc1);
       }
-      acc[t] = fmaf(bacc, sc, acc[t]);
+      acc[t] = fmaf(bacc0 + bacc1, sc, acc[t]);
     }
   }
 #pragma unroll
@@ -304,8 +328,11 @@ inline void launch_mxfp8_1x32_matvec_f32(
       const int tb = (T - t0 >= 4) ? 4 : (T - t0);
       const float* xt = x + static_cast<std::size_t>(t0) * static_cast<std::size_t>(K);
       float* yt = y + static_cast<std::size_t>(t0) * static_cast<std::size_t>(M);
-      const bool cache_x = (tb * K <= 12288);
-      const std::size_t smem = cache_x ? (static_cast<std::size_t>(tb * K) * sizeof(float)) : 0ULL;
+      const std::size_t smem_need =
+          static_cast<std::size_t>(tb) * static_cast<std::size_t>(K >> 4) *
+          static_cast<std::size_t>(kMx8HalfBlockF4) * sizeof(float4);
+      const bool cache_x = (smem_need <= 49152ULL);
+      const std::size_t smem = cache_x ? smem_need : 0ULL;
       if (tb == 1) {
         mxfp8_1x32_gemm_small_t_f32_kernel<1, kWarps><<<blocks, kWarps * 32, smem, stream>>>(
             weight_fp8, scales_ue8m0, xt, yt, M, K, cache_x);

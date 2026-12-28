@@ -229,11 +229,32 @@ class DeepSeekV4Backend final : public ModelBackend {
       lp.sidecar_device_id = (lp.kv_sidecar || lp.enable_sidecar_l1) ? hw.sidecar_device : -1;
       lp.max_ctx = static_cast<std::size_t>(cfg.max_ctx > 0 ? cfg.max_ctx : 1048576);
 
-      // Hardware-agnostic dynamic L1 VRAM & L2 RAM sizing
-      const std::size_t usable_vram = hw.usable_primary_vram();
-      constexpr std::size_t kSpineAndWsReserve = 6ULL << 30;  // ~4.5 GiB compact spine + activations
+      auto get_extra = [&](const char* k) -> std::optional<std::string> {
+        auto it = cfg.extra.find(k);
+        if (it != cfg.extra.end() && !it->second.empty()) return it->second;
+        return std::nullopt;
+      };
+
+      // Optional DSpark speculative drafter (resolve sidecar placement BEFORE sizing L1 VRAM!)
+      const std::string dspark_file = resolve_dspark_path(cfg);
+      if (cfg.enable_spec && !dspark_file.empty()) {
+        lp.enable_dspark = true;
+        lp.dspark_path = dspark_file;
+        lp.dspark_device_id = lp.device_id;
+        if (auto v = get_extra("dspark_sidecar"); v && (*v == "1" || *v == "true") && has_sc) {
+          lp.dspark_device_id = hw.sidecar_device;
+        }
+      }
+
+      // Let DeepSeek fill VRAM and RAM to the brim: `runtime.cu` enforces exact post-load
+      // `cudaMemGetInfo()` and `/proc/meminfo` safety clamps after spine + DSpark are allocated.
+      const std::size_t pri_free = hw.primary() ? hw.primary()->free_vram_bytes : hw.usable_primary_vram();
+      constexpr std::size_t kSpineAndWsReserve = 4700ULL << 20;  // ~4.5 GiB compact spine + activations
+      const std::size_t dspark_pri_reserve =
+          (lp.enable_dspark && lp.dspark_device_id == lp.device_id) ? (4250ULL << 20) : 0ULL;
+      const std::size_t pri_overhead = kSpineAndWsReserve + dspark_pri_reserve + (512ULL << 20);
       const std::size_t max_safe_l1 =
-          usable_vram > kSpineAndWsReserve ? (usable_vram - kSpineAndWsReserve) : (1ULL << 30);
+          pri_free > pri_overhead ? (pri_free - pri_overhead) : (1ULL << 30);
       if (cfg.l1_vram_gb > 0.0) {
         const auto req_l1 = static_cast<std::size_t>(cfg.l1_vram_gb * double(1ULL << 30));
         lp.l1_vram_bytes = std::min(req_l1, max_safe_l1);
@@ -241,10 +262,10 @@ class DeepSeekV4Backend final : public ModelBackend {
         lp.l1_vram_bytes = max_safe_l1;
       }
 
-      const std::size_t usable_ram = hw.usable_host_ram();
-      constexpr std::size_t kEmbedReserve = 2ULL << 30;
+      const std::size_t ram_avail = hw.host_ram_avail_bytes > 0 ? hw.host_ram_avail_bytes : hw.usable_host_ram();
+      constexpr std::size_t kMinOsHeadroom = 4ULL << 30;
       const std::size_t max_safe_l2 =
-          usable_ram > kEmbedReserve ? (usable_ram - kEmbedReserve) : (4ULL << 30);
+          ram_avail > kMinOsHeadroom ? (ram_avail - kMinOsHeadroom) : (4ULL << 30);
       if (cfg.l2_ram_gb > 0.0) {
         const auto req_l2 = static_cast<std::size_t>(cfg.l2_ram_gb * double(1ULL << 30));
         lp.l2_ram_bytes = std::min(req_l2, max_safe_l2);
@@ -252,23 +273,10 @@ class DeepSeekV4Backend final : public ModelBackend {
         lp.l2_ram_bytes = max_safe_l2;
       }
 
-      // Optional DSpark speculative drafter
-      const std::string dspark_file = resolve_dspark_path(cfg);
-      if (cfg.enable_spec && !dspark_file.empty()) {
-        lp.enable_dspark = true;
-        lp.dspark_path = dspark_file;
-        lp.dspark_device_id = lp.device_id;
-        // Account for ~4.12 GiB DSpark on primary GPU when sizing L1 pool
-        constexpr std::size_t kDsparkReserve = 4300ULL << 20;
-        if (lp.l1_vram_bytes > kDsparkReserve + (2ULL << 30)) {
-          lp.l1_vram_bytes -= kDsparkReserve;
-        }
-      }
-
-      // Ensure pinned hot-MXFP4 experts (~16.5 MiB each) leave >= 45% of L1 VRAM for dynamic LRU + staging!
+      // Ensure pinned hot-MXFP4 experts (~16.5 MiB each) leave >= 40% of L1 VRAM for dynamic LRU + staging!
       {
         constexpr std::size_t kApproxHotExpertBytes = 17ULL << 20;
-        const std::size_t max_pin_budget = (lp.l1_vram_bytes * 50ULL) / 100ULL;
+        const std::size_t max_pin_budget = (lp.l1_vram_bytes * 60ULL) / 100ULL;
         const std::size_t safe_pinned = max_pin_budget / kApproxHotExpertBytes;
         if (lp.max_pinned_experts > safe_pinned) {
           lp.max_pinned_experts = safe_pinned;
@@ -279,19 +287,11 @@ class DeepSeekV4Backend final : public ModelBackend {
         lp.rs_lens_path = cfg.rs_lens_path.string();
       }
 
-      auto get_extra = [&](const char* k) -> std::optional<std::string> {
-        auto it = cfg.extra.find(k);
-        if (it != cfg.extra.end() && !it->second.empty()) return it->second;
-        return std::nullopt;
-      };
       if (auto v = get_extra("kv_cache_dir")) lp.kv_cache_dir = *v;
       if (auto v = get_extra("sticky_router_bias")) lp.sticky_router_bias = std::stof(*v);
       if (auto v = get_extra("l3_miss_gate")) lp.l3_miss_gate = std::stof(*v);
       if (auto v = get_extra("max_l3_per_layer")) lp.max_l3_per_layer = std::stoi(*v);
       if (auto v = get_extra("enable_engram")) lp.enable_engram = (*v != "0" && *v != "false");
-      if (auto v = get_extra("dspark_sidecar"); v && (*v == "1" || *v == "true") && has_sc) {
-        lp.dspark_device_id = hw.sidecar_device;
-      }
 
       const auto* pri_info = hw.primary();
       const auto* sc_info = hw.sidecar();
@@ -469,6 +469,7 @@ class DeepSeekV4Backend final : public ModelBackend {
     const int max_new = std::min(params.max_new_tokens, std::max(1, max_ctx - pos - 1));
     bool hit_stop = false;
     bool hit_cancel = false;
+    whalord::FacadeDsmlSplitter dsml_splitter(!prompt.tools_json.empty());
 
     auto emit_one = [&](int tid) -> bool {
       if (is_stop_id(tid)) {
@@ -497,8 +498,10 @@ class DeepSeekV4Backend final : public ModelBackend {
         out.full_reasoning += piece;
         ++think_toks;
       } else {
-        td.text = piece;
-        out.full_text += piece;
+        std::string safe_piece;
+        dsml_splitter.feed(piece, safe_piece);
+        td.text = safe_piece;
+        out.full_text += safe_piece;
       }
 
       for (const auto& ss : params.stop_strings) {
@@ -510,7 +513,7 @@ class DeepSeekV4Backend final : public ModelBackend {
         }
       }
 
-      if (on_tokens && !on_tokens(td)) {
+      if (on_tokens && (!td.text.empty() || !td.reasoning_text.empty()) && !on_tokens(td)) {
         hit_cancel = true;
         return false;
       }
@@ -550,10 +553,29 @@ class DeepSeekV4Backend final : public ModelBackend {
       }
     }
 
+    std::string dsml_trailing;
+    const auto parsed_dsml = dsml_splitter.finish("call_wh_", dsml_trailing);
+    if (!dsml_trailing.empty() || !parsed_dsml.tool_calls.empty()) {
+      out.full_text += dsml_trailing;
+      TokenDelta td;
+      td.text = dsml_trailing;
+      for (std::size_t i = 0; i < parsed_dsml.tool_calls.size(); ++i) {
+        const auto& ptc = parsed_dsml.tool_calls[i];
+        ToolCall tc{static_cast<int>(i), ptc.id, ptc.name, ptc.arguments};
+        out.tool_calls.push_back(tc);
+        td.tool_calls.push_back(std::move(tc));
+      }
+      if (on_tokens && (!td.text.empty() || !td.tool_calls.empty())) {
+        on_tokens(td);
+      }
+    }
+
     const double decode_sec =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_dc0).count();
     out.decode_seconds = decode_sec;
-    out.finish_reason = hit_cancel ? "cancelled" : (hit_stop ? "stop" : "length");
+    out.finish_reason = hit_cancel
+                            ? "cancelled"
+                            : (!out.tool_calls.empty() ? "tool_calls" : (hit_stop ? "stop" : "length"));
 
     facade_.emit_tap_idle(pos);
     if (!gen_ids.empty() && static_cast<std::size_t>(pos) <= history.size()) {
@@ -1315,6 +1337,10 @@ class DeepSeekV4Backend final : public ModelBackend {
     res.elapsed_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;
+  }
+
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_lens_pack_.loaded() ? &rs_lens_pack_ : nullptr;
   }
 
   std::string decode_token_text(int32_t token_id) const override {

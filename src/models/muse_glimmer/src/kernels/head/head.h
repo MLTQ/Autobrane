@@ -33,6 +33,32 @@ struct SpecVerifyResult {
   float last_entropy = 0.0f;
 };
 
+static constexpr int kMaxGpuTopK = 256;
+
+struct GpuRowTopK {
+  float max_l = -1e30f;
+  std::int32_t max_id = 0;
+  std::int32_t count = 0;
+  std::int32_t overflow = 0;  // non-zero => host fallback to full logits
+  double sum_exp = 0.0;
+  double sum_x_exp = 0.0;
+  float vals[kMaxGpuTopK];
+  std::int32_t ids[kMaxGpuTopK];
+};
+
+// GPU exact top-K + FP64 softmax partition/entropy stats for up to 16 rows in ~50 us
+// (replaces 12.93 MB logit D2H + 15-24 ms single-threaded CPU exp/sort in stochastic verify!).
+void gpu_extract_topk_stats_batch(
+    const float* logits_dev, int n_rows, int vocab_size,
+    float inv_t, int top_k, GpuRowTopK* out_dev, cudaStream_t stream);
+
+// Exact Leviathan/Chen stochastic DFlash2 verifier consuming GPU-extracted top-K rows (zero quality loss!).
+SpecVerifyResult verify_dflash2_from_topk_host(
+    const GpuRowTopK* rows, int num_drafts,
+    const std::int32_t* draft_tokens,
+    const std::int32_t* cand_ids, const float* q_probs, int draft_top_k,
+    const SamplingParams& params, std::mt19937_64& rng);
+
 // Fast two-stage GPU argmax over FP32 logits [vocab_size].
 void gpu_argmax_f32(const float* logits_dev, int vocab_size,
                     float* scratch_vals_256, std::int32_t* scratch_ids_256,

@@ -33,6 +33,10 @@ std::size_t gpu_sampler_scratch_bytes(std::int32_t max_rows);
 // Fast GPU argmax over FP32 logits [vocab] -> writes winning token id to *out_id (device int32).
 void argmax_f32(const float* logits, std::int32_t vocab, std::int32_t* out_id, cudaStream_t stream);
 
+// Batched GPU argmax over FP32 logits [T, vocab] -> writes T winning token ids in 1 launch.
+void argmax_f32_batch(const float* logits, std::int32_t T, std::int32_t vocab,
+                      std::int32_t* out_ids, cudaStream_t stream);
+
 // CUDA-graph-capturable Lexotomy logit bias: reads `*count_dev` on GPU (capped at `max_rules`) and
 // adds `biases[i]` to `logits[t * vocab + ids[i]]` for every `t in [0, T)`.
 void apply_logit_bias_f32(float* logits, std::int32_t T, std::int32_t vocab,

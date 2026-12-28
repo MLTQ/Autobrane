@@ -39,28 +39,33 @@ __global__ void expand_draft_streams_kernel(
   dst[3 * D + d] = v;
 }
 
-__global__ void copy_bf16_row_to_f32_kernel(
+__global__ void copy_bf16_row_ptr_to_f32_kernel(
     const __nv_bfloat16* __restrict__ table,
-    int row_idx,
+    const int* __restrict__ row_idx_ptr,
     float* __restrict__ dst,
     int K) {
+  const int row_idx = *row_idx_ptr;
   const int i = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
   if (i < K) {
     dst[i] = __bfloat162float(table[static_cast<std::size_t>(row_idx) * static_cast<std::size_t>(K) + i]);
   }
 }
 
-__global__ void add_and_argmax_f32_kernel(
+constexpr int kArgmaxBlocks = 64;
+
+__global__ void add_and_argmax_stage1_f32_kernel(
     float* __restrict__ logits,
     const float* __restrict__ bias,
     int N,
-    int* __restrict__ out_argmax) {
+    float* __restrict__ blk_val,
+    int* __restrict__ blk_idx) {
   __shared__ float sm_val[256];
   __shared__ int sm_idx[256];
   const int tid = static_cast<int>(threadIdx.x);
+  const int stride = static_cast<int>(gridDim.x) * 256;
   float best_v = -1e38f;
   int best_i = 0;
-  for (int i = tid; i < N; i += 256) {
+  for (int i = static_cast<int>(blockIdx.x) * 256 + tid; i < N; i += stride) {
     const float v = logits[i] + bias[i];
     logits[i] = v;
     if (v > best_v) {
@@ -72,9 +77,41 @@ __global__ void add_and_argmax_f32_kernel(
   sm_idx[tid] = best_i;
   __syncthreads();
   for (int s = 128; s > 0; s >>= 1) {
-    if (tid < s && sm_val[tid + s] > sm_val[tid]) {
-      sm_val[tid] = sm_val[tid + s];
-      sm_idx[tid] = sm_idx[tid + s];
+    if (tid < s) {
+      const float ov = sm_val[tid + s];
+      const int oi = sm_idx[tid + s];
+      if (ov > sm_val[tid] || (ov == sm_val[tid] && oi < sm_idx[tid])) {
+        sm_val[tid] = ov;
+        sm_idx[tid] = oi;
+      }
+    }
+    __syncthreads();
+  }
+  if (tid == 0) {
+    blk_val[blockIdx.x] = sm_val[0];
+    blk_idx[blockIdx.x] = sm_idx[0];
+  }
+}
+
+__global__ void add_and_argmax_stage2_f32_kernel(
+    const float* __restrict__ blk_val,
+    const int* __restrict__ blk_idx,
+    int n_blocks,
+    int* __restrict__ out_argmax) {
+  __shared__ float sm_val[64];
+  __shared__ int sm_idx[64];
+  const int tid = static_cast<int>(threadIdx.x);
+  sm_val[tid] = (tid < n_blocks) ? blk_val[tid] : -1e38f;
+  sm_idx[tid] = (tid < n_blocks) ? blk_idx[tid] : 0;
+  __syncthreads();
+  for (int s = 32; s > 0; s >>= 1) {
+    if (tid < s) {
+      const float ov = sm_val[tid + s];
+      const int oi = sm_idx[tid + s];
+      if (ov > sm_val[tid] || (ov == sm_val[tid] && oi < sm_idx[tid])) {
+        sm_val[tid] = ov;
+        sm_idx[tid] = oi;
+      }
     }
     __syncthreads();
   }
@@ -326,6 +363,16 @@ void DSparkDrafter::allocate_scratch() {
   WHALORD_CUDA_CHECK(cudaHostAlloc(&h_embed_noise_, D * sizeof(float), cudaHostAllocDefault));
   WHALORD_CUDA_CHECK(cudaMalloc(&d_argmax_out_, sizeof(int)));
   WHALORD_CUDA_CHECK(cudaMalloc(&d_conf_out_, sizeof(float)));
+  WHALORD_CUDA_CHECK(cudaMalloc(&d_id_pre_, B * 4 * sizeof(float)));
+  std::vector<float> id_pre_init(B * 4, 0.0f);
+  for (std::size_t b = 0; b < B; ++b) id_pre_init[b * 4] = 1.0f;
+  WHALORD_CUDA_CHECK(cudaMemcpy(d_id_pre_, id_pre_init.data(), B * 4 * sizeof(float), cudaMemcpyHostToDevice));
+  WHALORD_CUDA_CHECK(cudaMalloc(&d_draft_toks_, (B + 1) * sizeof(int)));
+  WHALORD_CUDA_CHECK(cudaMalloc(&d_draft_confs_, B * sizeof(float)));
+  WHALORD_CUDA_CHECK(cudaMalloc(&d_argmax_blk_v_, kArgmaxBlocks * sizeof(float)));
+  WHALORD_CUDA_CHECK(cudaMalloc(&d_argmax_blk_i_, kArgmaxBlocks * sizeof(int)));
+  WHALORD_CUDA_CHECK(cudaHostAlloc(&h_draft_toks_, (B + 1) * sizeof(int), cudaHostAllocDefault));
+  WHALORD_CUDA_CHECK(cudaHostAlloc(&h_draft_confs_, B * sizeof(float), cudaHostAllocDefault));
 }
 
 void DSparkDrafter::free_scratch() {
@@ -338,6 +385,9 @@ void DSparkDrafter::free_scratch() {
   cf(d_logits_); cf(d_markov_emb_); cf(d_markov_bias_);
   cf(d_topk_idx_); cf(d_topk_w_); ch(h_topk_idx_); ch(h_topk_w_);
   ch(h_embed_tok_); ch(h_embed_noise_); cf(d_argmax_out_); cf(d_conf_out_);
+  cf(d_id_pre_); cf(d_draft_toks_); cf(d_draft_confs_);
+  cf(d_argmax_blk_v_); cf(d_argmax_blk_i_);
+  ch(h_draft_toks_); ch(h_draft_confs_);
 }
 
 void DSparkDrafter::reset_sequence(cudaStream_t stream) {
@@ -442,9 +492,8 @@ DSparkDraftResult DSparkDrafter::draft_block(
   WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_x_ + D, h_embed_noise_, static_cast<std::size_t>(D) * sizeof(float), cudaMemcpyHostToDevice, stream));
   expand_draft_streams_kernel<<<dim3((D + 255) / 256, B), 256, 0, stream>>>(d_x_, d_x_ + D, d_h_, B, D);
 
-  std::vector<float> id_pre(static_cast<std::size_t>(B) * 4, 0.0f);
-  for (int b = 0; b < B; ++b) id_pre[static_cast<std::size_t>(b) * 4] = 1.0f;
-  WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_pre_mix_, id_pre.data(), id_pre.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
+  WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+      d_pre_mix_, d_id_pre_, static_cast<std::size_t>(B) * 4 * sizeof(float), cudaMemcpyDeviceToDevice, stream));
 
   const int win_slot = pos % cfg_.window_size;
   const int win_len = std::min(pos + 1, cfg_.window_size);
@@ -582,38 +631,47 @@ DSparkDraftResult DSparkDrafter::draft_block(
   kernels::launch_rmsnorm_bf16w_f32(d_x_, final_norm_, d_x_norm_, B, D, static_cast<float>(cfg_.norm_eps), stream);
   kernels::launch_paley_rht_in(d_x_norm_, s5120, p5120, d_x_rot_5120_, B, D, 1.0f, stream);
 
-  for (int b = 0; b < B; ++b) {
-    kernels::launch_lm6_gemv_f32(
-        hcodes, hscales, hcb,
-        d_x_rot_5120_ + static_cast<std::size_t>(b) * D,
-        d_logits_ + static_cast<std::size_t>(b) * cfg_.vocab_size,
-        cfg_.vocab_size, D, stream);
-  }
+  // Single batched LM6 GEMM reads the 500 MB head weights ONCE across all B=5 draft tokens (5x faster!).
+  kernels::launch_lm6_gemm_batch_f32(
+      hcodes, hscales, hcb, d_x_rot_5120_, d_logits_, B, cfg_.vocab_size, D, stream);
 
-  DSparkDraftResult res;
-  res.tokens.assign(static_cast<std::size_t>(B), 0);
-  res.confidence.assign(static_cast<std::size_t>(B), 1.0f);
-  int prev_tok = input_token;
+  // Run all B=5 sequential Markov + 64-SM argmax + confidence steps 100% asynchronously on GPU
+  // (ZERO mid-loop CPU-GPU syncs; 1 pinned 40-byte D2H sync at the end!).
+  h_draft_toks_[0] = input_token;
+  WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_draft_toks_, h_draft_toks_, sizeof(int), cudaMemcpyHostToDevice, stream));
   for (int i = 0; i < B; ++i) {
-    copy_bf16_row_to_f32_kernel<<<1, 256, 0, stream>>>(markov_embed_, prev_tok, d_markov_emb_, cfg_.dspark_markov_rank);
-    kernels::launch_bf16_gemv_f32(markov_head_, d_markov_emb_, d_markov_bias_, cfg_.vocab_size, cfg_.dspark_markov_rank, stream);
-    add_and_argmax_f32_kernel<<<1, 256, 0, stream>>>(
-        d_logits_ + static_cast<std::size_t>(i) * cfg_.vocab_size, d_markov_bias_, cfg_.vocab_size, d_argmax_out_);
+    copy_bf16_row_ptr_to_f32_kernel<<<1, 256, 0, stream>>>(
+        markov_embed_, d_draft_toks_ + i, d_markov_emb_, cfg_.dspark_markov_rank);
+    kernels::launch_bf16_gemv_f32(
+        markov_head_, d_markov_emb_, d_markov_bias_, cfg_.vocab_size, cfg_.dspark_markov_rank, stream);
+    add_and_argmax_stage1_f32_kernel<<<kArgmaxBlocks, 256, 0, stream>>>(
+        d_logits_ + static_cast<std::size_t>(i) * cfg_.vocab_size, d_markov_bias_, cfg_.vocab_size,
+        d_argmax_blk_v_, d_argmax_blk_i_);
+    add_and_argmax_stage2_f32_kernel<<<1, kArgmaxBlocks, 0, stream>>>(
+        d_argmax_blk_v_, d_argmax_blk_i_, kArgmaxBlocks, d_draft_toks_ + i + 1);
     if (confidence_proj_) {
       confidence_sigmoid_f32_kernel<<<1, 256, 0, stream>>>(
           confidence_proj_, d_x_ + static_cast<std::size_t>(i) * D, d_markov_emb_,
-          D, cfg_.dspark_markov_rank, d_conf_out_);
+          D, cfg_.dspark_markov_rank, d_draft_confs_ + i);
     }
-    int next_draft = 0;
-    float conf = 1.0f;
-    WHALORD_CUDA_CHECK(cudaMemcpyAsync(&next_draft, d_argmax_out_, sizeof(int), cudaMemcpyDeviceToHost, stream));
-    if (confidence_proj_) {
-      WHALORD_CUDA_CHECK(cudaMemcpyAsync(&conf, d_conf_out_, sizeof(float), cudaMemcpyDeviceToHost, stream));
-    }
-    WHALORD_CUDA_CHECK(cudaStreamSynchronize(stream));
-    res.tokens[i] = next_draft;
-    res.confidence[i] = conf;
-    prev_tok = next_draft;
+  }
+
+  WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+      h_draft_toks_ + 1, d_draft_toks_ + 1, static_cast<std::size_t>(B) * sizeof(int),
+      cudaMemcpyDeviceToHost, stream));
+  if (confidence_proj_) {
+    WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+        h_draft_confs_, d_draft_confs_, static_cast<std::size_t>(B) * sizeof(float),
+        cudaMemcpyDeviceToHost, stream));
+  }
+  WHALORD_CUDA_CHECK(cudaStreamSynchronize(stream));
+
+  DSparkDraftResult res;
+  res.tokens.assign(h_draft_toks_ + 1, h_draft_toks_ + 1 + B);
+  if (confidence_proj_) {
+    res.confidence.assign(h_draft_confs_, h_draft_confs_ + B);
+  } else {
+    res.confidence.assign(static_cast<std::size_t>(B), 1.0f);
   }
   if (cross) {
     WHALORD_CUDA_CHECK(cudaSetDevice(main_device_id));

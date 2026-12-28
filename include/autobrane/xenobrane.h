@@ -17,6 +17,16 @@ struct ConceptMeta {
   std::string prompt;
   int domain_id = 0;
   bool is_xeno = false;
+  // Optional 3-role operational fiber prompts (define / edit / generate).
+  // When present, Plato's Key W_PK is fit on operational fibers (edit+generate)
+  // rather than static declarative anchors, and label-free Mating Honesty is computed.
+  std::vector<std::string> define_prompts;
+  std::vector<std::string> edit_prompts;
+  std::vector<std::string> generate_prompts;
+
+  bool has_operational_roles() const {
+    return !define_prompts.empty() || !edit_prompts.empty() || !generate_prompts.empty();
+  }
 };
 
 struct DomainMeta {
@@ -54,6 +64,19 @@ struct XbrnV1Pack {
   float mean_layout_fidelity_wide = 0.0f;
   float variance_captured = 0.0f;
   float effective_rank = 0.0f;
+  // Optional Sheafbrane / Operational Mating Honesty diagnostics (XBRN v1 backward-compatible JSON metadata)
+  std::string brane_kind = "static_anchor"; // "static_anchor" | "operational_sheaf"
+  std::vector<float> mating_honesty;        // [C] composite label-free Mating Honesty in [0, 1]
+  std::vector<float> anti_echo_lift;        // [C] 1 - cos(define_cen, op_cen) in [0, 2]
+  std::vector<float> sheaf_gluing;          // [C] cos(sheaf_pred_op, op) in [-1, 1]
+  std::vector<float> op_xeno_alignment;     // [C] LOFO operational peer alignment in [-1, 1]
+  std::vector<float> rel_tri_invariance;    // [C] within-domain relational triangle invariance in [-1, 1]
+  std::vector<float> sheaf_ghost_lon;       // [C] Sheaf-predicted ghost longitude in [-1, 1]
+  std::vector<float> sheaf_ghost_lat;       // [C] Sheaf-predicted ghost latitude in [-1, 1]
+  float mean_mating_honesty = -1.0f;        // < 0 means not present (legacy static pack)
+  float mean_anti_echo_lift = 0.0f;
+  float mean_sheaf_gluing = 0.0f;
+  float mean_op_xeno_alignment = 0.0f;
 };
 
 // Per-model alignment record stored inside a multi-model XBRN v2 Xenobrane bundle
@@ -76,6 +99,18 @@ struct XenobraneMemberModel {
   std::vector<float> w_pk_pinv;     // [nTaps * K * H] ridge pseudoinverse (lambda = 1e-3)
   std::vector<float> mu_t;          // [nTaps * K]
   std::vector<float> u_aligned;     // [C * K] aligned model concept coordinates in shared Xenobrane space
+  // Per-model operational Sheafbrane Mating Honesty diagnostics (populated for operational probe banks)
+  std::vector<float> mating_honesty;        // [C] in [0, 1]
+  std::vector<float> anti_echo_lift;        // [C] in [0, 2]
+  std::vector<float> sheaf_gluing;          // [C] in [-1, 1]
+  std::vector<float> op_xeno_alignment;     // [C] in [-1, 1]
+  std::vector<float> rel_tri_invariance;    // [C] in [-1, 1]
+  std::vector<float> sheaf_ghost_lon;       // [C] in [-1, 1]
+  std::vector<float> sheaf_ghost_lat;       // [C] in [-1, 1]
+  float mean_mating_honesty = -1.0f;
+  float mean_anti_echo_lift = 0.0f;
+  float mean_sheaf_gluing = 0.0f;
+  float mean_op_xeno_alignment = 0.0f;
 };
 
 // Multi-model Generalized Orthogonal Procrustes Xenobrane bundle ("XBRN" v2)
@@ -96,6 +131,18 @@ struct XbrnV2Bundle {
   std::vector<float> layout_fidelity_wide;  // [C] 150-NN overlap in [0, 1]
   float mean_layout_fidelity = 0.0f;
   float mean_layout_fidelity_wide = 0.0f;
+  std::string brane_kind = "static_anchor"; // "static_anchor" | "operational_sheaf"
+  std::vector<float> mating_honesty;        // [C] consensus Mating Honesty in [0, 1]
+  std::vector<float> anti_echo_lift;        // [C] consensus Anti-Echo Lift
+  std::vector<float> sheaf_gluing;          // [C] consensus Sheaf Gluing
+  std::vector<float> op_xeno_alignment;     // [C] consensus Op-Xeno Alignment
+  std::vector<float> rel_tri_invariance;    // [C] consensus Relational Triangle Invariance
+  std::vector<float> sheaf_ghost_lon;       // [C] consensus Sheaf-predicted ghost longitude
+  std::vector<float> sheaf_ghost_lat;       // [C] consensus Sheaf-predicted ghost latitude
+  float mean_mating_honesty = -1.0f;        // < 0 means not present (legacy static bundle)
+  float mean_anti_echo_lift = 0.0f;
+  float mean_sheaf_gluing = 0.0f;
+  float mean_op_xeno_alignment = 0.0f;
   std::vector<XenobraneMemberModel> members;
   std::vector<float> mnn25_matrix;  // [M * M] pairwise Mutual-25NN
   std::vector<float> cka_matrix;    // [M * M] pairwise Linear CKA

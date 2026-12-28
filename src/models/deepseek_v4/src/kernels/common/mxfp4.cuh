@@ -43,8 +43,23 @@ __device__ __forceinline__ float ue8m0_to_f32(std::uint8_t e) {
   return __uint_as_float(static_cast<std::uint32_t>(e) << 23);
 }
 
+constexpr int kMxfp4SmemBlockStride = 17;  // Pad 16 -> 17 half2/block (gcd(17,32)=1 -> 0 bank conflicts!)
+
+__device__ __forceinline__ uint4 ldg_stream_u4(const uint4* ptr) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  uint4 v;
+  asm volatile("ld.global.nc.L1::no_allocate.L2::256B.v4.u32 {%0,%1,%2,%3}, [%4];"
+               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+               : "l"(ptr));
+  return v;
+#else
+  return __ldg(ptr);
+#endif
+}
+
 // Fast inner dot product: loads 16-byte uint4 (32 E2M1 nibbles), accumulates in FP16x2 (`__hfma2`)
 // within the 32-element block, then scales in FP32 with exact UE8M0 power-of-2 exponent!
+// Uses 17-half2 padded SMEM block stride to eliminate the 16-way shared memory bank conflict.
 __device__ __forceinline__ float mxfp4_dot_row_h2(
     const std::uint8_t* __restrict__ w_row,
     const std::uint8_t* __restrict__ s_row,
@@ -54,9 +69,9 @@ __device__ __forceinline__ float mxfp4_dot_row_h2(
   float acc = 0.0f;
   const uint4* w4 = reinterpret_cast<const uint4*>(w_row);
   for (int blk = lane; blk < n_blocks; blk += 32) {
-    const uint4 packed = w4[blk];
-    const float scale = ue8m0_to_f32(s_row[blk]);
-    const __half2* xb = sm_x2 + (blk << 4);  // 16 half2 = 32 elements
+    const uint4 packed = ldg_stream_u4(w4 + blk);
+    const float scale = ue8m0_to_f32(__ldg(s_row + blk));
+    const __half2* xb = sm_x2 + blk * kMxfp4SmemBlockStride;  // 16 half2 = 32 elements, padded to 17
 
     const std::uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
     __half2 bacc0 = __float2half2_rn(0.0f);
@@ -94,7 +109,7 @@ __global__ void mxfp4_gemv_smem_f32_kernel(
   const int k2 = K >> 1;
   const float2* x2 = reinterpret_cast<const float2*>(x);
   for (int i = tid; i < k2; i += kThreads) {
-    sm_x2[i] = __float22half2_rn(x2[i]);
+    sm_x2[(i >> 4) * kMxfp4SmemBlockStride + (i & 15)] = __float22half2_rn(x2[i]);
   }
   __syncthreads();
 
@@ -135,7 +150,7 @@ __global__ void mxfp4_gate_up_swiglu_f32_kernel(
   const int k2 = K >> 1;
   const float2* x2 = reinterpret_cast<const float2*>(x);
   for (int i = tid; i < k2; i += kThreads) {
-    sm_x2[i] = __float22half2_rn(x2[i]);
+    sm_x2[(i >> 4) * kMxfp4SmemBlockStride + (i & 15)] = __float22half2_rn(x2[i]);
   }
   __syncthreads();
 
@@ -158,9 +173,13 @@ __global__ void mxfp4_gate_up_swiglu_f32_kernel(
         if (u > swiglu_limit) u = swiglu_limit;
         if (u < -swiglu_limit) u = -swiglu_limit;
       }
-      act_out[row] = (g / (1.0f + expf(-g))) * u * route_weight;
+      act_out[row] = (g / (1.0f + __expf(-g))) * u * route_weight;
     }
   }
+}
+
+inline std::size_t mxfp4_smem_bytes(int K) {
+  return static_cast<std::size_t>(K >> 5) * static_cast<std::size_t>(kMxfp4SmemBlockStride) * sizeof(__half2);
 }
 
 inline void launch_mxfp4_gemv_f32(
@@ -174,7 +193,7 @@ inline void launch_mxfp4_gemv_f32(
   constexpr int kWarps = 4;
   constexpr int kRowsPerWarp = 1;
   const int blocks = (M + kWarps * kRowsPerWarp - 1) / (kWarps * kRowsPerWarp);
-  const std::size_t smem = static_cast<std::size_t>(K) * sizeof(__half);
+  const std::size_t smem = mxfp4_smem_bytes(K);
   mxfp4_gemv_smem_f32_kernel<kWarps, kRowsPerWarp, false><<<blocks, kWarps * 32, smem, stream>>>(
       weights, scales, x, y, M, K);
 }
@@ -190,7 +209,7 @@ inline void launch_mxfp4_gemv_add_f32(
   constexpr int kWarps = 4;
   constexpr int kRowsPerWarp = 1;
   const int blocks = (M + kWarps * kRowsPerWarp - 1) / (kWarps * kRowsPerWarp);
-  const std::size_t smem = static_cast<std::size_t>(K) * sizeof(__half);
+  const std::size_t smem = mxfp4_smem_bytes(K);
   mxfp4_gemv_smem_f32_kernel<kWarps, kRowsPerWarp, true><<<blocks, kWarps * 32, smem, stream>>>(
       weights, scales, x, y_accum, M, K);
 }
@@ -210,7 +229,7 @@ inline void launch_mxfp4_gate_up_swiglu_f32(
   constexpr int kWarps = 4;
   constexpr int kRowsPerWarp = 1;
   const int blocks = (M + kWarps * kRowsPerWarp - 1) / (kWarps * kRowsPerWarp);
-  const std::size_t smem = static_cast<std::size_t>(K) * sizeof(__half);
+  const std::size_t smem = mxfp4_smem_bytes(K);
   mxfp4_gate_up_swiglu_f32_kernel<kWarps, kRowsPerWarp><<<blocks, kWarps * 32, smem, stream>>>(
       w1_w, w1_s, w3_w, w3_s, x, act_out, M, K, swiglu_limit, route_weight);
 }
@@ -228,8 +247,8 @@ template <int TB>
 __device__ __forceinline__ void mxfp4_dot_row_batch_h2(
     const std::uint8_t* __restrict__ w_row,
     const std::uint8_t* __restrict__ s_row,
-    const __half2* __restrict__ sm_x2,  // [TB, K/2]
-    int k2,
+    const __half2* __restrict__ sm_x2,  // [TB, n_blocks * kMxfp4SmemBlockStride]
+    int tok_stride_h2,
     int n_blocks,
     int lane,
     float acc[TB]) {
@@ -237,8 +256,8 @@ __device__ __forceinline__ void mxfp4_dot_row_batch_h2(
   for (int t = 0; t < TB; ++t) acc[t] = 0.0f;
   const uint4* w4 = reinterpret_cast<const uint4*>(w_row);
   for (int blk = lane; blk < n_blocks; blk += 32) {
-    const uint4 packed = w4[blk];
-    const float scale = ue8m0_to_f32(s_row[blk]);
+    const uint4 packed = ldg_stream_u4(w4 + blk);
+    const float scale = ue8m0_to_f32(__ldg(s_row + blk));
     const std::uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
 
     // Unpack all 16 E2M1 half2 weights ONCE and reuse across all TB tokens!
@@ -254,7 +273,8 @@ __device__ __forceinline__ void mxfp4_dot_row_batch_h2(
 
 #pragma unroll
     for (int t = 0; t < TB; ++t) {
-      const __half2* xb = sm_x2 + static_cast<std::size_t>(t) * static_cast<std::size_t>(k2) + (blk << 4);
+      const __half2* xb = sm_x2 + static_cast<std::size_t>(t) * static_cast<std::size_t>(tok_stride_h2) +
+                          blk * kMxfp4SmemBlockStride;
       __half2 bacc0 = __float2half2_rn(0.0f);
       __half2 bacc1 = __float2half2_rn(0.0f);
 #pragma unroll
@@ -289,20 +309,21 @@ __global__ void mxfp4_gemm_slice_f32_kernel(
   const int tid = static_cast<int>(threadIdx.x);
   constexpr int kThreads = WARPS_PER_BLOCK * 32;
   const int k2 = K >> 1;
+  const int n_blocks = K >> 5;
+  const int tok_stride_h2 = n_blocks * kMxfp4SmemBlockStride;
 #pragma unroll
   for (int t = 0; t < TB; ++t) {
     const float2* x2 = reinterpret_cast<const float2*>(
         x_base + static_cast<std::size_t>(sl.in_idx[t]) * static_cast<std::size_t>(K));
-    __half2* sm_t = sm_x2 + static_cast<std::size_t>(t) * static_cast<std::size_t>(k2);
+    __half2* sm_t = sm_x2 + static_cast<std::size_t>(t) * static_cast<std::size_t>(tok_stride_h2);
     for (int i = tid; i < k2; i += kThreads) {
-      sm_t[i] = __float22half2_rn(x2[i]);
+      sm_t[(i >> 4) * kMxfp4SmemBlockStride + (i & 15)] = __float22half2_rn(x2[i]);
     }
   }
   __syncthreads();
 
   const int warp = tid >> 5;
   const int lane = tid & 31;
-  const int n_blocks = K >> 5;
   const int base_row = (static_cast<int>(blockIdx.x) * WARPS_PER_BLOCK + warp) * ROWS_PER_WARP;
 
 #pragma unroll
@@ -312,7 +333,7 @@ __global__ void mxfp4_gemm_slice_f32_kernel(
     const std::uint8_t* w_row = weights + static_cast<std::size_t>(row) * static_cast<std::size_t>(K >> 1);
     const std::uint8_t* s_row = scales + static_cast<std::size_t>(row) * static_cast<std::size_t>(n_blocks);
     float acc[TB];
-    mxfp4_dot_row_batch_h2<TB>(w_row, s_row, sm_x2, k2, n_blocks, lane, acc);
+    mxfp4_dot_row_batch_h2<TB>(w_row, s_row, sm_x2, tok_stride_h2, n_blocks, lane, acc);
     if (lane == 0) {
 #pragma unroll
       for (int t = 0; t < TB; ++t) {
@@ -340,20 +361,21 @@ __global__ void mxfp4_gate_up_swiglu_slice_f32_kernel(
   const int tid = static_cast<int>(threadIdx.x);
   constexpr int kThreads = WARPS_PER_BLOCK * 32;
   const int k2 = K >> 1;
+  const int n_blocks = K >> 5;
+  const int tok_stride_h2 = n_blocks * kMxfp4SmemBlockStride;
 #pragma unroll
   for (int t = 0; t < TB; ++t) {
     const float2* x2 = reinterpret_cast<const float2*>(
         x_base + static_cast<std::size_t>(sl.in_idx[t]) * static_cast<std::size_t>(K));
-    __half2* sm_t = sm_x2 + static_cast<std::size_t>(t) * static_cast<std::size_t>(k2);
+    __half2* sm_t = sm_x2 + static_cast<std::size_t>(t) * static_cast<std::size_t>(tok_stride_h2);
     for (int i = tid; i < k2; i += kThreads) {
-      sm_t[i] = __float22half2_rn(x2[i]);
+      sm_t[(i >> 4) * kMxfp4SmemBlockStride + (i & 15)] = __float22half2_rn(x2[i]);
     }
   }
   __syncthreads();
 
   const int warp = tid >> 5;
   const int lane = tid & 31;
-  const int n_blocks = K >> 5;
   const int base_row = (static_cast<int>(blockIdx.x) * WARPS_PER_BLOCK + warp) * ROWS_PER_WARP;
 
 #pragma unroll
@@ -363,8 +385,8 @@ __global__ void mxfp4_gate_up_swiglu_slice_f32_kernel(
     const std::size_t w_off = static_cast<std::size_t>(row) * static_cast<std::size_t>(K >> 1);
     const std::size_t s_off = static_cast<std::size_t>(row) * static_cast<std::size_t>(n_blocks);
     float g_acc[TB], u_acc[TB];
-    mxfp4_dot_row_batch_h2<TB>(w1_w + w_off, w1_s + s_off, sm_x2, k2, n_blocks, lane, g_acc);
-    mxfp4_dot_row_batch_h2<TB>(w3_w + w_off, w3_s + s_off, sm_x2, k2, n_blocks, lane, u_acc);
+    mxfp4_dot_row_batch_h2<TB>(w1_w + w_off, w1_s + s_off, sm_x2, tok_stride_h2, n_blocks, lane, g_acc);
+    mxfp4_dot_row_batch_h2<TB>(w3_w + w_off, w3_s + s_off, sm_x2, tok_stride_h2, n_blocks, lane, u_acc);
     if (lane == 0) {
 #pragma unroll
       for (int t = 0; t < TB; ++t) {
@@ -376,7 +398,7 @@ __global__ void mxfp4_gate_up_swiglu_slice_f32_kernel(
           if (u < -swiglu_limit) u = -swiglu_limit;
         }
         act_base[static_cast<std::size_t>(sl.out_idx[t]) * static_cast<std::size_t>(M) + row] =
-            (g / (1.0f + expf(-g))) * u * sl.rw[t];
+            (g / (1.0f + __expf(-g))) * u * sl.rw[t];
       }
     }
   }
@@ -402,7 +424,7 @@ inline void launch_mxfp4_gemm_slice_f32(
   }
   constexpr int kWarps = 4;
   const int blocks = (M + kWarps - 1) / kWarps;
-  const std::size_t smem = static_cast<std::size_t>(sl.count) * static_cast<std::size_t>(K) * sizeof(__half);
+  const std::size_t smem = static_cast<std::size_t>(sl.count) * mxfp4_smem_bytes(K);
   switch (sl.count) {
     case 2:
       mxfp4_gemm_slice_f32_kernel<2, kWarps, 1, ACCUM><<<blocks, kWarps * 32, smem, stream>>>(
@@ -440,7 +462,7 @@ inline void launch_mxfp4_gate_up_swiglu_slice_f32(
   }
   constexpr int kWarps = 4;
   const int blocks = (M + kWarps - 1) / kWarps;
-  const std::size_t smem = static_cast<std::size_t>(sl.count) * static_cast<std::size_t>(K) * sizeof(__half);
+  const std::size_t smem = static_cast<std::size_t>(sl.count) * mxfp4_smem_bytes(K);
   switch (sl.count) {
     case 2:
       mxfp4_gate_up_swiglu_slice_f32_kernel<2, kWarps, 1><<<blocks, kWarps * 32, smem, stream>>>(

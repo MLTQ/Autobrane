@@ -50,6 +50,7 @@ struct QsaIndexerOpts {
   std::int32_t expand_window = 0;  // 0 = exact baseline; >1 expands top peaks into W-block sentence windows
   float head_bonus = 0.0f;         // 0.0 = exact baseline; >0 adds alpha * max_h(ReLU(q_h . k_b))
   bool shared_idx = false;         // false = exact per-token; true = share token-0 history across T<=8
+  std::int32_t max_blocks_cap = 0; // >0 & <= 32768 => skip unreachable 2-pass/overflow kernels (-40 launches/step)
 };
 
 inline constexpr std::int32_t kQsaSinkToks = 64;
@@ -200,7 +201,8 @@ void qsa_attention(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv_b
                    const std::int32_t* positions, const std::int32_t* selected,
                    const std::int32_t* counts, std::int32_t T, const QsaGeom& geom,
                    __nv_bfloat16* out, cudaStream_t stream, void* workspace = nullptr,
-                   std::size_t workspace_bytes = 0, std::int32_t first_pos = -1);
+                   std::size_t workspace_bytes = 0, std::int32_t first_pos = -1,
+                   std::int32_t sealed_end_pos = -1);
 
 // Bytes required for one packed KV slice `[tok_start, tok_start + tok_count)` of a single QSA layer
 // (plus optional `idx_block_keys` when `idx_block > 0 && idx_dim > 0`, and K4V4 FP16 sink when `tok_start == 0`).

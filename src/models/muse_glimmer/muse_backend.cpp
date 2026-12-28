@@ -46,6 +46,9 @@ inline float bf16_bits_to_f32(uint16_t b) noexcept {
 mask::KvCacheMode parse_kv_mode(const std::string& kv_format) {
   if (kv_format == "bf16") return mask::KvCacheMode::BF16;
   if (kv_format == "fp8") return mask::KvCacheMode::FP8;
+  if (kv_format == "selective" || kv_format == "flat" || kv_format == "selective_host") {
+    return mask::KvCacheMode::SELECTIVE_Q3;
+  }
   return mask::KvCacheMode::Q4_GS32_ZPF16;
 }
 
@@ -218,6 +221,23 @@ class MuseBackend final : public ModelBackend {
       ropts.device_id = hw.primary_device;
       ropts.max_ctx = static_cast<std::size_t>(cfg_.max_ctx > 0 ? cfg_.max_ctx : 131072);
       ropts.kv_mode = parse_kv_mode(cfg_.kv_format);
+      if (ropts.kv_mode == mask::KvCacheMode::SELECTIVE_Q3) {
+        ropts.selective_cold_on_host = (cfg_.kv_format == "selective_host") || (ropts.max_ctx >= 262144ULL);
+        auto extra_int = [&](const char* key, int def) {
+          auto it = cfg_.extra.find(key);
+          if (it == cfg_.extra.end()) return def;
+          try { return std::stoi(it->second); } catch (...) { return def; }
+        };
+        ropts.selective_j = extra_int("selective_j", ropts.selective_j);
+        ropts.selective_p = extra_int("selective_p", ropts.selective_p);
+        ropts.selective_eta = extra_int("selective_eta", ropts.selective_eta);
+        if (auto it = cfg_.extra.find("selective_cold_host"); it != cfg_.extra.end()) {
+          ropts.selective_cold_on_host = (it->second == "1" || it->second == "true" || it->second == "yes");
+        }
+        if (auto it = cfg_.extra.find("selective_cert"); it != cfg_.extra.end()) {
+          ropts.selective_cert = (it->second == "1" || it->second == "true" || it->second == "yes");
+        }
+      }
       ropts.embed_on_cpu = cfg_.embed_cpu;
       ropts.load_vision = cfg_.enable_vision;
       ropts.load_assistant = cfg_.enable_spec;
@@ -236,6 +256,9 @@ class MuseBackend final : public ModelBackend {
       }
       if (auto it = cfg_.extra.find("target_act16"); it != cfg_.extra.end()) {
         ropts.target_act16 = (it->second == "1" || it->second == "true");
+      }
+      if (auto it = cfg_.extra.find("drafter_act16"); it != cfg_.extra.end()) {
+        ropts.drafter_act16 = (it->second == "1" || it->second == "true");
       }
       if (auto it = cfg_.extra.find("int8_act_sim"); it != cfg_.extra.end()) {
         ropts.int8_act_sim = (it->second == "1" || it->second == "true");
@@ -412,8 +435,19 @@ class MuseBackend final : public ModelBackend {
             delta.is_thinking = d.in_thinking;
             delta.reasoning_text = d.reasoning_delta;
             delta.text = d.content_delta + d.commentary_delta;
+            if (!d.completed_tool_calls.empty()) {
+              const int base_idx = std::max(
+                  0, static_cast<int>(parser.tool_calls().size()) -
+                         static_cast<int>(d.completed_tool_calls.size()));
+              for (std::size_t i = 0; i < d.completed_tool_calls.size(); ++i) {
+                const auto& tc = d.completed_tool_calls[i];
+                delta.tool_calls.push_back(
+                    ToolCall{base_idx + static_cast<int>(i), tc.id, tc.name, tc.arguments_json});
+              }
+            }
             if (d.turn_finished) {
-              if (on_tokens && (!delta.text.empty() || !delta.reasoning_text.empty())) {
+              if (on_tokens &&
+                  (!delta.text.empty() || !delta.reasoning_text.empty() || !delta.tool_calls.empty())) {
                 on_tokens(delta);
               }
               return false;
@@ -438,7 +472,8 @@ class MuseBackend final : public ModelBackend {
             }
           }
 
-          if (on_tokens && (!delta.text.empty() || !delta.reasoning_text.empty())) {
+          if (on_tokens &&
+              (!delta.text.empty() || !delta.reasoning_text.empty() || !delta.tool_calls.empty())) {
             if (!on_tokens(delta)) {
               callback_stopped = true;
               return false;
@@ -448,7 +483,25 @@ class MuseBackend final : public ModelBackend {
         },
         &cancel, nullptr);
 
-    if (use_muse_channel_parser) parser.finish();
+    if (use_muse_channel_parser) {
+      const auto fin = parser.finish();
+      if (on_tokens && (!fin.content_delta.empty() || !fin.commentary_delta.empty() ||
+                        !fin.reasoning_delta.empty() || !fin.completed_tool_calls.empty())) {
+        TokenDelta td;
+        td.text = fin.content_delta + fin.commentary_delta;
+        td.reasoning_text = fin.reasoning_delta;
+        td.is_thinking = fin.in_thinking;
+        const int base_idx = std::max(
+            0, static_cast<int>(parser.tool_calls().size()) -
+                   static_cast<int>(fin.completed_tool_calls.size()));
+        for (std::size_t i = 0; i < fin.completed_tool_calls.size(); ++i) {
+          const auto& tc = fin.completed_tool_calls[i];
+          td.tool_calls.push_back(
+              ToolCall{base_idx + static_cast<int>(i), tc.id, tc.name, tc.arguments_json});
+        }
+        on_tokens(td);
+      }
+    }
 
     // Record last run for counterfactual branch_steer()
     last_run_prompt_ids_ = prompt_ids;
@@ -467,6 +520,12 @@ class MuseBackend final : public ModelBackend {
     if (use_muse_channel_parser) {
       out.full_text = parser.full_content() + parser.full_commentary();
       out.full_reasoning = parser.full_reasoning();
+      const auto& ptcs = parser.tool_calls();
+      out.tool_calls.reserve(ptcs.size());
+      for (std::size_t i = 0; i < ptcs.size(); ++i) {
+        out.tool_calls.push_back(
+            ToolCall{static_cast<int>(i), ptcs[i].id, ptcs[i].name, ptcs[i].arguments_json});
+      }
     } else {
       out.full_text = raw_accum;
     }
@@ -1216,6 +1275,10 @@ class MuseBackend final : public ModelBackend {
     res.elapsed_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;
+  }
+
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_lens_.loaded() ? &rs_lens_ : nullptr;
   }
 
   std::string decode_token_text(int32_t token_id) const override {

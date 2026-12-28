@@ -1500,6 +1500,10 @@ class ChoirBackend final : public ModelBackend, public ChoirExtension, public Lo
     return res;
   }
 
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_pack_.loaded() ? &rs_pack_ : nullptr;
+  }
+
   std::string decode_token_text(int32_t token_id) const override {
     std::lock_guard<std::mutex> lk(mu_);
     return engine_.isLoaded() ? engine_.tokenizer().decodeOne(token_id) : std::string{};

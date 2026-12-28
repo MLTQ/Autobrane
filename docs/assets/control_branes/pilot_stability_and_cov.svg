@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 385" width="1040" height="385">
+  <rect width="1040" height="385" fill="#F6F5F1"/>
+  <rect x="0.5" y="0.5" width="1039" height="384" fill="none" stroke="#D6D3C9"/>
+  <text x="24" y="30" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="11" font-weight="700" letter-spacing="1.4" fill="#5C6470">FIG. 03  /  DRIFT-GATE STABILITY ACROSS GAIN alpha AND COVARIANCE TRANSPORT (PILOT #2, QWEN4)</text>
+  <line x1="24" y1="42" x2="1016" y2="42" stroke="#D6D3C9"/>
+  <rect x="76" y="84" width="464" height="230" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="76" y="64" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">A. TEACHER ΔNLL vs GAIN alpha (PILOT #2, N=16)</text>
+  <text x="76" y="77" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Calibrated drift gate prevents high-gain divergence</text>
+  <line x1="76" y1="291.8" x2="540" y2="291.8" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="68" y="295.3" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.010</text>
+  <line x1="76" y1="264.1" x2="540" y2="264.1" stroke="#16181D" stroke-width="1.2"/>
+  <text x="68" y="267.6" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.000</text>
+  <line x1="76" y1="208.7" x2="540" y2="208.7" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="68" y="212.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.020</text>
+  <line x1="76" y1="153.3" x2="540" y2="153.3" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="68" y="156.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.040</text>
+  <line x1="76" y1="97.9" x2="540" y2="97.9" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="68" y="101.4" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.060</text>
+  <line x1="94.0" y1="84" x2="94.0" y2="314" stroke="#E9E6DD"/>
+  <text x="94.0" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0.00</text>
+  <line x1="136.8" y1="84" x2="136.8" y2="314" stroke="#E9E6DD"/>
+  <text x="136.8" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0.10</text>
+  <line x1="201.0" y1="84" x2="201.0" y2="314" stroke="#E9E6DD"/>
+  <text x="201.0" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0.25</text>
+  <line x1="286.6" y1="84" x2="286.6" y2="314" stroke="#E9E6DD"/>
+  <text x="286.6" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0.45</text>
+  <line x1="393.6" y1="84" x2="393.6" y2="314" stroke="#E9E6DD"/>
+  <text x="393.6" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0.70</text>
+  <line x1="522.0" y1="84" x2="522.0" y2="314" stroke="#E9E6DD"/>
+  <text x="522.0" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">1.00</text>
+  <text x="308.0" y="347" text-anchor="middle" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Control-Brane gain alpha</text>
+  <polyline points="94.0,264.1 136.8,286.3 201.0,278.7 286.6,194.6 329.4,84.0" fill="none" stroke="#9C3D54" stroke-width="2" stroke-dasharray="5 3"/>
+  <circle cx="94.0" cy="264.1" r="3.5" fill="#9C3D54"/>
+  <circle cx="136.8" cy="286.3" r="3.5" fill="#9C3D54"/>
+  <circle cx="201.0" cy="278.7" r="3.5" fill="#9C3D54"/>
+  <circle cx="286.6" cy="194.6" r="3.5" fill="#9C3D54"/>
+  <text x="338.0" y="100" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#9C3D54">Ungated OT -> +0.370 at s=1.0</text>
+  <polyline points="94.0,264.1 136.8,274.5 201.0,283.8 286.6,282.9 393.6,255.5 522.0,130.0" fill="none" stroke="#7A828E" stroke-width="2.0" stroke-dasharray="3 2"/>
+  <circle cx="94.0" cy="264.1" r="3.6" fill="#7A828E"/>
+  <circle cx="136.8" cy="274.5" r="3.6" fill="#7A828E"/>
+  <circle cx="201.0" cy="283.8" r="3.6" fill="#7A828E"/>
+  <circle cx="286.6" cy="282.9" r="3.6" fill="#7A828E"/>
+  <circle cx="393.6" cy="255.5" r="3.6" fill="#7A828E"/>
+  <circle cx="522.0" cy="130.0" r="3.6" fill="#7A828E"/>
+  <polyline points="94.0,264.1 136.8,273.1 201.0,271.7 286.6,289.0 393.6,288.5 522.0,265.0" fill="none" stroke="#6B4C9A" stroke-width="2.6"/>
+  <circle cx="94.0" cy="264.1" r="3.6" fill="#6B4C9A"/>
+  <circle cx="136.8" cy="273.1" r="3.6" fill="#6B4C9A"/>
+  <circle cx="201.0" cy="271.7" r="3.6" fill="#6B4C9A"/>
+  <circle cx="286.6" cy="289.0" r="3.6" fill="#6B4C9A"/>
+  <circle cx="393.6" cy="288.5" r="3.6" fill="#6B4C9A"/>
+  <circle cx="522.0" cy="265.0" r="3.6" fill="#6B4C9A"/>
+  <text x="513.4" y="122.0" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#7A828E">Static Pin (+0.048)</text>
+  <text x="393.6" y="303.5" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#6B4C9A">OT + Drift Gate (stays &lt; 0 at s=1.0!)</text>
+  <rect x="668" y="84" width="348" height="230" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="668" y="64" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">B. COVARIANCE GAP ||Sigma_S - Sigma_T||_F</text>
+  <text x="668" y="77" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Before vs after 256D Bures-Wasserstein transport</text>
+  <line x1="668.0" y1="84" x2="668.0" y2="314" stroke="#E9E6DD"/>
+  <text x="668.0" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0</text>
+  <line x1="749.9" y1="84" x2="749.9" y2="314" stroke="#E9E6DD"/>
+  <text x="749.9" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">20</text>
+  <line x1="831.8" y1="84" x2="831.8" y2="314" stroke="#E9E6DD"/>
+  <text x="831.8" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">40</text>
+  <line x1="913.6" y1="84" x2="913.6" y2="314" stroke="#E9E6DD"/>
+  <text x="913.6" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">60</text>
+  <line x1="995.5" y1="84" x2="995.5" y2="314" stroke="#E9E6DD"/>
+  <text x="995.5" y="330" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">80</text>
+  <text x="842.0" y="347" text-anchor="middle" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Frobenius distance in 256D Plato's Key space</text>
+  <text x="658" y="116.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" fill="#16181D">L9 (22%)</text>
+  <rect x="668" y="98.8" width="67.6" height="12" fill="#7A828E" opacity="0.55"/>
+  <rect x="668" y="114.8" width="4.4" height="12" fill="#1F6F8B"/>
+  <text x="741.6" y="108.8" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">16.5</text>
+  <text x="678.4" y="124.8" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#1F6F8B">1.08 (-93.4%)</text>
+  <text x="658" y="174.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" fill="#16181D">L19 (48%)</text>
+  <rect x="668" y="156.2" width="97.1" height="12" fill="#7A828E" opacity="0.55"/>
+  <rect x="668" y="172.2" width="7.3" height="12" fill="#1F6F8B"/>
+  <text x="771.1" y="166.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">23.7</text>
+  <text x="681.3" y="182.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#1F6F8B">1.78 (-92.5%)</text>
+  <text x="658" y="231.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" fill="#16181D">L29 (72%)</text>
+  <rect x="668" y="213.8" width="136.1" height="12" fill="#7A828E" opacity="0.55"/>
+  <rect x="668" y="229.8" width="11.7" height="12" fill="#1F6F8B"/>
+  <text x="810.1" y="223.8" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">33.2</text>
+  <text x="685.7" y="239.8" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#1F6F8B">2.87 (-91.4%)</text>
+  <text x="658" y="289.2" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" fill="#16181D">L39 (Final)</text>
+  <rect x="668" y="271.2" width="307.5" height="12" fill="#7A828E" opacity="0.55"/>
+  <rect x="668" y="287.2" width="9.2" height="12" fill="#1F6F8B"/>
+  <text x="981.5" y="281.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">75.1</text>
+  <text x="683.2" y="297.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" font-weight="700" fill="#1F6F8B">2.25 (-97.0%)</text>
+  <rect x="668" y="357" width="10" height="10" fill="#7A828E" opacity="0.55"/>
+  <text x="683" y="366" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#16181D">Before OT</text>
+  <rect x="758" y="357" width="10" height="10" fill="#1F6F8B"/>
+  <text x="773" y="366" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#16181D">After OT (Rank 48)</text>
+</svg>

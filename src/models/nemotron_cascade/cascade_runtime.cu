@@ -8,6 +8,7 @@
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
 #include "kernels/attn/nope_gqa.h"
+#include "kernels/attn/selective_attn.h"
 #include "kernels/interp/interp_ops.h"
 #include "kernels/quant/nvfp4_ops.h"
 #include "kernels/ssm/mamba2.h"
@@ -309,24 +310,79 @@ class NemotronCascadeBackend : public ModelBackend {
     return mi;
   }
 
+  static bool is_selective_kv_format(const std::string& kv_format) {
+    return kv_format == "selective" || kv_format == "flat" || kv_format == "selective_host";
+  }
+
+  static kernels::SelectiveAttnConfig build_selective_cfg(
+      const ProfileConfig& cfg, int n_q_heads, int n_kv_heads, int head_dim, int max_ctx) {
+    kernels::SelectiveAttnConfig sc;
+    sc.n_q_heads = n_q_heads;
+    sc.n_kv_heads = n_kv_heads;
+    sc.head_dim = head_dim;
+    sc.max_ctx = max_ctx;
+    sc.initial_ctx = std::min(max_ctx, 8192);
+    sc.rope_theta = 0.0f;  // Nemotron Cascade global attention is NoPE
+    sc.cold_on_host = (cfg.kv_format == "selective_host") || (max_ctx >= 524288);
+
+    auto extra_int = [&](const char* key, int def) {
+      auto it = cfg.extra.find(key);
+      if (it == cfg.extra.end()) return def;
+      try { return std::stoi(it->second); } catch (...) { return def; }
+    };
+    sc.S = extra_int("selective_s", sc.S);
+    sc.W = extra_int("selective_w", sc.W);
+    sc.B = extra_int("selective_b", sc.B);
+    sc.r = extra_int("selective_r", sc.r);
+    sc.J = extra_int("selective_j", sc.J);
+    sc.k_s = extra_int("selective_ks", sc.k_s);
+    sc.k_g = extra_int("selective_kg", sc.k_g);
+    sc.P = extra_int("selective_p", sc.P);
+    sc.eta = extra_int("selective_eta", sc.eta);
+    if (auto it = cfg.extra.find("selective_cold_host"); it != cfg.extra.end()) {
+      sc.cold_on_host = (it->second == "1" || it->second == "true" || it->second == "yes");
+    }
+    if (auto it = cfg.extra.find("selective_cert"); it != cfg.extra.end()) {
+      sc.compute_cert = (it->second == "1" || it->second == "true" || it->second == "yes");
+    }
+    return sc;
+  }
+
   BudgetReport plan_budget(const ProfileConfig& cfg, const HardwareInventory& hw) const override {
     BudgetReport r;
     const bool has_fp4_pack =
         !cfg.expert_pack_path.empty() && std::filesystem::exists(cfg.expert_pack_path);
     const std::size_t spine_bytes = 3900ULL * 1024 * 1024;
     const std::size_t fp4_experts_bytes = 15500ULL * 1024 * 1024;
-    const std::size_t kv_bytes = static_cast<std::size_t>(cfg.max_ctx) * 6ULL * 2 * 2 * 128;  // FP8
+    std::size_t kv_bytes = 0;
+    std::size_t kv_host_bytes = 0;
+    if (is_selective_kv_format(cfg.kv_format)) {
+      const auto sc = build_selective_cfg(cfg, 32, 2, 128, cfg.max_ctx);
+      std::size_t per_vram = 0, per_host = 0;
+      kernels::SelectiveKvCache::estimate_bytes(sc, cfg.max_ctx, &per_vram, &per_host);
+      kv_bytes = per_vram * 6ULL;
+      kv_host_bytes = per_host * 6ULL;
+    } else if (cfg.kv_format == "bf16") {
+      kv_bytes = static_cast<std::size_t>(cfg.max_ctx) * 6ULL * 2 * 2 * 128 * 2ULL;
+    } else {
+      kv_bytes = static_cast<std::size_t>(cfg.max_ctx) * 6ULL * 2 * 2 * 128;  // FP8
+    }
     r.primary_vram_available_bytes = hw.usable_primary_vram();
     r.host_ram_available_bytes = hw.usable_host_ram();
     if (has_fp4_pack && cfg.experts_quant != "bf16") {
       r.primary_vram_required_bytes = spine_bytes + fp4_experts_bytes + kv_bytes;
-      r.host_ram_required_bytes = 1024ULL * 1024 * 1024;
-      r.summary = "GPU-resident NVFP4 experts + BF16 spine + CPU-pinned embeddings";
+      r.host_ram_required_bytes = 1024ULL * 1024 * 1024 + kv_host_bytes;
+      r.summary = is_selective_kv_format(cfg.kv_format)
+                      ? "GPU-resident NVFP4 experts + Selective Q3/Dyadic-Tree 1M KV"
+                      : "GPU-resident NVFP4 experts + BF16 spine + CPU-pinned embeddings";
     } else {
       r.primary_vram_required_bytes =
           spine_bytes + kv_bytes + std::min<std::size_t>(r.primary_vram_available_bytes / 2, 12ULL << 30);
-      r.host_ram_required_bytes = std::min<std::size_t>(r.host_ram_available_bytes, 32ULL << 30);
-      r.summary = "Zero-conversion stock BF16 streaming via 3-tier expert cache";
+      r.host_ram_required_bytes =
+          std::min<std::size_t>(r.host_ram_available_bytes, 32ULL << 30 + kv_host_bytes);
+      r.summary = is_selective_kv_format(cfg.kv_format)
+                      ? "Zero-conversion BF16 streaming + Selective Q3/Dyadic-Tree 1M KV"
+                      : "Zero-conversion stock BF16 streaming via 3-tier expert cache";
     }
     r.fits = (r.primary_vram_required_bytes <= r.primary_vram_available_bytes) ||
              (cfg.experts_quant == "bf16");
@@ -439,7 +495,8 @@ class NemotronCascadeBackend : public ModelBackend {
     num_mamba_ = mamba_cnt;
     num_attn_ = attn_cnt;
     max_ctx_ = std::min(cfg.max_ctx, mcfg_.max_position_embeddings);
-    use_fp8_kv_ = (cfg.kv_format == "fp8" || cfg.kv_format == "auto");
+    use_selective_kv_ = is_selective_kv_format(cfg.kv_format);
+    use_fp8_kv_ = !use_selective_kv_ && (cfg.kv_format == "fp8" || cfg.kv_format == "auto");
 
     const int inter_dim = mcfg_.mamba_num_heads * mcfg_.mamba_head_dim;
     const int conv_dim = inter_dim + 2 * mcfg_.n_groups * mcfg_.ssm_state_size;
@@ -462,20 +519,32 @@ class NemotronCascadeBackend : public ModelBackend {
     d_v_cache_fp8_.resize(num_attn_, nullptr);
     d_k_scales_.resize(num_attn_, nullptr);
     d_v_scales_.resize(num_attn_, nullptr);
-    for (int i = 0; i < num_attn_; ++i) {
-      if (use_fp8_kv_) {
-        const std::size_t b = static_cast<std::size_t>(max_ctx_) * kv_dim;
-        const std::size_t sb = static_cast<std::size_t>(max_ctx_) * mcfg_.num_key_value_heads * sizeof(float);
-        AB_CUDA_CHECK(cudaMalloc(&d_k_cache_fp8_[i], b));
-        AB_CUDA_CHECK(cudaMalloc(&d_v_cache_fp8_[i], b));
-        AB_CUDA_CHECK(cudaMalloc(&d_k_scales_[i], sb));
-        AB_CUDA_CHECK(cudaMalloc(&d_v_scales_[i], sb));
-        vram_used_ += 2 * (b + sb);
-      } else {
-        const std::size_t b = static_cast<std::size_t>(max_ctx_) * kv_dim * sizeof(__nv_bfloat16);
-        AB_CUDA_CHECK(cudaMalloc(&d_k_cache_bf16_[i], b));
-        AB_CUDA_CHECK(cudaMalloc(&d_v_cache_bf16_[i], b));
-        vram_used_ += 2 * b;
+    selective_kv_.clear();
+    if (use_selective_kv_) {
+      const auto sc = build_selective_cfg(
+          cfg, mcfg_.num_attention_heads, mcfg_.num_key_value_heads, mcfg_.head_dim, max_ctx_);
+      selective_kv_.resize(static_cast<std::size_t>(num_attn_));
+      for (int i = 0; i < num_attn_; ++i) {
+        selective_kv_[static_cast<std::size_t>(i)].init(sc, device_id_);
+      }
+      spdlog::info("[Cascade] Enabled Selective Attention v2 KV (max_ctx={}, J={}, P={}, B={}, r={}, eta={}, cold_on_host={})",
+                   max_ctx_, sc.J, sc.P, sc.B, sc.r, sc.eta, sc.cold_on_host);
+    } else {
+      for (int i = 0; i < num_attn_; ++i) {
+        if (use_fp8_kv_) {
+          const std::size_t b = static_cast<std::size_t>(max_ctx_) * kv_dim;
+          const std::size_t sb = static_cast<std::size_t>(max_ctx_) * mcfg_.num_key_value_heads * sizeof(float);
+          AB_CUDA_CHECK(cudaMalloc(&d_k_cache_fp8_[i], b));
+          AB_CUDA_CHECK(cudaMalloc(&d_v_cache_fp8_[i], b));
+          AB_CUDA_CHECK(cudaMalloc(&d_k_scales_[i], sb));
+          AB_CUDA_CHECK(cudaMalloc(&d_v_scales_[i], sb));
+          vram_used_ += 2 * (b + sb);
+        } else {
+          const std::size_t b = static_cast<std::size_t>(max_ctx_) * kv_dim * sizeof(__nv_bfloat16);
+          AB_CUDA_CHECK(cudaMalloc(&d_k_cache_bf16_[i], b));
+          AB_CUDA_CHECK(cudaMalloc(&d_v_cache_bf16_[i], b));
+          vram_used_ += 2 * b;
+        }
       }
     }
 
@@ -698,6 +767,8 @@ class NemotronCascadeBackend : public ModelBackend {
     d_v_cache_fp8_.clear();
     d_k_scales_.clear();
     d_v_scales_.clear();
+    selective_kv_.clear();
+    fwd_scratch_.reset();
     free_steering_gpu();
     free_ptr(d_lex_ids_);
     free_ptr(d_lex_biases_);
@@ -723,9 +794,14 @@ class NemotronCascadeBackend : public ModelBackend {
     TelemetrySnapshot ts;
     ts.loaded = loaded_;
     ts.state = loaded_ ? "loaded" : "unloaded";
-    ts.primary_vram_used_bytes = vram_used_;
+    std::size_t sel_vram = 0, sel_host = 0;
+    for (const auto& skv : selective_kv_) {
+      sel_vram += skv.vram_bytes();
+      sel_host += skv.host_bytes();
+    }
+    ts.primary_vram_used_bytes = vram_used_ + sel_vram;
     ts.sidecar_vram_used_bytes = expert_cache_.sidecar_vram_bytes();
-    ts.host_ram_used_bytes = embed_host_.size() * 2 + expert_cache_.host_ram_bytes();
+    ts.host_ram_used_bytes = embed_host_.size() * 2 + expert_cache_.host_ram_bytes() + sel_host;
     ts.kv_used_tokens = seq_len_;
     ts.kv_max_tokens = max_ctx_;
     ts.last_prefill_tps = last_prefill_tps_;
@@ -1053,19 +1129,29 @@ class NemotronCascadeBackend : public ModelBackend {
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {
+    return eval_nll_from(tokens, 1);
+  }
+
+  double eval_nll_from(std::span<const int32_t> tokens, int start_pos) override {
     if (!loaded_ || tokens.size() < 2) return 0.0;
     AB_CUDA_CHECK(cudaSetDevice(device_id_));
     reset_states();
+    const int sp = std::clamp(start_pos, 1, static_cast<int>(tokens.size()) - 1);
     std::vector<float> logits(mcfg_.vocab_size);
     double nll = 0.0;
+    int count = 0;
     for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
-      forward_tokens({tokens[i]}, static_cast<int>(i), logits.data(), nullptr, nullptr, -1, nullptr,
-                     nullptr, false);
-      const auto p = softmax_f32(logits);
-      const int32_t nxt = tokens[i + 1];
-      nll -= std::log(std::max<double>(nxt >= 0 && nxt < mcfg_.vocab_size ? p[nxt] : 1e-12, 1e-12));
+      const bool score = (static_cast<int>(i) + 1 >= sp);
+      forward_tokens({tokens[i]}, static_cast<int>(i), score ? logits.data() : nullptr, nullptr,
+                     nullptr, -1, nullptr, nullptr, false);
+      if (score) {
+        const auto p = softmax_f32(logits);
+        const int32_t nxt = tokens[i + 1];
+        nll -= std::log(std::max<double>(nxt >= 0 && nxt < mcfg_.vocab_size ? p[nxt] : 1e-12, 1e-12));
+        ++count;
+      }
     }
-    return nll / static_cast<double>(tokens.size() - 1);
+    return count > 0 ? (nll / static_cast<double>(count)) : 0.0;
   }
 
   ResidualBatch extract_residuals(const ResidualExtractReq& req) override {
@@ -1230,6 +1316,14 @@ class NemotronCascadeBackend : public ModelBackend {
     sculpt_locks_ = locks;
     ctrl_dirty_.store(true, std::memory_order_release);
   }
+
+  void set_control_brane(const ControlBraneSpec& spec) override {
+    std::lock_guard<std::mutex> lk(ctrl_mu_);
+    control_brane_ = spec;
+    ctrl_dirty_.store(true, std::memory_order_release);
+  }
+
+  bool supports_control_brane() const override { return true; }
 
   BranchSteerResult branch_steer(const BranchSteerReq& req) override {
     BranchSteerResult res;
@@ -1538,6 +1632,10 @@ class NemotronCascadeBackend : public ModelBackend {
     return jr;
   }
 
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_lens_.loaded() ? &rs_lens_ : nullptr;
+  }
+
   std::string decode_token_text(int32_t token_id) const override {
     return tok_.loaded() ? tok_.decode_token(token_id) : std::string{};
   }
@@ -1674,6 +1772,21 @@ class NemotronCascadeBackend : public ModelBackend {
     bool directional_ablate = false;
   };
 
+  struct ActiveControlBraneLayerGpu {
+    int layer = -1;
+    int rank = 0;
+    bool nonlinear = false;
+    float scale = 0.0f;
+    float max_rms_ratio = 0.25f;
+    float gate_b = 0.0f;
+    float* d_mu = nullptr;
+    float* d_A = nullptr;
+    float* d_c = nullptr;
+    float* d_B_T = nullptr;
+    float* d_bias = nullptr;
+    float* d_gate_w = nullptr;
+  };
+
   std::vector<int> default_taps() const {
     const int L = mcfg_.num_layers;
     if (L >= 52) return {5, 12, 19, 26, 33, 42, 47, 51};
@@ -1688,17 +1801,28 @@ class NemotronCascadeBackend : public ModelBackend {
       if (iv.d_dir) cudaFree(iv.d_dir);
     }
     active_ivs_.clear();
+    for (auto& cb : active_cb_layers_) {
+      if (cb.d_mu) cudaFree(cb.d_mu);
+      if (cb.d_A) cudaFree(cb.d_A);
+      if (cb.d_c) cudaFree(cb.d_c);
+      if (cb.d_B_T) cudaFree(cb.d_B_T);
+      if (cb.d_bias) cudaFree(cb.d_bias);
+      if (cb.d_gate_w) cudaFree(cb.d_gate_w);
+    }
+    active_cb_layers_.clear();
   }
 
   void sync_controls_if_dirty() {
     if (!loaded_ || !ctrl_dirty_.exchange(false, std::memory_order_acq_rel)) return;
     std::vector<SteeringSpec> steer_copy;
     std::vector<SculptLockSpec> locks_copy;
+    ControlBraneSpec cb_copy;
     LexotomySpec lex_copy;
     {
       std::lock_guard<std::mutex> lk(ctrl_mu_);
       steer_copy = steering_;
       locks_copy = sculpt_locks_;
+      cb_copy = control_brane_;
       lex_copy = lex_spec_;
     }
     AB_CUDA_CHECK(cudaSetDevice(device_id_));
@@ -1730,6 +1854,43 @@ class NemotronCascadeBackend : public ModelBackend {
     for (const auto& s : locks_copy) {
       push_one(s.direction, s.strength, s.layer_start, s.layer_end, true, s.directional_ablate);
     }
+    auto upload_vec = [](const std::vector<float>& v) -> float* {
+      if (v.empty()) return nullptr;
+      float* p = nullptr;
+      AB_CUDA_CHECK(cudaMalloc(&p, v.size() * sizeof(float)));
+      AB_CUDA_CHECK(cudaMemcpy(p, v.data(), v.size() * sizeof(float), cudaMemcpyHostToDevice));
+      return p;
+    };
+    if (std::fabs(cb_copy.scale) >= 1e-6f) {
+      for (const auto& lspec : cb_copy.layers) {
+        if (lspec.layer < 0 || lspec.layer >= mcfg_.num_layers) continue;
+        const float eff_scale = cb_copy.scale * lspec.layer_scale;
+        if (std::fabs(eff_scale) < 1e-6f) continue;
+        const int R = std::clamp(lspec.rank, 0, 64);
+        const bool has_ab = (R > 0 && lspec.A.size() == static_cast<std::size_t>(R) * H &&
+                             lspec.B_T.size() == static_cast<std::size_t>(R) * H);
+        const bool has_bias = (lspec.bias.size() == static_cast<std::size_t>(H));
+        if (!has_ab && !has_bias) continue;
+        ActiveControlBraneLayerGpu gpu;
+        gpu.layer = lspec.layer;
+        gpu.rank = has_ab ? R : 0;
+        gpu.nonlinear = lspec.nonlinear;
+        gpu.scale = eff_scale;
+        gpu.max_rms_ratio = lspec.max_rms_ratio;
+        gpu.gate_b = lspec.gate_b;
+        if (lspec.mu.size() == static_cast<std::size_t>(H)) gpu.d_mu = upload_vec(lspec.mu);
+        if (has_ab) {
+          gpu.d_A = upload_vec(lspec.A);
+          gpu.d_B_T = upload_vec(lspec.B_T);
+          if (lspec.c.size() == static_cast<std::size_t>(R)) gpu.d_c = upload_vec(lspec.c);
+        }
+        if (has_bias) gpu.d_bias = upload_vec(lspec.bias);
+        if (lspec.has_gate && lspec.gate_w.size() == static_cast<std::size_t>(H)) {
+          gpu.d_gate_w = upload_vec(lspec.gate_w);
+        }
+        active_cb_layers_.push_back(gpu);
+      }
+    }
     if (d_lex_ids_) { cudaFree(d_lex_ids_); d_lex_ids_ = nullptr; }
     if (d_lex_biases_) { cudaFree(d_lex_biases_); d_lex_biases_ = nullptr; }
     lex_count_ = static_cast<int>(std::min(lex_copy.token_ids.size(), lex_copy.biases.size()));
@@ -1755,6 +1916,9 @@ class NemotronCascadeBackend : public ModelBackend {
     for (int i = 0; i < num_mamba_; ++i) {
       AB_CUDA_CHECK(cudaMemsetAsync(d_ssm_states_[i], 0, ssm_bytes, stream_));
       AB_CUDA_CHECK(cudaMemsetAsync(d_conv_states_[i], 0, conv_bytes, stream_));
+    }
+    for (auto& skv : selective_kv_) {
+      skv.reset(stream_);
     }
     seq_len_ = 0;
   }
@@ -1803,36 +1967,35 @@ class NemotronCascadeBackend : public ModelBackend {
     const int sh_inter = mcfg_.moe_shared_intermediate_size;
     const int top_k = mcfg_.num_experts_per_tok;
 
-    // 1. Gather embeddings on CPU -> upload BF16 [T, H]
-    std::vector<uint16_t> h_emb(static_cast<std::size_t>(T) * H);
+    // Persistent scratch + pinned host staging eliminates 17x cudaMalloc/cudaFree & pageable DMA per decode token!
+    fwd_scratch_.ensure(T, H, proj_mamba, conv_dim, inter_mamba, q_dim, kv_dim,
+                        std::max(sh_inter, mcfg_.dense_intermediate_size), moe_inter, top_k,
+                        mcfg_.vocab_size, use_nvfp4_experts_);
+
+    // 1. Gather embeddings into pinned host staging -> async upload BF16 [T, H]
     for (int t = 0; t < T; ++t) {
       const int32_t tid = std::clamp(tokens[t], 0, mcfg_.vocab_size - 1);
-      std::memcpy(h_emb.data() + static_cast<std::size_t>(t) * H,
+      std::memcpy(fwd_scratch_.h_emb + static_cast<std::size_t>(t) * H,
                   embed_host_.data() + static_cast<std::size_t>(tid) * H, H * 2);
     }
 
-    ScopedCudaBuf<__nv_bfloat16> d_h(static_cast<std::size_t>(T) * H);
-    ScopedCudaBuf<__nv_bfloat16> d_norm(static_cast<std::size_t>(T) * H);
-    ScopedCudaBuf<__nv_bfloat16> d_delta(static_cast<std::size_t>(T) * H);
-    ScopedCudaBuf<__nv_bfloat16> d_in_proj(static_cast<std::size_t>(T) * proj_mamba);
-    ScopedCudaBuf<__nv_bfloat16> d_xbc(static_cast<std::size_t>(T) * conv_dim);
-    ScopedCudaBuf<__nv_bfloat16> d_mamba_y(static_cast<std::size_t>(T) * inter_mamba);
-    ScopedCudaBuf<__nv_bfloat16> d_q(static_cast<std::size_t>(T) * q_dim);
-    ScopedCudaBuf<__nv_bfloat16> d_k(static_cast<std::size_t>(T) * kv_dim);
-    ScopedCudaBuf<__nv_bfloat16> d_v(static_cast<std::size_t>(T) * kv_dim);
-    ScopedCudaBuf<__nv_bfloat16> d_ao(static_cast<std::size_t>(T) * q_dim);
-    ScopedCudaBuf<__nv_bfloat16> d_sh_mid(
-        static_cast<std::size_t>(T) * std::max(sh_inter, mcfg_.dense_intermediate_size));
-    ScopedCudaBuf<__nv_bfloat16> d_exp_mid(static_cast<std::size_t>(moe_inter));
-    ScopedCudaBuf<__nv_bfloat16> d_exp_out(static_cast<std::size_t>(H));
-    ScopedCudaBuf<int32_t> d_topk_ids(static_cast<std::size_t>(T) * top_k);
-    ScopedCudaBuf<float> d_topk_w(static_cast<std::size_t>(T) * top_k);
-    ScopedCudaBuf<__nv_bfloat16> d_deq_scratch;
-    if (use_nvfp4_experts_) {
-      d_deq_scratch.alloc(static_cast<std::size_t>(H) * moe_inter);
-    }
+    auto& d_h = fwd_scratch_.d_h;
+    auto& d_norm = fwd_scratch_.d_norm;
+    auto& d_delta = fwd_scratch_.d_delta;
+    auto& d_in_proj = fwd_scratch_.d_in_proj;
+    auto& d_xbc = fwd_scratch_.d_xbc;
+    auto& d_mamba_y = fwd_scratch_.d_mamba_y;
+    auto& d_q = fwd_scratch_.d_q;
+    auto& d_k = fwd_scratch_.d_k;
+    auto& d_v = fwd_scratch_.d_v;
+    auto& d_ao = fwd_scratch_.d_ao;
+    auto& d_sh_mid = fwd_scratch_.d_sh_mid;
+    auto& d_exp_mid = fwd_scratch_.d_exp_mid;
+    auto& d_exp_out = fwd_scratch_.d_exp_out;
+    auto& d_topk_ids = fwd_scratch_.d_topk_ids;
+    auto& d_topk_w = fwd_scratch_.d_topk_w;
 
-    AB_CUDA_CHECK(cudaMemcpyAsync(d_h, h_emb.data(), static_cast<std::size_t>(T) * H * 2,
+    AB_CUDA_CHECK(cudaMemcpyAsync(d_h, fwd_scratch_.h_emb, static_cast<std::size_t>(T) * H * 2,
                                   cudaMemcpyHostToDevice, stream_));
 
     const int L_cap = capture_layers ? static_cast<int>(capture_layers->size()) : 0;
@@ -1875,7 +2038,10 @@ class NemotronCascadeBackend : public ModelBackend {
         kernels::bf16_linear(cublas_, d_norm, lw.q_proj, d_q, T, q_dim, H, stream_);
         kernels::bf16_linear(cublas_, d_norm, lw.k_proj, d_k, T, kv_dim, H, stream_);
         kernels::bf16_linear(cublas_, d_norm, lw.v_proj, d_v, T, kv_dim, H, stream_);
-        if (use_fp8_kv_) {
+        if (use_selective_kv_) {
+          selective_kv_[static_cast<std::size_t>(lw.attn_slot)].append_and_attend(
+              d_q, d_k, d_v, d_ao, T, pos0, stream_);
+        } else if (use_fp8_kv_) {
           kernels::nope_kv_append_fp8(d_k, d_v, d_k_cache_fp8_[lw.attn_slot],
                                       d_v_cache_fp8_[lw.attn_slot], d_k_scales_[lw.attn_slot],
                                       d_v_scales_[lw.attn_slot], T, pos0, max_ctx_,
@@ -1991,6 +2157,15 @@ class NemotronCascadeBackend : public ModelBackend {
         }
       }
 
+      // Apply live state-dependent Control-Brane dynamical operator (0% overhead when inactive)
+      for (const auto& cb : active_cb_layers_) {
+        if (cb.layer == l) {
+          kernels::control_brane_apply_bf16(d_h, T, H, cb.rank, cb.nonlinear, cb.d_mu, cb.d_A,
+                                            cb.d_c, cb.d_B_T, cb.d_bias, cb.d_gate_w, cb.gate_b,
+                                            cb.scale, cb.max_rms_ratio, stream_);
+        }
+      }
+
       // Optional SelfIE patch or central finite-difference JVP perturbation
       if (patch && patch->layer == l) {
         if (patch->is_jvp_additive) {
@@ -2035,22 +2210,19 @@ class NemotronCascadeBackend : public ModelBackend {
     if (host_last_logits) {
       kernels::rmsnorm_bf16(d_h + static_cast<int64_t>(T - 1) * H, d_norm_f_, d_norm, 1, H,
                             mcfg_.norm_eps, stream_);
-      ScopedCudaBuf<__nv_bfloat16> d_lg_bf16(static_cast<std::size_t>(mcfg_.vocab_size));
-      kernels::bf16_linear(cublas_, d_norm, d_lm_head_, d_lg_bf16.get(), 1, mcfg_.vocab_size, H, stream_);
+      kernels::bf16_linear(cublas_, d_norm, d_lm_head_, fwd_scratch_.d_lg_bf16.get(), 1, mcfg_.vocab_size, H, stream_);
 
-      std::vector<__nv_bfloat16> h_lg(mcfg_.vocab_size);
-      AB_CUDA_CHECK(cudaMemcpyAsync(h_lg.data(), d_lg_bf16.get(), mcfg_.vocab_size * 2,
+      AB_CUDA_CHECK(cudaMemcpyAsync(fwd_scratch_.h_lg, fwd_scratch_.d_lg_bf16.get(), mcfg_.vocab_size * 2,
                                     cudaMemcpyDeviceToHost, stream_));
       AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
-      for (int i = 0; i < mcfg_.vocab_size; ++i) host_last_logits[i] = __bfloat162float(h_lg[i]);
+      for (int i = 0; i < mcfg_.vocab_size; ++i) host_last_logits[i] = __bfloat162float(fwd_scratch_.h_lg[i]);
       if (lex_count_ > 0) {
-        ScopedCudaBuf<float> d_lg_f32(static_cast<std::size_t>(mcfg_.vocab_size));
-        AB_CUDA_CHECK(cudaMemcpy(d_lg_f32.get(), host_last_logits, mcfg_.vocab_size * sizeof(float),
-                                 cudaMemcpyHostToDevice));
-        kernels::apply_lexotomy_f32(d_lg_f32.get(), d_lex_ids_, d_lex_biases_, lex_count_,
+        AB_CUDA_CHECK(cudaMemcpyAsync(fwd_scratch_.d_lg_f32.get(), host_last_logits,
+                                      mcfg_.vocab_size * sizeof(float), cudaMemcpyHostToDevice, stream_));
+        kernels::apply_lexotomy_f32(fwd_scratch_.d_lg_f32.get(), d_lex_ids_, d_lex_biases_, lex_count_,
                                     mcfg_.vocab_size, stream_);
-        AB_CUDA_CHECK(cudaMemcpyAsync(host_last_logits, d_lg_f32.get(), mcfg_.vocab_size * sizeof(float),
-                                      cudaMemcpyDeviceToHost, stream_));
+        AB_CUDA_CHECK(cudaMemcpyAsync(host_last_logits, fwd_scratch_.d_lg_f32.get(),
+                                      mcfg_.vocab_size * sizeof(float), cudaMemcpyDeviceToHost, stream_));
         AB_CUDA_CHECK(cudaStreamSynchronize(stream_));
       }
     }
@@ -2286,7 +2458,10 @@ class NemotronCascadeBackend : public ModelBackend {
             kernels::bf16_linear(cublas_, sc.d_norm, lw.q_proj, sc.d_q, Tp, q_dim, H, stream_);
             kernels::bf16_linear(cublas_, sc.d_norm, lw.k_proj, sc.d_k, Tp, kv_dim, H, stream_);
             kernels::bf16_linear(cublas_, sc.d_norm, lw.v_proj, sc.d_v, Tp, kv_dim, H, stream_);
-            if (use_fp8_kv_) {
+            if (use_selective_kv_) {
+              selective_kv_[static_cast<std::size_t>(lw.attn_slot)].append_and_attend(
+                  sc.d_q, sc.d_k, sc.d_v, sc.d_ao, Tp, 0, stream_);
+            } else if (use_fp8_kv_) {
               kernels::nope_kv_append_fp8(sc.d_k, sc.d_v, d_k_cache_fp8_[lw.attn_slot],
                                           d_v_cache_fp8_[lw.attn_slot], d_k_scales_[lw.attn_slot],
                                           d_v_scales_[lw.attn_slot], Tp, 0, max_ctx_,
@@ -2537,17 +2712,89 @@ class NemotronCascadeBackend : public ModelBackend {
   std::vector<uint8_t*> d_v_cache_fp8_;
   std::vector<float*> d_k_scales_;
   std::vector<float*> d_v_scales_;
+  bool use_selective_kv_ = false;
+  std::vector<kernels::SelectiveKvCache> selective_kv_;
 
   mutable std::mutex ctrl_mu_;
   std::atomic<bool> ctrl_dirty_{false};
   std::vector<SteeringSpec> steering_;
   std::vector<SculptLockSpec> sculpt_locks_;
+  ControlBraneSpec control_brane_;
   LexotomySpec lex_spec_;
   std::vector<ActiveInterventionGpu> active_ivs_;
+  std::vector<ActiveControlBraneLayerGpu> active_cb_layers_;
   int32_t* d_lex_ids_ = nullptr;
   float* d_lex_biases_ = nullptr;
   int lex_count_ = 0;
   std::vector<int32_t> last_run_tokens_;
+  struct PersistentFwdScratch {
+    int cap_t = 0;
+    int cap_vocab = 0;
+    bool has_deq = false;
+    ScopedCudaBuf<__nv_bfloat16> d_h, d_norm, d_delta, d_in_proj, d_xbc, d_mamba_y;
+    ScopedCudaBuf<__nv_bfloat16> d_q, d_k, d_v, d_ao, d_sh_mid, d_exp_mid, d_exp_out;
+    ScopedCudaBuf<int32_t> d_topk_ids;
+    ScopedCudaBuf<float> d_topk_w;
+    ScopedCudaBuf<__nv_bfloat16> d_deq_scratch;
+    ScopedCudaBuf<__nv_bfloat16> d_lg_bf16;
+    ScopedCudaBuf<float> d_lg_f32;
+    uint16_t* h_emb = nullptr;
+    __nv_bfloat16* h_lg = nullptr;
+
+    void reset() noexcept {
+      d_h.reset(); d_norm.reset(); d_delta.reset(); d_in_proj.reset(); d_xbc.reset();
+      d_mamba_y.reset(); d_q.reset(); d_k.reset(); d_v.reset(); d_ao.reset();
+      d_sh_mid.reset(); d_exp_mid.reset(); d_exp_out.reset();
+      d_topk_ids.reset(); d_topk_w.reset(); d_deq_scratch.reset();
+      d_lg_bf16.reset(); d_lg_f32.reset();
+      if (h_emb) { cudaFreeHost(h_emb); h_emb = nullptr; }
+      if (h_lg) { cudaFreeHost(h_lg); h_lg = nullptr; }
+      cap_t = 0;
+      cap_vocab = 0;
+      has_deq = false;
+    }
+
+    void ensure(int T, int H, int proj_mamba, int conv_dim, int inter_mamba, int q_dim, int kv_dim,
+                int sh_max, int moe_inter, int top_k, int vocab_size, bool need_deq) {
+      if (T > cap_t) {
+        const std::size_t nt = static_cast<std::size_t>(T);
+        d_h.alloc(nt * H);
+        d_norm.alloc(nt * H);
+        d_delta.alloc(nt * H);
+        d_in_proj.alloc(nt * proj_mamba);
+        d_xbc.alloc(nt * conv_dim);
+        d_mamba_y.alloc(nt * inter_mamba);
+        d_q.alloc(nt * q_dim);
+        d_k.alloc(nt * kv_dim);
+        d_v.alloc(nt * kv_dim);
+        d_ao.alloc(nt * q_dim);
+        d_sh_mid.alloc(nt * sh_max);
+        d_topk_ids.alloc(nt * top_k);
+        d_topk_w.alloc(nt * top_k);
+        if (h_emb) { cudaFreeHost(h_emb); h_emb = nullptr; }
+        AB_CUDA_CHECK(cudaHostAlloc(&h_emb, nt * H * sizeof(uint16_t), cudaHostAllocDefault));
+        if (cap_t == 0) {
+          d_exp_mid.alloc(static_cast<std::size_t>(moe_inter));
+          d_exp_out.alloc(static_cast<std::size_t>(H));
+        }
+        cap_t = T;
+      }
+      if (need_deq && !has_deq) {
+        d_deq_scratch.alloc(static_cast<std::size_t>(H) * moe_inter);
+        has_deq = true;
+      }
+      if (vocab_size > cap_vocab) {
+        d_lg_bf16.alloc(static_cast<std::size_t>(vocab_size));
+        d_lg_f32.alloc(static_cast<std::size_t>(vocab_size));
+        if (h_lg) { cudaFreeHost(h_lg); h_lg = nullptr; }
+        AB_CUDA_CHECK(cudaHostAlloc(&h_lg, static_cast<std::size_t>(vocab_size) * sizeof(__nv_bfloat16),
+                                    cudaHostAllocDefault));
+        cap_vocab = vocab_size;
+      }
+    }
+  };
+  PersistentFwdScratch fwd_scratch_;
+
   TapStreamer* tap_streamer_ = nullptr;
 };
 

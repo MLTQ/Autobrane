@@ -377,6 +377,8 @@ void ChoirEngine::freeScratchAndCache() {
     gpuFree(m_dMergeUpSubset); m_dMergeUpSubset = nullptr;
     gpuFree(m_dMergeDownSubset); m_dMergeDownSubset = nullptr;
     gpuFree(m_dPresentIdx); m_dPresentIdx = nullptr;
+    gpuFree(m_dPresentMask); m_dPresentMask = nullptr;
+    m_presentMaskCap = 0;
     gpuFree(m_dMergeW); m_dMergeW = nullptr;
     gpuFree(m_dLogits); m_dLogits = nullptr;
     gpuFree(m_dPatchVec); m_dPatchVec = nullptr;
@@ -1820,17 +1822,21 @@ bool ChoirEngine::forward(const std::vector<int32_t> &ids,
         if (opts.mergeMid && m_torus.museMergeGateW) {
             float *dPresent = nullptr;
             if (!m_ctrl.present.empty()) {
-                std::vector<float> pm(K, 0.0f);
-                for (int idx : m_ctrl.present) if (idx >= 0 && idx < K) pm[idx] = 1.0f;
-                dPresent = static_cast<float *>(gpuAlloc(size_t(K) * sizeof(float)));
-                gpuMemcpyH2D(dPresent, pm.data(), size_t(K) * sizeof(float), m_gpu.stream);
+                if (m_presentMaskCap < K) {
+                    if (m_dPresentMask) gpuFree(m_dPresentMask);
+                    m_dPresentMask = static_cast<float *>(gpuAlloc(size_t(K) * sizeof(float)));
+                    m_presentMaskCap = K;
+                }
+                m_presentMaskHost.assign(K, 0.0f);
+                for (int idx : m_ctrl.present) if (idx >= 0 && idx < K) m_presentMaskHost[idx] = 1.0f;
+                dPresent = m_dPresentMask;
+                gpuMemcpyH2D(dPresent, m_presentMaskHost.data(), size_t(K) * sizeof(float), m_gpu.stream);
             }
             kMuseMergeFwdBF16(m_gpu.stream, m_dPartial, m_torus.museMergeGateW, dPresent,
                               m_dTorusMerged, m_dMergeW, B_ep, K, S, D, -1, 1.0f, eps);
             gpuMemcpyD2D(m_dPartial, m_dTorusMerged, size_t(B_ep) * S * D * sizeof(uint16_t), m_gpu.stream);
             out.mergeW.resize(size_t(B_ep) * S * K);
             gpuMemcpyD2H(out.mergeW.data(), m_dMergeW, out.mergeW.size() * sizeof(float), m_gpu.stream);
-            if (dPresent) { gpuSync(m_gpu.stream); gpuFree(dPresent); }
             B_out = B_ep;
         }
 
@@ -1953,7 +1959,7 @@ bool ChoirEngine::forward(const std::vector<int32_t> &ids,
                 phi[2 * m]     = std::sin(ang);
                 phi[2 * m + 1] = std::cos(ang);
             }
-            std::vector<float> alphaHost(D, dt * 0.5f);
+            m_natAlphaHost.assign(D, dt * 0.5f);
             if (int(m_torus.natGateBaseHost.size()) == D) {
                 for (int d = 0; d < D; ++d) {
                     float logit = m_torus.natGateBaseHost[d];
@@ -1961,21 +1967,20 @@ bool ChoirEngine::forward(const std::vector<int32_t> &ids,
                         const float *row = m_torus.natGatePhaseHost.data() + size_t(d) * P;
                         for (int m = 0; m < P; ++m) logit += row[m] * phi[m];
                     }
-                    alphaHost[d] = dt / (1.0f + std::exp(-logit));
+                    m_natAlphaHost[d] = dt / (1.0f + std::exp(-logit));
                 }
             }
-            std::vector<float> pVec(D, 0.0f);
+            m_natPhaseHost.assign(D, 0.0f);
             if (int(m_torus.natPhaseProjHost.size()) == D * P) {
                 for (int d = 0; d < D; ++d) {
                     const float *row = m_torus.natPhaseProjHost.data() + size_t(d) * P;
                     float acc = 0.0f;
                     for (int m = 0; m < P; ++m) acc += row[m] * phi[m];
-                    pVec[d] = acc;
+                    m_natPhaseHost[d] = acc;
                 }
             }
-            gpuMemcpyH2D(m_dTorusAlpha, alphaHost.data(), size_t(D) * sizeof(float), m_gpu.stream);
-            gpuMemcpyH2D(m_dTorusPhaseVec, pVec.data(), size_t(D) * sizeof(float), m_gpu.stream);
-            gpuSync(m_gpu.stream);
+            gpuMemcpyH2D(m_dTorusAlpha, m_natAlphaHost.data(), size_t(D) * sizeof(float), m_gpu.stream);
+            gpuMemcpyH2D(m_dTorusPhaseVec, m_natPhaseHost.data(), size_t(D) * sizeof(float), m_gpu.stream);
         };
 
         auto snapNatStage = [&](const uint16_t *devPtr) {

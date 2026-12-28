@@ -436,6 +436,13 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
                 td.text = d.content;
                 td.reasoning_text = d.reasoning_content;
                 td.is_thinking = !d.reasoning_content.empty();
+                if (d.tool_call.has_value()) {
+                  td.tool_calls.push_back(ToolCall{
+                      d.tool_call->index,
+                      d.tool_call->id.value_or(std::string{}),
+                      d.tool_call->name.value_or(std::string{}),
+                      d.tool_call->arguments});
+                }
                 if (!on_tokens(td)) return false;
               }
             }
@@ -452,6 +459,13 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
         td.text = d.content;
         td.reasoning_text = d.reasoning_content;
         td.is_thinking = !d.reasoning_content.empty();
+        if (d.tool_call.has_value()) {
+          td.tool_calls.push_back(ToolCall{
+              d.tool_call->index,
+              d.tool_call->id.value_or(std::string{}),
+              d.tool_call->name.value_or(std::string{}),
+              d.tool_call->arguments});
+        }
         on_tokens(td);
       }
     }
@@ -467,8 +481,16 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     out.spec_accepted = gs.spec_accepted;
     out.full_text = comp.content;
     out.full_reasoning = comp.reasoning_content;
+    out.tool_calls.reserve(comp.tool_calls.size());
+    for (std::size_t i = 0; i < comp.tool_calls.size(); ++i) {
+      out.tool_calls.push_back(ToolCall{
+          static_cast<int>(i), comp.tool_calls[i].id, comp.tool_calls[i].name,
+          comp.tool_calls[i].arguments});
+    }
     out.finish_reason = comp.finish_reason.value_or(
-        (gs.generated_tokens >= params.max_new_tokens) ? "length" : "stop");
+        !out.tool_calls.empty()
+            ? "tool_calls"
+            : ((gs.generated_tokens >= params.max_new_tokens) ? "length" : "stop"));
 
     last_prompt_and_gen_ids_ = prompt_ids;
     last_prompt_and_gen_ids_.insert(last_prompt_and_gen_ids_.end(), generated_ids.begin(), generated_ids.end());
@@ -1095,6 +1117,10 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     }
     jr.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return jr;
+  }
+
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_lens_.loaded() ? &rs_lens_ : nullptr;
   }
 
   std::string decode_token_text(int32_t token_id) const override {

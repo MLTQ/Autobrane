@@ -33,6 +33,7 @@ std::string theme_for_model(const std::string& id) {
   if (id == "inkling") return "#F472B6";
   if (id == "choir") return "#A78BFA";
   if (id == "cascade") return "#76B900";
+  if (id == "daughter") return "#2DD4BF";
   return "#F59E0B";
 }
 
@@ -156,6 +157,11 @@ std::vector<XenobraneBundleSummary> XenobraneService::list_bundles() const {
       s.k_dim = b.k_dim;
       s.mean_layout_fidelity = b.mean_layout_fidelity;
       s.mean_layout_fidelity_wide = b.mean_layout_fidelity_wide;
+      s.brane_kind = b.brane_kind;
+      s.mean_mating_honesty = b.mean_mating_honesty;
+      s.mean_anti_echo_lift = b.mean_anti_echo_lift;
+      s.mean_sheaf_gluing = b.mean_sheaf_gluing;
+      s.mean_op_xeno_alignment = b.mean_op_xeno_alignment;
       s.mnn25_matrix = b.mnn25_matrix;
       s.cka_matrix = b.cka_matrix;
       for (const auto& mm : b.members) {
@@ -164,6 +170,7 @@ std::vector<XenobraneBundleSummary> XenobraneService::list_bundles() const {
         s.member_themes.push_back(mm.theme_hex);
         s.member_variance_captured.push_back(mm.variance_captured);
         s.member_effective_rank.push_back(mm.effective_rank);
+        s.member_mating_honesty.push_back(mm.mean_mating_honesty);
       }
       out.push_back(std::move(s));
     } catch (...) {
@@ -236,13 +243,66 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
       load_probe_bank_json(probe_path, req.max_concepts, domains, concepts);
       if (concepts.empty()) throw std::runtime_error("Probe bank contains 0 concepts");
 
+      bool has_op_roles = false;
+      for (const auto& c : concepts) {
+        if (c.has_operational_roles()) {
+          has_op_roles = true;
+          break;
+        }
+      }
+
+      // Build flat GPU prompt plan: either single static prompt per concept or 3-role operational fibers
+      // (role 0 = define, role 1 = edit, role 2 = generate).
       std::vector<std::string> prompts;
-      prompts.reserve(concepts.size());
-      for (const auto& c : concepts) prompts.push_back(c.prompt);
+      std::vector<int> prompt_cid;
+      std::vector<int> prompt_role;
+      if (has_op_roles) {
+        for (int ci = 0; ci < static_cast<int>(concepts.size()); ++ci) {
+          const auto& c = concepts[static_cast<std::size_t>(ci)];
+          const auto push_role = [&](const std::vector<std::string>& list, int role) {
+            if (!list.empty()) {
+              for (const auto& p : list) {
+                prompts.push_back(p);
+                prompt_cid.push_back(ci);
+                prompt_role.push_back(role);
+              }
+            } else {
+              prompts.push_back(c.prompt);
+              prompt_cid.push_back(ci);
+              prompt_role.push_back(role);
+            }
+          };
+          push_role(c.define_prompts, 0);
+          push_role(c.edit_prompts, 1);
+          push_role(c.generate_prompts, 2);
+        }
+      } else {
+        prompts.reserve(concepts.size());
+        for (const auto& c : concepts) prompts.push_back(c.prompt);
+      }
+
+      auto load_role_slice = [](const std::unordered_map<std::string, NpyArray>& npz,
+                                const char* key, int T, int C, int H, std::vector<float>& dst) {
+        auto it = npz.find(key);
+        if (it == npz.end() || it->second.shape.size() != 3 ||
+            it->second.shape[0] != T || it->second.shape[1] < C || it->second.shape[2] != H) {
+          return false;
+        }
+        const int C_full = static_cast<int>(it->second.shape[1]);
+        auto full = it->second.to_f32();
+        dst.resize(static_cast<std::size_t>(T) * C * H);
+        for (int d = 0; d < T; ++d) {
+          std::copy_n(full.data() + static_cast<std::size_t>(d) * C_full * H,
+                      static_cast<std::size_t>(C) * H,
+                      dst.data() + static_cast<std::size_t>(d) * C * H);
+        }
+        return true;
+      };
 
       update([&](XenobraneBuildJobStatus& st) {
         st.state = "extracting";
-        st.stage = "Extracting concept activations across " +
+        st.stage = (has_op_roles ? "Extracting 3-role operational fibers across "
+                                 : "Extracting concept activations across ") +
                    std::to_string(req.model_ids.size()) + " models";
       });
 
@@ -270,7 +330,9 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
           try {
             auto npz = load_npz(cache_npz);
             const auto& arr = npz.count("H_layers") ? npz.at("H_layers") : npz.at("H_depths");
-            if (arr.shape.size() == 3 && arr.shape[1] >= static_cast<int64_t>(concepts.size())) {
+            const bool cache_has_roles =
+                !has_op_roles || (npz.count("H_define") && (npz.count("H_edit") || npz.count("H_generate")));
+            if (cache_has_roles && arr.shape.size() == 3 && arr.shape[1] >= static_cast<int64_t>(concepts.size())) {
               const int T = static_cast<int>(arr.shape[0]);
               const int C_full = static_cast<int>(arr.shape[1]);
               const int H = static_cast<int>(arr.shape[2]);
@@ -283,6 +345,11 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
                   std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
                               static_cast<std::size_t>(C) * H,
                               ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+                }
+                if (has_op_roles) {
+                  load_role_slice(npz, "H_define", T, C, H, ma.h_define_layers);
+                  load_role_slice(npz, "H_edit", T, C, H, ma.h_edit_layers);
+                  load_role_slice(npz, "H_generate", T, C, H, ma.h_generate_layers);
                 }
               }
               if (npz.count("layers")) ma.tap_labels = npz.at("layers").to_strings();
@@ -301,7 +368,8 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
 
         if (!loaded_cache) {
           update([&](XenobraneBuildJobStatus& st) {
-            st.stage = "Swapping VRAM -> " + ma.display_name + " & extracting concepts";
+            st.stage = "Swapping VRAM -> " + ma.display_name +
+                       (has_op_roles ? " & extracting 3-role operational fibers" : " & extracting concepts");
             st.progress = 0.65 * (static_cast<double>(mi) / std::max(1, M));
           });
           auto batch = coord_.with_model(
@@ -323,20 +391,64 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
           ma.hidden_dim = batch.hidden_dim;
           ma.tap_blocks = batch.layer_indices;
           ma.tap_labels = batch.layer_labels;
-          // Transpose [C, T, H] -> [T, C, H]
-          const int C = batch.num_items;
+          const int C = static_cast<int>(concepts.size());
           const int T = batch.num_layers;
           const int H = batch.hidden_dim;
-          ma.h_layers.resize(static_cast<std::size_t>(T) * C * H);
-          for (int c = 0; c < C; ++c) {
+          const std::size_t tch = static_cast<std::size_t>(T) * C * H;
+          if (has_op_roles) {
+            ma.h_define_layers.assign(tch, 0.0f);
+            ma.h_edit_layers.assign(tch, 0.0f);
+            ma.h_generate_layers.assign(tch, 0.0f);
+            std::vector<int> cnt_def(static_cast<std::size_t>(C), 0);
+            std::vector<int> cnt_edit(static_cast<std::size_t>(C), 0);
+            std::vector<int> cnt_gen(static_cast<std::size_t>(C), 0);
+            for (int pi = 0; pi < batch.num_items && pi < static_cast<int>(prompt_cid.size()); ++pi) {
+              const int ci = prompt_cid[static_cast<std::size_t>(pi)];
+              const int role = prompt_role[static_cast<std::size_t>(pi)];
+              std::vector<float>* dst = nullptr;
+              if (role == 0) { dst = &ma.h_define_layers; cnt_def[static_cast<std::size_t>(ci)]++; }
+              else if (role == 1) { dst = &ma.h_edit_layers; cnt_edit[static_cast<std::size_t>(ci)]++; }
+              else { dst = &ma.h_generate_layers; cnt_gen[static_cast<std::size_t>(ci)]++; }
+              for (int d = 0; d < T; ++d) {
+                const float* src = batch.data.data() + (static_cast<std::size_t>(pi) * T + d) * H;
+                float* out = dst->data() + (static_cast<std::size_t>(d) * C + ci) * H;
+                for (int h = 0; h < H; ++h) out[h] += src[h];
+              }
+            }
+            ma.h_layers.assign(tch, 0.0f);
             for (int d = 0; d < T; ++d) {
-              std::copy_n(batch.data.data() + (static_cast<std::size_t>(c) * T + d) * H, H,
-                          ma.h_layers.data() + (static_cast<std::size_t>(d) * C + c) * H);
+              for (int ci = 0; ci < C; ++ci) {
+                const std::size_t off = (static_cast<std::size_t>(d) * C + ci) * H;
+                const float id = cnt_def[static_cast<std::size_t>(ci)] > 0 ? 1.0f / cnt_def[static_cast<std::size_t>(ci)] : 0.0f;
+                const float ie = cnt_edit[static_cast<std::size_t>(ci)] > 0 ? 1.0f / cnt_edit[static_cast<std::size_t>(ci)] : 0.0f;
+                const float ig = cnt_gen[static_cast<std::size_t>(ci)] > 0 ? 1.0f / cnt_gen[static_cast<std::size_t>(ci)] : 0.0f;
+                for (int h = 0; h < H; ++h) {
+                  ma.h_define_layers[off + h] *= id;
+                  ma.h_edit_layers[off + h] *= ie;
+                  ma.h_generate_layers[off + h] *= ig;
+                  // Primary operational brane centroid = mean(edit, generate)
+                  ma.h_layers[off + h] = 0.5f * (ma.h_edit_layers[off + h] + ma.h_generate_layers[off + h]);
+                }
+              }
+            }
+          } else {
+            // Legacy single-prompt transpose [C, T, H] -> [T, C, H]
+            ma.h_layers.resize(tch);
+            for (int c = 0; c < C && c < batch.num_items; ++c) {
+              for (int d = 0; d < T; ++d) {
+                std::copy_n(batch.data.data() + (static_cast<std::size_t>(c) * T + d) * H, H,
+                            ma.h_layers.data() + (static_cast<std::size_t>(d) * C + c) * H);
+              }
             }
           }
           // Save reusable native .npz cache
           std::unordered_map<std::string, NpyArray> cache_out;
           cache_out["H_layers"] = NpyArray::from_f32({T, C, H}, ma.h_layers.data());
+          if (has_op_roles) {
+            cache_out["H_define"] = NpyArray::from_f32({T, C, H}, ma.h_define_layers.data());
+            cache_out["H_edit"] = NpyArray::from_f32({T, C, H}, ma.h_edit_layers.data());
+            cache_out["H_generate"] = NpyArray::from_f32({T, C, H}, ma.h_generate_layers.data());
+          }
           cache_out["layers"] = NpyArray::from_strings(ma.tap_labels);
           save_npz_atomic(cache_out, cache_npz, false);
 
@@ -345,6 +457,12 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
           if (spill_caches_during_extract) {
             ma.h_layers.clear();
             ma.h_layers.shrink_to_fit();
+            ma.h_define_layers.clear();
+            ma.h_define_layers.shrink_to_fit();
+            ma.h_edit_layers.clear();
+            ma.h_edit_layers.shrink_to_fit();
+            ma.h_generate_layers.clear();
+            ma.h_generate_layers.shrink_to_fit();
           }
         }
 
@@ -376,6 +494,11 @@ std::string XenobraneService::start_build(const XenobraneBuildReq& req) {
             std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
                         static_cast<std::size_t>(C) * H,
                         ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+          }
+          if (has_op_roles) {
+            load_role_slice(npz, "H_define", T, C, H, ma.h_define_layers);
+            load_role_slice(npz, "H_edit", T, C, H, ma.h_edit_layers);
+            load_role_slice(npz, "H_generate", T, C, H, ma.h_generate_layers);
           }
         }
       }
@@ -495,11 +618,21 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
       if (concepts.empty()) throw std::runtime_error("Probe bank contains 0 concepts");
 
       const int C = static_cast<int>(concepts.size());
+      bool has_op_roles = false;
+      for (const auto& c : concepts) {
+        if (c.has_operational_roles()) {
+          has_op_roles = true;
+          break;
+        }
+      }
+
       update([&](AutobraneBuildJobStatus& st) {
         st.state = "extracting";
         st.concept_count = C;
         st.progress = 0.02;
-        st.stage = "Preparing " + std::to_string(C) + " FHK concepts for " + req.model_id;
+        st.stage = "Preparing " + std::to_string(C) +
+                   (has_op_roles ? " operational sheaf concepts for " : " FHK concepts for ") +
+                   req.model_id;
       });
 
       ModelConceptActivations ma;
@@ -511,6 +644,25 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         ma.display_name = req.model_id;
       }
 
+      auto load_role_slice = [](const std::unordered_map<std::string, NpyArray>& npz,
+                                const char* key, int T, int C_want, int H,
+                                std::vector<float>& dst) {
+        auto it = npz.find(key);
+        if (it == npz.end() || it->second.shape.size() != 3 || it->second.shape[0] != T ||
+            it->second.shape[1] < C_want || it->second.shape[2] != H) {
+          return false;
+        }
+        const int C_full = static_cast<int>(it->second.shape[1]);
+        auto full = it->second.to_f32();
+        dst.resize(static_cast<std::size_t>(T) * C_want * H);
+        for (int d = 0; d < T; ++d) {
+          std::copy_n(full.data() + static_cast<std::size_t>(d) * C_full * H,
+                      static_cast<std::size_t>(C_want) * H,
+                      dst.data() + static_cast<std::size_t>(d) * C_want * H);
+        }
+        return true;
+      };
+
       const auto cache_npz =
           xeno_dir_ / "cache" / (req.model_id + "_" + probe_path.stem().string() + ".npz");
       bool loaded_cache = false;
@@ -518,7 +670,9 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         try {
           auto npz = load_npz(cache_npz);
           const auto& arr = npz.count("H_layers") ? npz.at("H_layers") : npz.at("H_depths");
-          if (arr.shape.size() == 3 && arr.shape[1] >= static_cast<int64_t>(C)) {
+          const bool cache_has_roles =
+              !has_op_roles || (npz.count("H_define") && (npz.count("H_edit") || npz.count("H_generate")));
+          if (cache_has_roles && arr.shape.size() == 3 && arr.shape[1] >= static_cast<int64_t>(C)) {
             const int T = static_cast<int>(arr.shape[0]);
             const int C_full = static_cast<int>(arr.shape[1]);
             const int H = static_cast<int>(arr.shape[2]);
@@ -529,6 +683,11 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
               std::copy_n(full_f32.data() + static_cast<std::size_t>(d) * C_full * H,
                           static_cast<std::size_t>(C) * H,
                           ma.h_layers.data() + static_cast<std::size_t>(d) * C * H);
+            }
+            if (has_op_roles) {
+              load_role_slice(npz, "H_define", T, C, H, ma.h_define_layers);
+              load_role_slice(npz, "H_edit", T, C, H, ma.h_edit_layers);
+              load_role_slice(npz, "H_generate", T, C, H, ma.h_generate_layers);
             }
             if (npz.count("layers")) ma.tap_labels = npz.at("layers").to_strings();
             else if (npz.count("depths")) ma.tap_labels = npz.at("depths").to_strings();
@@ -548,13 +707,37 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         int T = 0;
         int H = 0;
         std::vector<std::string> prompts;
-        prompts.reserve(static_cast<std::size_t>(C));
-        for (const auto& c : concepts) prompts.push_back(c.prompt);
+        std::vector<int> prompt_cid;
+        std::vector<int> prompt_role;
+        if (has_op_roles) {
+          for (int ci = 0; ci < C; ++ci) {
+            const auto& c = concepts[static_cast<std::size_t>(ci)];
+            const auto push_role = [&](const std::vector<std::string>& list, int role) {
+              if (!list.empty()) {
+                for (const auto& p : list) {
+                  prompts.push_back(p);
+                  prompt_cid.push_back(ci);
+                  prompt_role.push_back(role);
+                }
+              } else {
+                prompts.push_back(c.prompt);
+                prompt_cid.push_back(ci);
+                prompt_role.push_back(role);
+              }
+            };
+            push_role(c.define_prompts, 0);
+            push_role(c.edit_prompts, 1);
+            push_role(c.generate_prompts, 2);
+          }
+        } else {
+          prompts.reserve(static_cast<std::size_t>(C));
+          for (const auto& c : concepts) prompts.push_back(c.prompt);
+        }
 
         update([&](AutobraneBuildJobStatus& st) {
           st.progress = 0.04;
           st.stage = "Swapping VRAM -> " + ma.display_name + " & extracting " +
-                     std::to_string(C) + " concepts";
+                     std::to_string(C) + (has_op_roles ? " operational sheaf concepts" : " concepts");
         });
 
         auto batch = coord_.with_model(
@@ -579,17 +762,60 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
         ma.hidden_dim = H;
         ma.tap_blocks = batch.layer_indices;
         ma.tap_labels = batch.layer_labels;
-        ma.h_layers.assign(static_cast<std::size_t>(T) * C * H, 0.0f);
-        for (int i = 0; i < C && i < batch.num_items; ++i) {
+        const std::size_t tch = static_cast<std::size_t>(T) * C * H;
+        if (has_op_roles) {
+          ma.h_define_layers.assign(tch, 0.0f);
+          ma.h_edit_layers.assign(tch, 0.0f);
+          ma.h_generate_layers.assign(tch, 0.0f);
+          std::vector<int> cnt_def(static_cast<std::size_t>(C), 0);
+          std::vector<int> cnt_edit(static_cast<std::size_t>(C), 0);
+          std::vector<int> cnt_gen(static_cast<std::size_t>(C), 0);
+          for (int pi = 0; pi < batch.num_items && pi < static_cast<int>(prompt_cid.size()); ++pi) {
+            const int ci = prompt_cid[static_cast<std::size_t>(pi)];
+            const int role = prompt_role[static_cast<std::size_t>(pi)];
+            std::vector<float>* dst = nullptr;
+            if (role == 0) { dst = &ma.h_define_layers; cnt_def[static_cast<std::size_t>(ci)]++; }
+            else if (role == 1) { dst = &ma.h_edit_layers; cnt_edit[static_cast<std::size_t>(ci)]++; }
+            else { dst = &ma.h_generate_layers; cnt_gen[static_cast<std::size_t>(ci)]++; }
+            for (int d = 0; d < T; ++d) {
+              const float* src = batch.data.data() + (static_cast<std::size_t>(pi) * T + d) * H;
+              float* out = dst->data() + (static_cast<std::size_t>(d) * C + ci) * H;
+              for (int h = 0; h < H; ++h) out[h] += src[h];
+            }
+          }
+          ma.h_layers.assign(tch, 0.0f);
           for (int d = 0; d < T; ++d) {
-            std::copy_n(batch.data.data() + (static_cast<std::size_t>(i) * T + d) * H, H,
-                        ma.h_layers.data() + (static_cast<std::size_t>(d) * C + i) * H);
+            for (int ci = 0; ci < C; ++ci) {
+              const std::size_t off = (static_cast<std::size_t>(d) * C + ci) * H;
+              const float id = cnt_def[static_cast<std::size_t>(ci)] > 0 ? 1.0f / cnt_def[static_cast<std::size_t>(ci)] : 0.0f;
+              const float ie = cnt_edit[static_cast<std::size_t>(ci)] > 0 ? 1.0f / cnt_edit[static_cast<std::size_t>(ci)] : 0.0f;
+              const float ig = cnt_gen[static_cast<std::size_t>(ci)] > 0 ? 1.0f / cnt_gen[static_cast<std::size_t>(ci)] : 0.0f;
+              for (int h = 0; h < H; ++h) {
+                ma.h_define_layers[off + h] *= id;
+                ma.h_edit_layers[off + h] *= ie;
+                ma.h_generate_layers[off + h] *= ig;
+                ma.h_layers[off + h] = 0.5f * (ma.h_edit_layers[off + h] + ma.h_generate_layers[off + h]);
+              }
+            }
+          }
+        } else {
+          ma.h_layers.assign(tch, 0.0f);
+          for (int i = 0; i < C && i < batch.num_items; ++i) {
+            for (int d = 0; d < T; ++d) {
+              std::copy_n(batch.data.data() + (static_cast<std::size_t>(i) * T + d) * H, H,
+                          ma.h_layers.data() + (static_cast<std::size_t>(d) * C + i) * H);
+            }
           }
         }
 
         try {
           std::unordered_map<std::string, NpyArray> cache_out;
           cache_out["H_layers"] = NpyArray::from_f32({T, C, H}, ma.h_layers.data());
+          if (has_op_roles) {
+            cache_out["H_define"] = NpyArray::from_f32({T, C, H}, ma.h_define_layers.data());
+            cache_out["H_edit"] = NpyArray::from_f32({T, C, H}, ma.h_edit_layers.data());
+            cache_out["H_generate"] = NpyArray::from_f32({T, C, H}, ma.h_generate_layers.data());
+          }
           cache_out["layers"] = NpyArray::from_strings(ma.tap_labels);
           save_npz_atomic(cache_out, cache_npz, false);
         } catch (const std::exception& cex) {
@@ -635,7 +861,8 @@ std::string XenobraneService::start_autobrane_build(const AutobranePackBuildReq&
       if (const auto prof = coord_.model_profile(req.model_id);
           !prof || prof->autobrane_pack_path.empty() ||
           !std::filesystem::exists(prof->autobrane_pack_path) ||
-          prof->autobrane_pack_path.parent_path() == out_path.parent_path()) {
+          (prof->autobrane_pack_path.parent_path() == out_path.parent_path() &&
+           prof->autobrane_pack_path.filename().string().find("-native-sae-") == std::string::npos)) {
         coord_.update_model_profile(
             req.model_id, [&](ProfileConfig& p) { p.autobrane_pack_path = out_path; }, true, false);
       }

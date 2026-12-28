@@ -134,7 +134,32 @@ __global__ void mamba2_gated_rmsnorm_kernel(
   __nv_bfloat16* o_row = y_out + static_cast<int64_t>(t) * inter_dim + base;
   const __nv_bfloat16* w_row = norm_weight + base;
 
+  // Cache gated values in registers when group_size <= 2048 (<= 8 floats/thread -> 0 SMEM, 2x fewer silu/expf!).
   __shared__ float smem[256];
+  if (group_size <= 2048) {
+    float g_reg[8];
+    float s2 = 0.0f;
+    int r = 0;
+    for (int i = threadIdx.x; i < group_size; i += blockDim.x) {
+      const float gv = y_row[i] * silu_f32(__bfloat162float(z_row[i]));
+      g_reg[r++] = gv;
+      s2 += gv * gv;
+    }
+    smem[threadIdx.x] = s2;
+    __syncthreads();
+    for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
+      if (threadIdx.x < s) smem[threadIdx.x] += smem[threadIdx.x + s];
+      __syncthreads();
+    }
+    const float inv_rms = rsqrtf(smem[0] / static_cast<float>(group_size) + eps);
+    r = 0;
+    for (int i = threadIdx.x; i < group_size; i += blockDim.x) {
+      const float w = __bfloat162float(w_row[i]);
+      o_row[i] = __float2bfloat16(g_reg[r++] * inv_rms * w);
+    }
+    return;
+  }
+
   float s2 = 0.0f;
   for (int i = threadIdx.x; i < group_size; i += blockDim.x) {
     const float gval = y_row[i] * silu_f32(__bfloat162float(z_row[i]));
@@ -154,6 +179,38 @@ __global__ void mamba2_gated_rmsnorm_kernel(
     o_row[i] = __float2bfloat16(gval * inv_rms * w);
   }
 }
+
+struct Mamba2Scratch {
+  float* d_y_pre = nullptr;
+  std::size_t cap_elems = 0;
+  int dev = -1;
+  ~Mamba2Scratch() {
+    if (d_y_pre) {
+      int prev = 0;
+      cudaGetDevice(&prev);
+      if (dev >= 0) cudaSetDevice(dev);
+      cudaFree(d_y_pre);
+      cudaSetDevice(prev);
+      d_y_pre = nullptr;
+    }
+  }
+  float* ensure(std::size_t elems) {
+    int cur_dev = 0;
+    cudaGetDevice(&cur_dev);
+    if (d_y_pre && cur_dev == dev && elems <= cap_elems) return d_y_pre;
+    if (d_y_pre) {
+      int prev = cur_dev;
+      if (dev >= 0 && dev != cur_dev) cudaSetDevice(dev);
+      cudaFree(d_y_pre);
+      if (dev >= 0 && dev != cur_dev) cudaSetDevice(prev);
+      d_y_pre = nullptr;
+    }
+    cap_elems = elems < 65536 ? 65536 : elems;
+    dev = cur_dev;
+    cudaMalloc(&d_y_pre, cap_elems * sizeof(float));
+    return d_y_pre;
+  }
+};
 
 }  // namespace
 
@@ -177,9 +234,9 @@ void mamba2_ssd_and_gated_norm_bf16(
   const int conv_dim = inter_dim + 2 * p.n_groups * p.state_size;
   const int proj_dim = inter_dim + conv_dim + p.num_heads;
 
-  // Lightweight FP32 intermediate buffer for y_pre_norm [T, inter_dim]
-  float* d_y_pre = nullptr;
-  cudaMallocAsync(&d_y_pre, static_cast<std::size_t>(T) * inter_dim * sizeof(float), stream);
+  // Persistent per-thread scratch eliminates 23x/token cudaMallocAsync + cudaFreeAsync overhead!
+  thread_local Mamba2Scratch scratch;
+  float* d_y_pre = scratch.ensure(static_cast<std::size_t>(T) * inter_dim);
 
   dim3 grid_ssd(p.num_heads, p.head_dim);
   mamba2_ssd_recurrence_kernel<<<grid_ssd, p.state_size, 0, stream>>>(
@@ -189,8 +246,6 @@ void mamba2_ssd_and_gated_norm_bf16(
   dim3 grid_norm(T, p.n_groups);
   mamba2_gated_rmsnorm_kernel<<<grid_norm, 256, 0, stream>>>(
       d_y_pre, in_proj_out, norm_weight, y_out, inter_dim, proj_dim, p.n_groups, p.norm_eps);
-
-  cudaFreeAsync(d_y_pre, stream);
 }
 
 }  // namespace autobrane::kernels

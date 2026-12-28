@@ -28,6 +28,8 @@ class RSLensPack {
 
   void apply_r(int32_t layer, std::span<const float> x, std::span<float> out, bool hub_strip,
                float target_rms) const;
+  void apply_r_batch(int32_t layer, std::span<const float> x_flat, int32_t count,
+                     std::span<float> out_flat, bool hub_strip, float target_rms) const;
   void apply_s(int32_t layer, std::span<const float> x, std::span<float> out, bool hub_strip,
                bool apply_metric = false) const;
   [[nodiscard]] float embed_mean_dot(std::span<const float> q) const noexcept;

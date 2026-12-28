@@ -243,4 +243,113 @@ struct SpaceAtomsResult {
   double elapsed_ms = 0.0;
 };
 
+// ── 5. Full Layer x Token Jacobian Readout Grid & Conceptual Attractions ───────────────────────────
+
+struct JacobianGridTokenProb {
+  int32_t id = 0;
+  std::string text;
+  float prob = 0.0f;
+  float logit = 0.0f;
+};
+
+struct JacobianGridCell {
+  int layer = 0;
+  int pos = 0;
+  float entropy = 0.0f;
+  std::vector<JacobianGridTokenProb> top_k;
+};
+
+struct JacobianGridReq {
+  std::string model_id;
+  std::string prompt;
+  std::string lens = "jacobian";    // "jacobian" (J_l R-pack) | "logit" (direct h_l)
+  int top_k = 10;
+  int generate_tokens = 0;          // Optional greedy continuation (0..32)
+  bool hub_strip = true;
+  int max_positions = 48;
+  int layer_stride = 1;             // 1 => every layer (0..L-1)
+};
+
+struct JacobianGridResult {
+  bool ok = true;
+  std::string error;
+  std::string model_id;
+  std::string lens_requested;       // "jacobian" | "logit"
+  std::string lens_used;            // "jacobian_r_pack" | "logit_direct"
+  bool has_jacobian_pack = false;
+  bool hub_strip = true;
+  uint64_t run_id = 0;
+  int n_prompt = 0;                 // Boundary between prompt and greedy continuation
+  std::string continuation;
+  std::vector<int32_t> token_ids;
+  std::vector<std::string> token_texts;
+  std::vector<int> layers;
+  std::vector<std::string> layer_labels;
+  std::vector<std::string> depth_bands;
+  std::vector<JacobianGridCell> cells;  // [layers.size() * token_ids.size()], row-major (li * T + t)
+  double gen_ms = 0.0;
+  double elapsed_ms = 0.0;
+};
+
+struct JacobianRankReq {
+  std::string model_id;
+  int32_t token_id = -1;
+};
+
+struct JacobianRankResult {
+  bool ok = true;
+  std::string error;
+  int32_t token_id = -1;
+  std::string token_text;
+  int num_layers = 0;
+  int num_pos = 0;
+  std::vector<int32_t> ranks;       // [num_layers * num_pos] 1-based rank
+  std::vector<float> probs;         // [num_layers * num_pos]
+  double elapsed_ms = 0.0;
+};
+
+struct JacobianCellReadSource {
+  int pos = 0;
+  std::string token_text;
+  bool is_self = false;
+  float share = 0.0f;               // [0..1] share of incoming norm sum
+  float norm = 0.0f;                // ||Δ_s||_2
+  std::vector<std::string> carries; // Top J-lens decoded tokens carried from this source
+};
+
+struct JacobianCellReadsReq {
+  std::string model_id;
+  int layer = 0;
+  int pos = 0;
+  std::string scope = "layer";      // "layer" (single-layer l-1->l) | "cumulative" (L0->l)
+  int max_sources = 20;
+};
+
+struct JacobianCellReadsResult {
+  bool ok = true;
+  std::string error;
+  std::string model_id;
+  int layer = 0;
+  int pos = 0;
+  std::string pos_text;
+  std::string scope;
+  std::string method;               // "causal_ablation" | "residual_fallback" | "input_embedding"
+  std::string depth_band;
+  float write_strength = 0.0f;      // ||h_l - h_{l-1}|| / ||h_{l-1}||
+  float self_share = 0.0f;
+  std::vector<JacobianCellReadSource> sources;
+  double elapsed_ms = 0.0;
+};
+
+struct JacobianTokenizeResult {
+  bool ok = true;
+  std::string error;
+  struct Candidate {
+    int32_t id = -1;
+    std::string text;
+    int n_pieces = 1;
+  };
+  std::vector<Candidate> candidates;
+};
+
 }  // namespace autobrane

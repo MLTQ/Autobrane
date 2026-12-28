@@ -5,6 +5,10 @@
         <file alias="StudioButton.qml">StudioButton.qml</file>
         <file alias="StudioTab.qml">StudioTab.qml</file>
         <file alias="SelfiePanel.qml">SelfiePanel.qml</file>
+        <file alias="ConceptViewerOverlay.qml">ConceptViewerOverlay.qml</file>
+        <file alias="MapperReebOverlay.qml">MapperReebOverlay.qml</file>
+        <file alias="ThickBraneOverlay.qml">ThickBraneOverlay.qml</file>
+        <file alias="AttractorPoincareOverlay.qml">AttractorPoincareOverlay.qml</file>
         <file alias="ReadoutPointer.qml">ReadoutPointer.qml</file>
         <file alias="FlightTools.qml">FlightTools.qml</file>
         <file alias="ConceptRow.qml">ConceptRow.qml</file>
@@ -35,6 +39,7 @@
         <file alias="assets/logo_inkling.svg">assets/logo_inkling.svg</file>
         <file alias="assets/logo_choir.svg">assets/logo_choir.svg</file>
         <file alias="assets/logo_nvidia.svg">assets/logo_nvidia.svg</file>
+        <file alias="assets/logo_daughter.svg">assets/logo_daughter.svg</file>
 
         <file alias="assets/ic_power.svg">assets/ic_power.svg</file>
         <file alias="assets/ic_theme.svg">assets/ic_theme.svg</file>

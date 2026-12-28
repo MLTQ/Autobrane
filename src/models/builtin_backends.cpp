@@ -21,6 +21,9 @@
 #ifdef AUTOBRANE_ENABLE_CHOIR
 #include "models/choir/choir_backend.h"
 #endif
+#ifdef AUTOBRANE_ENABLE_DAUGHTER
+#include "models/daughter/daughter_backend.h"
+#endif
 
 namespace autobrane {
 
@@ -47,6 +50,9 @@ void register_builtin_backends() {
 #ifdef AUTOBRANE_ENABLE_CHOIR
   reg.register_family("choir", create_choir_backend);
   reg.register_family("braid", create_choir_backend);
+#endif
+#ifdef AUTOBRANE_ENABLE_DAUGHTER
+  reg.register_family("daughter", create_daughter_backend);
 #endif
 }
 

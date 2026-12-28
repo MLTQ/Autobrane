@@ -14,7 +14,8 @@
   <a href="#gallery">Gallery</a> ·
   <a href="#build--test">Build &amp; Test</a> ·
   <a href="#hardware-baseline--optionality">Hardware</a> ·
-  <a href="docs/high_d_branes_and_living_concept_library.md">Design Notes</a>
+  <a href="docs/high_d_branes_and_living_concept_library.md">Design Notes</a> ·
+  <a href="docs/control_branes.md">Control-Branes</a>
 </p>
 
 ---
@@ -36,7 +37,7 @@
   - **Thought Chain** — Nominates persistent verbal thoughts, verified `ξ` atoms, and 256D Brane probes; runs multi-layer stream knockouts with analytical same-position geometry subtraction and `2×` matched-norm random controls; overlays verified causal arcs directly onto the **3D Autobrane** terrain.
   - **Logit Lens & 3D J-Volume + GPU-JVP Jacobian Lens** — Click-to-pin token rank heatmaps, interactive orbitable 3D `pos × layer × rank` voxel volume with golden probability spine, and singular-value / Lyapunov contraction spectra.
 - **Vocabulary Space & View C (`ξ` Elevation)** — Interactive 262K-token 3D UMAP vocabulary explorer (`A3` / `A3L` / `A2`) with live generation traces plus **View C (`ξ ELEV`)**, lifting non-verbal `ξ` atoms vertically above the 2D verbal floor by their exact cosine distance ($1 - \max_w \cos(\xi, w)$) to the nearest word.
-- **Runtime LoRA & Affect Lab** — Live steering vector banks (load, blend, save, export) and hot-swappable runtime LoRA adapter scaling (starting with Inkling-2 MoE/dense runtime adapters and native HuggingFace download).
+- **Runtime LoRA, Control-Branes & Affect Lab** — Live steering vector banks, hot-swappable runtime LoRA adapter scaling, and training-free **Bures-Wasserstein Optimal-Transport Control-Branes** (`GET/POST /v1/control_brane`, fused CUDA kernel + calibrated drift gate + Studio `CB` drawer & live 3D flow-field quiver overlay; see [Control-Branes report](docs/control_branes.md)).
 
 ---
 

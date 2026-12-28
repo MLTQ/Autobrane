@@ -14,7 +14,7 @@ namespace {
 constexpr std::uint32_t kNone = 0xFFFFFFFFu;
 constexpr std::uint32_t kMaxTopK = 32u;
 constexpr std::uint32_t kGemvWarps = 16u;
-constexpr std::uint32_t kGemvBatch = 6u;
+constexpr std::uint32_t kGemvBatch = 4u;
 
 __device__ __forceinline__ void mma_dfl_bf16_or_f16(
     float c[4], std::uint32_t a0, std::uint32_t a1,
@@ -48,16 +48,6 @@ __device__ __forceinline__ std::uint32_t pack_dfl2(float lo, float hi) {
 #else
   return static_cast<std::uint32_t>(__half_as_ushort(__float2half_rn(lo))) |
          (static_cast<std::uint32_t>(__half_as_ushort(__float2half_rn(hi))) << 16);
-#endif
-}
-
-__device__ __forceinline__ void split_dfl(float x, float& hi, float& lo) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-  hi = __bfloat162float(__float2bfloat16_rn(x));
-  lo = x - hi;
-#else
-  hi = __half2float(__float2half_rn(x));
-  lo = x - hi;
 #endif
 }
 
@@ -306,7 +296,7 @@ __global__ void __launch_bounds__(kGemvWarps * 32) dflash2_gemv_bf16_kernel(
     const float* __restrict__ x,
     float* __restrict__ out,
     std::uint32_t n_rows, std::uint32_t K, std::uint32_t n_tok) {
-  __shared__ float part[kGemvWarps][16][16];
+  __shared__ float part[kGemvWarps][16][17];
   const std::uint32_t lane = threadIdx.x & 31u;
   const std::uint32_t warp = threadIdx.x >> 5;
   const std::uint32_t grp = lane >> 2;
@@ -369,13 +359,10 @@ __global__ void __launch_bounds__(kGemvWarps * 32) dflash2_gemv_bf16_kernel(
 #endif
 #pragma unroll
       for (std::uint32_t oc = 0u; oc < 2u; ++oc) {
-        float h[4], l[4];
-        split_dfl(xv[j][oc][0].x, h[0], l[0]);
-        split_dfl(xv[j][oc][0].y, h[1], l[1]);
-        split_dfl(xv[j][oc][1].x, h[2], l[2]);
-        split_dfl(xv[j][oc][1].y, h[3], l[3]);
-        mma_dfl_bf16_or_f16(c[oc], a0, a1, a2, a3, pack_dfl2(h[0], h[1]), pack_dfl2(h[2], h[3]));
-        mma_dfl_bf16_or_f16(c[oc], a0, a1, a2, a3, pack_dfl2(l[0], l[1]), pack_dfl2(l[2], l[3]));
+        mma_dfl_bf16_or_f16(
+            c[oc], a0, a1, a2, a3,
+            pack_dfl2(xv[j][oc][0].x, xv[j][oc][0].y),
+            pack_dfl2(xv[j][oc][1].x, xv[j][oc][1].y));
       }
     }
   }
@@ -560,8 +547,62 @@ __global__ void __launch_bounds__(256) dflash2_score_lattice_from_step_kernel(
     int top_k, int rank,
     float* __restrict__ out_scores) {
   const int e = static_cast<int>(blockIdx.x);
-  const int c = static_cast<int>(threadIdx.x) & 15;
-  const int p = static_cast<int>(threadIdx.x) >> 4;
+  const int tid = static_cast<int>(threadIdx.x);
+  const int c = tid & 15;
+  const int p = tid >> 4;
+
+  // Fast coalesced shared-memory path for standard DFlash2 (top_k <= 16, rank == 256):
+  // Loads each codebook row ONCE via coalesced 128-bit uint4 instead of 16x uncoalesced 2-byte loads!
+  if (top_k <= 16 && rank == 256) {
+    __shared__ __align__(16) __nv_bfloat16 sm_pred[16][256];
+    __shared__ __align__(16) __nv_bfloat16 sm_succ[16][256];
+    __shared__ __align__(16) float sm_gate[256];
+
+    const int row = tid >> 4;   // 0..15
+    const int chunk = tid & 15; // 0..15 -> 16 BF16s (32 bytes = 2 uint4s) per thread
+    sm_gate[tid] = __ldg(gate_f32 + static_cast<std::size_t>(e) * 256 + tid);
+    if (row < top_k) {
+      const std::int32_t cand_id = cand_ids[e * top_k + row];
+      const uint4* sp = reinterpret_cast<const uint4*>(
+          succ_cb + static_cast<std::size_t>(cand_id) * 256 + chunk * 16);
+      uint4* sd = reinterpret_cast<uint4*>(&sm_succ[row][chunk * 16]);
+      sd[0] = __ldg(sp + 0);
+      sd[1] = __ldg(sp + 1);
+
+      if (e == 0) {
+        if (row == 0) {
+          const std::int32_t pred_id = step->tok[0];
+          const uint4* pp = reinterpret_cast<const uint4*>(
+              pred_cb + static_cast<std::size_t>(pred_id) * 256 + chunk * 16);
+          uint4* pd = reinterpret_cast<uint4*>(&sm_pred[0][chunk * 16]);
+          pd[0] = __ldg(pp + 0);
+          pd[1] = __ldg(pp + 1);
+        }
+      } else {
+        const std::int32_t pred_id = cand_ids[(e - 1) * top_k + row];
+        const uint4* pp = reinterpret_cast<const uint4*>(
+            pred_cb + static_cast<std::size_t>(pred_id) * 256 + chunk * 16);
+        uint4* pd = reinterpret_cast<uint4*>(&sm_pred[row][chunk * 16]);
+        pd[0] = __ldg(pp + 0);
+        pd[1] = __ldg(pp + 1);
+      }
+    }
+    __syncthreads();
+
+    if (c < top_k && p < top_k) {
+      const int pr_row = (e == 0) ? 0 : p;
+      const __nv_bfloat16* pr = sm_pred[pr_row];
+      const __nv_bfloat16* sr = sm_succ[c];
+      float acc = 0.0f;
+#pragma unroll 4
+      for (int r = 0; r < 256; ++r) {
+        acc = fmaf(__bfloat162float(sr[r]), __bfloat162float(pr[r]) * sm_gate[r], acc);
+      }
+      out_scores[(e * top_k + p) * top_k + c] = unary_logits[e * top_k + c] + acc;
+    }
+    return;
+  }
+
   if (c >= top_k || p >= top_k) return;
 
   const std::int32_t pred_id = (e == 0) ? step->tok[0] : cand_ids[(e - 1) * top_k + p];

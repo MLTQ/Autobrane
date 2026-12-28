@@ -32,6 +32,7 @@ option(ENABLE_DEEPSEEK  "Enable DeepSeek-V4.1 backend" ON)
 option(ENABLE_INKLING   "Enable Inkling-2 backend" ON)
 option(ENABLE_CHOIR     "Enable Choir Kotodama/Toroid inference backend" ON)
 option(ENABLE_CASCADE   "Enable NVIDIA Nemotron Cascade 3 backend" ON)
+option(ENABLE_DAUGHTER  "Enable Daughter (EIM-1) Chinese poetry model backend" ON)
 option(ENABLE_SIDECAR   "Compile optional sm_75+ secondary-GPU sidecar kernels" ON)
 
 set(CMAKE_CXX_STANDARD 20)

@@ -360,7 +360,18 @@ inline void launch_rtr_gate_up_swiglu_f32(
   }
 }
 
+__device__ __forceinline__ std::uint32_t rtr_ldg_stream_u32(const std::uint32_t* ptr) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  std::uint32_t v;
+  asm volatile("ld.global.nc.L1::no_allocate.L2::256B.u32 %0, [%1];" : "=r"(v) : "l"(ptr));
+  return v;
+#else
+  return __ldg(ptr);
+#endif
+}
+
 // LM6 6-bit Lloyd-Max GEMV with shared-memory `x_rot` caching (129,280 vocab head!).
+// Uses 4-group (12B = 3x u32) coalesced streaming loads when (K & 15) == 0 -> 4x fewer load ops!
 template <int WARPS_PER_BLOCK = 8, int ROWS_PER_WARP = 4>
 __global__ void lm6_gemv_f32_kernel(
     const std::uint8_t* __restrict__ codes,
@@ -393,18 +404,54 @@ __global__ void lm6_gemv_f32_kernel(
     const int row = base_row + r;
     if (row >= M) break;
     const std::uint8_t* cr = codes + static_cast<std::size_t>(row) * static_cast<std::size_t>(row_bytes);
-    float acc = 0.0f;
-    for (int g = lane; g < n_groups; g += 32) {
-      const int b = g * 3;
-      const std::uint32_t v = static_cast<std::uint32_t>(cr[b]) |
-                              (static_cast<std::uint32_t>(cr[b + 1]) << 8) |
-                              (static_cast<std::uint32_t>(cr[b + 2]) << 16);
-      const float4 xv = sm_x4[g];
-      acc = fmaf(sm_lut[v & 63u], xv.x, acc);
-      acc = fmaf(sm_lut[(v >> 6) & 63u], xv.y, acc);
-      acc = fmaf(sm_lut[(v >> 12) & 63u], xv.z, acc);
-      acc = fmaf(sm_lut[(v >> 18) & 63u], xv.w, acc);
+    float acc0 = 0.0f, acc1 = 0.0f;
+    if ((K & 15) == 0) {
+      const std::uint32_t* cr32 = reinterpret_cast<const std::uint32_t*>(cr);
+      const int n_chunks = n_groups >> 2;
+      for (int c = lane; c < n_chunks; c += 32) {
+        const std::uint32_t w0 = rtr_ldg_stream_u32(cr32 + c * 3 + 0);
+        const std::uint32_t w1 = rtr_ldg_stream_u32(cr32 + c * 3 + 1);
+        const std::uint32_t w2 = rtr_ldg_stream_u32(cr32 + c * 3 + 2);
+        const std::uint32_t v0 = w0 & 0xFFFFFFu;
+        const std::uint32_t v1 = (w0 >> 24) | ((w1 & 0xFFFFu) << 8);
+        const std::uint32_t v2 = (w1 >> 16) | ((w2 & 0xFFu) << 16);
+        const std::uint32_t v3 = w2 >> 8;
+        const int g0 = c << 2;
+        const float4 xa = sm_x4[g0 + 0];
+        const float4 xb = sm_x4[g0 + 1];
+        const float4 xc = sm_x4[g0 + 2];
+        const float4 xd = sm_x4[g0 + 3];
+        acc0 = fmaf(sm_lut[v0 & 63u], xa.x, acc0);
+        acc1 = fmaf(sm_lut[(v0 >> 6) & 63u], xa.y, acc1);
+        acc0 = fmaf(sm_lut[(v0 >> 12) & 63u], xa.z, acc0);
+        acc1 = fmaf(sm_lut[(v0 >> 18) & 63u], xa.w, acc1);
+        acc0 = fmaf(sm_lut[v1 & 63u], xb.x, acc0);
+        acc1 = fmaf(sm_lut[(v1 >> 6) & 63u], xb.y, acc1);
+        acc0 = fmaf(sm_lut[(v1 >> 12) & 63u], xb.z, acc0);
+        acc1 = fmaf(sm_lut[(v1 >> 18) & 63u], xb.w, acc1);
+        acc0 = fmaf(sm_lut[v2 & 63u], xc.x, acc0);
+        acc1 = fmaf(sm_lut[(v2 >> 6) & 63u], xc.y, acc1);
+        acc0 = fmaf(sm_lut[(v2 >> 12) & 63u], xc.z, acc0);
+        acc1 = fmaf(sm_lut[(v2 >> 18) & 63u], xc.w, acc1);
+        acc0 = fmaf(sm_lut[v3 & 63u], xd.x, acc0);
+        acc1 = fmaf(sm_lut[(v3 >> 6) & 63u], xd.y, acc1);
+        acc0 = fmaf(sm_lut[(v3 >> 12) & 63u], xd.z, acc0);
+        acc1 = fmaf(sm_lut[(v3 >> 18) & 63u], xd.w, acc1);
+      }
+    } else {
+      for (int g = lane; g < n_groups; g += 32) {
+        const int b = g * 3;
+        const std::uint32_t v = static_cast<std::uint32_t>(cr[b]) |
+                                (static_cast<std::uint32_t>(cr[b + 1]) << 8) |
+                                (static_cast<std::uint32_t>(cr[b + 2]) << 16);
+        const float4 xv = sm_x4[g];
+        acc0 = fmaf(sm_lut[v & 63u], xv.x, acc0);
+        acc1 = fmaf(sm_lut[(v >> 6) & 63u], xv.y, acc1);
+        acc0 = fmaf(sm_lut[(v >> 12) & 63u], xv.z, acc0);
+        acc1 = fmaf(sm_lut[(v >> 18) & 63u], xv.w, acc1);
+      }
     }
+    float acc = acc0 + acc1;
 #pragma unroll
     for (int off = 16; off > 0; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
     if (lane == 0) y[row] = acc * __half2float(scales[row]);
@@ -467,52 +514,70 @@ __device__ __forceinline__ void rtr_dot_row_batch_branchless(
     }
 
     if constexpr (CHUNK_BITS == 32) {
-      std::uint32_t w = __ldg(&row_codes[wi]);
+      std::uint32_t w = rtr_ldg_stream_u32(&row_codes[wi]);
 #pragma unroll
-      for (int c = 0; c < 16; ++c) {
-        state = ((state << 2) | (w >> 30)) & 0xFFFu;
-        w <<= 2;
-        const float wv = sm_cb[state];
+      for (int c4 = 0; c4 < 4; ++c4) {
+        state = ((state << 2) | (w >> 30)) & 0xFFFu; w <<= 2; const float w0 = sm_cb[state];
+        state = ((state << 2) | (w >> 30)) & 0xFFFu; w <<= 2; const float w1 = sm_cb[state];
+        state = ((state << 2) | (w >> 30)) & 0xFFFu; w <<= 2; const float w2 = sm_cb[state];
+        state = ((state << 2) | (w >> 30)) & 0xFFFu; w <<= 2; const float w3 = sm_cb[state];
 #pragma unroll
-        for (int t = 0; t < TB; ++t) acc[t] = fmaf(wv, __ldg(&x_ptrs[t][col0 + c]), acc[t]);
+        for (int t = 0; t < TB; ++t) {
+          const float4 xv = __ldg(reinterpret_cast<const float4*>(x_ptrs[t] + col0) + c4);
+          acc[t] = fmaf(w0, xv.x, fmaf(w1, xv.y, fmaf(w2, xv.z, fmaf(w3, xv.w, acc[t]))));
+        }
       }
     } else if constexpr (CHUNK_BITS == 64) {
-      const uint2 w01 = __ldg(reinterpret_cast<const uint2*>(row_codes + wi));
-      std::uint32_t w0 = w01.x;
-      std::uint32_t w1 = w01.y;
+      std::uint32_t w0 = rtr_ldg_stream_u32(row_codes + wi);
+      std::uint32_t w1 = rtr_ldg_stream_u32(row_codes + wi + 1);
 #pragma unroll
-      for (int c = 0; c < 8; ++c) {
-        state = ((state << 4) | (w0 >> 28)) & 0xFFFu;
-        w0 <<= 4;
-        const float wv = sm_cb[state];
+      for (int c4 = 0; c4 < 2; ++c4) {
+        state = ((state << 4) | (w0 >> 28)) & 0xFFFu; w0 <<= 4; const float v0 = sm_cb[state];
+        state = ((state << 4) | (w0 >> 28)) & 0xFFFu; w0 <<= 4; const float v1 = sm_cb[state];
+        state = ((state << 4) | (w0 >> 28)) & 0xFFFu; w0 <<= 4; const float v2 = sm_cb[state];
+        state = ((state << 4) | (w0 >> 28)) & 0xFFFu; w0 <<= 4; const float v3 = sm_cb[state];
 #pragma unroll
-        for (int t = 0; t < TB; ++t) acc[t] = fmaf(wv, __ldg(&x_ptrs[t][col0 + c]), acc[t]);
+        for (int t = 0; t < TB; ++t) {
+          const float4 xv = __ldg(reinterpret_cast<const float4*>(x_ptrs[t] + col0) + c4);
+          acc[t] = fmaf(v0, xv.x, fmaf(v1, xv.y, fmaf(v2, xv.z, fmaf(v3, xv.w, acc[t]))));
+        }
       }
 #pragma unroll
-      for (int c = 8; c < 16; ++c) {
-        state = ((state << 4) | (w1 >> 28)) & 0xFFFu;
-        w1 <<= 4;
-        const float wv = sm_cb[state];
+      for (int c4 = 2; c4 < 4; ++c4) {
+        state = ((state << 4) | (w1 >> 28)) & 0xFFFu; w1 <<= 4; const float v0 = sm_cb[state];
+        state = ((state << 4) | (w1 >> 28)) & 0xFFFu; w1 <<= 4; const float v1 = sm_cb[state];
+        state = ((state << 4) | (w1 >> 28)) & 0xFFFu; w1 <<= 4; const float v2 = sm_cb[state];
+        state = ((state << 4) | (w1 >> 28)) & 0xFFFu; w1 <<= 4; const float v3 = sm_cb[state];
 #pragma unroll
-        for (int t = 0; t < TB; ++t) acc[t] = fmaf(wv, __ldg(&x_ptrs[t][col0 + c]), acc[t]);
+        for (int t = 0; t < TB; ++t) {
+          const float4 xv = __ldg(reinterpret_cast<const float4*>(x_ptrs[t] + col0) + c4);
+          acc[t] = fmaf(v0, xv.x, fmaf(v1, xv.y, fmaf(v2, xv.z, fmaf(v3, xv.w, acc[t]))));
+        }
       }
     } else {
-      const std::uint32_t w0 = __ldg(&row_codes[wi]);
-      const std::uint32_t w1 = (wi + 1 < wpr) ? __ldg(&row_codes[wi + 1]) : 0u;
-      const std::uint32_t w2 = (wi + 2 < wpr) ? __ldg(&row_codes[wi + 2]) : 0u;
+      const std::uint32_t w0 = rtr_ldg_stream_u32(&row_codes[wi]);
+      const std::uint32_t w1 = (wi + 1 < wpr) ? rtr_ldg_stream_u32(&row_codes[wi + 1]) : 0u;
+      const std::uint32_t w2 = (wi + 2 < wpr) ? rtr_ldg_stream_u32(&row_codes[wi + 2]) : 0u;
       const std::uint32_t hi = __funnelshift_l(w1, w0, bo);
       const std::uint32_t lo = __funnelshift_l(w2, w1, bo);
       std::uint64_t buf = (static_cast<std::uint64_t>(hi) << 32) | static_cast<std::uint64_t>(lo);
 #pragma unroll
-      for (int c = 0; c < 16; ++c) {
-        constexpr int s = (PERIOD == 1) ? STEP0 : 0;
-        const int step = (PERIOD == 1) ? s : ((c & 1) == 0 ? STEP0 : STEP1);
-        const std::uint32_t bits = static_cast<std::uint32_t>(buf >> (64 - step));
-        buf <<= step;
-        state = ((state << step) | bits) & 0xFFFu;
-        const float wv = sm_cb[state];
+      for (int c4 = 0; c4 < 4; ++c4) {
+        float wv[4];
 #pragma unroll
-        for (int t = 0; t < TB; ++t) acc[t] = fmaf(wv, __ldg(&x_ptrs[t][col0 + c]), acc[t]);
+        for (int j = 0; j < 4; ++j) {
+          constexpr int s = (PERIOD == 1) ? STEP0 : 0;
+          const int step = (PERIOD == 1) ? s : ((j & 1) == 0 ? STEP0 : STEP1);
+          const std::uint32_t bits = static_cast<std::uint32_t>(buf >> (64 - step));
+          buf <<= step;
+          state = ((state << step) | bits) & 0xFFFu;
+          wv[j] = sm_cb[state];
+        }
+#pragma unroll
+        for (int t = 0; t < TB; ++t) {
+          const float4 xv = __ldg(reinterpret_cast<const float4*>(x_ptrs[t] + col0) + c4);
+          acc[t] = fmaf(wv[0], xv.x, fmaf(wv[1], xv.y, fmaf(wv[2], xv.z, fmaf(wv[3], xv.w, acc[t]))));
+        }
       }
     }
   }
@@ -575,7 +640,22 @@ __global__ void rtr_gemm_slice_f32_kernel(
   }
 }
 
-template <int PERIOD, int STEP0, int STEP1, int TB, int WARPS_PER_BLOCK = 4, int ROWS_PER_WARP = 4>
+struct standard_ptxas_opt {};
+struct cutlass_ptxas_opt {};
+template <bool Enable>
+struct ptxas_opt_tag {
+  using type = standard_ptxas_opt;
+};
+template <>
+struct ptxas_opt_tag<true> {
+  using type = cutlass_ptxas_opt;
+};
+
+// Measured on sm_89: RTR4 (PERIOD=1, STEP0=4, STEP1=4) with TB>=3 gains +7.9% to +16.2%
+// (TB=3: +11.9%, TB=4: +7.9%, TB=5: +9.8%, TB=6: +16.2%, bitwise-identical output).
+// Other rates (and rtr_gemm_slice_f32_kernel) regress or are flat, so kept on standard ptxas.
+template <int PERIOD, int STEP0, int STEP1, int TB, int WARPS_PER_BLOCK = 4, int ROWS_PER_WARP = 4,
+          typename PtxasTag = typename ptxas_opt_tag<(PERIOD == 1 && STEP0 == 4 && STEP1 == 4 && TB >= 3)>::type>
 __global__ void rtr_gate_up_swiglu_slice_f32_kernel(
     const std::uint32_t* __restrict__ w1_codes,
     const __half* __restrict__ w1_scales,
@@ -938,22 +1018,52 @@ __global__ void lm6_gemm_batch_f32_kernel(
     float acc[TB];
 #pragma unroll
     for (int t = 0; t < TB; ++t) acc[t] = 0.0f;
-    for (int g = lane; g < n_groups; g += 32) {
-      const int b = g * 3;
-      const std::uint32_t v = static_cast<std::uint32_t>(cr[b]) |
-                              (static_cast<std::uint32_t>(cr[b + 1]) << 8) |
-                              (static_cast<std::uint32_t>(cr[b + 2]) << 16);
-      const float w0 = sm_lut[v & 63u];
-      const float w1 = sm_lut[(v >> 6) & 63u];
-      const float w2 = sm_lut[(v >> 12) & 63u];
-      const float w3 = sm_lut[(v >> 18) & 63u];
+    if ((K & 15) == 0) {
+      const std::uint32_t* cr32 = reinterpret_cast<const std::uint32_t*>(cr);
+      const int n_chunks = n_groups >> 2;
+      for (int c = lane; c < n_chunks; c += 32) {
+        const std::uint32_t w0 = rtr_ldg_stream_u32(cr32 + c * 3 + 0);
+        const std::uint32_t w1 = rtr_ldg_stream_u32(cr32 + c * 3 + 1);
+        const std::uint32_t w2 = rtr_ldg_stream_u32(cr32 + c * 3 + 2);
+        const std::uint32_t vs[4] = {
+            w0 & 0xFFFFFFu,
+            (w0 >> 24) | ((w1 & 0xFFFFu) << 8),
+            (w1 >> 16) | ((w2 & 0xFFu) << 16),
+            w2 >> 8,
+        };
+        const int g0 = c << 2;
 #pragma unroll
-      for (int t = 0; t < TB; ++t) {
-        const float4 xv = x4_ptrs[t][g];
-        acc[t] = fmaf(w0, xv.x, acc[t]);
-        acc[t] = fmaf(w1, xv.y, acc[t]);
-        acc[t] = fmaf(w2, xv.z, acc[t]);
-        acc[t] = fmaf(w3, xv.w, acc[t]);
+        for (int j = 0; j < 4; ++j) {
+          const std::uint32_t v = vs[j];
+          const float lw0 = sm_lut[v & 63u];
+          const float lw1 = sm_lut[(v >> 6) & 63u];
+          const float lw2 = sm_lut[(v >> 12) & 63u];
+          const float lw3 = sm_lut[(v >> 18) & 63u];
+#pragma unroll
+          for (int t = 0; t < TB; ++t) {
+            const float4 xv = __ldg(&x4_ptrs[t][g0 + j]);
+            acc[t] = fmaf(lw0, xv.x, fmaf(lw1, xv.y, fmaf(lw2, xv.z, fmaf(lw3, xv.w, acc[t]))));
+          }
+        }
+      }
+    } else {
+      for (int g = lane; g < n_groups; g += 32) {
+        const int b = g * 3;
+        const std::uint32_t v = static_cast<std::uint32_t>(cr[b]) |
+                                (static_cast<std::uint32_t>(cr[b + 1]) << 8) |
+                                (static_cast<std::uint32_t>(cr[b + 2]) << 16);
+        const float w0 = sm_lut[v & 63u];
+        const float w1 = sm_lut[(v >> 6) & 63u];
+        const float w2 = sm_lut[(v >> 12) & 63u];
+        const float w3 = sm_lut[(v >> 18) & 63u];
+#pragma unroll
+        for (int t = 0; t < TB; ++t) {
+          const float4 xv = __ldg(&x4_ptrs[t][g]);
+          acc[t] = fmaf(w0, xv.x, acc[t]);
+          acc[t] = fmaf(w1, xv.y, acc[t]);
+          acc[t] = fmaf(w2, xv.z, acc[t]);
+          acc[t] = fmaf(w3, xv.w, acc[t]);
+        }
       }
     }
 #pragma unroll

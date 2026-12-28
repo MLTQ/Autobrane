@@ -617,7 +617,20 @@ __device__ __forceinline__ uint4 load_8_kv_as_mq(const std::uint8_t* head_ptr, s
 //     Draft-Lattice Tree Verification (`anc_mask`), AND DFlash2 bidirectional block attention!
 // ---------------------------------------------------------------------------------------------
 
-template <int MODE_INT, int G>
+// Tag type to selectively opt winning instantiations into ptxas's "cutlass" symbol-name scheduling pass.
+struct standard_ptxas_opt {};
+struct cutlass_ptxas_opt {};
+template <bool Enable>
+struct ptxas_opt_tag {
+  using type = standard_ptxas_opt;
+};
+template <>
+struct ptxas_opt_tag<true> {
+  using type = cutlass_ptxas_opt;
+};
+
+// Measured on sm_89: G == 4 gains +6.1% (BF16, spills 64/52->0/0) and +2.7-2.9% (FP8/Q4, occ 2->3/SM).
+template <int MODE_INT, int G, typename PtxasTag = typename ptxas_opt_tag<G == 4>::type>
 __global__ void __launch_bounds__(G * 32) muse_attn_mq16_splitkv_kernel(AttnKernelParams a) {
   constexpr bool kUsePipe =
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -1324,7 +1337,8 @@ struct AttnSmem {
   float lrow[kAttnWarps][16];
 };
 
-template <int MODE_INT>
+// Measured on sm_89: MODE_INT == 2 (Q4) gains +6.2% (eliminates 12/12B spills); MODE_INT == 0 regresses.
+template <int MODE_INT, typename PtxasTag = typename ptxas_opt_tag<MODE_INT == 2>::type>
 __global__ void __launch_bounds__(256, 2) muse_attn_gqa16_splitkv_kernel(AttnKernelParams a) {
   __shared__ __align__(16) AttnSmem sm;
   const std::uint32_t c = blockIdx.x;
@@ -2011,6 +2025,35 @@ __global__ void __launch_bounds__(256) muse_tree_commit_kv_kernel(
   }
 }
 
+__global__ void __launch_bounds__(256) muse_tree_commit_kv_batch_kernel(
+    const StepState* __restrict__ step,
+    const TreeState* __restrict__ tree,
+    const TreeCommitLayerDesc* __restrict__ descs,
+    std::uint32_t n_kv_heads) {
+  const std::uint32_t c = blockIdx.x;
+  const TreeCommitLayerDesc d = descs[blockIdx.y];
+  const std::uint32_t pos0 = step->pos0;
+  const std::uint32_t n_keep = tree->n_keep;
+  const std::uint32_t words_per_head = d.head_bytes >> 2;
+
+  for (std::uint32_t i = threadIdx.x; i < n_keep * words_per_head; i += 256u) {
+    const std::uint32_t j = i / words_per_head;
+    const std::uint32_t w = i - j * words_per_head;
+    const std::uint32_t node = tree->keep[j];
+    const std::uint32_t pos = pos0 + j;
+    const std::uint32_t slot = d.is_sliding ? (pos % d.capacity) : pos;
+
+    const std::size_t src_off =
+        (static_cast<std::size_t>(node) * n_kv_heads + c) * words_per_head + w;
+    const std::size_t dst_off =
+        (static_cast<std::size_t>(slot) * n_kv_heads + c) * words_per_head + w;
+    reinterpret_cast<std::uint32_t*>(d.kv_k)[dst_off] =
+        reinterpret_cast<const std::uint32_t*>(d.node_k)[src_off];
+    reinterpret_cast<std::uint32_t*>(d.kv_v)[dst_off] =
+        reinterpret_cast<const std::uint32_t*>(d.node_v)[src_off];
+  }
+}
+
 // Per-device cached scratch & capabilities
 struct AttnDeviceInfo {
   float* buf = nullptr;
@@ -2244,8 +2287,11 @@ void muse_attn_gqa16_splitkv(const AttnSplitKvArgs& args, cudaStream_t stream) {
         muse_attn_parallel_slab_kernel<2><<<sgrid, 512, sizeof(ParallelSlabSmem), stream>>>(p);
       }
     } else {
-      // Pick G=8 for 16:1 GQA when n_slice >= 8 and M <= 16 (halves KV reads!), else G=4 (higher CTA count!)
-      const bool use_g8 = (group == 16) && (args.n_tok <= 16) && (n_slice >= 8u);
+      // Pick G=8 for 16:1 GQA on quantized global KV (n_slice>=16) or very wide splits (n_slice>=32),
+      // else G=4 so SWA BF16 at n_slice=16 launches 16x8 = 128 CTAs (100% SM saturation on 4090!).
+      const bool use_g8 =
+          (group == 16) && (args.n_tok <= 16) &&
+          ((eff_mode != 0 && n_slice >= 16u) || (n_slice >= 32u));
       const unsigned int n_q_blk = static_cast<unsigned int>((args.n_tok + 15) / 16);
       if (use_g8) {
         const dim3 mgrid(n_slice, static_cast<unsigned int>(args.n_q_heads / 8), n_q_blk);
@@ -2380,6 +2426,221 @@ void muse_tree_commit_kv(
       static_cast<std::uint32_t>(n_kv_heads),
       static_cast<std::uint32_t>(kv.capacity),
       hb, kv.is_sliding ? 1u : 0u);
+}
+
+void muse_tree_commit_kv_batch(
+    const StepState* step_dev, const TreeState* tree_dev,
+    const TreeCommitLayerDesc* descs_dev, int n_layers, int n_kv_heads,
+    cudaStream_t stream) {
+  if (n_layers <= 0 || n_kv_heads <= 0) return;
+  const dim3 grid(static_cast<unsigned int>(n_kv_heads), static_cast<unsigned int>(n_layers));
+  muse_tree_commit_kv_batch_kernel<<<grid, 256, 0, stream>>>(
+      step_dev, tree_dev, descs_dev, static_cast<std::uint32_t>(n_kv_heads));
+}
+
+namespace {
+
+__global__ void __launch_bounds__(32) muse_extract_qkv_from_y_kernel(
+    const float* __restrict__ y,
+    std::uint64_t y_seg_stride, std::uint32_t y_seg, std::uint32_t y_stride,
+    std::uint32_t q_off, std::uint32_t k_off, std::uint32_t v_off,
+    std::uint32_t n_q_heads, std::uint32_t n_kv_heads, float rms_eps,
+    __nv_bfloat16* __restrict__ q_out,
+    __nv_bfloat16* __restrict__ k_out,
+    __nv_bfloat16* __restrict__ v_out) {
+  const std::uint32_t h = blockIdx.x;
+  const std::uint32_t t = blockIdx.y;
+  const int lane = static_cast<int>(threadIdx.x);
+  const std::uint64_t row_base = static_cast<std::uint64_t>(t) * y_stride;
+
+  if (h < n_q_heads) {
+    const std::uint64_t base = row_base + q_off + h * 128u;
+    float q0 = ld_parts_f(y, y_seg_stride, y_seg, base + lane);
+    float q1 = ld_parts_f(y, y_seg_stride, y_seg, base + lane + 32);
+    float q2 = ld_parts_f(y, y_seg_stride, y_seg, base + lane + 64);
+    float q3 = ld_parts_f(y, y_seg_stride, y_seg, base + lane + 96);
+    const float ss = warp_reduce_sum(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
+    const float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+    __nv_bfloat16* dst = q_out + (static_cast<std::size_t>(t) * n_q_heads + h) * 128u;
+    dst[lane]      = __float2bfloat16(q0 * inv_rms);
+    dst[lane + 32] = __float2bfloat16(q1 * inv_rms);
+    dst[lane + 64] = __float2bfloat16(q2 * inv_rms);
+    dst[lane + 96] = __float2bfloat16(q3 * inv_rms);
+  } else {
+    const std::uint32_t kvh = h - n_q_heads;
+    const std::uint64_t kbase = row_base + k_off + kvh * 128u;
+    float k0 = ld_parts_f(y, y_seg_stride, y_seg, kbase + lane);
+    float k1 = ld_parts_f(y, y_seg_stride, y_seg, kbase + lane + 32);
+    float k2 = ld_parts_f(y, y_seg_stride, y_seg, kbase + lane + 64);
+    float k3 = ld_parts_f(y, y_seg_stride, y_seg, kbase + lane + 96);
+    const float ss = warp_reduce_sum(k0 * k0 + k1 * k1 + k2 * k2 + k3 * k3);
+    const float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+    const std::size_t kv_slot = (static_cast<std::size_t>(t) * n_kv_heads + kvh) * 128u;
+    __nv_bfloat16* kdst = k_out + kv_slot;
+    kdst[lane]      = __float2bfloat16(k0 * inv_rms);
+    kdst[lane + 32] = __float2bfloat16(k1 * inv_rms);
+    kdst[lane + 64] = __float2bfloat16(k2 * inv_rms);
+    kdst[lane + 96] = __float2bfloat16(k3 * inv_rms);
+
+    const std::uint64_t vbase = row_base + v_off + kvh * 128u;
+    __nv_bfloat16* vdst = v_out + kv_slot;
+    vdst[lane]      = __float2bfloat16(ld_parts_f(y, y_seg_stride, y_seg, vbase + lane));
+    vdst[lane + 32] = __float2bfloat16(ld_parts_f(y, y_seg_stride, y_seg, vbase + lane + 32));
+    vdst[lane + 64] = __float2bfloat16(ld_parts_f(y, y_seg_stride, y_seg, vbase + lane + 64));
+    vdst[lane + 96] = __float2bfloat16(ld_parts_f(y, y_seg_stride, y_seg, vbase + lane + 96));
+  }
+}
+
+__global__ void __launch_bounds__(32) muse_qk_norm_inplace_bf16_kernel(
+    __nv_bfloat16* __restrict__ q,
+    __nv_bfloat16* __restrict__ k,
+    std::uint32_t n_q_heads, std::uint32_t n_kv_heads, float rms_eps) {
+  const std::uint32_t h = blockIdx.x;
+  const std::uint32_t t = blockIdx.y;
+  const int lane = static_cast<int>(threadIdx.x);
+  __nv_bfloat16* ptr = (h < n_q_heads)
+                           ? (q + (static_cast<std::size_t>(t) * n_q_heads + h) * 128u)
+                           : (k + (static_cast<std::size_t>(t) * n_kv_heads + (h - n_q_heads)) * 128u);
+  float v0 = __bfloat162float(ptr[lane]);
+  float v1 = __bfloat162float(ptr[lane + 32]);
+  float v2 = __bfloat162float(ptr[lane + 64]);
+  float v3 = __bfloat162float(ptr[lane + 96]);
+  const float ss = warp_reduce_sum(v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3);
+  const float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+  ptr[lane]      = __float2bfloat16(v0 * inv_rms);
+  ptr[lane + 32] = __float2bfloat16(v1 * inv_rms);
+  ptr[lane + 64] = __float2bfloat16(v2 * inv_rms);
+  ptr[lane + 96] = __float2bfloat16(v3 * inv_rms);
+}
+
+__global__ void __launch_bounds__(512) muse_gate_quant_from_bf16_kernel(
+    const __nv_bfloat16* __restrict__ attn_bf16,
+    const float* __restrict__ y,
+    std::uint64_t y_seg_stride, std::uint32_t y_seg, std::uint32_t y_stride,
+    std::int32_t gate_off,
+    std::int8_t* __restrict__ codes,
+    std::int8_t* __restrict__ codes_hi,
+    float* __restrict__ scale,
+    std::int32_t* __restrict__ gsum,
+    std::uint32_t code_stride, std::uint32_t gsum_stride,
+    std::uint32_t n_q_heads, std::uint32_t act16) {
+  __shared__ float sm_red[16];
+  const std::uint32_t tok = blockIdx.x;
+  const std::uint32_t warp = threadIdx.x >> 5;   // 0..15
+  const std::uint32_t lane = threadIdx.x & 31u;  // 0..31
+  const std::uint32_t n_groups = (n_q_heads * 128u) >> 8;
+
+  float reg_v[8];
+  float local_amax = 0.0f;
+
+  if (warp < n_groups) {
+    const std::uint32_t h = warp * 2u + (lane >> 4);
+    const std::uint32_t d0 = (lane & 15u) * 8u;
+    const std::uint64_t idx = static_cast<std::uint64_t>(tok) * n_q_heads * 128u + h * 128u + d0;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) reg_v[j] = __bfloat162float(attn_bf16[idx + j]);
+
+    if (gate_off >= 0 && y != nullptr) {
+      float gate[8];
+      ld8_parts_f(y, y_seg_stride, y_seg,
+                  static_cast<std::uint64_t>(tok) * y_stride +
+                      static_cast<std::uint32_t>(gate_off) + h * 128u + d0,
+                  gate);
+#pragma unroll
+      for (int j = 0; j < 8; ++j) reg_v[j] *= sigmoid_f(gate[j]);
+    }
+#pragma unroll
+    for (int j = 0; j < 8; ++j) local_amax = fmaxf(local_amax, fabsf(reg_v[j]));
+  }
+
+  local_amax = warp_reduce_max_nonneg(local_amax);
+  if (lane == 0u) sm_red[warp] = local_amax;
+  __syncthreads();
+  if (warp == 0u) {
+    float mx = (lane < 16u) ? sm_red[lane] : 0.0f;
+    mx = warp_reduce_max_nonneg(mx);
+    if (lane == 0u) sm_red[0] = mx;
+  }
+  __syncthreads();
+
+  if (warp >= n_groups) return;
+  const float amax = sm_red[0];
+  const float lim = (act16 != 0u) ? 32639.0f : 127.0f;
+  float sc = fmaxf(amax / lim, 5.9604645e-8f);
+  if (act16 == 0u) {
+    sc = __half2float(__float2half_rn(sc));
+    if (isinf(sc)) sc = 65504.0f;
+  }
+  if (threadIdx.x == 0u) scale[tok] = sc;
+
+  const std::int32_t ilim = static_cast<std::int32_t>(lim);
+  unsigned long long lo = 0ull;
+  unsigned long long hi = 0ull;
+  std::int32_t gs = 0;
+#pragma unroll
+  for (int j = 0; j < 8; ++j) {
+    std::int32_t c = __float2int_rn(reg_v[j] / sc);
+    c = max(-ilim, min(ilim, c));
+    gs += c;
+    const std::int32_t l = static_cast<std::int32_t>(static_cast<std::int8_t>(c & 0xFF));
+    lo |= static_cast<unsigned long long>(static_cast<std::uint8_t>(l)) << (8u * j);
+    hi |= static_cast<unsigned long long>(static_cast<std::uint8_t>((c - l) >> 8)) << (8u * j);
+  }
+  const std::uint32_t q = lane & 3u;
+  const std::uint64_t at = static_cast<std::uint64_t>(tok) * code_stride + warp * 256u +
+                           (q & 1u) * 128u + (lane >> 2) * 8u + (q >> 1) * 4u;
+  *reinterpret_cast<std::uint32_t*>(codes + at) = static_cast<std::uint32_t>(lo);
+  *reinterpret_cast<std::uint32_t*>(codes + at + 64u) = static_cast<std::uint32_t>(lo >> 32);
+  if (act16 != 0u) {
+    *reinterpret_cast<std::uint32_t*>(codes_hi + at) = static_cast<std::uint32_t>(hi);
+    *reinterpret_cast<std::uint32_t*>(codes_hi + at + 64u) = static_cast<std::uint32_t>(hi >> 32);
+  }
+  gs = warp_reduce_sum_i(gs);
+  if (lane == 0u) gsum[static_cast<std::uint64_t>(tok) * gsum_stride + warp] = gs;
+}
+
+}  // namespace
+
+void muse_extract_qkv_from_y(
+    const float* y, std::size_t y_seg_stride, int y_seg, int y_stride,
+    int q_off, int k_off, int v_off,
+    int n_tok, int n_q_heads, int n_kv_heads, float rms_eps,
+    __nv_bfloat16* q_out, __nv_bfloat16* k_out, __nv_bfloat16* v_out,
+    cudaStream_t stream) {
+  if (n_tok <= 0) return;
+  const dim3 grid(static_cast<unsigned int>(n_q_heads + n_kv_heads), static_cast<unsigned int>(n_tok));
+  muse_extract_qkv_from_y_kernel<<<grid, 32, 0, stream>>>(
+      y, static_cast<std::uint64_t>(y_seg_stride), static_cast<std::uint32_t>(y_seg),
+      static_cast<std::uint32_t>(y_stride), static_cast<std::uint32_t>(q_off),
+      static_cast<std::uint32_t>(k_off), static_cast<std::uint32_t>(v_off),
+      static_cast<std::uint32_t>(n_q_heads), static_cast<std::uint32_t>(n_kv_heads),
+      rms_eps, q_out, k_out, v_out);
+}
+
+void muse_qk_norm_inplace_bf16(
+    __nv_bfloat16* q, __nv_bfloat16* k,
+    int n_tok, int n_q_heads, int n_kv_heads, float rms_eps,
+    cudaStream_t stream) {
+  if (n_tok <= 0) return;
+  const dim3 grid(static_cast<unsigned int>(n_q_heads + n_kv_heads), static_cast<unsigned int>(n_tok));
+  muse_qk_norm_inplace_bf16_kernel<<<grid, 32, 0, stream>>>(
+      q, k, static_cast<std::uint32_t>(n_q_heads), static_cast<std::uint32_t>(n_kv_heads), rms_eps);
+}
+
+void muse_gate_quant_from_bf16(
+    const __nv_bfloat16* attn_bf16,
+    const float* y, std::size_t y_seg_stride, int y_seg, int y_stride, int gate_off,
+    const ActQuantBufs* quant_out, bool quant_act16,
+    int n_tok, int n_q_heads, cudaStream_t stream) {
+  if (n_tok <= 0 || quant_out == nullptr) return;
+  muse_gate_quant_from_bf16_kernel<<<static_cast<unsigned int>(n_tok), 512, 0, stream>>>(
+      attn_bf16, y, static_cast<std::uint64_t>(y_seg_stride), static_cast<std::uint32_t>(y_seg),
+      static_cast<std::uint32_t>(y_stride), gate_off,
+      quant_out->codes, quant_act16 ? quant_out->codes_hi : nullptr,
+      quant_out->scale, quant_out->gsum,
+      static_cast<std::uint32_t>(quant_out->code_stride),
+      static_cast<std::uint32_t>(quant_out->gsum_stride),
+      static_cast<std::uint32_t>(n_q_heads), quant_act16 ? 1u : 0u);
 }
 
 }  // namespace mask::kernels

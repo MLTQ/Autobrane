@@ -238,9 +238,12 @@ struct ForwardWorkspace {
   DeviceView ple_sig;              // FP32 [max_T, streams]
   MappedHostBuffer ple_mapped_staging;  // uint8/bf16 [max_T, ple_dim] UVA device-mapped
   MappedHostBuffer ple_ready_flag;      // uint32 [1] UVA async Layer-0 overlap doorbell
+  MappedHostBuffer ctrl_pinned;         // Pinned staging: [tokens[max_T] | pos[max_T] | seq[1] | rope_delta[1]]
   DeviceBuffer ple_expected_seq;        // uint32 [1] expected sequence number for GPU acquire-spin
   std::uint32_t ple_seq_counter = 0;
   std::vector<std::uint32_t> ple_row_ids;
+  bool has_ablation_active = false;
+  bool has_lex_active = false;
 
   // MTP scratch.
   DeviceBuffer mtp_emb;       // BF16 [1, H]
@@ -330,6 +333,23 @@ struct ForwardWorkspace {
   DeviceBuffer ablate_betas_dev;      // FP32 [kMaxAblate] ablation strength beta_k
   DeviceBuffer ablate_smasks_dev;     // uint32 [kMaxAblate] active GR stream bitmasks
   DeviceBuffer ablate_layer_mask_dev; // uint32 [L] per-layer bitmask of active slots (0 = no-op)
+  // State-dependent Control-Brane dynamical operator (CUDA-graph safe via cb_global_scale_dev).
+  struct ControlBraneLayerGpu {
+    std::int32_t layer = -1;
+    std::int32_t rank = 0;
+    bool nonlinear = false;
+    float layer_scale = 1.0f;
+    float max_rms_ratio = 0.25f;
+    float gate_b = 0.0f;
+    DeviceBuffer mu;
+    DeviceBuffer A;
+    DeviceBuffer c;
+    DeviceBuffer B_T;
+    DeviceBuffer bias;
+    DeviceBuffer gate_w;
+  };
+  DeviceBuffer cb_global_scale_dev;   // FP32 [1] global gain (0.0f = bypass)
+  std::vector<ControlBraneLayerGpu> cb_layers;
   DeviceBuffer lex_ids_dev;     // int32 [kMaxLexRules]
   DeviceBuffer lex_biases_dev;  // FP32 [kMaxLexRules]
   DeviceBuffer lex_count_dev;   // int32 [1]

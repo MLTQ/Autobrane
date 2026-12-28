@@ -582,8 +582,172 @@ int main() {
       assert(p_old.layout_fidelity.empty() && p_old.layout_fidelity_wide.empty());
       assert(p_old.mean_layout_fidelity == 0.0f && p_old.mean_layout_fidelity_wide == 0.0f);
       assert(p_old.variance_captured == 0.0f && p_old.effective_rank == 0.0f);
+      assert(p_old.brane_kind == "static_anchor");
+      assert(p_old.mating_honesty.empty() && p_old.mean_mating_honesty < 0.0f);
       std::filesystem::remove_all(tmp);
       std::cout << "[PASS] xbrn_v1_legacy_backward_compat\n";
+    }
+
+    // 5h. Operational 3-role Sheafbrane: operational W_PK + Mating Honesty + XBRN v1/v2 round-trip
+    {
+      const auto tmp = std::filesystem::temp_directory_path() / "autobrane_test_sheafbrane_v3";
+      std::filesystem::remove_all(tmp);
+      std::filesystem::create_directories(tmp);
+
+      // Verify 3-role probe bank JSON parsing
+      const auto probe_path = tmp / "op_probe.json";
+      {
+        std::ofstream ofs(probe_path);
+        ofs << R"({
+          "domains": [{"name": "Logic", "color": "#38bdf8"}, {"name": "Rhetoric", "color": "#f472b6"}],
+          "concepts": [
+            {"name": "C0", "domain_id": 0, "prompt": "Anchor 0",
+             "define_prompts": ["Define C0 a", "Define C0 b"],
+             "edit_prompts": ["Edit C0"],
+             "generate_prompts": ["Generate C0"]},
+            {"name": "C1", "domain_id": 1, "prompt": "Anchor 1",
+             "roles": {"define": ["Define C1"], "edit": ["Edit C1"], "generate": ["Generate C1"]}}
+          ]
+        })";
+      }
+      std::vector<DomainMeta> parsed_doms;
+      std::vector<ConceptMeta> parsed_concepts;
+      load_probe_bank_json(probe_path, 0, parsed_doms, parsed_concepts);
+      assert(parsed_concepts.size() == 2);
+      assert(parsed_concepts[0].has_operational_roles());
+      assert(parsed_concepts[0].define_prompts.size() == 2);
+      assert(parsed_concepts[0].edit_prompts.size() == 1);
+      assert(parsed_concepts[0].generate_prompts.size() == 1);
+      assert(parsed_concepts[1].has_operational_roles());
+      assert(parsed_concepts[1].define_prompts.size() == 1);
+
+      // Construct synthetic 2-model operational fibers (C=24 concepts, 3 domains, H=64, T=2):
+      // Model A ("coherent") has clean orthogonal operational lift + consistent relational structure across roles;
+      // Model B ("potemkin") echoes declarative anchors on half of concepts and scrambles operational geometry!
+      const int Cs = 24, Hs = 64, Ts = 2, Ks = 12;
+      std::vector<DomainMeta> s_doms = {
+          {"Game Theory", "#38bdf8", 0, 0},
+          {"Literature", "#f472b6", 0, 0},
+          {"Psych Bias", "#fbbf24", 0, 0},
+      };
+      std::vector<ConceptMeta> s_concepts(static_cast<std::size_t>(Cs));
+      for (int c = 0; c < Cs; ++c) {
+        s_concepts[static_cast<std::size_t>(c)].id = c;
+        s_concepts[static_cast<std::size_t>(c)].name = "Concept_" + std::to_string(c);
+        s_concepts[static_cast<std::size_t>(c)].full_name = "Concept_" + std::to_string(c);
+        s_concepts[static_cast<std::size_t>(c)].domain_id = c % 3;
+        s_concepts[static_cast<std::size_t>(c)].prompt = "Explain Concept_" + std::to_string(c);
+      }
+
+      std::mt19937 rng_s(2026);
+      std::normal_distribution<float> nd(0.0f, 1.0f);
+      // Shared low-rank latent semantic basis B [Cs, 8] + two orthogonal subspaces in R^64:
+      // dims [0..31] = declarative subspace, dims [32..63] = operational lift subspace (OOB h_perp!).
+      std::vector<float> lat_sem(static_cast<std::size_t>(Cs) * 8);
+      for (int c = 0; c < Cs; ++c) {
+        for (int r = 0; r < 8; ++r) {
+          lat_sem[static_cast<std::size_t>(c) * 8 + r] =
+              ((r == (c % 3)) ? 2.5f : 0.0f) + nd(rng_s) * 0.6f;
+        }
+      }
+      std::vector<float> W_def(8 * 32), W_op(8 * 32);
+      for (auto& v : W_def) v = nd(rng_s) * 0.35f;
+      for (auto& v : W_op) v = nd(rng_s) * 0.35f;
+
+      auto make_model = [&](const std::string& id, bool is_potemkin) {
+        ModelConceptActivations ma;
+        ma.model_id = id;
+        ma.display_name = id;
+        ma.theme_hex = is_potemkin ? "#ef4444" : "#10b981";
+        ma.hidden_dim = Hs;
+        ma.tap_blocks = {0, 1};
+        ma.tap_labels = {"L0", "L1"};
+        const std::size_t tch = static_cast<std::size_t>(Ts) * Cs * Hs;
+        ma.h_define_layers.assign(tch, 0.0f);
+        ma.h_edit_layers.assign(tch, 0.0f);
+        ma.h_generate_layers.assign(tch, 0.0f);
+        // Deliberately leave ma.h_layers empty to verify build_consensus synthesizes operational h_layers!
+        for (int d = 0; d < Ts; ++d) {
+          for (int c = 0; c < Cs; ++c) {
+            const std::size_t off = (static_cast<std::size_t>(d) * Cs + c) * Hs;
+            for (int h = 0; h < 32; ++h) {
+              float vd = 0.0f, vo = 0.0f;
+              for (int r = 0; r < 8; ++r) {
+                const float z = lat_sem[static_cast<std::size_t>(c) * 8 + r];
+                vd += z * W_def[static_cast<std::size_t>(r) * 32 + h];
+                vo += z * W_op[static_cast<std::size_t>(r) * 32 + h];
+              }
+              ma.h_define_layers[off + h] = vd + nd(rng_s) * 0.08f;
+              ma.h_define_layers[off + 32 + h] = nd(rng_s) * 0.08f;
+              if (!is_potemkin) {
+                // Coherent model: rotates cleanly into operational OOB subspace [32..63] preserving relational geometry!
+                ma.h_edit_layers[off + h] = vd * 0.15f + nd(rng_s) * 0.08f;
+                ma.h_edit_layers[off + 32 + h] = vo + nd(rng_s) * 0.08f;
+                ma.h_generate_layers[off + h] = vd * 0.15f + nd(rng_s) * 0.08f;
+                ma.h_generate_layers[off + 32 + h] = vo + nd(rng_s) * 0.08f;
+              } else {
+                // Potemkin model: echoes declarative vector + adds unglued noise in edit/generate
+                ma.h_edit_layers[off + h] = vd * 0.90f + nd(rng_s) * 0.70f;
+                ma.h_edit_layers[off + 32 + h] = nd(rng_s) * 0.70f;
+                ma.h_generate_layers[off + h] = vd * 0.90f + nd(rng_s) * 0.70f;
+                ma.h_generate_layers[off + 32 + h] = nd(rng_s) * 0.70f;
+              }
+            }
+          }
+        }
+        return ma;
+      };
+
+      std::vector<ModelConceptActivations> sheaf_models = {
+          make_model("coherent_a", false),
+          make_model("coherent_b", false),
+          make_model("potemkin_c", true),
+      };
+      const auto sb = math.build_consensus("sheaf_test", "Operational Sheaf Test", "op_probe.json",
+                                           s_doms, s_concepts, sheaf_models, Ks, 6);
+      assert(sb.brane_kind == "operational_sheaf");
+      assert(sb.mating_honesty.size() == static_cast<std::size_t>(Cs));
+      assert(sb.sheaf_ghost_lon.size() == static_cast<std::size_t>(Cs));
+      assert(sb.sheaf_ghost_lat.size() == static_cast<std::size_t>(Cs));
+      assert(sb.mean_mating_honesty > 0.0f && sb.mean_mating_honesty < 1.0f);
+      // Coherent models must strictly beat the Potemkin model on Mating Honesty & Anti-Echo Lift!
+      assert(sb.members[0].mean_mating_honesty > sb.members[2].mean_mating_honesty + 0.12f);
+      assert(sb.members[1].mean_mating_honesty > sb.members[2].mean_mating_honesty + 0.12f);
+      assert(sb.members[0].mean_anti_echo_lift > sb.members[2].mean_anti_echo_lift + 0.25f);
+      assert(sb.members[0].mean_sheaf_gluing > sb.members[2].mean_sheaf_gluing + 0.15f);
+
+      // Verify XBRN v2 & XBRN v1 round-trip serialization of Mating Honesty & Sheaf Ghosts
+      const auto v2p = tmp / "sheaf.xbrn2";
+      save_xbrn_v2(sb, v2p);
+      const auto lv2 = load_xbrn_v2(v2p);
+      assert(lv2.brane_kind == "operational_sheaf");
+      assert(lv2.mating_honesty.size() == static_cast<std::size_t>(Cs));
+      assert(lv2.sheaf_ghost_lon.size() == static_cast<std::size_t>(Cs));
+      assert(std::fabs(lv2.mean_mating_honesty - sb.mean_mating_honesty) < 1e-4f);
+      assert(std::fabs(lv2.members[0].mean_mating_honesty - sb.members[0].mean_mating_honesty) < 1e-4f);
+      for (int c = 0; c < Cs; ++c) {
+        assert(std::fabs(lv2.mating_honesty[c] - sb.mating_honesty[c]) < 0.01f);
+        assert(std::fabs(lv2.sheaf_ghost_lon[c] - sb.sheaf_ghost_lon[c]) < 1e-3f);
+        assert(std::fabs(lv2.sheaf_ghost_lat[c] - sb.sheaf_ghost_lat[c]) < 1e-3f);
+      }
+
+      const auto v1 = XenobraneMath::extract_v1_pack(sb, 0);
+      assert(v1.brane_kind == "operational_sheaf");
+      assert(v1.mating_honesty.size() == static_cast<std::size_t>(Cs));
+      const auto v1p = tmp / "coherent_a.bin";
+      save_xbrn_v1(v1, v1p);
+      const auto lv1 = load_xbrn_v1(v1p);
+      assert(lv1.brane_kind == "operational_sheaf");
+      assert(lv1.mating_honesty.size() == static_cast<std::size_t>(Cs));
+      assert(lv1.sheaf_ghost_lon.size() == static_cast<std::size_t>(Cs));
+      assert(std::fabs(lv1.mean_mating_honesty - v1.mean_mating_honesty) < 1e-4f);
+
+      std::filesystem::remove_all(tmp);
+      std::cout << "[PASS] operational_sheafbrane_mating_honesty_roundtrip (coherent="
+                << sb.members[0].mean_mating_honesty << ", potemkin="
+                << sb.members[2].mean_mating_honesty << ", lift="
+                << sb.members[0].mean_anti_echo_lift << " vs "
+                << sb.members[2].mean_anti_echo_lift << ")\n";
     }
   }
 

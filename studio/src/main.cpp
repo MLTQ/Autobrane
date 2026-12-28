@@ -11,6 +11,10 @@
 
 #include "autobrane_flight.h"
 #include "autobrane_tile.h"
+#include "concept_brane.h"
+#include "mapper_reeb.h"
+#include "thick_brane.h"
+#include "attractor_poincare.h"
 #include "strand_tile.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
@@ -92,6 +96,11 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
     qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
     qmlRegisterType<StrandBraneTileItem>("Autobrane", 1, 0, "StrandBraneTile");
+    qmlRegisterType<ConceptBraneItem>("Autobrane", 1, 0, "ConceptBraneItem");
+    qmlRegisterType<MapperReebItem>("Autobrane", 1, 0, "MapperReebItem");
+    qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
+    qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
+    qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());

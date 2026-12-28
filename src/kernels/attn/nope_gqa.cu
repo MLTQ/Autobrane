@@ -78,8 +78,20 @@ __global__ void nope_kv_append_fp8_kernel(
   }
 }
 
+struct standard_ptxas_opt {};
+struct cutlass_ptxas_opt {};
+template <bool Enable>
+struct ptxas_opt_tag {
+  using type = standard_ptxas_opt;
+};
+template <>
+struct ptxas_opt_tag<true> {
+  using type = cutlass_ptxas_opt;
+};
+
 // One warp per (t, q_head) with 4 dims per lane (head_dim = 128), online softmax in FP32.
-template <bool kUseFp8>
+// Measured on sm_89: FP8 KV gains +12.8%, while BF16 regresses -2.1%; opt-in only for FP8 KV.
+template <bool kUseFp8, typename PtxasTag = typename ptxas_opt_tag<kUseFp8>::type>
 __global__ void nope_gqa_attn_kernel(
     const __nv_bfloat16* __restrict__ q,
     const void* __restrict__ k_cache_raw,

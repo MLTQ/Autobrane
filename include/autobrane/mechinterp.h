@@ -34,6 +34,38 @@ struct SculptLockSpec {
   bool pending_exact_refine = false;
 };
 
+// State-dependent dynamical control field operating inside the 256D Plato's Key / Xenobrane subspace:
+//   r_h   = RMS(h),   h_hat = (h - mu) / r_h
+//   u     = c + A @ h_hat                   (rank R <= 64; A = M1 @ W_PK^T)
+//   u'    = silu(u) if nonlinear else u
+//   g     = sigmoid(dot(gate_w, h_hat) + gate_b) if has_gate else 1.0
+//   delta = bias + B_T^T @ u'               (B_T is [R, H] row-major; B = W_PK^+ @ M2)
+//   h    += (scale * layer_scale * g * r_h * min(1, max_rms_ratio / (RMS(delta) + eps))) * delta
+struct ControlBraneLayerSpec {
+  int layer = 0;
+  int hidden_dim = 0;
+  int rank = 0;                    // 0..64 (0 = bias-only static pin for strict A/B)
+  bool nonlinear = false;          // false = Linear Brane-LoRA; true = SiLU vector field
+  bool has_gate = false;           // true = scalar sigmoid state gate g(h_hat)
+  float layer_scale = 1.0f;        // Per-layer multiplier
+  float max_rms_ratio = 0.25f;     // Hard RMS-relative perturbation clamp
+  std::vector<float> mu;           // Optional [H] centering mean
+  std::vector<float> A;            // [rank * H] row-major down-projection
+  std::vector<float> c;            // Optional [rank] bottleneck bias
+  std::vector<float> B_T;          // [rank * H] row-major transposed up-projection
+  std::vector<float> bias;         // Optional [H] residual bias
+  std::vector<float> gate_w;       // Optional [H] state-gate weights
+  float gate_b = 0.0f;             // Scalar state-gate bias
+};
+
+struct ControlBraneSpec {
+  std::string name;
+  std::string source;
+  std::string mode;                // "linear" | "gated_field" | "static_pin"
+  float scale = 1.0f;              // Global live gain (0.0 => instant bypass)
+  std::vector<ControlBraneLayerSpec> layers;
+};
+
 struct BranchSteerReq {
   int branch_pos = 0;
   std::string mode = "sustained"; // "sustained" | "impulse"
@@ -88,6 +120,64 @@ struct SelfIEResult {
   std::string verbalization;
   std::vector<int32_t> token_ids;
   double latency_ms = 0.0;
+};
+
+// ── SIMD Super-SelfIE (Hyper-Fast Batched Multi-Position Concept Extraction) ─────────────────────
+
+enum class SuperSelfIEMode : uint8_t {
+  SimdVocab  = 0,  // 1-GEMM batched lm_head + contrastive hub-stripping + GPU/AVX2 top-K (~1-5ms)
+  Hybrid     = 1,  // Instant SIMD vocab for ALL N positions + Patchscopes phrases on top salient basins
+  Patchscope = 2,  // Full prefix-cached Patchscopes verbalization on all deduplicated basins
+};
+
+struct SuperSelfIEReq {
+  std::vector<float> residuals;      // [count * hidden_dim] row-major FP32
+  int count = 0;                     // Number of brane positions N
+  int hidden_dim = 0;                // Model hidden dimension H
+  SuperSelfIEMode mode = SuperSelfIEMode::SimdVocab;
+  int top_k = 6;                     // Clean merged concept tokens per position
+  int max_tokens = 8;                // Max tokens per Patchscope phrase (Hybrid / Patchscope)
+  int inject_layer = -1;             // -1 = backend default
+  int patchscope_limit = 8;          // Max salient basins to verbalize in Hybrid mode
+  float contrastive_alpha = 0.70f;   // Batch-mean logit hub-stripping strength [0..1]
+  float dedup_cos_thresh = 0.94f;    // Pairwise cosine basin deduplication threshold
+  bool subtract_batch_mean = false;  // Peel shared batch centroid from residuals before projection
+  float mean_peel_weight = 0.65f;    // Strength of optional residual mean peeling
+  bool wait_lock = false;
+};
+
+struct SuperSelfIEToken {
+  int32_t token_id = 0;
+  std::string text;
+  float prob = 0.0f;
+  float logit = 0.0f;
+  float contrastive_logit = 0.0f;
+};
+
+struct SuperSelfIEPositionResult {
+  int index = 0;
+  int basin_id = 0;
+  std::string label;             // Best concept label (Patchscope phrase if available, else SIMD label)
+  std::string simd_label;        // Instant atlas-free SIMD vocab concept label
+  std::string patchscope_label;  // Optional Patchscope verbalization for this basin
+  float confidence = 0.0f;       // Top merged token probability mass
+  float entropy = 0.0f;          // Shannon entropy (nats) of contrastive distribution
+  float peak_logit = 0.0f;       // Peak contrastive logit
+  float saliency = 0.0f;         // 1 - cos(rep, batch_centroid)
+  std::vector<SuperSelfIEToken> top_tokens;
+};
+
+struct SuperSelfIEResult {
+  std::vector<SuperSelfIEPositionResult> positions;
+  int unique_basins = 0;
+  int patchscope_decoded = 0;
+  std::string method;            // "simd_contrastive_lm_head" | "hybrid_simd_patchscope" | "simd_patchscope"
+  double prep_ms = 0.0;
+  double gemm_ms = 0.0;
+  double simd_ms = 0.0;
+  double patchscope_ms = 0.0;
+  double total_ms = 0.0;
+  double positions_per_sec = 0.0;
 };
 
 // ── Universal Logit Lens ──────────────────────────────────────────────────────────────────────────

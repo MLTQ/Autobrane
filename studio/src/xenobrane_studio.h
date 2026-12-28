@@ -17,6 +17,9 @@
 #include <cstdint>
 #include <vector>
 
+struct ConceptSpaceSnapshot;
+struct ThickBraneSnapshot;
+
 // Interactive 60 FPS Z-Buffered 3D Flat Cortical Stack / 3D Planet Multi-Model Xenobrane Studio canvas.
 // Features complete LeChatonFat Cortical Stack parity + cross-model Xenobrane capabilities:
 //   - Flat Brane default (wrapGlobe = false) with smooth morph <-> 3D Planet Concentric Shells
@@ -37,8 +40,12 @@ class XenobraneStudioItem : public FlightCanvas {
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY bundleChanged)
     Q_PROPERTY(int kDim READ kDim NOTIFY bundleChanged)
     Q_PROPERTY(double meanLayoutFidelity READ meanLayoutFidelity NOTIFY bundleChanged)
+    Q_PROPERTY(double meanMatingHonesty READ meanMatingHonesty NOTIFY bundleChanged)
+    Q_PROPERTY(bool hasMatingHonesty READ hasMatingHonesty NOTIFY bundleChanged)
+    Q_PROPERTY(QString braneKind READ braneKind NOTIFY bundleChanged)
     Q_PROPERTY(double liveOutOfBrane READ liveOutOfBrane NOTIFY flightChanged)
     Q_PROPERTY(bool showFidelityOverlay READ showFidelityOverlay WRITE setShowFidelityOverlay NOTIFY viewChanged)
+    Q_PROPERTY(bool showMatingOverlay READ showMatingOverlay WRITE setShowMatingOverlay NOTIFY viewChanged)
     Q_PROPERTY(QVariantList memberStats READ memberStats NOTIFY bundleChanged)
     Q_PROPERTY(int numTaps READ numTaps NOTIFY flightChanged)
     Q_PROPERTY(QStringList tapLabels READ tapLabels NOTIFY flightChanged)
@@ -130,6 +137,8 @@ public:
 
     void paint(QPainter *painter) override;
     TileSnapshot buildAutobraneTile(const QString &modelId) const;
+    ConceptSpaceSnapshot buildConceptSnapshot() const;
+    ThickBraneSnapshot extractThickBraneSnapshot(int tapIdx = -1, int maxTokens = 64) const;
 
     QString bundlePath() const { return m_bundlePath; }
     void setBundlePath(const QString &path);
@@ -145,9 +154,22 @@ public:
                    ? double(m_activeAtlas->meanLayoutFidelity)
                    : -1.0;
     }
+    bool hasMatingHonesty() const {
+        return m_activeAtlas && m_activeAtlas->hasMatingHonesty;
+    }
+    double meanMatingHonesty() const {
+        return (m_activeAtlas && m_activeAtlas->hasMatingHonesty)
+                   ? double(m_activeAtlas->meanMatingHonesty)
+                   : -1.0;
+    }
+    QString braneKind() const {
+        return m_activeAtlas ? m_activeAtlas->braneKind : QStringLiteral("static_anchor");
+    }
     double liveOutOfBrane() const { return m_liveOutOfBrane; }
     bool showFidelityOverlay() const { return m_showFidelityOverlay; }
     void setShowFidelityOverlay(bool v);
+    bool showMatingOverlay() const { return m_showMatingOverlay; }
+    void setShowMatingOverlay(bool v);
     QVariantList memberStats() const { return m_memberStats; }
     int numTaps() const;
     QStringList tapLabels() const;
@@ -490,6 +512,7 @@ private:
     std::vector<float> m_coarseAct;     // [kCoarseGrid]
     std::vector<float> m_curZAct;       // [kNGrid] (signed in diff/delta modes, [0..1] in overlay)
     bool m_showFidelityOverlay = false;
+    bool m_showMatingOverlay = false;
     double m_liveOutOfBrane = -1.0;
     QVariantList m_memberStats;
     bool m_curTerrainDiverging = false;

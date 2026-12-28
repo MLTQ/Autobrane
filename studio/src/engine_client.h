@@ -52,6 +52,8 @@ class EngineClient : public QObject {
     Q_PROPERTY(bool autoThink READ autoThink WRITE setAutoThink NOTIFY serverConfigChanged)
     Q_PROPERTY(QVariantMap autoThinkConfig READ autoThinkConfig NOTIFY serverConfigChanged)
     Q_PROPERTY(QVariantMap lastAutoThink READ lastAutoThink NOTIFY serverConfigChanged)
+    Q_PROPERTY(bool dynTemp READ dynTemp WRITE setDynTemp NOTIFY serverConfigChanged)
+    Q_PROPERTY(QVariantMap dynTempConfig READ dynTempConfig NOTIFY serverConfigChanged)
     Q_PROPERTY(bool decisionBusy READ decisionBusy NOTIFY decisionChanged)
     Q_PROPERTY(bool autoThinkProbeBusy READ autoThinkProbeBusy NOTIFY decisionChanged)
     Q_PROPERTY(QVariantMap decisionResult READ decisionResult NOTIFY decisionChanged)
@@ -82,6 +84,8 @@ class EngineClient : public QObject {
     // Lens & Affect busy states
     Q_PROPERTY(bool logitLensBusy READ logitLensBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool jacobianLensBusy READ jacobianLensBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool jacobianCellReadsBusy READ jacobianCellReadsBusy NOTIFY lensBusyChanged)
+    Q_PROPERTY(bool jacobianRanksBusy READ jacobianRanksBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool swapBusy READ swapBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool raceBusy READ raceBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool thoughtChainBusy READ thoughtChainBusy NOTIFY lensBusyChanged)
@@ -90,6 +94,7 @@ class EngineClient : public QObject {
 
     // First-class Per-Model Affect Lab Steering Bank & 3-Way Comparison Probe
     Q_PROPERTY(QVariantMap steeringByModel READ steeringByModel NOTIFY steeringChanged)
+    Q_PROPERTY(QVariantMap steeringRunnersByModel READ steeringRunnersByModel NOTIFY steeringChanged)
     Q_PROPERTY(bool steeringBusy READ steeringBusy NOTIFY steeringChanged)
     Q_PROPERTY(QString steeringStatus READ steeringStatus NOTIFY steeringChanged)
     Q_PROPERTY(double steeringApplyMs READ steeringApplyMs NOTIFY steeringChanged)
@@ -101,6 +106,7 @@ class EngineClient : public QObject {
     // Native C++/CUDA Space Builder Jobs & Single-Model Autobrane Pack Builder
     Q_PROPERTY(QVariantList spaceJobs READ spaceJobs NOTIFY spaceJobsChanged)
     Q_PROPERTY(QVariantList autobraneJobs READ autobraneJobs NOTIFY autobraneJobsChanged)
+    Q_PROPERTY(bool weightMineBusy READ weightMineBusy NOTIFY autobraneJobsChanged)
     Q_PROPERTY(int tapRecordedPackets READ tapRecordedPackets NOTIFY statusChanged)
     Q_PROPERTY(QString tapRecordedModel READ tapRecordedModel NOTIFY statusChanged)
 
@@ -130,6 +136,10 @@ class EngineClient : public QObject {
     // Universal PEFT LoRA Adapter Management (/v1/lora*)
     Q_PROPERTY(QVariantMap loraByModel READ loraByModel NOTIFY loraChanged)
     Q_PROPERTY(bool loraBusy READ loraBusy NOTIFY loraChanged)
+
+    // State-Dependent Control-Brane Management (/v1/control_brane)
+    Q_PROPERTY(QVariantMap controlBraneByModel READ controlBraneByModel NOTIFY controlBraneChanged)
+    Q_PROPERTY(bool controlBraneBusy READ controlBraneBusy NOTIFY controlBraneChanged)
 
 public:
     explicit EngineClient(QObject *parent = nullptr);
@@ -177,6 +187,9 @@ public:
     void setAutoThink(bool v);
     QVariantMap autoThinkConfig() const { return m_autoThinkConfig; }
     QVariantMap lastAutoThink() const { return m_lastAutoThink; }
+    bool dynTemp() const { return m_dynTemp; }
+    void setDynTemp(bool v);
+    QVariantMap dynTempConfig() const { return m_dynTempConfig; }
     bool decisionBusy() const { return m_decisionBusy; }
     bool autoThinkProbeBusy() const { return m_autoThinkProbeBusy; }
     QVariantMap decisionResult() const { return m_decisionResult; }
@@ -204,6 +217,8 @@ public:
 
     bool logitLensBusy() const { return m_logitLensBusy; }
     bool jacobianLensBusy() const { return m_jacobianLensBusy; }
+    bool jacobianCellReadsBusy() const { return m_jacobianCellReadsBusy; }
+    bool jacobianRanksBusy() const { return m_jacobianRanksBusy; }
     bool swapBusy() const { return m_swapBusy; }
     bool raceBusy() const { return m_raceBusy; }
     bool thoughtChainBusy() const { return m_thoughtChainBusy; }
@@ -211,6 +226,7 @@ public:
     QVariantMap affectTriplet() const { return m_affectTriplet; }
 
     QVariantMap steeringByModel() const { return m_steeringByModel; }
+    QVariantMap steeringRunnersByModel() const { return m_steeringRunnersByModel; }
     bool steeringBusy() const { return m_steeringBusy; }
     QString steeringStatus() const { return m_steeringStatus; }
     double steeringApplyMs() const { return m_steeringApplyMs; }
@@ -241,6 +257,8 @@ public:
     QVariantMap choirLinkMass() const { return m_choirLinkMass; }
     QVariantMap loraByModel() const { return m_loraByModel; }
     bool loraBusy() const { return m_loraBusy; }
+    QVariantMap controlBraneByModel() const { return m_controlBraneByModel; }
+    bool controlBraneBusy() const { return m_controlBraneBusy; }
 
     // Polling & Lifecycle
     Q_INVOKABLE void startPolling(int intervalMs = 1800);
@@ -287,6 +305,7 @@ public:
                                       const QString &systemPrompt = {});
     Q_INVOKABLE void clearDecisionPmiCache();
     Q_INVOKABLE void updateAutoThinkConfig(const QVariantMap &patch);
+    Q_INVOKABLE void updateDynTempConfig(const QVariantMap &patch, bool silent = false);
     Q_INVOKABLE void probeAutoThink(const QString &modelId, const QString &prompt,
                                     const QVariantMap &overrides = {});
     Q_INVOKABLE void clearDecisionResult();
@@ -305,10 +324,20 @@ public:
     Q_INVOKABLE void abortChat();
     Q_INVOKABLE void clearChat();
 
-    // Affect Lab & Steering (/v1/steering, /v1/steering/extract)
+    // Affect Lab & Steering (/v1/steering, /v1/steering/extract, /v1/steering/runners|import|export)
     Q_INVOKABLE QVariantList steeringVectorsFor(const QString &modelId) const;
+    Q_INVOKABLE QVariantList steeringRunnersFor(const QString &modelId) const;
     Q_INVOKABLE int steeringActiveCountFor(const QString &modelId) const;
     Q_INVOKABLE void fetchSteering(const QString &modelId);
+    Q_INVOKABLE void fetchSteeringRunners(const QString &modelId);
+    Q_INVOKABLE void importAffectsFromRunner(const QString &modelId, const QString &runnerId,
+                                             bool overwrite = true, bool applyStrengths = false);
+    Q_INVOKABLE void exportAffectsToRunner(const QString &modelId, const QString &runnerId,
+                                           bool overwrite = true, bool writeState = true);
+    Q_INVOKABLE void importAffectsFromPath(const QString &modelId, const QString &path,
+                                           bool overwrite = true);
+    Q_INVOKABLE void exportAffectsToPath(const QString &modelId, const QString &path,
+                                         bool asFolder = false, bool overwrite = true);
     Q_INVOKABLE void updateSteeringSlug(const QString &modelId, const QString &slug,
                                         double strength, int layerStart, int layerEnd,
                                         int streamMask = 7, bool rmsDistributed = true);
@@ -341,10 +370,19 @@ public:
     Q_INVOKABLE void unloadLora(const QString &modelId);
     Q_INVOKABLE void downloadLora(const QString &modelId, const QString &repoId,
                                   const QString &hfToken = {});
+    Q_INVOKABLE QVariantMap controlBraneStateFor(const QString &modelId) const;
+    Q_INVOKABLE QVariantList discoverControlBranes() const;
+    Q_INVOKABLE void fetchControlBrane(const QString &modelId);
+    Q_INVOKABLE void loadControlBraneFile(const QString &modelId, const QString &path,
+                                          double scale = 0.45);
+    Q_INVOKABLE void setControlBraneScale(const QString &modelId, double scale);
+    Q_INVOKABLE void clearControlBrane(const QString &modelId);
     Q_INVOKABLE void startSpaceBuild(const QString &modelId);
     Q_INVOKABLE void pollSpaceJobs();
     Q_INVOKABLE QVariantMap activeSpaceJob(const QString &modelId) const;
     Q_INVOKABLE void startAutobraneBuild(const QString &modelId, int maxConcepts = 10000, int kDim = 256);
+    Q_INVOKABLE void mineNativeWeights(const QString &modelId, int targetConcepts = 8192, int kDim = 256);
+    bool weightMineBusy() const { return m_weightMineBusy; }
     Q_INVOKABLE void pollAutobraneJobs();
     Q_INVOKABLE QVariantMap activeAutobraneJob(const QString &modelId) const;
     Q_INVOKABLE void replayLiveTaps(const QString &modelId, bool notifyIfEmpty = false);
@@ -359,6 +397,14 @@ public:
                                      int srcLayer = 0, int dstLayer = -1, int tokenPos = -1,
                                      int rank = 8, int topK = 8, double epsScale = 1e-3,
                                      bool hubStrip = true);
+    Q_INVOKABLE void runJacobianGrid(const QString &modelId, const QString &prompt,
+                                     const QString &lens = QStringLiteral("jacobian"),
+                                     int topK = 10, int generateTokens = 0,
+                                     bool hubStrip = true, int layerStride = 1);
+    Q_INVOKABLE void fetchJacobianRanks(const QString &modelId, int tokenId);
+    Q_INVOKABLE void fetchJacobianCellReads(const QString &modelId, int layer, int pos,
+                                            const QString &scope = QStringLiteral("layer"));
+    Q_INVOKABLE void tokenizeJacobianPin(const QString &modelId, const QString &text);
 
     // Causal Lens Suite: Swap (Interchange Patching), Logit Race, Thought Chain & Space ξ Atoms
     Q_INVOKABLE void runSwapPatch(const QString &modelId, const QString &donorPrompt,
@@ -501,9 +547,14 @@ signals:
     void xenoChanged();
     void choirChanged();
     void loraChanged();
+    void controlBraneChanged();
 
     void logitLensReady(const QString &modelId, const QVariantMap &result);
     void jacobianLensReady(const QString &modelId, const QVariantMap &result);
+    void jacobianGridReady(const QString &modelId, const QVariantMap &result);
+    void jacobianRanksReady(const QString &modelId, const QVariantMap &result);
+    void jacobianCellReadsReady(const QString &modelId, const QVariantMap &result);
+    void jacobianPinTokenized(const QString &modelId, const QVariantMap &result);
     void swapPatchReady(const QString &modelId, const QVariantMap &result);
     void swapCellInspected(const QString &modelId, const QVariantMap &result);
     void logitRaceReady(const QString &modelId, const QVariantMap &result);
@@ -560,6 +611,10 @@ private:
     QString m_pendingLoadAfterStart;
     QVariantMap m_autoThinkConfig;
     QVariantMap m_lastAutoThink;
+    bool m_dynTemp = false;
+    QVariantMap m_dynTempConfig;
+    quint64 m_dynTempReqSeq = 0;
+    int m_dynTempInFlight = 0;
     bool m_decisionBusy = false;
     bool m_autoThinkProbeBusy = false;
     QVariantMap m_decisionResult;
@@ -567,6 +622,7 @@ private:
     QString m_tapSocketPath = QStringLiteral("/tmp/autobrane-taps.sock");
 
     bool m_connected = false;
+    bool m_weightMineBusy = false;
     bool m_swapping = false;
     QString m_activeModel;
     QString m_activeOperation;
@@ -594,6 +650,9 @@ private:
     QVariantList m_setupJobs;
 
     QPointer<QNetworkReply> m_chatReply;
+    QTimer m_chatFlushTimer;
+    bool m_chatDirty = false;
+    QHash<QString, quint64> m_steeringReqSeq;
     QByteArray m_sseBuf;
     QString m_chatModelId;
     QString m_chatReasoning;
@@ -620,6 +679,9 @@ private:
 
     bool m_logitLensBusy = false;
     bool m_jacobianLensBusy = false;
+    bool m_jacobianCellReadsBusy = false;
+    bool m_jacobianRanksBusy = false;
+    quint64 m_jacCellReadsSeq = 0;
     bool m_swapBusy = false;
     bool m_raceBusy = false;
     bool m_thoughtChainBusy = false;
@@ -627,6 +689,7 @@ private:
     QVariantMap m_affectTriplet;
 
     QVariantMap m_steeringByModel;
+    QVariantMap m_steeringRunnersByModel;
     bool m_steeringBusy = false;
     QString m_steeringStatus;
     double m_steeringApplyMs = -1.0;
@@ -664,6 +727,8 @@ private:
     bool m_choirStateInFlight = false;
     QVariantMap m_loraByModel;
     bool m_loraBusy = false;
+    QVariantMap m_controlBraneByModel;
+    bool m_controlBraneBusy = false;
 
     bool m_statusInFlight = false;
     bool m_hwInFlight = false;

@@ -11,6 +11,10 @@ HEADERS += \
     ../src/brane_atlas.h \
     ../src/brane_palette.h \
     ../src/autobrane_tile.h \
+    ../src/concept_brane.h \
+    ../src/mapper_reeb.h \
+    ../src/thick_brane.h \
+    ../src/attractor_poincare.h \
     ../src/strand_tile.h \
     ../src/autobrane_flight.h \
     ../src/engine_client.h \
@@ -34,6 +38,10 @@ SOURCES += \
     ../src/flight_canvas.cpp \
     ../src/brane_atlas.cpp \
     ../src/autobrane_tile.cpp \
+    ../src/concept_brane.cpp \
+    ../src/mapper_reeb.cpp \
+    ../src/thick_brane.cpp \
+    ../src/attractor_poincare.cpp \
     ../src/strand_tile.cpp \
     ../src/autobrane_flight.cpp \
     ../src/engine_client.cpp \

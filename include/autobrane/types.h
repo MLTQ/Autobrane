@@ -59,10 +59,18 @@ struct GenerateParams {
   bool enable_spec = true;
 };
 
+struct ToolCall {
+  int index = 0;
+  std::string id;
+  std::string name;
+  std::string arguments;  // JSON-encoded object string
+};
+
 struct TokenDelta {
   int32_t token_id = -1;
   std::string text;
   std::string reasoning_text;
+  std::vector<ToolCall> tool_calls;
   bool is_thinking = false;
   float logprob = 0.0f;
   bool has_logprob = false;
@@ -82,6 +90,7 @@ struct GenerateStats {
   std::string finish_reason = "stop";
   std::string full_text;
   std::string full_reasoning;
+  std::vector<ToolCall> tool_calls;
 
   [[nodiscard]] double prefill_tps() const noexcept {
     return prefill_seconds > 1e-6 ? static_cast<double>(prompt_tokens - reused_tokens) / prefill_seconds : 0.0;

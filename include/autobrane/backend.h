@@ -15,6 +15,7 @@
 
 namespace autobrane {
 
+class RSLensPack;
 class TapStreamer;
 
 enum ModelCaps : uint64_t {
@@ -97,12 +98,17 @@ class ModelBackend {
     return out;
   }
   virtual double eval_nll(std::span<const int32_t> tokens) = 0;
+  virtual double eval_nll_from(std::span<const int32_t> tokens, int /*start_pos*/) {
+    return eval_nll(tokens);
+  }
 
   // Universal Mechinterp: Autobrane, Steering, SelfIE, Logit Lens, Jacobian Lens
   virtual ResidualBatch extract_residuals(const ResidualExtractReq& req) = 0;
   virtual SelfIEResult decode_peak(const SelfIEReq& req) = 0;
   virtual void set_steering(const std::vector<SteeringSpec>& specs) = 0;
   virtual void set_sculpt_locks(const std::vector<SculptLockSpec>& locks) = 0;
+  virtual void set_control_brane(const ControlBraneSpec& /*spec*/) {}
+  virtual bool supports_control_brane() const { return false; }
   virtual BranchSteerResult branch_steer(const BranchSteerReq& req) = 0;
   virtual void set_lexotomy(const LexotomySpec& spec) = 0;
   virtual void set_tap_streamer(TapStreamer* streamer) = 0;
@@ -121,6 +127,7 @@ class ModelBackend {
   }
 
   // Optional family extensions
+  virtual const RSLensPack* rs_lens_pack() const { return nullptr; }
   virtual ChoirExtension* choir_ext() { return nullptr; }
   virtual LoopExtension* loop_ext() { return nullptr; }
   virtual LoraExtension* lora_ext() { return nullptr; }

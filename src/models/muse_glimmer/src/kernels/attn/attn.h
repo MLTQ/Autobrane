@@ -161,4 +161,43 @@ void muse_tree_commit_kv(
     const StepState* step_dev, const TreeState* tree_dev,
     const KvLayerView& kv, int n_kv_heads, cudaStream_t stream);
 
+struct TreeCommitLayerDesc {
+  const std::uint8_t* node_k;
+  const std::uint8_t* node_v;
+  std::uint8_t* kv_k;
+  std::uint8_t* kv_v;
+  std::uint32_t capacity;
+  std::uint32_t head_bytes;
+  std::uint32_t is_sliding;
+  std::uint32_t pad;
+};
+
+// Batched single-launch commit across all `n_layers` (replaces 52 sequential 2-CTA launches!).
+void muse_tree_commit_kv_batch(
+    const StepState* step_dev, const TreeState* tree_dev,
+    const TreeCommitLayerDesc* descs_dev, int n_layers, int n_kv_heads,
+    cudaStream_t stream);
+
+// Selective Attention v2 adapters for Muse's 13 global NoPE layers:
+// 1) Extract weightless RMS-normed Q, K and raw V in BF16 from split-K W4A8 `y`.
+void muse_extract_qkv_from_y(
+    const float* y, std::size_t y_seg_stride, int y_seg, int y_stride,
+    int q_off, int k_off, int v_off,
+    int n_tok, int n_q_heads, int n_kv_heads, float rms_eps,
+    __nv_bfloat16* q_out, __nv_bfloat16* k_out, __nv_bfloat16* v_out,
+    cudaStream_t stream);
+
+// 2) Apply weightless RMSNorm in-place to BF16 Q & K (for legacy BF16 target path with Selective KV).
+void muse_qk_norm_inplace_bf16(
+    __nv_bfloat16* q, __nv_bfloat16* k,
+    int n_tok, int n_q_heads, int n_kv_heads, float rms_eps,
+    cudaStream_t stream);
+
+// 3) Apply sigmoid output gate from split-K `y` to BF16 attention output and quantize into `act_`.
+void muse_gate_quant_from_bf16(
+    const __nv_bfloat16* attn_bf16,
+    const float* y, std::size_t y_seg_stride, int y_seg, int y_stride, int gate_off,
+    const ActQuantBufs* quant_out, bool quant_act16,
+    int n_tok, int n_q_heads, cudaStream_t stream);
+
 }  // namespace mask::kernels

@@ -21,8 +21,12 @@ Item {
     property color accentFgCol: "white"
 
     property string selectedSlug: ""
+    property string activeDragSlug: ""
     property string confirmDeleteSlug: ""
     property string filterText: ""
+    property bool showTransferPanel: false
+    property bool transferOverwrite: true
+    property bool showAllRunners: false
 
     readonly property var infoObj: (engine.backends && engine.backends[root.modelId])
                                    ? engine.backends[root.modelId] : ({})
@@ -33,20 +37,102 @@ Item {
         var _dep = engine.steeringByModel
         return engine.steeringVectorsFor(root.modelId)
     }
+    readonly property var allRunners: {
+        var _dep = engine.steeringRunnersByModel
+        return engine.steeringRunnersFor(root.modelId)
+    }
     readonly property int activeCount: {
         var _dep = engine.steeringByModel
         return engine.steeringActiveCountFor(root.modelId)
     }
     readonly property bool hasFieldFocus:
         discoverLabelInput.activeFocus || discoverCueInput.activeFocus ||
-        filterInput.activeFocus || probePromptInput.activeFocus
+        filterInput.activeFocus || probePromptInput.activeFocus ||
+        transferPathInput.activeFocus
 
     Component.onCompleted: {
+        syncAffectModel()
         if (engine.connected) engine.fetchSteering(root.modelId)
     }
 
     onVisibleChanged: {
         if (visible && engine.connected) engine.fetchSteering(root.modelId)
+    }
+
+    onFilterTextChanged: syncAffectModel()
+    onModelIdChanged: syncAffectModel()
+
+    ListModel { id: affectModel }
+
+    function syncAffectModel() {
+        var next = root.filteredVectors() || []
+        var sameOrder = (affectModel.count === next.length)
+        if (sameOrder) {
+            for (var i = 0; i < next.length; ++i) {
+                if (affectModel.get(i).slug !== String(next[i].slug || "")) {
+                    sameOrder = false
+                    break
+                }
+            }
+        }
+        if (sameOrder) {
+            // Update rows in-place so ListView NEVER destroys delegates, cancels drags, or resets contentY!
+            for (var j = 0; j < next.length; ++j) {
+                var item = next[j]
+                var sl = String(item.slug || "")
+                var cur = affectModel.get(j)
+                if (sl !== root.activeDragSlug) {
+                    var ns = Number(item.strength || 0)
+                    if (Math.abs(cur.strength - ns) > 1e-6) affectModel.setProperty(j, "strength", ns)
+                }
+                var nl0 = Number(item.layer_start || 0)
+                var nl1 = Number(item.layer_end !== undefined && item.layer_end >= 0 ? item.layer_end : (root.modelLayers - 1))
+                var nsm = Number(item.stream_mask !== undefined ? item.stream_mask : 7)
+                var nrms = (item.rms_distributed === true)
+                var nsnr = Number(item.snr || 0)
+                var nhd = Number(item.hidden_dim || 0)
+                var nlbl = String(item.label || sl)
+                var nopp = String(item.opposite || "Opposite")
+                var ndesc = String(item.description || "")
+                var nch = String(item.top_channels_str || "")
+                if (cur.layer_start !== nl0) affectModel.setProperty(j, "layer_start", nl0)
+                if (cur.layer_end !== nl1) affectModel.setProperty(j, "layer_end", nl1)
+                if (cur.stream_mask !== nsm) affectModel.setProperty(j, "stream_mask", nsm)
+                if (cur.rms_distributed !== nrms) affectModel.setProperty(j, "rms_distributed", nrms)
+                if (Math.abs(cur.snr - nsnr) > 1e-6) affectModel.setProperty(j, "snr", nsnr)
+                if (cur.hidden_dim !== nhd) affectModel.setProperty(j, "hidden_dim", nhd)
+                if (cur.label !== nlbl) affectModel.setProperty(j, "label", nlbl)
+                if (cur.opposite !== nopp) affectModel.setProperty(j, "opposite", nopp)
+                if (cur.description !== ndesc) affectModel.setProperty(j, "description", ndesc)
+                if (cur.top_channels_str !== nch) affectModel.setProperty(j, "top_channels_str", nch)
+            }
+            return
+        }
+
+        // Structural change (added/removed/filtered): preserve scroll offset
+        var savedY = affectList ? affectList.contentY : 0
+        affectModel.clear()
+        for (var k = 0; k < next.length; ++k) {
+            var it = next[k]
+            var slugStr = String(it.slug || "")
+            affectModel.append({
+                slug: slugStr,
+                label: String(it.label || slugStr),
+                opposite: String(it.opposite || "Opposite"),
+                description: String(it.description || ""),
+                top_channels_str: String(it.top_channels_str || ""),
+                strength: Number(it.strength || 0),
+                snr: Number(it.snr || 0),
+                layer_start: Number(it.layer_start || 0),
+                layer_end: Number(it.layer_end !== undefined && it.layer_end >= 0 ? it.layer_end : (root.modelLayers - 1)),
+                stream_mask: Number(it.stream_mask !== undefined ? it.stream_mask : 7),
+                hidden_dim: Number(it.hidden_dim || 0),
+                rms_distributed: (it.rms_distributed === true)
+            })
+        }
+        if (affectList && savedY > 0) {
+            affectList.contentY = Math.min(savedY, Math.max(0, affectList.contentHeight - affectList.height))
+        }
     }
 
     Timer {
@@ -70,6 +156,7 @@ Item {
             }
         }
         function onSteeringChanged() {
+            syncAffectModel()
             var all = root.allVectors
             if (!all || all.length === 0) { root.selectedSlug = ""; return }
             for (var i = 0; i < all.length; ++i) {
@@ -139,6 +226,18 @@ Item {
                 compact: true
                 onClicked: engine.fetchSteering(root.modelId)
             }
+            StudioButton {
+                text: root.showTransferPanel ? qsTr("Close Import/Export") : qsTr("Import / Export")
+                compact: true
+                active: root.showTransferPanel
+                accent: root.showTransferPanel ? root.accentCol : theme.borderStrong
+                onClicked: {
+                    root.showTransferPanel = !root.showTransferPanel
+                    if (root.showTransferPanel && engine.connected) {
+                        engine.fetchSteeringRunners(root.modelId)
+                    }
+                }
+            }
             Item { Layout.fillWidth: true }
 
             Text {
@@ -161,6 +260,175 @@ Item {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
                     onClicked: engine.resetSteering(root.modelId)
+                }
+            }
+        }
+
+        // ── IMPORT / EXPORT DRAWER (OLD RUNNERS: QWUNNER, LECHATONFAT + FILES/FOLDERS) ───────────
+        Rectangle {
+            visible: root.showTransferPanel
+            Layout.fillWidth: true
+            implicitHeight: transferCol.implicitHeight + 16
+            radius: 0
+            color: root.panelCol
+            border.width: 1
+            border.color: root.accentCol
+
+            ColumnLayout {
+                id: transferCol
+                anchors.left: parent.left; anchors.right: parent.right
+                anchors.top: parent.top; anchors.margins: 8
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        text: qsTr("Import / Export Affects")
+                        font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary
+                    }
+                    Text {
+                        text: qsTr("Sync with old model runners (Qwunner, LeChatonFat) or portable JSON files/folders")
+                        font.pixelSize: 11; color: theme.textMuted
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    // Overwrite toggle chip
+                    Rectangle {
+                        implicitHeight: 22; implicitWidth: overwriteTxt.implicitWidth + 14; radius: 0
+                        color: root.transferOverwrite
+                               ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.20)
+                               : root.cellCol
+                        border.width: 1
+                        border.color: root.transferOverwrite ? root.accentCol : root.borderCol
+                        Text {
+                            id: overwriteTxt
+                            anchors.centerIn: parent
+                            text: root.transferOverwrite ? qsTr("Overwrite: ON") : qsTr("Overwrite: OFF")
+                            font.family: "monospace"; font.pixelSize: 10
+                            color: root.transferOverwrite ? theme.textPrimary : theme.textMuted
+                        }
+                        MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: root.transferOverwrite = !root.transferOverwrite
+                        }
+                    }
+                    StudioButton {
+                        text: root.showAllRunners ? qsTr("Matching runner") : qsTr("All runners")
+                        compact: true
+                        onClicked: root.showAllRunners = !root.showAllRunners
+                    }
+                    StudioButton {
+                        text: qsTr("Rescan")
+                        compact: true
+                        onClicked: engine.fetchSteeringRunners(root.modelId)
+                    }
+                }
+
+                // Legacy runner rows
+                Repeater {
+                    model: {
+                        var list = root.allRunners || []
+                        if (root.showAllRunners) return list
+                        var matched = []
+                        for (var i = 0; i < list.length; ++i) {
+                            if (list[i].matches_model) matched.push(list[i])
+                        }
+                        return matched.length > 0 ? matched : list
+                    }
+                    delegate: Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 34
+                        radius: 0
+                        color: root.cellCol
+                        border.width: 1
+                        border.color: modelData.matches_model ? root.accentCol : root.borderCol
+
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                            spacing: 8
+
+                            Rectangle {
+                                width: 6; height: 6; radius: 0
+                                color: modelData.exists ? theme.emerald : theme.textMuted
+                            }
+                            Text {
+                                text: modelData.display_name || modelData.id
+                                font.pixelSize: 12; font.weight: Font.DemiBold; color: theme.textPrimary
+                            }
+                            Text {
+                                text: (modelData.vectors_dir || "")
+                                font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                                elide: Text.ElideMiddle
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                text: modelData.same_as_autobrane
+                                      ? qsTr("shared dir · %1 vecs").arg(modelData.vector_count || 0)
+                                      : (modelData.exists
+                                         ? qsTr("%1 vecs (%2 new)").arg(modelData.vector_count || 0).arg(modelData.new_count || 0)
+                                         : qsTr("dir not found"))
+                                font.family: "monospace"; font.pixelSize: 10
+                                color: (modelData.new_count || 0) > 0 ? theme.emerald : theme.textMuted
+                            }
+                            StudioButton {
+                                enabled: engine.connected && !engine.steeringBusy && Boolean(modelData.exists) && (modelData.vector_count || 0) > 0
+                                text: qsTr("Import → Autobrane")
+                                compact: true
+                                accent: root.accentCol
+                                onClicked: engine.importAffectsFromRunner(root.modelId, modelData.id, root.transferOverwrite, false)
+                            }
+                            StudioButton {
+                                enabled: engine.connected && !engine.steeringBusy && root.allVectors.length > 0
+                                text: qsTr("Export → %1").arg(modelData.display_name || modelData.id)
+                                compact: true
+                                onClicked: engine.exportAffectsToRunner(root.modelId, modelData.id, root.transferOverwrite, true)
+                            }
+                        }
+                    }
+                }
+
+                // Custom file / folder path import & export
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 26
+                        radius: 0
+                        color: root.cellCol
+                        border.width: 1
+                        border.color: transferPathInput.activeFocus ? root.accentCol : root.borderCol
+                        TextInput {
+                            id: transferPathInput
+                            anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
+                            verticalAlignment: Text.AlignVCenter
+                            enabled: engine.connected && !engine.steeringBusy
+                            font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
+                            selectByMouse: true
+                        }
+                        Text {
+                            anchors.fill: parent; anchors.leftMargin: 7
+                            verticalAlignment: Text.AlignVCenter
+                            visible: transferPathInput.text.length === 0
+                            text: qsTr("Custom file (.json bundle / affect) or folder path (e.g. ~/affects.json or ~/.local/share/qwunner/vectors)")
+                            font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted
+                            elide: Text.ElideRight
+                        }
+                    }
+                    StudioButton {
+                        enabled: engine.connected && !engine.steeringBusy && transferPathInput.text.trim().length > 0
+                        text: qsTr("Import path")
+                        compact: true
+                        onClicked: engine.importAffectsFromPath(root.modelId, transferPathInput.text, root.transferOverwrite)
+                    }
+                    StudioButton {
+                        enabled: engine.connected && !engine.steeringBusy && root.allVectors.length > 0 && transferPathInput.text.trim().length > 0
+                        text: qsTr("Export path")
+                        compact: true
+                        onClicked: engine.exportAffectsToPath(root.modelId, transferPathInput.text, false, root.transferOverwrite)
+                    }
                 }
             }
         }
@@ -336,30 +604,81 @@ Item {
                 anchors.margins: 8
                 clip: true
                 spacing: 7
+                boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                model: {
-                    var _d1 = root.allVectors
-                    var _d2 = root.filterText
-                    return root.filteredVectors()
-                }
+                model: affectModel
 
                 delegate: Rectangle {
                     id: affectCard
-                    required property var modelData
-                    readonly property bool isSel: root.selectedSlug === modelData.slug
-                    readonly property double strengthVal: Number(modelData.strength || 0)
-                    readonly property double minS: modelData.rms_distributed === true ? -1.5 : -2.0
-                    readonly property double maxS: modelData.rms_distributed === true ? 1.5 : 2.0
-                    readonly property int lStart: Number(modelData.layer_start || 0)
-                    readonly property int lEnd: Number(modelData.layer_end !== undefined && modelData.layer_end >= 0 ? modelData.layer_end : (root.modelLayers - 1))
-                    readonly property int sMask: Number(modelData.stream_mask !== undefined ? modelData.stream_mask : 7)
+                    required property int index
+                    required property string slug
+                    required property string label
+                    required property string opposite
+                    required property string description
+                    required property string top_channels_str
+                    required property double strength
+                    required property double snr
+                    required property int layer_start
+                    required property int layer_end
+                    required property int stream_mask
+                    required property int hidden_dim
+                    required property bool rms_distributed
 
-                    width: ListView.view.width
+                    property bool dragging: false
+                    property double dragVal: 0.0
+                    property double lastSentVal: 999.0
+
+                    readonly property bool isSel: root.selectedSlug === slug
+                    readonly property double strengthVal: dragging ? dragVal : strength
+                    readonly property double minS: rms_distributed ? -1.5 : -2.0
+                    readonly property double maxS: rms_distributed ? 1.5 : 2.0
+                    readonly property int lStart: layer_start
+                    readonly property int lEnd: layer_end
+                    readonly property int sMask: stream_mask
+
+                    function formatStrength(v) {
+                        var sign = v > 0.0005 ? "+" : ""
+                        var absV = Math.abs(v)
+                        var needs3 = Math.abs(Math.round(absV * 100.0) - absV * 100.0) > 0.05
+                        return sign + (needs3 ? v.toFixed(3) : v.toFixed(2))
+                    }
+                    function clampStrength(nextVal) {
+                        var clamped = Math.max(affectCard.minS, Math.min(affectCard.maxS, nextVal))
+                        var rounded = Math.round(clamped * 1000.0) / 1000.0
+                        if (Math.abs(rounded) < 0.003) rounded = 0.0
+                        return rounded
+                    }
+                    function commitStrength(nextVal) {
+                        var rounded = clampStrength(nextVal)
+                        root.selectedSlug = affectCard.slug
+                        if (affectCard.index >= 0 && affectCard.index < affectModel.count) {
+                            affectModel.setProperty(affectCard.index, "strength", rounded)
+                        }
+                        affectCard.lastSentVal = rounded
+                        engine.updateSteeringSlug(root.modelId, affectCard.slug,
+                                                  rounded, affectCard.lStart, affectCard.lEnd,
+                                                  affectCard.sMask, affectCard.rms_distributed)
+                    }
+
+                    Timer {
+                        id: dragSendTimer
+                        interval: 45
+                        onTriggered: {
+                            if (affectCard.dragging && Math.abs(affectCard.dragVal - affectCard.lastSentVal) > 1e-5) {
+                                affectCard.lastSentVal = affectCard.dragVal
+                                engine.updateSteeringSlug(root.modelId, affectCard.slug,
+                                                          affectCard.dragVal, affectCard.lStart, affectCard.lEnd,
+                                                          affectCard.sMask, affectCard.rms_distributed)
+                            }
+                        }
+                    }
+
+                    width: ListView.view ? ListView.view.width : parent.width
                     height: isSel ? 132 : 96
                     radius: 0
                     color: isSel ? Qt.tint(root.cellCol, Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.08)) : root.cellCol
                     border.width: 1
-                    border.color: Math.abs(strengthVal) >= 0.02 ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, .42)
+                    border.color: Math.abs(strengthVal) >= 0.004 ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, .42)
                                 : (isSel ? Qt.lighter(root.borderCol, 1.45) : root.borderCol)
 
                     Behavior on height { NumberAnimation { duration: 120 } }
@@ -367,7 +686,7 @@ Item {
                     MouseArea {
                         anchors.fill: parent
                         z: 0
-                        onClicked: root.selectedSlug = affectCard.modelData.slug
+                        onClicked: root.selectedSlug = affectCard.slug
                     }
 
                     ColumnLayout {
@@ -382,13 +701,13 @@ Item {
                             spacing: 7
 
                             Text {
-                                text: affectCard.modelData.label || affectCard.modelData.slug
+                                text: affectCard.label || affectCard.slug
                                 Layout.maximumWidth: root.width * 0.35
                                 elide: Text.ElideRight
                                 font.pixelSize: 15; font.weight: Font.DemiBold; color: theme.textPrimary
                             }
                             Rectangle {
-                                visible: affectCard.modelData.rms_distributed === true
+                                visible: affectCard.rms_distributed
                                 implicitWidth: rmsBadge.implicitWidth + 8; implicitHeight: 16; radius: 0
                                 color: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.16)
                                 border.width: 1; border.color: root.accentCol
@@ -396,20 +715,45 @@ Item {
                             }
                             Text {
                                 text: "L" + affectCard.lStart + "–L" + affectCard.lEnd +
-                                      (Number(affectCard.modelData.snr || 0) > 0 ? ("  ·  SNR " + Number(affectCard.modelData.snr).toFixed(2)) : "") +
-                                      (affectCard.modelData.description ? ("  ·  " + affectCard.modelData.description) : "")
+                                      (affectCard.snr > 0 ? ("  ·  SNR " + affectCard.snr.toFixed(2)) : "") +
+                                      (affectCard.description.length > 0 ? ("  ·  " + affectCard.description) : "")
                                 font.pixelSize: 12; color: theme.textMuted
                                 elide: Text.ElideRight; Layout.fillWidth: true
                             }
+                            Rectangle {
+                                Layout.preferredHeight: 18; Layout.preferredWidth: 18; radius: 0
+                                color: "transparent"; border.width: 1; border.color: root.borderCol
+                                Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) {
+                                        var step = (mouse.modifiers & Qt.ShiftModifier) ? 0.005 : 0.01
+                                        affectCard.commitStrength(affectCard.strengthVal - step)
+                                    }
+                                }
+                            }
                             Text {
-                                text: (affectCard.strengthVal > 0 ? "+" : "") + affectCard.strengthVal.toFixed(2)
+                                text: affectCard.formatStrength(affectCard.strengthVal)
+                                Layout.preferredWidth: 46; horizontalAlignment: Text.AlignHCenter
                                 font.family: "monospace"; font.pixelSize: 12; font.bold: true
-                                color: affectCard.strengthVal > 0.02 ? theme.emerald
-                                     : (affectCard.strengthVal < -0.02 ? theme.amber : theme.textMuted)
+                                color: affectCard.strengthVal > 0.004 ? theme.emerald
+                                     : (affectCard.strengthVal < -0.004 ? theme.amber : theme.textMuted)
+                            }
+                            Rectangle {
+                                Layout.preferredHeight: 18; Layout.preferredWidth: 18; radius: 0
+                                color: "transparent"; border.width: 1; border.color: root.borderCol
+                                Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: function(mouse) {
+                                        var step = (mouse.modifiers & Qt.ShiftModifier) ? 0.005 : 0.01
+                                        affectCard.commitStrength(affectCard.strengthVal + step)
+                                    }
+                                }
                             }
                             Rectangle {
                                 id: delBtn
-                                readonly property bool armed: root.confirmDeleteSlug === affectCard.modelData.slug
+                                readonly property bool armed: root.confirmDeleteSlug === affectCard.slug
                                 Layout.preferredHeight: 18
                                 Layout.preferredWidth: armed ? 42 : 20
                                 radius: 0
@@ -427,12 +771,12 @@ Item {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
-                                        if (root.confirmDeleteSlug === affectCard.modelData.slug) {
+                                        if (root.confirmDeleteSlug === affectCard.slug) {
                                             delTimer.stop()
                                             root.confirmDeleteSlug = ""
-                                            engine.deleteSteeringSlug(root.modelId, affectCard.modelData.slug)
+                                            engine.deleteSteeringSlug(root.modelId, affectCard.slug)
                                         } else {
-                                            root.confirmDeleteSlug = affectCard.modelData.slug
+                                            root.confirmDeleteSlug = affectCard.slug
                                             delTimer.restart()
                                         }
                                     }
@@ -444,10 +788,9 @@ Item {
                         Text {
                             Layout.fillWidth: true
                             text: {
-                                var cs = affectCard.modelData.top_channels_str || ""
-                                if (cs.length > 0) return "CHANNELS: " + cs
+                                if (affectCard.top_channels_str.length > 0) return "CHANNELS: " + affectCard.top_channels_str
                                 return "RESIDUAL: L" + affectCard.lStart + "–L" + affectCard.lEnd +
-                                       " (" + (affectCard.modelData.hidden_dim || root.hiddenDim || "—") + "D)"
+                                       " (" + (affectCard.hidden_dim > 0 ? affectCard.hidden_dim : (root.hiddenDim || "—")) + "D)"
                             }
                             font.pixelSize: 12; color: theme.textMuted; opacity: 0.85
                             elide: Text.ElideRight
@@ -459,7 +802,7 @@ Item {
                             spacing: 8
 
                             Text {
-                                text: "− " + (affectCard.modelData.opposite || "Opposite").split('/')[0].trim()
+                                text: "− " + (affectCard.opposite || "Opposite").split('/')[0].trim()
                                 font.family: "monospace"; font.pixelSize: 11; color: theme.amber
                                 Layout.preferredWidth: 136; elide: Text.ElideRight
                             }
@@ -501,39 +844,68 @@ Item {
                                     width: 8; height: 16; radius: 0
                                     x: Math.max(0, Math.min(parent.width - width, bipolarTrack.normPos * parent.width - width * 0.5))
                                     anchors.verticalCenter: parent.verticalCenter
-                                    color: Math.abs(affectCard.strengthVal) < 0.02
+                                    color: Math.abs(affectCard.strengthVal) < 0.004
                                            ? root.panelCol
                                            : (affectCard.strengthVal > 0 ? theme.emerald : theme.amber)
                                     border.width: 1
-                                    border.color: Math.abs(affectCard.strengthVal) < 0.02 ? theme.textPrimary : theme.textPrimary
+                                    border.color: theme.textPrimary
                                 }
 
                                 MouseArea {
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    function commitX(mx) {
-                                        root.selectedSlug = affectCard.modelData.slug
+                                    preventStealing: true
+                                    function snapFromX(mx, fine) {
                                         var f = Math.max(0.0, Math.min(1.0, mx / Math.max(1.0, width)))
                                         var raw = affectCard.minS + f * (affectCard.maxS - affectCard.minS)
-                                        var snapped = Math.round(raw * 20.0) / 20.0
-                                        if (Math.abs(snapped) < 0.04) snapped = 0.0
-                                        engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
-                                                                  snapped, affectCard.lStart, affectCard.lEnd,
-                                                                  affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                        var scale = fine ? 200.0 : 100.0  // 0.005 with Shift, 0.01 normal
+                                        var snapped = Math.round(raw * scale) / scale
+                                        if (Math.abs(snapped) < 0.004) snapped = 0.0
+                                        return affectCard.clampStrength(snapped)
                                     }
-                                    onPressed: function(mouse) { commitX(mouse.x) }
-                                    onPositionChanged: function(mouse) { if (pressed) commitX(mouse.x) }
-                                    onDoubleClicked: {
-                                        root.selectedSlug = affectCard.modelData.slug
-                                        engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
-                                                                  0.0, affectCard.lStart, affectCard.lEnd,
-                                                                  affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                    onPressed: function(mouse) {
+                                        root.selectedSlug = affectCard.slug
+                                        root.activeDragSlug = affectCard.slug
+                                        affectCard.dragging = true
+                                        affectCard.dragVal = snapFromX(mouse.x, (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                                        affectCard.lastSentVal = affectCard.dragVal
+                                        engine.updateSteeringSlug(root.modelId, affectCard.slug,
+                                                                  affectCard.dragVal, affectCard.lStart, affectCard.lEnd,
+                                                                  affectCard.sMask, affectCard.rms_distributed)
                                     }
+                                    onPositionChanged: function(mouse) {
+                                        if (!pressed) return
+                                        var next = snapFromX(mouse.x, (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                                        if (Math.abs(next - affectCard.dragVal) > 1e-5) {
+                                            affectCard.dragVal = next
+                                            if (!dragSendTimer.running) dragSendTimer.start()
+                                        }
+                                    }
+                                    onReleased: {
+                                        dragSendTimer.stop()
+                                        var finalVal = affectCard.dragVal
+                                        affectCard.dragging = false
+                                        if (root.activeDragSlug === affectCard.slug) root.activeDragSlug = ""
+                                        affectCard.commitStrength(finalVal)
+                                    }
+                                    onCanceled: {
+                                        dragSendTimer.stop()
+                                        affectCard.dragging = false
+                                        if (root.activeDragSlug === affectCard.slug) root.activeDragSlug = ""
+                                    }
+                                    onWheel: function(wheel) {
+                                        var dir = wheel.angleDelta.y > 0 ? 1 : (wheel.angleDelta.y < 0 ? -1 : 0)
+                                        if (dir === 0) return
+                                        var step = (wheel.modifiers & Qt.ShiftModifier) ? 0.005 : 0.01
+                                        affectCard.commitStrength(affectCard.strengthVal + dir * step)
+                                        wheel.accepted = true
+                                    }
+                                    onDoubleClicked: affectCard.commitStrength(0.0)
                                 }
                             }
 
                             Text {
-                                text: "+ " + (affectCard.modelData.label || "").split('/')[0].trim()
+                                text: "+ " + (affectCard.label || "").split('/')[0].trim()
                                 font.family: "monospace"; font.pixelSize: 11; color: theme.emerald
                                 Layout.preferredWidth: 136; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
                             }
@@ -569,9 +941,9 @@ Item {
                                         onClicked: {
                                             var nm = affectCard.sMask ^ (1 << index)
                                             if (nm === 0) nm = (1 << index)
-                                            engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                            engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                       affectCard.strengthVal, affectCard.lStart, affectCard.lEnd,
-                                                                      nm, affectCard.modelData.rms_distributed === true)
+                                                                      nm, affectCard.rms_distributed)
                                         }
                                     }
                                 }
@@ -580,14 +952,14 @@ Item {
                             // RMS-DIST toggle pill
                             Rectangle {
                                 id: rmsPill
-                                readonly property bool on: affectCard.modelData.rms_distributed === true
+                                readonly property bool on: affectCard.rms_distributed
                                 implicitWidth: rmsTogTxt.implicitWidth + 10; height: 18; radius: 0
                                 color: rmsPill.on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.22) : root.panelCol
                                 border.width: 1; border.color: rmsPill.on ? root.secondaryCol : root.borderCol
                                 Text { id: rmsTogTxt; anchors.centerIn: parent; text: rmsPill.on ? "RMS:ON" : "RMS:OFF"; font.family: "monospace"; font.pixelSize: 10; color: rmsPill.on ? theme.textPrimary : theme.textMuted }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                          affectCard.strengthVal, affectCard.lStart, affectCard.lEnd,
                                                                          affectCard.sMask, !rmsPill.on)
                                 }
@@ -600,9 +972,9 @@ Item {
                                 Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                          affectCard.strengthVal, Math.max(0, affectCard.lStart - 1), affectCard.lEnd,
-                                                                         affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                                                         affectCard.sMask, affectCard.rms_distributed)
                                 }
                             }
                             Text { text: String(affectCard.lStart); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
@@ -611,9 +983,9 @@ Item {
                                 Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                          affectCard.strengthVal, Math.min(affectCard.lEnd, affectCard.lStart + 1), affectCard.lEnd,
-                                                                         affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                                                         affectCard.sMask, affectCard.rms_distributed)
                                 }
                             }
 
@@ -623,9 +995,9 @@ Item {
                                 Text { anchors.centerIn: parent; text: "−"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                          affectCard.strengthVal, affectCard.lStart, Math.max(affectCard.lStart, affectCard.lEnd - 1),
-                                                                         affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                                                         affectCard.sMask, affectCard.rms_distributed)
                                 }
                             }
                             Text { text: String(affectCard.lEnd); font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: theme.textPrimary }
@@ -634,9 +1006,9 @@ Item {
                                 Text { anchors.centerIn: parent; text: "+"; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }
                                 MouseArea {
                                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                    onClicked: engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                          affectCard.strengthVal, affectCard.lStart, Math.min(root.modelLayers - 1, affectCard.lEnd + 1),
-                                                                         affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                                                         affectCard.sMask, affectCard.rms_distributed)
                                 }
                             }
 
@@ -659,9 +1031,9 @@ Item {
                                     }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: engine.updateSteeringSlug(root.modelId, affectCard.modelData.slug,
+                                        onClicked: engine.updateSteeringSlug(root.modelId, affectCard.slug,
                                                                              affectCard.strengthVal, modelData.l0, modelData.l1,
-                                                                             affectCard.sMask, affectCard.modelData.rms_distributed === true)
+                                                                             affectCard.sMask, affectCard.rms_distributed)
                                     }
                                 }
                             }

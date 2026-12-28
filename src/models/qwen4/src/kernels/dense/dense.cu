@@ -4,6 +4,7 @@
 #include "kernels/common/math.cuh"
 #include "kernels/common/mma.cuh"
 #include "kernels/common/nvfp4.cuh"
+#include "kernels/gr/gr.h"
 
 #include <cuda_fp8.h>
 
@@ -489,6 +490,267 @@ __global__ void __launch_bounds__(kGemvWarps * 32)
     }
     warp_sum2(acc[0][TN - 1], acc[1][TN - 1]);
     store_pair(TN - 1, acc[0][TN - 1], acc[1][TN - 1]);
+  }
+}
+
+// Small-N K-split FP8 GEMV for 2 <= T <= 8 (e.g. moe.router N=256, gr.down N=256):
+// uses WarpsPerRow=4 so N=256 launches 128 CTAs instead of 16, saturating all 128 SMs on sm_89!
+template <bool OutF32, int TN, int WarpsPerRow, bool GrSiluQuarter = false>
+__global__ void __launch_bounds__(kGemvWarps * 32)
+    gemv_fp8_ksplit_kernel(const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ w,
+                           const float* __restrict__ scales, void* __restrict__ out, int N, int K) {
+  constexpr int kRowsPerBlock = kGemvWarps / WarpsPerRow;
+  const int warp = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int local_row = warp / WarpsPerRow;
+  const int sub_warp = warp - local_row * WarpsPerRow;
+  const int row = static_cast<int>(blockIdx.x) * kRowsPerBlock + local_row;
+  if (row >= N) return;
+
+  const std::uint64_t pol = l2_evict_first_policy();
+  const int vec16_k = K >> 4;
+  const uint4* wv = reinterpret_cast<const uint4*>(w + static_cast<std::int64_t>(row) * K);
+  const int tid_k = sub_warp * 32 + lane;
+  const int stride_k = WarpsPerRow * 32;
+
+  float acc[TN];
+#pragma unroll
+  for (int t = 0; t < TN; ++t) acc[t] = 0.f;
+
+  for (int i = tid_k; i < vec16_k; i += stride_k) {
+    const uint4 wp = ldg_stream_u4(wv + i, pol);
+    const float2 w0 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.x & 0xFFFFu));
+    const float2 w1 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.x >> 16));
+    const float2 w2 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.y & 0xFFFFu));
+    const float2 w3 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.y >> 16));
+    const float2 w4 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.z & 0xFFFFu));
+    const float2 w5 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.z >> 16));
+    const float2 w6 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.w & 0xFFFFu));
+    const float2 w7 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.w >> 16));
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+      const uint4* xv = reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(t) * K);
+      const uint4 xa = xv[2 * i];
+      const uint4 xb = xv[2 * i + 1];
+      const float2 x0 = bf16x2_to_float2(xa.x), x1 = bf16x2_to_float2(xa.y);
+      const float2 x2 = bf16x2_to_float2(xa.z), x3 = bf16x2_to_float2(xa.w);
+      const float2 x4 = bf16x2_to_float2(xb.x), x5 = bf16x2_to_float2(xb.y);
+      const float2 x6 = bf16x2_to_float2(xb.z), x7 = bf16x2_to_float2(xb.w);
+      acc[t] = fmaf(w0.x, x0.x, acc[t]); acc[t] = fmaf(w0.y, x0.y, acc[t]);
+      acc[t] = fmaf(w1.x, x1.x, acc[t]); acc[t] = fmaf(w1.y, x1.y, acc[t]);
+      acc[t] = fmaf(w2.x, x2.x, acc[t]); acc[t] = fmaf(w2.y, x2.y, acc[t]);
+      acc[t] = fmaf(w3.x, x3.x, acc[t]); acc[t] = fmaf(w3.y, x3.y, acc[t]);
+      acc[t] = fmaf(w4.x, x4.x, acc[t]); acc[t] = fmaf(w4.y, x4.y, acc[t]);
+      acc[t] = fmaf(w5.x, x5.x, acc[t]); acc[t] = fmaf(w5.y, x5.y, acc[t]);
+      acc[t] = fmaf(w6.x, x6.x, acc[t]); acc[t] = fmaf(w6.y, x6.y, acc[t]);
+      acc[t] = fmaf(w7.x, x7.x, acc[t]); acc[t] = fmaf(w7.y, x7.y, acc[t]);
+    }
+  }
+
+  __shared__ float smem[kRowsPerBlock][WarpsPerRow][TN];
+#pragma unroll
+  for (int t = 0; t < TN; ++t) {
+    const float s = warp_sum(acc[t]);
+    if (lane == 0) smem[local_row][sub_warp][t] = s;
+  }
+  __syncthreads();
+
+  if (sub_warp == 0 && lane == 0) {
+    const float scale = scales[row];
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+      float s = 0.f;
+#pragma unroll
+      for (int sw = 0; sw < WarpsPerRow; ++sw) s += smem[local_row][sw][t];
+      s *= scale;
+      if constexpr (GrSiluQuarter) {
+        static_cast<__nv_bfloat16*>(out)[static_cast<std::int64_t>(t) * N + row] =
+            __float2bfloat16_rn(silu_f(s * 0.25f));
+      } else if constexpr (OutF32) {
+        static_cast<float*>(out)[static_cast<std::int64_t>(t) * N + row] = s;
+      } else {
+        static_cast<__nv_bfloat16*>(out)[static_cast<std::int64_t>(t) * N + row] =
+            __float2bfloat16_rn(s);
+      }
+    }
+  }
+}
+
+// Fused GR up-projection (FP8_ROW [streams*H, K]) + sigmoid stream mix -> BF16 [T, H].
+// Uses uint2 (8B) weight loads when K <= 512 so all 32 warp lanes stay 100% active at K=256!
+template <int TN>
+__global__ void __launch_bounds__(kGemvWarps * 32)
+    gemv_fp8_gr_up_mix_kernel(const __nv_bfloat16* __restrict__ r,
+                              const __nv_bfloat16* __restrict__ Xn,
+                              const std::uint8_t* __restrict__ w,
+                              const float* __restrict__ scales, int hidden, int streams, int K,
+                              __nv_bfloat16* __restrict__ mix_out) {
+  const int warp = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int d = static_cast<int>(blockIdx.x) * kGemvWarps + warp;
+  if (d >= hidden) return;
+
+  const std::uint64_t pol = l2_evict_first_policy();
+  const int vec8_k = K >> 3;  // 8 FP8 bytes = uint2, 8 BF16 activations = uint4
+  float mix_sum[TN];
+#pragma unroll
+  for (int t = 0; t < TN; ++t) mix_sum[t] = 0.f;
+
+  for (int s = 0; s < streams; ++s) {
+    const int row = s * hidden + d;
+    const uint2* wv = reinterpret_cast<const uint2*>(w + static_cast<std::int64_t>(row) * K);
+    float acc[TN];
+#pragma unroll
+    for (int t = 0; t < TN; ++t) acc[t] = 0.f;
+
+    for (int i = lane; i < vec8_k; i += 32) {
+      const uint2 wp = ldg_stream_u2(wv + i, pol);
+      const float2 w0 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.x & 0xFFFFu));
+      const float2 w1 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.x >> 16));
+      const float2 w2 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.y & 0xFFFFu));
+      const float2 w3 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wp.y >> 16));
+#pragma unroll
+      for (int t = 0; t < TN; ++t) {
+        const uint4 xp = reinterpret_cast<const uint4*>(r + static_cast<std::int64_t>(t) * K)[i];
+        const float2 x0 = bf16x2_to_float2(xp.x), x1 = bf16x2_to_float2(xp.y);
+        const float2 x2 = bf16x2_to_float2(xp.z), x3 = bf16x2_to_float2(xp.w);
+        acc[t] = fmaf(w0.x, x0.x, acc[t]); acc[t] = fmaf(w0.y, x0.y, acc[t]);
+        acc[t] = fmaf(w1.x, x1.x, acc[t]); acc[t] = fmaf(w1.y, x1.y, acc[t]);
+        acc[t] = fmaf(w2.x, x2.x, acc[t]); acc[t] = fmaf(w2.y, x2.y, acc[t]);
+        acc[t] = fmaf(w3.x, x3.x, acc[t]); acc[t] = fmaf(w3.y, x3.y, acc[t]);
+      }
+    }
+
+    const float sc = scales[row];
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+      const float u = warp_sum(acc[t]) * sc;
+      if (lane == 0) {
+        const std::int64_t xn_off =
+            (static_cast<std::int64_t>(t) * streams + s) * hidden + d;
+        mix_sum[t] = fmaf(sigmoid_f(u), __bfloat162float(Xn[xn_off]), mix_sum[t]);
+      }
+    }
+  }
+
+  if (lane == 0) {
+    const float inv_s = 1.0f / static_cast<float>(streams);
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+      mix_out[static_cast<std::int64_t>(t) * hidden + d] =
+          __float2bfloat16_rn(mix_sum[t] * inv_s);
+    }
+  }
+}
+
+// Fused gate_up FP8_ROW GEMV + SwiGLU -> BF16 [T, inter] (reads x ONCE for both gate & up rows!).
+template <int TN, int WarpsPerRow>
+__global__ void __launch_bounds__(kGemvWarps * 32)
+    gemv_fp8_gate_up_swiglu_kernel(const __nv_bfloat16* __restrict__ x,
+                                   const std::uint8_t* __restrict__ w,
+                                   const float* __restrict__ scales, int inter, int K,
+                                   __nv_bfloat16* __restrict__ out) {
+  constexpr int kRowsPerBlock = kGemvWarps / WarpsPerRow;
+  const int warp = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int local_row = warp / WarpsPerRow;
+  const int sub_warp = warp - local_row * WarpsPerRow;
+  const int row = static_cast<int>(blockIdx.x) * kRowsPerBlock + local_row;
+  if (row >= inter) return;
+
+  const std::uint64_t pol = l2_evict_first_policy();
+  const int vec16_k = K >> 4;
+  const uint4* wv_g = reinterpret_cast<const uint4*>(w + static_cast<std::int64_t>(row) * K);
+  const uint4* wv_u =
+      reinterpret_cast<const uint4*>(w + static_cast<std::int64_t>(row + inter) * K);
+  const int tid_k = sub_warp * 32 + lane;
+  const int stride_k = WarpsPerRow * 32;
+
+  float acc_g[TN], acc_u[TN];
+#pragma unroll
+  for (int t = 0; t < TN; ++t) {
+    acc_g[t] = 0.f;
+    acc_u[t] = 0.f;
+  }
+
+  for (int i = tid_k; i < vec16_k; i += stride_k) {
+    const uint4 wg = ldg_stream_u4(wv_g + i, pol);
+    const uint4 wu = ldg_stream_u4(wv_u + i, pol);
+    const float2 g0 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.x & 0xFFFFu));
+    const float2 g1 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.x >> 16));
+    const float2 g2 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.y & 0xFFFFu));
+    const float2 g3 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.y >> 16));
+    const float2 g4 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.z & 0xFFFFu));
+    const float2 g5 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.z >> 16));
+    const float2 g6 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.w & 0xFFFFu));
+    const float2 g7 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wg.w >> 16));
+
+    const float2 u0 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.x & 0xFFFFu));
+    const float2 u1 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.x >> 16));
+    const float2 u2 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.y & 0xFFFFu));
+    const float2 u3 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.y >> 16));
+    const float2 u4 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.z & 0xFFFFu));
+    const float2 u5 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.z >> 16));
+    const float2 u6 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.w & 0xFFFFu));
+    const float2 u7 = fp8x2_e4m3_to_float2(static_cast<std::uint16_t>(wu.w >> 16));
+
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+      const uint4* xv = reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(t) * K);
+      const uint4 xa = xv[2 * i];
+      const uint4 xb = xv[2 * i + 1];
+      const float2 x0 = bf16x2_to_float2(xa.x), x1 = bf16x2_to_float2(xa.y);
+      const float2 x2 = bf16x2_to_float2(xa.z), x3 = bf16x2_to_float2(xa.w);
+      const float2 x4 = bf16x2_to_float2(xb.x), x5 = bf16x2_to_float2(xb.y);
+      const float2 x6 = bf16x2_to_float2(xb.z), x7 = bf16x2_to_float2(xb.w);
+      acc_g[t] = fmaf(g0.x, x0.x, acc_g[t]); acc_g[t] = fmaf(g0.y, x0.y, acc_g[t]);
+      acc_g[t] = fmaf(g1.x, x1.x, acc_g[t]); acc_g[t] = fmaf(g1.y, x1.y, acc_g[t]);
+      acc_g[t] = fmaf(g2.x, x2.x, acc_g[t]); acc_g[t] = fmaf(g2.y, x2.y, acc_g[t]);
+      acc_g[t] = fmaf(g3.x, x3.x, acc_g[t]); acc_g[t] = fmaf(g3.y, x3.y, acc_g[t]);
+      acc_g[t] = fmaf(g4.x, x4.x, acc_g[t]); acc_g[t] = fmaf(g4.y, x4.y, acc_g[t]);
+      acc_g[t] = fmaf(g5.x, x5.x, acc_g[t]); acc_g[t] = fmaf(g5.y, x5.y, acc_g[t]);
+      acc_g[t] = fmaf(g6.x, x6.x, acc_g[t]); acc_g[t] = fmaf(g6.y, x6.y, acc_g[t]);
+      acc_g[t] = fmaf(g7.x, x7.x, acc_g[t]); acc_g[t] = fmaf(g7.y, x7.y, acc_g[t]);
+
+      acc_u[t] = fmaf(u0.x, x0.x, acc_u[t]); acc_u[t] = fmaf(u0.y, x0.y, acc_u[t]);
+      acc_u[t] = fmaf(u1.x, x1.x, acc_u[t]); acc_u[t] = fmaf(u1.y, x1.y, acc_u[t]);
+      acc_u[t] = fmaf(u2.x, x2.x, acc_u[t]); acc_u[t] = fmaf(u2.y, x2.y, acc_u[t]);
+      acc_u[t] = fmaf(u3.x, x3.x, acc_u[t]); acc_u[t] = fmaf(u3.y, x3.y, acc_u[t]);
+      acc_u[t] = fmaf(u4.x, x4.x, acc_u[t]); acc_u[t] = fmaf(u4.y, x4.y, acc_u[t]);
+      acc_u[t] = fmaf(u5.x, x5.x, acc_u[t]); acc_u[t] = fmaf(u5.y, x5.y, acc_u[t]);
+      acc_u[t] = fmaf(u6.x, x6.x, acc_u[t]); acc_u[t] = fmaf(u6.y, x6.y, acc_u[t]);
+      acc_u[t] = fmaf(u7.x, x7.x, acc_u[t]); acc_u[t] = fmaf(u7.y, x7.y, acc_u[t]);
+    }
+  }
+
+  __shared__ float sg[kRowsPerBlock][WarpsPerRow][TN];
+  __shared__ float su[kRowsPerBlock][WarpsPerRow][TN];
+#pragma unroll
+  for (int t = 0; t < TN; ++t) {
+    const float rg = warp_sum(acc_g[t]);
+    const float ru = warp_sum(acc_u[t]);
+    if (lane == 0) {
+      sg[local_row][sub_warp][t] = rg;
+      su[local_row][sub_warp][t] = ru;
+    }
+  }
+  __syncthreads();
+
+  if (sub_warp == 0 && lane == 0) {
+    const float sc_g = scales[row];
+    const float sc_u = scales[row + inter];
+#pragma unroll
+    for (int t = 0; t < TN; ++t) {
+      float vg = 0.f, vu = 0.f;
+#pragma unroll
+      for (int sw = 0; sw < WarpsPerRow; ++sw) {
+        vg += sg[local_row][sw][t];
+        vu += su[local_row][sw][t];
+      }
+      vg *= sc_g;
+      vu *= sc_u;
+      out[static_cast<std::int64_t>(t) * inter + row] = __float2bfloat16_rn(silu_f(vg) * vu);
+    }
   }
 }
 
@@ -1359,6 +1621,20 @@ void linear_forward(const __nv_bfloat16* x, std::int32_t T, const LinearWeight& 
         return;
       }
       if ((w.k % 16) == 0) {
+        if (w.n <= 512 && w.k >= 1024) {
+          constexpr int kWpr = 4;
+          const int blocks = (w.n + (kGemvWarps / kWpr) - 1) / (kGemvWarps / kWpr);
+          switch (T) {
+            case 2: gemv_fp8_ksplit_kernel<OutF32, 2, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+            case 3: gemv_fp8_ksplit_kernel<OutF32, 3, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+            case 4: gemv_fp8_ksplit_kernel<OutF32, 4, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+            case 5: gemv_fp8_ksplit_kernel<OutF32, 5, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+            case 6: gemv_fp8_ksplit_kernel<OutF32, 6, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+            case 7: gemv_fp8_ksplit_kernel<OutF32, 7, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+            default: gemv_fp8_ksplit_kernel<OutF32, 8, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
+          }
+          return;
+        }
         const int blocks = (w.n + (kGemvWarps * 2) - 1) / (kGemvWarps * 2);
         switch (T) {
           case 2: gemv_fp8_simt_2row_kernel<OutF32, 2><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, out, w.n, w.k); break;
@@ -1668,6 +1944,90 @@ void mtp_merge_streams(const __nv_bfloat16* h_proj, const __nv_bfloat16* e_proj,
   mtp_merge_streams_kernel<<<static_cast<int>((n + 255) / 256), 256, 0, stream>>>(
       h_proj, e_proj, T, hidden, streams, X_out);
   QWUNNER_CUDA_CHECK(cudaGetLastError());
+}
+
+void linear_gr_down_silu_quarter(const __nv_bfloat16* Xn, std::int32_t T, const LinearWeight& w_down,
+                                 float* down_f32_ws, __nv_bfloat16* r_out, cublasHandle_t cublas,
+                                 void* dequant_ws, std::size_t dequant_ws_bytes,
+                                 cudaStream_t stream) {
+  if (T <= 0 || w_down.n <= 0 || w_down.k <= 0) return;
+  if (T <= 8 && w_down.format == WeightFormat::FP8_ROW && (w_down.k % 16) == 0) {
+    const auto* wd = static_cast<const std::uint8_t*>(w_down.data);
+    const auto* ws = static_cast<const float*>(w_down.scales);
+    constexpr int kWpr = 4;
+    const int blocks = (w_down.n + (kGemvWarps / kWpr) - 1) / (kGemvWarps / kWpr);
+    switch (T) {
+      case 1: gemv_fp8_ksplit_kernel<false, 1, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      case 2: gemv_fp8_ksplit_kernel<false, 2, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      case 3: gemv_fp8_ksplit_kernel<false, 3, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      case 4: gemv_fp8_ksplit_kernel<false, 4, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      case 5: gemv_fp8_ksplit_kernel<false, 5, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      case 6: gemv_fp8_ksplit_kernel<false, 6, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      case 7: gemv_fp8_ksplit_kernel<false, 7, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+      default: gemv_fp8_ksplit_kernel<false, 8, kWpr, true><<<blocks, kGemvWarps * 32, 0, stream>>>(Xn, wd, ws, r_out, w_down.n, w_down.k); break;
+    }
+    QWUNNER_CUDA_CHECK(cudaGetLastError());
+    return;
+  }
+  linear_forward(Xn, T, w_down, down_f32_ws, /*out_f32=*/true, cublas, dequant_ws, dequant_ws_bytes,
+                 stream);
+  gr_silu_quarter(down_f32_ws, T, w_down.n, r_out, stream);
+}
+
+void linear_gr_up_mix(const __nv_bfloat16* r, const __nv_bfloat16* Xn, std::int32_t T,
+                      std::int32_t hidden, std::int32_t streams, const LinearWeight& w_up,
+                      float* up_f32_ws, __nv_bfloat16* mix_out, cublasHandle_t cublas,
+                      void* dequant_ws, std::size_t dequant_ws_bytes, cudaStream_t stream) {
+  if (T <= 0 || hidden <= 0 || streams <= 0) return;
+  if (T <= 8 && w_up.format == WeightFormat::FP8_ROW && (w_up.k % 8) == 0 &&
+      w_up.n == streams * hidden) {
+    const auto* wd = static_cast<const std::uint8_t*>(w_up.data);
+    const auto* ws = static_cast<const float*>(w_up.scales);
+    const int blocks = (hidden + kGemvWarps - 1) / kGemvWarps;
+    switch (T) {
+      case 1: gemv_fp8_gr_up_mix_kernel<1><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      case 2: gemv_fp8_gr_up_mix_kernel<2><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      case 3: gemv_fp8_gr_up_mix_kernel<3><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      case 4: gemv_fp8_gr_up_mix_kernel<4><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      case 5: gemv_fp8_gr_up_mix_kernel<5><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      case 6: gemv_fp8_gr_up_mix_kernel<6><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      case 7: gemv_fp8_gr_up_mix_kernel<7><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+      default: gemv_fp8_gr_up_mix_kernel<8><<<blocks, kGemvWarps * 32, 0, stream>>>(r, Xn, wd, ws, hidden, streams, w_up.k, mix_out); break;
+    }
+    QWUNNER_CUDA_CHECK(cudaGetLastError());
+    return;
+  }
+  linear_forward(r, T, w_up, up_f32_ws, /*out_f32=*/true, cublas, dequant_ws, dequant_ws_bytes,
+                 stream);
+  gr_mix(up_f32_ws, Xn, T, hidden, streams, mix_out, stream);
+}
+
+void linear_gate_up_swiglu(const __nv_bfloat16* x, std::int32_t T, std::int32_t inter,
+                           const LinearWeight& w_gate_up, __nv_bfloat16* gate_up_ws,
+                           __nv_bfloat16* act_out, cublasHandle_t cublas, void* dequant_ws,
+                           std::size_t dequant_ws_bytes, cudaStream_t stream) {
+  if (T <= 0 || inter <= 0) return;
+  if (T <= 8 && w_gate_up.format == WeightFormat::FP8_ROW && (w_gate_up.k % 16) == 0 &&
+      w_gate_up.n == 2 * inter) {
+    const auto* wd = static_cast<const std::uint8_t*>(w_gate_up.data);
+    const auto* ws = static_cast<const float*>(w_gate_up.scales);
+    constexpr int kWpr = 2;
+    const int blocks = (inter + (kGemvWarps / kWpr) - 1) / (kGemvWarps / kWpr);
+    switch (T) {
+      case 1: gemv_fp8_gate_up_swiglu_kernel<1, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      case 2: gemv_fp8_gate_up_swiglu_kernel<2, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      case 3: gemv_fp8_gate_up_swiglu_kernel<3, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      case 4: gemv_fp8_gate_up_swiglu_kernel<4, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      case 5: gemv_fp8_gate_up_swiglu_kernel<5, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      case 6: gemv_fp8_gate_up_swiglu_kernel<6, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      case 7: gemv_fp8_gate_up_swiglu_kernel<7, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+      default: gemv_fp8_gate_up_swiglu_kernel<8, kWpr><<<blocks, kGemvWarps * 32, 0, stream>>>(x, wd, ws, inter, w_gate_up.k, act_out); break;
+    }
+    QWUNNER_CUDA_CHECK(cudaGetLastError());
+    return;
+  }
+  linear_forward(x, T, w_gate_up, gate_up_ws, false, cublas, dequant_ws, dequant_ws_bytes, stream);
+  swiglu_packed(gate_up_ws, T, inter, act_out, stream);
 }
 
 }  // namespace qwunner::kernels

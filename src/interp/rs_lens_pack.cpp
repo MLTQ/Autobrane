@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 
 namespace autobrane {
 
@@ -124,6 +125,85 @@ void RSLensPack::apply_r(int32_t layer, std::span<const float> x, std::span<floa
     const float rms = static_cast<float>(std::sqrt(s2 / std::max(1, H) + 1e-8));
     const float sc = target_rms / rms;
     for (int i = 0; i < H; ++i) out[i] *= sc;
+  }
+}
+
+void RSLensPack::apply_r_batch(int32_t layer, std::span<const float> x_flat, int32_t count,
+                               std::span<float> out_flat, bool hub_strip,
+                               float target_rms) const {
+  if (count <= 0) return;
+  const int H = static_cast<int>(x_flat.size() / static_cast<std::size_t>(count));
+  if (H <= 0 || out_flat.size() < static_cast<std::size_t>(count) * H) return;
+
+  if (!r_tensor_ || layer < 0 || layer >= layers_ || H != hidden_) {
+    std::copy_n(x_flat.data(), static_cast<std::size_t>(count) * H, out_flat.data());
+  } else {
+    const auto* mat = reinterpret_cast<const uint16_t*>(r_tensor_->ptr) +
+                      static_cast<std::size_t>(layer) * H * H;
+    const bool is_f16 = r_is_f16_;
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    const int n_threads = std::min<int>(static_cast<int>(hw), std::max(1, H / 128));
+
+    auto worker = [&](int r_begin, int r_end) {
+      std::vector<float> row_f32(static_cast<std::size_t>(H));
+      for (int r = r_begin; r < r_end; ++r) {
+        const uint16_t* row = mat + static_cast<std::size_t>(r) * H;
+        if (is_f16) {
+          for (int c = 0; c < H; ++c) row_f32[static_cast<std::size_t>(c)] = fp16_to_f32(row[c]);
+        } else {
+          for (int c = 0; c < H; ++c) row_f32[static_cast<std::size_t>(c)] = bf16_to_f32(row[c]);
+        }
+        const float* rf = row_f32.data();
+        for (int t = 0; t < count; ++t) {
+          const float* xt = x_flat.data() + static_cast<std::size_t>(t) * H;
+          float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+          int c = 0;
+          for (; c + 3 < H; c += 4) {
+            acc0 += rf[c] * xt[c];
+            acc1 += rf[c + 1] * xt[c + 1];
+            acc2 += rf[c + 2] * xt[c + 2];
+            acc3 += rf[c + 3] * xt[c + 3];
+          }
+          float acc = (acc0 + acc1) + (acc2 + acc3);
+          for (; c < H; ++c) acc += rf[c] * xt[c];
+          out_flat[static_cast<std::size_t>(t) * H + r] = acc;
+        }
+      }
+    };
+
+    if (n_threads <= 1) {
+      worker(0, H);
+    } else {
+      std::vector<std::thread> threads;
+      threads.reserve(static_cast<std::size_t>(n_threads));
+      const int chunk = (H + n_threads - 1) / n_threads;
+      for (int tid = 0; tid < n_threads; ++tid) {
+        const int r0 = tid * chunk;
+        const int r1 = std::min(H, r0 + chunk);
+        if (r0 < r1) threads.emplace_back(worker, r0, r1);
+      }
+      for (auto& th : threads) th.join();
+    }
+  }
+
+  const bool do_hub = hub_strip && (r_hub_.size() >= static_cast<std::size_t>(layer + 1) * H);
+  const float* hub = do_hub ? (r_hub_.data() + static_cast<std::size_t>(layer) * H) : nullptr;
+
+  for (int t = 0; t < count; ++t) {
+    float* out = out_flat.data() + static_cast<std::size_t>(t) * H;
+    if (do_hub) {
+      double dot = 0.0;
+      for (int i = 0; i < H; ++i) dot += static_cast<double>(out[i]) * hub[i];
+      const float d = static_cast<float>(dot);
+      for (int i = 0; i < H; ++i) out[i] -= d * hub[i];
+    }
+    if (target_rms > 0.0f) {
+      double s2 = 0.0;
+      for (int i = 0; i < H; ++i) s2 += static_cast<double>(out[i]) * out[i];
+      const float rms = static_cast<float>(std::sqrt(s2 / std::max(1, H) + 1e-8));
+      const float sc = target_rms / rms;
+      for (int i = 0; i < H; ++i) out[i] *= sc;
+    }
   }
 }
 

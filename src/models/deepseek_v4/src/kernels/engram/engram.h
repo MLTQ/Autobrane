@@ -64,6 +64,19 @@ class EngramFp4Store {
       std::uint8_t* out_scales);          // [num_tokens * 24 * 8]
 
  private:
+  // Zero-NVMe-write, purely RAM-resident direct-mapped read-through cache for read-only NVMe Engram rows.
+  // 2 layers * 524,288 entries * 144 B = ~151 MB RAM. Cuts repeated common n-gram NVMe reads dramatically!
+  static constexpr std::size_t kCacheSlots = 524288ULL;  // power of 2
+  static constexpr std::uint64_t kEmptyTag = ~0ULL;
+  struct CacheEntry {
+    std::uint64_t tag = kEmptyTag;
+    std::uint8_t weight[128];
+    std::uint8_t scale[8];
+  };
+  std::array<std::vector<CacheEntry>, 2> ram_cache_;
+  std::vector<ReadRequest> reqs_scratch_;
+  std::vector<std::pair<std::uint64_t, int>> miss_list_scratch_;
+
   IoUringStore store_{256, false};
   bool opened_ = false;
 };

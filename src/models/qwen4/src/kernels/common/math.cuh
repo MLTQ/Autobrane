@@ -10,10 +10,14 @@
 
 namespace qwunner::kernels {
 
-__device__ __forceinline__ float sigmoid_f(float x) { return 1.0f / (1.0f + expf(-x)); }
-__device__ __forceinline__ float silu_f(float x) { return x / (1.0f + expf(-x)); }
+__device__ __forceinline__ float sigmoid_f(float x) {
+  return __fdividef(1.0f, 1.0f + __expf(-x));
+}
+__device__ __forceinline__ float silu_f(float x) {
+  return __fdividef(x, 1.0f + __expf(-x));
+}
 __device__ __forceinline__ float softplus_f(float x) {
-  return (x > 20.0f) ? x : log1pf(expf(x));
+  return (x > 20.0f) ? x : log1pf(__expf(x));
 }
 __device__ __forceinline__ float round_bf16_f(float x) {
   return __bfloat162float(__float2bfloat16_rn(x));
@@ -106,7 +110,7 @@ __device__ __forceinline__ uint2 ldg_stream_u2(const void* p, std::uint64_t pol)
 __device__ __forceinline__ std::uint32_t ldg_stream_u32(const void* p, std::uint64_t pol) {
   std::uint32_t v;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-  asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;"
+  asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.L2::256B.u32 %0, [%1], %2;"
                : "=r"(v)
                : "l"(p), "l"(pol));
 #else

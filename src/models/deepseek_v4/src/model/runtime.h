@@ -4,12 +4,15 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "cache/expert_cache.h"
@@ -762,14 +765,33 @@ class DeepSeekV41Runtime {
   float* d_wo_b_rot_ = nullptr;
 
   // Engram staging (double-buffered for L1 & L14 async background prefetch, sized for K * 24 rows)
+  void engram_worker_loop();
+  void start_engram_prefetch_async(int engram_idx, int start_pos, int K);
+  void wait_engram_prefetch(int engram_idx);
   std::uint8_t* h_engram_w_ = nullptr;   // [2, KMAX, 24, 128]
   std::uint8_t* h_engram_s_ = nullptr;   // [2, KMAX, 24, 8]
   std::uint8_t* d_engram_w_ = nullptr;
   std::uint8_t* d_engram_s_ = nullptr;
   float* d_engram_f32_ = nullptr;
   float* d_engram_kv_ = nullptr;
-  std::future<void> engram_prefetch_fut_[2];
+  std::thread engram_worker_;
+  std::mutex engram_mu_;
+  std::condition_variable engram_cv_;
+  std::condition_variable engram_done_cv_;
+  std::vector<std::uint64_t> engram_job_ids_;
+  int engram_job_eidx_ = -1;
+  int engram_job_K_ = 0;
+  std::uint8_t* engram_job_hw_ = nullptr;
+  std::uint8_t* engram_job_hs_ = nullptr;
+  bool engram_job_ready_ = false;
+  bool engram_job_busy_ = false;
+  bool engram_worker_stop_ = false;
   bool engram_prefetched_[2] = {false, false};
+
+  // Persistent pinned logits & pre-uploaded identity HC pre-mix (eliminates per-step pageable H2D/D2H!).
+  float* h_logits_pinned_ = nullptr;     // [kMaxSpecBatch * vocab_size]
+  float* d_id_pre_ = nullptr;            // [kMaxBatch * 4]
+  bool profile_stages_ = false;          // Opt-in via AUTOBRANE_PROFILE_STAGES=1 (saves 283 CUDA driver calls/tok!)
 
   // MoE router, residency & 2-phase overlapped cache plan (sized for K <= kMaxBatch)
   int* d_topk_idx_ = nullptr;

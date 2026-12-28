@@ -1,5 +1,7 @@
 #include "xenobrane_studio.h"
 #include "brane_palette.h"
+#include "concept_brane.h"
+#include "thick_brane.h"
 
 #include <QByteArray>
 #include <QCursor>
@@ -182,6 +184,43 @@ inline void shadeFidelityVertex(float z, float fid, float nx, float ny, float nz
     b = clampf(bb * shade + spec * 0.92f, 0.f, 1.f);
 }
 
+// Operational Sheafbrane Mating Honesty color scale:
+// < 0.38 = crimson Potemkin fracture, ~0.52 = amber shear zone, >= 0.70 = coherent emerald mating.
+inline void matingHonestyColor(float h, float &r, float &g, float &b) {
+    const float v = clampf(h, 0.f, 1.f);
+    if (v < 0.52f) {
+        const float t = clampf((v - 0.30f) / 0.22f, 0.f, 1.f);
+        r = 0.88f + (0.96f - 0.88f) * t;
+        g = 0.11f + (0.62f - 0.11f) * t;
+        b = 0.28f + (0.04f - 0.28f) * t;
+    } else {
+        const float t = clampf((v - 0.52f) / 0.20f, 0.f, 1.f);
+        r = 0.96f + (0.06f - 0.96f) * t;
+        g = 0.62f + (0.76f - 0.62f) * t;
+        b = 0.04f + (0.52f - 0.04f) * t;
+    }
+}
+
+inline QColor matingHonestyQColor(float h) {
+    float r = 0.f, g = 0.f, b = 0.f;
+    matingHonestyColor(h, r, g, b);
+    return QColor::fromRgbF(r, g, b);
+}
+
+inline void shadeMatingVertex(float z, float h, float nx, float ny, float nz,
+                              float &r, float &g, float &b) {
+    const float mag = clampf(std::abs(z), 0.f, 1.f);
+    float br = 0.f, bg = 0.f, bb = 0.f;
+    matingHonestyColor(h, br, bg, bb);
+    const float l1 = std::max(0.f, nx * 0.42f + ny * 0.74f + nz * 0.52f);
+    const float l2 = std::max(0.f, nx * -0.55f + ny * 0.35f + nz * 0.75f);
+    const float spec = std::pow(std::max(0.f, ny * 0.60f + nz * 0.80f), 14.f) * (0.14f + 0.28f * mag);
+    const float shade = 0.36f + 0.62f * l1 + 0.18f * l2 + 0.22f * mag;
+    r = clampf(br * shade + spec * 0.90f, 0.f, 1.f);
+    g = clampf(bg * shade + spec * 0.92f, 0.f, 1.f);
+    b = clampf(bb * shade + spec * 0.92f, 0.f, 1.f);
+}
+
 inline std::uint32_t blendPixel(std::uint32_t dst, int sr, int sg, int sb, int alpha) {
     const int dr = int((dst >> 16) & 0xFFu);
     const int dg = int((dst >> 8) & 0xFFu);
@@ -229,6 +268,7 @@ QColor XenobraneStudioItem::colorForModelId(const QString &modelId) {
     if (k == QLatin1String("inkling")) return QColor(QStringLiteral("#F472B6"));
     if (k == QLatin1String("choir")) return QColor(QStringLiteral("#A78BFA"));
     if (k == QLatin1String("cascade")) return QColor(QStringLiteral("#76B900"));
+    if (k == QLatin1String("daughter")) return QColor(QStringLiteral("#2DD4BF"));
     return QColor(QStringLiteral("#F59E0B"));
 }
 
@@ -241,6 +281,7 @@ QString XenobraneStudioItem::displayNameForModelId(const QString &modelId) {
     if (k == QLatin1String("inkling")) return QStringLiteral("Inkling-2");
     if (k == QLatin1String("choir")) return QStringLiteral("Choir Toroid");
     if (k == QLatin1String("cascade")) return QStringLiteral("NVIDIA Nemotron Cascade 3");
+    if (k == QLatin1String("daughter")) return QStringLiteral("Daughter (EIM-1)");
     return modelId;
 }
 
@@ -497,7 +538,58 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         }
     }
 
-    // Parse per-member spectral diagnostics (effective_rank, variance_captured, etc.)
+    // Optional Operational Sheafbrane Mating Honesty & Sheaf Ghost metadata
+    xAtlas->braneKind = meta.value(QStringLiteral("brane_kind")).toString(QStringLiteral("static_anchor"));
+    auto decodeU8Range = [&](const QString &key, float lo, float hi) -> std::vector<float> {
+        std::vector<float> out;
+        if (!meta.contains(key) || !meta.value(key).isString()) return out;
+        const QByteArray raw = QByteArray::fromBase64(meta.value(key).toString().toLatin1());
+        if (static_cast<std::size_t>(raw.size()) < C) return out;
+        out.resize(C);
+        const float span = hi - lo;
+        for (std::uint32_t i = 0; i < C; ++i) {
+            out[i] = lo + (float(static_cast<std::uint8_t>(raw[int(i)])) / 255.0f) * span;
+        }
+        return out;
+    };
+    auto decodeI16Unit = [&](const QString &key) -> std::vector<float> {
+        std::vector<float> out;
+        if (!meta.contains(key) || !meta.value(key).isString()) return out;
+        const QByteArray raw = QByteArray::fromBase64(meta.value(key).toString().toLatin1());
+        if (static_cast<std::size_t>(raw.size()) < static_cast<std::size_t>(C) * 2) return out;
+        out.resize(C);
+        for (std::uint32_t i = 0; i < C; ++i) {
+            const std::uint16_t u =
+                static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[int(2 * i)])) |
+                (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[int(2 * i + 1)])) << 8);
+            out[i] = clampf(float(static_cast<std::int16_t>(u)) / 32767.0f, -1.f, 1.f);
+        }
+        return out;
+    };
+    const auto honVals = decodeU8Range(QStringLiteral("mating_honesty_u8_b64"), 0.f, 1.f);
+    const auto aeVals = decodeU8Range(QStringLiteral("anti_echo_u8_b64"), 0.f, 2.f);
+    const auto sgVals = decodeU8Range(QStringLiteral("sheaf_gluing_u8_b64"), -1.f, 1.f);
+    const auto oxVals = decodeU8Range(QStringLiteral("op_xeno_u8_b64"), -1.f, 1.f);
+    const auto gLonVals = decodeI16Unit(QStringLiteral("sheaf_ghost_lon_i16_b64"));
+    const auto gLatVals = decodeI16Unit(QStringLiteral("sheaf_ghost_lat_i16_b64"));
+    if (honVals.size() == C) {
+        xAtlas->hasMatingHonesty = true;
+        double sumH = 0.0;
+        for (float v : honVals) sumH += double(v);
+        xAtlas->meanMatingHonesty = float(sumH / double(C));
+    }
+    if (meta.contains(QStringLiteral("mean_mating_honesty")) &&
+        meta.value(QStringLiteral("mean_mating_honesty")).isDouble()) {
+        const double mh = meta.value(QStringLiteral("mean_mating_honesty")).toDouble(-1.0);
+        if (mh >= 0.0) xAtlas->meanMatingHonesty = clampf(float(mh), 0.f, 1.f);
+    }
+    xAtlas->meanAntiEchoLift = float(meta.value(QStringLiteral("mean_anti_echo_lift")).toDouble(0.0));
+    xAtlas->meanSheafGluing = float(meta.value(QStringLiteral("mean_sheaf_gluing")).toDouble(0.0));
+    xAtlas->meanOpXenoAlignment = float(meta.value(QStringLiteral("mean_op_xeno_alignment")).toDouble(0.0));
+    m_bundleSummary.insert(QStringLiteral("brane_kind"), xAtlas->braneKind);
+    m_bundleSummary.insert(QStringLiteral("mean_mating_honesty"), double(xAtlas->meanMatingHonesty));
+
+    // Parse per-member spectral diagnostics (effective_rank, variance_captured, mating_honesty, etc.)
     m_memberStats.clear();
     QStringList bundleMemberIds;
     for (const auto &mv : meta.value(QStringLiteral("members")).toArray()) {
@@ -518,6 +610,7 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         sm.insert(QStringLiteral("variance_captured"), jm.value(QStringLiteral("variance_captured")).toDouble(-1.0));
         sm.insert(QStringLiteral("effective_rank"), jm.value(QStringLiteral("effective_rank")).toDouble(-1.0));
         sm.insert(QStringLiteral("participation_ratio"), jm.value(QStringLiteral("participation_ratio")).toDouble(-1.0));
+        sm.insert(QStringLiteral("mean_mating_honesty"), jm.value(QStringLiteral("mean_mating_honesty")).toDouble(-1.0));
         sm.insert(QStringLiteral("tap_labels"), jm["tap_labels"].toVariant());
         m_memberStats.append(sm);
     }
@@ -543,6 +636,15 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
         c.lat = lat[i];
         c.canopyH = can[i];
         c.layoutFidelity = (i < fidVals.size()) ? fidVals[i] : -1.f;
+        if (i < honVals.size()) c.matingHonesty = honVals[i];
+        if (i < aeVals.size()) c.antiEchoLift = aeVals[i];
+        if (i < sgVals.size()) c.sheafGluing = sgVals[i];
+        if (i < oxVals.size()) c.opXenoAlignment = oxVals[i];
+        if (i < gLonVals.size() && i < gLatVals.size()) {
+            c.sheafGhostLon = gLonVals[i];
+            c.sheafGhostLat = gLatVals[i];
+            c.hasSheafGhost = true;
+        }
         const float lonR = c.lon * kPi;
         const float latR = c.lat * kLatScale;
         const float cl = std::cos(latR);
@@ -552,6 +654,14 @@ bool XenobraneStudioItem::loadBundleFile(const QString &path) {
 
     xAtlas->rebuildCanopyField(float(m_fmriSharpness));
     xAtlas->rebuildFidelityField(float(m_fmriSharpness));
+    xAtlas->rebuildMatingField(float(m_fmriSharpness));
+    // Auto-activate Sheaf Mating Honesty & Tear-Vector overlay whenever an Operational Sheafbrane is opened
+    if (xAtlas->hasMatingHonesty) {
+        m_showMatingOverlay = true;
+        m_showFidelityOverlay = false;
+    } else {
+        m_showMatingOverlay = false;
+    }
     m_xenoAtlas = xAtlas;
     syncActiveAtlas();
 
@@ -2016,6 +2126,7 @@ void XenobraneStudioItem::setFmriSharpness(double v) {
     if (m_activeAtlas && m_activeAtlas != m_xenoAtlas) {
         m_activeAtlas->canopyDirty = true;
         m_activeAtlas->fidelityDirty = true;
+        m_activeAtlas->matingDirty = true;
     }
     recomputeActiveFields(false);
     emit viewChanged();
@@ -2025,8 +2136,21 @@ void XenobraneStudioItem::setFmriSharpness(double v) {
 void XenobraneStudioItem::setShowFidelityOverlay(bool v) {
     if (m_showFidelityOverlay == v) return;
     m_showFidelityOverlay = v;
+    if (m_showFidelityOverlay) m_showMatingOverlay = false;
     if (m_showFidelityOverlay && m_activeAtlas && m_activeAtlas->fidelityDirty) {
         m_activeAtlas->rebuildFidelityField(float(m_fmriSharpness));
+    }
+    m_fbDirty = true;
+    emit viewChanged();
+    update();
+}
+
+void XenobraneStudioItem::setShowMatingOverlay(bool v) {
+    if (m_showMatingOverlay == v) return;
+    m_showMatingOverlay = v;
+    if (m_showMatingOverlay) m_showFidelityOverlay = false;
+    if (m_showMatingOverlay && m_activeAtlas && m_activeAtlas->matingDirty) {
+        m_activeAtlas->rebuildMatingField(float(m_fmriSharpness));
     }
     m_fbDirty = true;
     emit viewChanged();
@@ -2528,7 +2652,9 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
     const float cpitch = std::cos(float(m_pitch)), spitch = std::sin(float(m_pitch));
     constexpr float kSphH = kActiveHScale * 0.62f;
     const auto &atlas = activeAtlas();
-    const bool useFidShade = m_showFidelityOverlay && atlas.hasLayoutFidelity &&
+    const bool useMatingShade = m_showMatingOverlay && atlas.hasMatingHonesty &&
+                                static_cast<int>(atlas.curZMating.size()) == kNGrid;
+    const bool useFidShade = !useMatingShade && m_showFidelityOverlay && atlas.hasLayoutFidelity &&
                              static_cast<int>(atlas.curZFid.size()) == kNGrid;
     const bool isAutobrane = (m_braneSpace == QLatin1String("autobrane"));
     const ModelTrace *autoTr = isAutobrane ? activeAutobraneTrace() : nullptr;
@@ -2592,7 +2718,9 @@ void XenobraneStudioItem::rasterizeTerrain(int W, int H, float wEase) {
             v.h = zb;
             v.lonN = lonN;
             v.latN = latN;
-            if (useFidShade) {
+            if (useMatingShade) {
+                shadeMatingVertex(zb, atlas.curZMating[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
+            } else if (useFidShade) {
                 shadeFidelityVertex(zb, atlas.curZFid[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
             } else if (m_curTerrainDiverging) {
                 shadeDivergingVertex(zb, nx1, nry, nrz, light, m_divPosCol, m_divNegCol, v.r, v.g, v.b);
@@ -3208,10 +3336,13 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     const float cos0 = !cluster.empty() ? cluster[0].cosVal
                                         : ((primaryId < static_cast<int>(m_rawSims.size())) ? m_rawSims[primaryId] : 0.f);
     const bool hasFid = atlas.hasLayoutFidelity && c0.layoutFidelity >= 0.f;
+    const bool hasMating = atlas.hasMatingHonesty && c0.matingHonesty >= 0.f;
     const QString fidPart = hasFid
                                 ? QStringLiteral(" · 15-NN fid %1%").arg(int(std::round(clampf(c0.layoutFidelity, 0.f, 1.f) * 100.f)))
                                 : QString();
-    if (m_showFidelityOverlay && hasFid) {
+    if (m_showMatingOverlay && hasMating) {
+        domCol = matingHonestyQColor(c0.matingHonesty);
+    } else if (m_showFidelityOverlay && hasFid) {
         domCol = fidelityQColor(c0.layoutFidelity);
     }
     const QString title = c0.name.left(30);
@@ -3220,11 +3351,20 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
                              .arg(cos0, 0, 'f', 3)
                              .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
                              .arg(fidPart);
+    const QString sheafLine =
+        hasMating ? QStringLiteral("Sheaf %1% · Lift %2 · Glue %3 · OpX %4")
+                        .arg(int(std::round(clampf(c0.matingHonesty, 0.f, 1.f) * 100.f)))
+                        .arg(c0.antiEchoLift, 0, 'f', 2)
+                        .arg(c0.sheafGluing, 0, 'f', 2)
+                        .arg(c0.opXenoAlignment, 0, 'f', 2)
+                  : QString();
     const int nSub = std::min(3, std::max(0, static_cast<int>(cluster.size()) - 1));
-    const double cardW = std::clamp(std::max(double(tfm.horizontalAdvance(title)),
-                                             double(sfm.horizontalAdvance(meta))) + 24.0,
-                                    210.0, 310.0);
-    const double cardH = 44.0 + (nSub > 0 ? (nSub * 14.0 + 8.0) : 0.0);
+    const double cardW = std::clamp(std::max({double(tfm.horizontalAdvance(title)),
+                                              double(sfm.horizontalAdvance(meta)),
+                                              double(sfm.horizontalAdvance(sheafLine))}) + 24.0,
+                                    210.0, 340.0);
+    const double sheafExtra = hasMating ? 15.0 : 0.0;
+    const double cardH = 44.0 + sheafExtra + (nSub > 0 ? (nSub * 14.0 + 8.0) : 0.0);
 
     double cx = anchorPt.x() + 18.0;
     if (cx + cardW > W - 12.0) cx = anchorPt.x() - cardW - 18.0;
@@ -3250,6 +3390,11 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     painter->setPen(domCol.lighter(115));
     painter->drawText(QRectF(card.left() + 10.0, card.top() + 24.0, cardW - 20.0, 14.0),
                       Qt::AlignLeft | Qt::AlignVCenter, meta);
+    if (hasMating) {
+        painter->setPen(matingHonestyQColor(c0.matingHonesty).lighter(115));
+        painter->drawText(QRectF(card.left() + 10.0, card.top() + 39.0, cardW - 20.0, 14.0),
+                          Qt::AlignLeft | Qt::AlignVCenter, sheafLine);
+    }
 
     for (int i = 0; i < nSub; ++i) {
         const auto &sh = cluster[static_cast<std::size_t>(i + 1)];
@@ -3259,12 +3404,16 @@ void XenobraneStudioItem::drawFocusInspectorCard(QPainter *painter, int W, int H
                                  .arg(cs.name.left(22), sh.cosVal >= 0.f ? QStringLiteral("+") : QString())
                                  .arg(sh.cosVal, 0, 'f', 2);
         painter->setPen(QColor(QStringLiteral("#A8A79F")));
-        painter->drawText(QRectF(card.left() + 10.0, card.top() + 42.0 + i * 14.0, cardW - 20.0, 14.0),
+        painter->drawText(QRectF(card.left() + 10.0, card.top() + 42.0 + sheafExtra + i * 14.0, cardW - 20.0, 14.0),
                           Qt::AlignLeft | Qt::AlignVCenter, line);
     }
 }
 
 void XenobraneStudioItem::paint(QPainter *painter) {
+    if (displayMode() == QStringLiteral("thick")) {
+        painter->fillRect(boundingRect(), m_bgColor);
+        return;
+    }
     if (displayMode() != "stack") {
         paintReadout(painter, readoutFrame());
         return;
@@ -3481,6 +3630,72 @@ void XenobraneStudioItem::paint(QPainter *painter) {
             painter->setPen(QPen(inkHi, 0.8));
             painter->setBrush(fidelityQColor(c.layoutFidelity));
             painter->drawRect(QRectF(sx - 2.2, sy - 2.2, 4.4, 4.4));
+        }
+    }
+
+    // PASS 7-ter: Operational Sheafbrane Mating Honesty Markers & 3D Sheaf Tear-Vector Quivers
+    // Draws each concept's shear arrow from its Sheaf-Predicted Ghost -> Actual Operational Position:
+    // coherent concepts stay calm/emerald, fractured Potemkins show sharp crimson/amber tear vectors!
+    if (m_showMatingOverlay && atlas.hasMatingHonesty && !atlas.concepts.empty()) {
+        const int C = static_cast<int>(atlas.concepts.size());
+        const int stride = std::max(1, C / 240);
+        const int focusHoverId = (m_sidebarHoverId >= 0)
+                                     ? m_sidebarHoverId
+                                     : (!m_hoverSpikes.empty() ? m_hoverSpikes[0].conceptId : -1);
+        for (int i = 0; i < C; i += stride) {
+            const auto &c = atlas.concepts[static_cast<std::size_t>(i)];
+            if (c.matingHonesty < 0.f) continue;
+            const bool isFocused = (i == focusHoverId);
+            const float hS = std::max(0.f, sampleGrid(m_curZAct, c.lon, c.lat));
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(c.lon, c.lat, hS + 0.024f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < -0.05f) continue;
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (sx < 8 || sx > W - 8 || sy < 44 || sy > H - 16) continue;
+
+            const QColor mc = matingHonestyQColor(c.matingHonesty);
+            const float tearSeverity = clampf(1.0f - c.matingHonesty, 0.f, 1.f);
+
+            // Draw Sheaf Tear Vector: Ghost (where declarative neighborhood predicts) -> Actual Node
+            if (c.hasSheafGhost && (isFocused || tearSeverity > 0.34f)) {
+                const float hG = std::max(0.f, sampleGrid(m_curZAct, c.sheafGhostLon, c.sheafGhostLat));
+                float gx, gy, gz, grx, gry, grz, gsx, gsy, gzd;
+                mapWorldPos(c.sheafGhostLon, c.sheafGhostLat, hG + 0.040f, 0.f, kActiveHScale, wEase, gx, gy, gz);
+                rotWorld(gx, gy, gz, grx, gry, grz);
+                if (!(wEase > 0.55f && grz < -0.05f) &&
+                    projectPt(grx, gry, grz, float(W), float(H), wEase, gsx, gsy, gzd)) {
+                    const double dx = double(sx - gsx);
+                    const double dy = double(sy - gsy);
+                    const double slen = std::hypot(dx, dy);
+                    if (slen >= 4.5 && slen <= 280.0 && (wEase > 0.5f || std::abs(c.lon - c.sheafGhostLon) < 1.05f)) {
+                        QColor arrowCol = isFocused ? QColor(QStringLiteral("#F43F5E")) : mc;
+                        arrowCol.setAlpha(isFocused ? 245 : std::clamp(int(105.f + 135.f * tearSeverity), 95, 235));
+                        // Hollow ghost anchor ring (declarative expectation)
+                        painter->setBrush(Qt::NoBrush);
+                        painter->setPen(QPen(arrowCol, isFocused ? 1.5 : 1.0, Qt::DashLine));
+                        painter->drawEllipse(QPointF(gsx, gsy), isFocused ? 4.2 : 2.8, isFocused ? 4.2 : 2.8);
+                        // Shear line from Ghost -> Actual Operational Node
+                        painter->setPen(QPen(arrowCol, isFocused ? 2.0 : (1.0 + 0.9 * double(tearSeverity)),
+                                             Qt::SolidLine, Qt::FlatCap));
+                        painter->drawLine(QPointF(gsx, gsy), QPointF(sx, sy));
+                        // Crisp V-arrowhead pointing into the actual node
+                        const double ux = dx / slen;
+                        const double uy = dy / slen;
+                        const double hLen = std::clamp(slen * 0.28, 4.5, 9.0);
+                        const double hW = hLen * 0.50;
+                        const QPointF tip(sx, sy);
+                        painter->drawLine(tip, QPointF(sx - ux * hLen - uy * hW, sy - uy * hLen + ux * hW));
+                        painter->drawLine(tip, QPointF(sx - ux * hLen + uy * hW, sy - uy * hLen - ux * hW));
+                    }
+                }
+            }
+
+            // Concept honesty node marker
+            const double rad = isFocused ? 4.2 : (C <= 80 ? 3.2 : 2.4);
+            painter->setPen(QPen(inkHi, isFocused ? 1.3 : 0.8));
+            painter->setBrush(mc);
+            painter->drawRect(QRectF(sx - rad, sy - rad, rad * 2.0, rad * 2.0));
         }
     }
 
@@ -4129,4 +4344,234 @@ void XenobraneStudioItem::captureProbe(int id, QPointF location) {
         }
     }
     probes()->add(std::move(p));
+}
+
+ConceptSpaceSnapshot XenobraneStudioItem::buildConceptSnapshot() const {
+    ConceptSpaceSnapshot snap;
+    if (!m_xenoAtlas || m_xenoAtlas->conceptCount() <= 0 || m_xenoAtlas->kDim <= 0) return snap;
+    const auto &xAtlas = *m_xenoAtlas;
+    const int C = xAtlas.conceptCount();
+    const int K = xAtlas.kDim;
+
+    snap.valid = true;
+    snap.isXenobrane = true;
+    snap.modelKey = m_focusModel;
+    snap.sourceTitle = m_bundleName.isEmpty() ? m_bundleId : m_bundleName;
+    snap.kDim = K;
+    snap.conceptCount = C;
+    snap.numTaps = numTaps();
+    snap.tapLabels = tapLabels();
+    snap.activeTapIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, snap.numTaps - 1));
+
+    if (m_pinnedConceptId >= 0 && m_pinnedConceptId < C) {
+        snap.defaultFocalId = m_pinnedConceptId;
+    } else if (!m_top10.empty() && m_top10[0] >= 0 && m_top10[0] < C) {
+        snap.defaultFocalId = m_top10[0];
+    } else {
+        snap.defaultFocalId = 0;
+    }
+
+    snap.concepts.reserve(static_cast<std::size_t>(C));
+    for (int i = 0; i < C; ++i) {
+        const auto &c = xAtlas.concepts[static_cast<std::size_t>(i)];
+        ConceptSpaceSnapshot::ConceptInfo ci;
+        ci.id = i;
+        ci.name = c.name;
+        ci.fullName = c.fullName;
+        if (c.domainId >= 0 && c.domainId < static_cast<int>(xAtlas.domains.size())) {
+            ci.domainName = xAtlas.domains[static_cast<std::size_t>(c.domainId)].name;
+            ci.domainColor = xAtlas.domains[static_cast<std::size_t>(c.domainId)].color;
+        } else {
+            ci.domainColor = QColor(QStringLiteral("#F59E0B"));
+        }
+        snap.concepts.push_back(std::move(ci));
+    }
+    snap.uCanonical = xAtlas.uXeno;
+
+    // Read each member's aligned concept coordinates u_aligned [C * K] directly from the .xbrn2 bundle
+    // to power Ghost-vs-Solid (Consensus Wireframe vs Model Solid Hull) PRH comparison!
+    if (m_bundleLoaded && !m_projectionFile.isEmpty() && !m_memberStats.isEmpty()) {
+        QFile file(m_projectionFile);
+        if (file.open(QIODevice::ReadOnly) &&
+            QFileInfo(file).lastModified().toMSecsSinceEpoch() == m_projectionTime) {
+            qint64 offset = m_projectionStart;
+            const qint64 uBytes = 4 * qint64(C) * qint64(K);
+            for (const auto &v : m_memberStats) {
+                const auto member = v.toMap();
+                const qint64 h = member["hidden_dim"].toInt();
+                const qint64 taps = member["num_taps"].toInt();
+                if (h <= 0 || h > 131072 || taps <= 0 || taps > 4096) break;
+                const qint64 recSize = 4 * (taps * (2 + h + 2 * h * K + K) + qint64(C) * K);
+                if (offset > file.size() || recSize > file.size() - offset) break;
+                const qint64 uOff = offset + recSize - uBytes;
+                ConceptSpaceSnapshot::MemberSpace ms;
+                ms.modelId = member["model_id"].toString();
+                const QString disp = member["display_name"].toString();
+                ms.displayName = disp.isEmpty() ? ms.modelId : disp;
+                const QString th = member["theme_hex"].toString();
+                ms.themeColor = th.isEmpty() ? colorForModelId(ms.modelId) : QColor(th);
+                ms.uAligned.resize(static_cast<std::size_t>(C) * static_cast<std::size_t>(K));
+                if (file.seek(uOff) &&
+                    file.read(reinterpret_cast<char *>(ms.uAligned.data()), uBytes) == uBytes) {
+                    snap.members.push_back(std::move(ms));
+                }
+                offset += recSize;
+            }
+        }
+    }
+
+    // Attach active live Xenobrane flight focal vector if available
+    if (!m_traces.empty()) {
+        const ModelTrace *chosen = nullptr;
+        for (const auto &tr : m_traces) {
+            if (!tr.hasXenobrane || tr.numTokens <= 0 || tr.numTaps <= 0) continue;
+            if (!m_focusModel.isEmpty() && tr.modelId == m_focusModel) { chosen = &tr; break; }
+            if (!chosen && m_visibleModels.contains(tr.modelId)) chosen = &tr;
+        }
+        if (chosen && chosen->kDim == K) {
+            std::vector<float> z;
+            sampleTraceZ(*chosen, m_tokenFrac, m_depthFrac, z);
+            if (static_cast<int>(z.size()) == K) {
+                snap.hasLiveFocal = true;
+                snap.liveFocalZ = std::move(z);
+                snap.liveFocalLabel = chosen->activeTokenText.trimmed().isEmpty()
+                                          ? tr("%1 @ %2").arg(chosen->displayName, chosen->activeDepthLabel)
+                                          : tr("“%1” (%2)").arg(chosen->activeTokenText.trimmed(), chosen->displayName);
+            }
+        }
+    }
+    return snap;
+}
+
+ThickBraneSnapshot XenobraneStudioItem::extractThickBraneSnapshot(int tapIdx, int maxTokens) const {
+    ThickBraneSnapshot snap;
+    if (!m_xenoAtlas || m_xenoAtlas->conceptCount() <= 0 || m_xenoAtlas->kDim <= 0) return snap;
+    const auto &xAtlas = *m_xenoAtlas;
+    const int C = xAtlas.conceptCount();
+    const int K = xAtlas.kDim;
+
+    snap.valid = true;
+    snap.isPreview = m_previewTrace;
+    snap.isXenobrane = true;
+    snap.modelKey = m_focusModel;
+    snap.sourceTitle = m_bundleName.isEmpty() ? m_bundleId : m_bundleName;
+    snap.kDim = K;
+    snap.numTaps = std::max(1, numTaps());
+    snap.tapLabels = tapLabels();
+    snap.activeTapIdx = std::clamp(tapIdx >= 0 ? tapIdx : int(std::round(m_depthT)), 0, snap.numTaps - 1);
+    snap.hasMatingHonesty = xAtlas.hasMatingHonesty;
+    snap.hasSheafGhosts = false;
+    for (const auto &c : xAtlas.concepts) {
+        if (c.hasSheafGhost) { snap.hasSheafGhosts = true; break; }
+    }
+
+    constexpr int GX = ThickBraneSnapshot::kGridX;
+    constexpr int GZ = ThickBraneSnapshot::kGridZ;
+    const auto &srcGrid = (static_cast<int>(m_curZAct.size()) == kNGrid) ? m_curZAct : xAtlas.curZCan;
+    snap.crustGrid.assign(static_cast<std::size_t>(GX * GZ), 0.f);
+    if (static_cast<int>(srcGrid.size()) == GX * GZ) {
+        for (std::size_t i = 0; i < srcGrid.size(); ++i) snap.crustGrid[i] = std::max(0.f, srcGrid[i]);
+    }
+
+    std::vector<int> chosenIds;
+    auto pushUniqueId = [&](int cid) {
+        if (cid < 0 || cid >= C) return;
+        for (int ex : chosenIds) if (ex == cid) return;
+        chosenIds.push_back(cid);
+    };
+    for (int id : m_top10) pushUniqueId(id);
+    if (xAtlas.hasMatingHonesty) {
+        std::vector<int> byTear(static_cast<std::size_t>(C));
+        std::iota(byTear.begin(), byTear.end(), 0);
+        std::partial_sort(byTear.begin(), byTear.begin() + std::min(C, 8), byTear.end(),
+                          [&](int a, int b) {
+                              return xAtlas.concepts[static_cast<std::size_t>(a)].matingHonesty <
+                                     xAtlas.concepts[static_cast<std::size_t>(b)].matingHonesty;
+                          });
+        for (int i = 0; i < std::min(C, 8); ++i) pushUniqueId(byTear[static_cast<std::size_t>(i)]);
+    }
+    if (chosenIds.size() < 12) {
+        const int stride = std::max(1, C / 12);
+        for (int c = 0; c < C && chosenIds.size() < 16; c += stride) pushUniqueId(c);
+    }
+    for (int cid : chosenIds) {
+        const auto &c = xAtlas.concepts[static_cast<std::size_t>(cid)];
+        ThickConceptPeak cp;
+        cp.conceptId = cid;
+        cp.name = c.name;
+        if (c.domainId >= 0 && c.domainId < static_cast<int>(xAtlas.domains.size())) {
+            cp.domain = xAtlas.domains[static_cast<std::size_t>(c.domainId)].name;
+            cp.color = xAtlas.domains[static_cast<std::size_t>(c.domainId)].color;
+        } else {
+            cp.color = QColor(QStringLiteral("#F59E0B"));
+        }
+        cp.lon = c.lon;
+        cp.lat = c.lat;
+        cp.canopyH = c.canopyH;
+        cp.matingHonesty = c.matingHonesty;
+        cp.sheafGhostLon = c.sheafGhostLon;
+        cp.sheafGhostLat = c.sheafGhostLat;
+        cp.hasSheafGhost = c.hasSheafGhost && c.matingHonesty >= 0.f;
+        snap.crustPeaks.push_back(std::move(cp));
+    }
+
+    const ModelTrace *chosen = nullptr;
+    for (const auto &tr : m_traces) {
+        if (!tr.hasXenobrane || tr.numTokens <= 0 || tr.numTaps <= 0) continue;
+        if (!m_focusModel.isEmpty() && tr.modelId == m_focusModel) { chosen = &tr; break; }
+        if (!chosen && m_visibleModels.contains(tr.modelId)) chosen = &tr;
+    }
+    if (!chosen) return snap;
+
+    snap.modelKey = chosen->modelId;
+    snap.numTaps = chosen->numTaps;
+    if (!chosen->tapLabels.isEmpty()) snap.tapLabels = chosen->tapLabels;
+    const int d = std::clamp(tapIdx >= 0 ? tapIdx : int(std::round(m_depthFrac * double(std::max(1, chosen->numTaps - 1)))),
+                             0, std::max(0, chosen->numTaps - 1));
+    snap.activeTapIdx = d;
+
+    const int nTok = chosen->numTokens;
+    const int curIdx = std::clamp(int(std::round(m_tokenFrac * double(std::max(1, nTok - 1)))), 0, nTok - 1);
+    const int winLen = std::max(1, maxTokens);
+    int startIdx = std::max(0, nTok - winLen);
+    if (curIdx < startIdx) startIdx = curIdx;
+    const int endIdx = std::min(nTok - 1, startIdx + winLen - 1);
+    snap.activeTokenIdx = std::clamp(curIdx - startIdx, 0, std::max(0, endIdx - startIdx));
+
+    for (int t = startIdx; t <= endIdx; ++t) {
+        ThickStepRaw row;
+        row.stepIdx = t;
+        row.pos = t;
+        row.tokText = (t < chosen->tokenTexts.size()) ? chosen->tokenTexts[t] : QString("#%1").arg(t);
+        const std::size_t ptIdx = static_cast<std::size_t>(t) * static_cast<std::size_t>(chosen->numTaps) +
+                                  static_cast<std::size_t>(d);
+        if (ptIdx < chosen->outOfBrane.size() && chosen->outOfBrane[ptIdx] >= 0.f) {
+            row.outOfBraneAmp = std::clamp(chosen->outOfBrane[ptIdx], 0.f, 1.f);
+            row.crustVarShare = std::clamp(1.f - row.outOfBraneAmp * row.outOfBraneAmp, 0.f, 1.f);
+        } else if (chosen->meanOutOfBrane >= 0.f) {
+            row.outOfBraneAmp = std::clamp(chosen->meanOutOfBrane, 0.f, 1.f);
+            row.crustVarShare = std::clamp(1.f - row.outOfBraneAmp * row.outOfBraneAmp, 0.f, 1.f);
+        }
+        const std::size_t zOff = ptIdx * static_cast<std::size_t>(chosen->kDim);
+        if (chosen->kDim == K && zOff + static_cast<std::size_t>(K) <= chosen->zProj.size()) {
+            const float *zv = chosen->zProj.data() + zOff;
+            int bestC = -1;
+            float bestSim = -2.f;
+            for (int c = 0; c < C; ++c) {
+                const float *uc = xAtlas.uXeno.data() + static_cast<std::size_t>(c) * K;
+                float sim = 0.f;
+                for (int k = 0; k < K; ++k) sim += zv[k] * uc[k];
+                if (sim > bestSim) { bestSim = sim; bestC = c; }
+            }
+            if (bestC >= 0) {
+                row.topConceptId = bestC;
+                row.topConceptName = xAtlas.concepts[static_cast<std::size_t>(bestC)].name;
+                row.topConceptCos = bestSim;
+                row.crustLon = xAtlas.concepts[static_cast<std::size_t>(bestC)].lon;
+                row.crustLat = xAtlas.concepts[static_cast<std::size_t>(bestC)].lat;
+            }
+        }
+        snap.steps.push_back(std::move(row));
+    }
+    return snap;
 }

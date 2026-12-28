@@ -172,11 +172,11 @@ struct VmmDemandPool::Impl {
                                    api.err_msg(cr));
         }
         if (zero_mapped) {
-          CUDA_CHECK(cudaMemset(reinterpret_cast<void*>(ptr), 0, run_bytes));
+          CUDA_CHECK(cudaMemsetAsync(reinterpret_cast<void*>(ptr), 0, run_bytes, cudaStreamPerThread));
         }
       }
       if (zero_mapped && !added.empty()) {
-        CUDA_CHECK(cudaStreamSynchronize(nullptr));
+        CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
       }
     } catch (...) {
       for (const Mapping& m : added) {

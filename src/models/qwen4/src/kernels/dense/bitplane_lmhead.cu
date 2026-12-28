@@ -552,7 +552,11 @@ void bitplane_lmhead_forward(const __nv_bfloat16* x, std::int32_t T,
   switch (T) {
     case 1: bp_stage1_kernel<1><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 1); break;
     case 2: bp_stage1_kernel<2><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 2); break;
+    case 3: bp_stage1_kernel<3><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 3); break;
     case 4: bp_stage1_kernel<4><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 4); break;
+    case 5: bp_stage1_kernel<5><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 5); break;
+    case 6: bp_stage1_kernel<6><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 6); break;
+    case 7: bp_stage1_kernel<7><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 7); break;
     case 8: bp_stage1_kernel<8><<<grid1, 256, 0, stream>>>(w, ws, logits_out, 8); break;
     default: bp_stage1_kernel<0><<<grid1, 256, 0, stream>>>(w, ws, logits_out, T); break;
   }

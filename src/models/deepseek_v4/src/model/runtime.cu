@@ -512,11 +512,11 @@ DeepSeekV41Runtime::DeepSeekV41Runtime(const ManifestInfo& manifest, const Runti
   // reclaiming +450 MiB (~43 permanent L1 slots!) for non-spec decode!
   ccfg.l1_staging_bytes = opts_.enable_dspark ? (448ULL * 1024ULL * 1024ULL) : (256ULL * 1024ULL * 1024ULL);
 
-  // Guard 1: Always leave >= 1.5 GiB free VRAM on main GPU so desktop compositor (Hyprland/Wayland) never starves!
+  // Guard 1: Pack primary GPU VRAM tightly (leave 512 MiB compositor safety headroom).
   {
     std::size_t free_vram = 0, total_vram = 0;
     if (cudaMemGetInfo(&free_vram, &total_vram) == cudaSuccess) {
-      constexpr std::size_t kDesktopVramReserve = 1536ULL * 1024ULL * 1024ULL;  // 1.5 GiB
+      constexpr std::size_t kDesktopVramReserve = 512ULL * 1024ULL * 1024ULL;  // 512 MiB
       const std::size_t max_safe_l1 = (free_vram > kDesktopVramReserve)
           ? (free_vram - kDesktopVramReserve)
           : (256ULL * 1024ULL * 1024ULL);
@@ -525,14 +525,14 @@ DeepSeekV41Runtime::DeepSeekV41Runtime(const ManifestInfo& manifest, const Runti
                   << (static_cast<double>(ccfg.l1_vram_bytes) / static_cast<double>(1ULL << 30)) << " GiB -> "
                   << (static_cast<double>(max_safe_l1) / static_cast<double>(1ULL << 30))
                   << " GiB (free=" << (static_cast<double>(free_vram) / static_cast<double>(1ULL << 30))
-                  << " GiB, preserving 1.5 GiB compositor headroom)\n";
+                  << " GiB, preserving 0.5 GiB compositor headroom)\n";
         ccfg.l1_vram_bytes = max_safe_l1;
       }
     }
   }
 
-  // Guard 2: Never pin (`cudaHostAlloc`) more RAM than MemAvailable - 10 GiB (or 55% of MemTotal),
-  // preventing non-swappable page lockup / display manager freezes / OOM kills!
+  // Guard 2: Maximize L2 pinned host RAM (up to MemAvailable - 4 GiB or 78% of MemTotal)
+  // to keep as many warm experts in RAM as possible and minimize NVMe reads!
   {
     std::ifstream mf("/proc/meminfo");
     std::size_t mem_avail_kb = 0, mem_total_kb = 0;
@@ -549,18 +549,18 @@ DeepSeekV41Runtime::DeepSeekV41Runtime(const ManifestInfo& manifest, const Runti
     if (mem_avail_kb > 0) {
       const std::size_t avail_bytes = mem_avail_kb * 1024ULL;
       const std::size_t total_bytes = mem_total_kb * 1024ULL;
-      constexpr std::size_t kHostRamReserve = 10ULL * 1024ULL * 1024ULL * 1024ULL;  // 10 GiB unpinned OS reserve
+      constexpr std::size_t kHostRamReserve = 4ULL * 1024ULL * 1024ULL * 1024ULL;  // 4 GiB unpinned OS reserve
       std::size_t max_safe_l2 = (avail_bytes > kHostRamReserve) ? (avail_bytes - kHostRamReserve) : 0ULL;
       if (total_bytes > 0) {
-        const std::size_t half_cap = static_cast<std::size_t>(static_cast<double>(total_bytes) * 0.55);
-        max_safe_l2 = std::min(max_safe_l2, half_cap);
+        const std::size_t total_cap = static_cast<std::size_t>(static_cast<double>(total_bytes) * 0.78);
+        max_safe_l2 = std::min(max_safe_l2, total_cap);
       }
       if (ccfg.l2_ram_bytes > max_safe_l2) {
         std::cerr << "[whalord] Safety clamp: L2 pinned RAM "
                   << (static_cast<double>(ccfg.l2_ram_bytes) / static_cast<double>(1ULL << 30)) << " GiB -> "
                   << (static_cast<double>(max_safe_l2) / static_cast<double>(1ULL << 30))
                   << " GiB (MemAvailable=" << (static_cast<double>(avail_bytes) / static_cast<double>(1ULL << 30))
-                  << " GiB, preserving 10 GiB OS/desktop headroom)\n";
+                  << " GiB, preserving 4 GiB OS/desktop headroom)\n";
         ccfg.l2_ram_bytes = max_safe_l2;
       }
     }
@@ -899,10 +899,16 @@ void DeepSeekV41Runtime::allocate_state() {
   }
   kv_sidecar_active_ = (kv_dev_ != opts_.device_id);
 
-  // Zero-stall CUDA timing events: 5 per layer (engram, attn_start, attn_end, moe_start, moe_end) + 2 head
-  stage_events_.resize(static_cast<std::size_t>(cfg.n_layers) * 5ULL + 2ULL, nullptr);
-  for (auto& ev : stage_events_) {
-    WHALORD_CUDA_CHECK(cudaEventCreate(&ev));
+  // Zero-stall CUDA timing events: opt-in via AUTOBRANE_PROFILE_STAGES=1 (saves 283 CUDA calls/step when off!).
+  {
+    const char* env_prof = std::getenv("AUTOBRANE_PROFILE_STAGES");
+    profile_stages_ = (env_prof && env_prof[0] != '\0' && env_prof[0] != '0');
+  }
+  if (profile_stages_) {
+    stage_events_.resize(static_cast<std::size_t>(cfg.n_layers) * 5ULL + 2ULL, nullptr);
+    for (auto& ev : stage_events_) {
+      WHALORD_CUDA_CHECK(cudaEventCreate(&ev));
+    }
   }
 
   // On-the-fly FP64 YaRN RoPE inverse frequencies (256 bytes each for 1M..4M+ context!)
@@ -1076,6 +1082,19 @@ void DeepSeekV41Runtime::allocate_state() {
   WHALORD_CUDA_CHECK(cudaHostAlloc(&h_resident_, static_cast<std::size_t>(cfg.n_routed_experts), cudaHostAllocDefault));
   WHALORD_CUDA_CHECK(cudaMalloc(&d_resident_, static_cast<std::size_t>(cfg.n_routed_experts)));
   WHALORD_CUDA_CHECK(cudaHostAlloc(&h_embed_batch_, KMAX * D * sizeof(float), cudaHostAllocDefault));
+  WHALORD_CUDA_CHECK(cudaHostAlloc(
+      &h_logits_pinned_, KSPEC * static_cast<std::size_t>(cfg.vocab_size) * sizeof(float), cudaHostAllocDefault));
+  WHALORD_CUDA_CHECK(cudaMalloc(&d_id_pre_, KMAX * 4ULL * sizeof(float)));
+  {
+    std::vector<float> id_pre_init(KMAX * 4ULL, 0.0f);
+    for (std::size_t t = 0; t < KMAX; ++t) id_pre_init[t * 4ULL] = 1.0f;
+    WHALORD_CUDA_CHECK(cudaMemcpy(
+        d_id_pre_, id_pre_init.data(), id_pre_init.size() * sizeof(float), cudaMemcpyHostToDevice));
+  }
+  if (!engram_worker_.joinable()) {
+    engram_worker_stop_ = false;
+    engram_worker_ = std::thread(&DeepSeekV41Runtime::engram_worker_loop, this);
+  }
 
   WHALORD_CUDA_CHECK(cudaMalloc(&moe_ws_.gate_buf, I * sizeof(float)));
   WHALORD_CUDA_CHECK(cudaMalloc(&moe_ws_.up_buf, I * sizeof(float)));
@@ -1138,12 +1157,75 @@ void DeepSeekV41Runtime::clear_ablation_ops() {
   ablate_any_active_ = false;
 }
 
-void DeepSeekV41Runtime::free_state() {
-  for (int i = 0; i < 2; ++i) {
-    if (engram_prefetch_fut_[i].valid()) {
-      engram_prefetch_fut_[i].wait();
+void DeepSeekV41Runtime::engram_worker_loop() {
+  for (;;) {
+    std::vector<std::uint64_t> ids;
+    int eidx = -1, K = 0;
+    std::uint8_t* hw = nullptr;
+    std::uint8_t* hs = nullptr;
+    {
+      std::unique_lock<std::mutex> lk(engram_mu_);
+      engram_cv_.wait(lk, [&] { return engram_job_ready_ || engram_worker_stop_; });
+      if (engram_worker_stop_ && !engram_job_ready_) return;
+      ids.swap(engram_job_ids_);
+      eidx = engram_job_eidx_;
+      K = engram_job_K_;
+      hw = engram_job_hw_;
+      hs = engram_job_hs_;
+      engram_job_ready_ = false;
+      engram_job_busy_ = true;
     }
-    engram_prefetched_[i] = false;
+    engram_store_.fetch_batch_rows(eidx, ids.data(), K, hw, hs);
+    {
+      std::lock_guard<std::mutex> lk(engram_mu_);
+      engram_job_busy_ = false;
+    }
+    engram_done_cv_.notify_one();
+  }
+}
+
+void DeepSeekV41Runtime::start_engram_prefetch_async(int engram_idx, int start_pos, int K) {
+  wait_engram_prefetch(engram_idx);
+  const std::size_t n_ids = static_cast<std::size_t>(K) * 24ULL;
+  std::vector<std::uint64_t> row_ids(n_ids);
+  for (int t = 0; t < K; ++t) {
+    spine_.engram_hash().hash_position(
+        engram_idx, engram_history_.data(), static_cast<std::size_t>(start_pos + t),
+        row_ids.data() + static_cast<std::size_t>(t) * 24ULL);
+  }
+  const std::size_t w_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 128ULL;
+  const std::size_t s_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 8ULL;
+  {
+    std::lock_guard<std::mutex> lk(engram_mu_);
+    engram_job_ids_ = std::move(row_ids);
+    engram_job_eidx_ = engram_idx;
+    engram_job_K_ = K;
+    engram_job_hw_ = h_engram_w_ + static_cast<std::size_t>(engram_idx) * w_stride;
+    engram_job_hs_ = h_engram_s_ + static_cast<std::size_t>(engram_idx) * s_stride;
+    engram_job_ready_ = true;
+  }
+  engram_prefetched_[engram_idx] = true;
+  engram_cv_.notify_one();
+}
+
+void DeepSeekV41Runtime::wait_engram_prefetch(int engram_idx) {
+  if (!engram_prefetched_[engram_idx]) return;
+  {
+    std::unique_lock<std::mutex> lk(engram_mu_);
+    engram_done_cv_.wait(lk, [&] { return !engram_job_ready_ && !engram_job_busy_; });
+  }
+  engram_prefetched_[engram_idx] = false;
+}
+
+void DeepSeekV41Runtime::free_state() {
+  for (int i = 0; i < 2; ++i) wait_engram_prefetch(i);
+  if (engram_worker_.joinable()) {
+    {
+      std::lock_guard<std::mutex> lk(engram_mu_);
+      engram_worker_stop_ = true;
+    }
+    engram_cv_.notify_one();
+    engram_worker_.join();
   }
   cudaSetDevice(opts_.device_id);
   for (auto& ev : stage_events_) {
@@ -1198,7 +1280,7 @@ void DeepSeekV41Runtime::free_state() {
   cf(d_attn_o_); d_wo_a_rot_ = nullptr; cf(d_wo_a_out_); cf(d_wo_b_rot_);
   ch(h_engram_w_); ch(h_engram_s_); cf(d_engram_w_); cf(d_engram_s_); cf(d_engram_f32_); cf(d_engram_kv_);
   cf(d_topk_idx_); cf(d_topk_w_); ch(h_topk_idx_); ch(h_topk_w_);
-  ch(h_resident_); cf(d_resident_); ch(h_embed_batch_);
+  ch(h_resident_); cf(d_resident_); ch(h_embed_batch_); ch(h_logits_pinned_); cf(d_id_pre_);
   cf(moe_ws_.gate_buf); cf(moe_ws_.up_buf); cf(moe_ws_.act_buf); cf(moe_ws_.act_rot_buf); cf(moe_ws_.out_buf);
   cf(tc_ws_.w_fp16); cf(tc_ws_.x_fp16); cf(tc_ws_.gu_f32);
   cf(tc_ws_.act_f32); cf(tc_ws_.act_rot_f32); cf(tc_ws_.out_f32);
@@ -1289,10 +1371,7 @@ void DeepSeekV41Runtime::run_engram_batch(int lid, int engram_idx, int start_pos
   std::uint8_t* hs = h_engram_s_ + static_cast<std::size_t>(engram_idx) * s_stride;
 
   if (engram_prefetched_[engram_idx]) {
-    if (engram_prefetch_fut_[engram_idx].valid()) {
-      engram_prefetch_fut_[engram_idx].get();
-    }
-    engram_prefetched_[engram_idx] = false;
+    wait_engram_prefetch(engram_idx);
   } else {
     std::vector<std::uint64_t> row_ids(static_cast<std::size_t>(K) * 24ULL);
     for (int t = 0; t < K; ++t) {
@@ -2616,23 +2695,42 @@ void DeepSeekV41Runtime::run_moe_batch(int lid, int K, L3BudgetMode budget_mode)
   //    (grouping by unique expert keeps each 11 MB weight hot in primary GPU's 72 MB L2 cache across tokens!).
   const auto tf0 = Clock::now();
   std::vector<std::pair<int, int>> unique_experts;
-  std::unordered_map<int, std::size_t> eid_to_unique;
   std::vector<std::vector<std::pair<int, float>>> unique_uses;
   unique_experts.reserve(static_cast<std::size_t>(K * K_ACT));
   unique_uses.reserve(static_cast<std::size_t>(K * K_ACT));
+  // O(1) stack lookup table eliminates 40x/token std::unordered_map heap allocations (n_routed_experts == 384).
+  constexpr int kFastEidCap = 512;
+  std::int16_t fast_eid_map[kFastEidCap];
+  const bool use_fast_map = (cfg.n_routed_experts <= kFastEidCap);
+  if (use_fast_map) {
+    std::memset(fast_eid_map, -1, static_cast<std::size_t>(cfg.n_routed_experts) * sizeof(std::int16_t));
+  }
+  std::unordered_map<int, std::size_t> eid_to_unique_fallback;
   for (int t = 0; t < K; ++t) {
     for (int k = 0; k < K_ACT; ++k) {
       const int eid = h_topk_idx_[t * K_ACT + k];
       const float rw = h_topk_w_[t * K_ACT + k];
       if (eid < 0 || rw == 0.0f) continue;  // Cleanly dropped weak L3 miss!
-      auto it = eid_to_unique.find(eid);
-      if (it == eid_to_unique.end()) {
-        const std::size_t u = unique_experts.size();
-        eid_to_unique[eid] = u;
-        unique_experts.emplace_back(lid, eid);
-        unique_uses.push_back({{t, rw}});
+      if (use_fast_map && eid < cfg.n_routed_experts) {
+        const std::int16_t existing = fast_eid_map[eid];
+        if (existing < 0) {
+          const std::size_t u = unique_experts.size();
+          fast_eid_map[eid] = static_cast<std::int16_t>(u);
+          unique_experts.emplace_back(lid, eid);
+          unique_uses.push_back({{t, rw}});
+        } else {
+          unique_uses[static_cast<std::size_t>(existing)].emplace_back(t, rw);
+        }
       } else {
-        unique_uses[it->second].emplace_back(t, rw);
+        auto it = eid_to_unique_fallback.find(eid);
+        if (it == eid_to_unique_fallback.end()) {
+          const std::size_t u = unique_experts.size();
+          eid_to_unique_fallback[eid] = u;
+          unique_experts.emplace_back(lid, eid);
+          unique_uses.push_back({{t, rw}});
+        } else {
+          unique_uses[it->second].emplace_back(t, rw);
+        }
       }
     }
   }
@@ -2992,22 +3090,7 @@ void DeepSeekV41Runtime::forward_batch_layers(
   // Layer 14's Engram prefetch is launched right after Layer 1 consumes its rows!
   if (engram_store_.is_open()) {
     auto launch_prefetch = [&](int eidx) {
-      std::vector<std::uint64_t> row_ids(static_cast<std::size_t>(K) * 24ULL);
-      for (int t = 0; t < K; ++t) {
-        spine_.engram_hash().hash_position(
-            eidx, engram_history_.data(), static_cast<std::size_t>(start_pos + t),
-            row_ids.data() + static_cast<std::size_t>(t) * 24ULL);
-      }
-      const std::size_t w_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 128ULL;
-      const std::size_t s_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 8ULL;
-      std::uint8_t* hw = h_engram_w_ + static_cast<std::size_t>(eidx) * w_stride;
-      std::uint8_t* hs = h_engram_s_ + static_cast<std::size_t>(eidx) * s_stride;
-      engram_prefetched_[eidx] = true;
-      engram_prefetch_fut_[eidx] = std::async(
-          std::launch::async,
-          [this, eidx, ids = std::move(row_ids), K, hw, hs]() {
-            engram_store_.fetch_batch_rows(eidx, ids.data(), K, hw, hs);
-          });
+      start_engram_prefetch_async(eidx, start_pos, K);
     };
     launch_prefetch(0);
   }
@@ -3027,9 +3110,9 @@ void DeepSeekV41Runtime::forward_batch_layers(
     }
   }
 
-  float id_pre[kMaxBatch * 4] = {};
-  for (int t = 0; t < K; ++t) id_pre[t * 4] = 1.0f;
-  WHALORD_CUDA_CHECK(cudaMemcpyAsync(d_pre_mix_, id_pre, static_cast<std::size_t>(K) * 4 * sizeof(float), cudaMemcpyHostToDevice, compute_stream_));
+  WHALORD_CUDA_CHECK(cudaMemcpyAsync(
+      d_pre_mix_, d_id_pre_, static_cast<std::size_t>(K) * 4 * sizeof(float),
+      cudaMemcpyDeviceToDevice, compute_stream_));
 
   for (int lid = 0; lid < cfg.n_layers; ++lid) {
     const auto& lw = spine_.layers[lid];
@@ -3040,22 +3123,7 @@ void DeepSeekV41Runtime::forward_batch_layers(
       const bool need_engram1 = (!probe_state_ || probe_state_->stop_after_layer < 0 ||
                                  probe_state_->stop_after_layer >= 14);
       if (lw.engram_layer_idx == 0 && engram_store_.is_open() && need_engram1) {
-        std::vector<std::uint64_t> row_ids(static_cast<std::size_t>(K) * 24ULL);
-        for (int t = 0; t < K; ++t) {
-          spine_.engram_hash().hash_position(
-              1, engram_history_.data(), static_cast<std::size_t>(start_pos + t),
-              row_ids.data() + static_cast<std::size_t>(t) * 24ULL);
-        }
-        const std::size_t w_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 128ULL;
-        const std::size_t s_stride = static_cast<std::size_t>(kMaxBatch) * 24ULL * 8ULL;
-        std::uint8_t* hw = h_engram_w_ + w_stride;
-        std::uint8_t* hs = h_engram_s_ + s_stride;
-        engram_prefetched_[1] = true;
-        engram_prefetch_fut_[1] = std::async(
-            std::launch::async,
-            [this, ids = std::move(row_ids), K, hw, hs]() {
-              engram_store_.fetch_batch_rows(1, ids.data(), K, hw, hs);
-            });
+        start_engram_prefetch_async(1, start_pos, K);
       }
     }
 
@@ -3068,7 +3136,7 @@ void DeepSeekV41Runtime::forward_batch_layers(
     }
 
     // Attention sub-block (ping-pong d_h_ <-> d_h_res_ eliminates 80x 80 KiB D2D copies/tok!)
-    WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 0], compute_stream_));
+    if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 0], compute_stream_));
     kernels::launch_hc_mixes_and_sinkhorn_f32(
         d_h_, lw.hc_attn_fn, lw.hc_attn_scale, lw.hc_attn_base,
         d_next_pre_mix_, d_post_mix_, d_comb_mix_, K, D,
@@ -3138,7 +3206,7 @@ void DeepSeekV41Runtime::forward_batch_layers(
     kernels::launch_hc_post_f32(d_sub_out_, d_h_, d_post_mix_, d_comb_mix_, d_h_res_, K, D, compute_stream_);
     std::swap(d_h_, d_h_res_);
     std::swap(d_pre_mix_, d_next_pre_mix_);
-    WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 1], compute_stream_));
+    if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 1], compute_stream_));
 
     // MoE FFN sub-block (ping-pong d_h_ <-> d_h_res_ with ZERO D2D copy!)
     kernels::launch_hc_mixes_and_sinkhorn_f32(
@@ -3147,9 +3215,9 @@ void DeepSeekV41Runtime::forward_batch_layers(
         cfg.hc_sinkhorn_iters, cfg.hc_eps, static_cast<float>(cfg.norm_eps), compute_stream_);
     kernels::launch_hc_pre_f32(d_h_, d_pre_mix_, d_x_, K, D, compute_stream_);
     kernels::launch_rmsnorm_bf16w_f32(d_x_, lw.ffn_norm, d_x_norm_, K, D, static_cast<float>(cfg.norm_eps), compute_stream_);
-    WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 2], compute_stream_));
+    if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 2], compute_stream_));
     run_moe_batch(lid, K, budget_mode);
-    WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 3], compute_stream_));
+    if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 3], compute_stream_));
     kernels::launch_hc_post_f32(d_sub_out_, d_h_, d_post_mix_, d_comb_mix_, d_h_res_, K, D, compute_stream_);
     std::swap(d_h_, d_h_res_);
     std::swap(d_pre_mix_, d_next_pre_mix_);
@@ -3280,7 +3348,7 @@ void DeepSeekV41Runtime::forward_batch_layers(
       }
     }
 
-    WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 4], compute_stream_));
+    if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_base + 4], compute_stream_));
     if (probe_state_ && probe_state_->active && probe_state_->stop_after_layer >= 0 &&
         lid >= probe_state_->stop_after_layer) {
       break;
@@ -3291,15 +3359,10 @@ void DeepSeekV41Runtime::forward_batch_layers(
       (probe_state_ && probe_state_->active && probe_state_->stop_after_layer >= 0 &&
        probe_state_->stop_after_layer < cfg.n_layers - 1);
   if (early_exited) {
-    for (int i = 0; i < 2; ++i) {
-      if (engram_prefetched_[i]) {
-        if (engram_prefetch_fut_[i].valid()) engram_prefetch_fut_[i].get();
-        engram_prefetched_[i] = false;
-      }
-    }
+    for (int i = 0; i < 2; ++i) wait_engram_prefetch(i);
   }
   const std::size_t ev_head = static_cast<std::size_t>(cfg.n_layers) * 5ULL;
-  WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_head + 0], compute_stream_));
+  if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_head + 0], compute_stream_));
   const bool need_final_hc = !early_exited && (
                              (logits_mode != LogitsMode::None) ||
                              (any_tap_enabled() && !probe_state_ && !suppress_taps_) ||
@@ -3345,7 +3408,7 @@ void DeepSeekV41Runtime::forward_batch_layers(
           d_x_rot_5120_, d_logits_, K, cfg.vocab_size, D, compute_stream_);
     }
   }
-  WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_head + 1], compute_stream_));
+  if (profile_stages_) WHALORD_CUDA_CHECK(cudaEventRecord(stage_events_[ev_head + 1], compute_stream_));
   if (kv_sidecar_active_ && kv_async_writes_this_step_) {
     WHALORD_CUDA_CHECK(cudaSetDevice(kv_dev_));
     WHALORD_CUDA_CHECK(cudaEventRecord(kv_h2d_done_ev_[kv_write_ring_idx_], kv_stream_));
@@ -3376,8 +3439,12 @@ int DeepSeekV41Runtime::prefill_prompt(
         L3BudgetMode::Prefill);
 
     if (dspark_.loaded()) {
+      // DSpark's KV cache is a ring of size `cfg.window_size`: any position < (N - 1 - window_size)
+      // is guaranteed to be overwritten before decode begins, so skip dead early-prompt seeding!
+      const int seed_start = std::max(0, (N - 1) - cfg.window_size);
       const int seed_cnt = is_last_chunk ? (K - 1) : K;
       for (int t = 0; t < seed_cnt; ++t) {
+        if (pos + t < seed_start) continue;
         dspark_.seed_main_kv(
             d_main_hiddens_ + static_cast<std::size_t>(t) * 3ULL * cfg.dim,
             d_inv_freq_window_, pos + t, opts_.device_id, compute_stream_);
@@ -3393,13 +3460,12 @@ int DeepSeekV41Runtime::prefill_prompt(
     pos += K;
   }
 
-  std::vector<float> h_logits(static_cast<std::size_t>(cfg.vocab_size));
   WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-      h_logits.data(), d_logits_, h_logits.size() * sizeof(float),
+      h_logits_pinned_, d_logits_, static_cast<std::size_t>(cfg.vocab_size) * sizeof(float),
       cudaMemcpyDeviceToHost, compute_stream_));
   WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
   return sample_logits_host(
-      h_logits.data(), temperature, top_p, top_k,
+      h_logits_pinned_, temperature, top_p, top_k,
       rng_seed + static_cast<std::uint64_t>(N - 1) * 0x9E3779B97F4A7C15ULL);
 }
 
@@ -3453,32 +3519,34 @@ int DeepSeekV41Runtime::forward_and_sample(
 
   int next_token = 0;
   if (compute_logits) {
-    std::vector<float> h_logits(static_cast<std::size_t>(manifest_.config.vocab_size));
     WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-        h_logits.data(), d_logits_, h_logits.size() * sizeof(float),
+        h_logits_pinned_, d_logits_,
+        static_cast<std::size_t>(manifest_.config.vocab_size) * sizeof(float),
         cudaMemcpyDeviceToHost, compute_stream_));
     WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
     next_token = sample_logits_host(
-        h_logits.data(), temperature, top_p, top_k,
+        h_logits_pinned_, temperature, top_p, top_k,
         rng_seed + static_cast<std::uint64_t>(pos) * 0x9E3779B97F4A7C15ULL);
   } else {
     WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
   }
 
-  // Collect exact zero-stall GPU stage timings from CUDA events!
-  const int n_layers = manifest_.config.n_layers;
-  for (int lid = 0; lid < n_layers; ++lid) {
-    float ms_attn = 0.0f, ms_moe = 0.0f;
-    const std::size_t b = static_cast<std::size_t>(lid) * 5ULL;
-    cudaEventElapsedTime(&ms_attn, stage_events_[b + 0], stage_events_[b + 1]);
-    cudaEventElapsedTime(&ms_moe, stage_events_[b + 2], stage_events_[b + 3]);
-    last_timings_.attn_ms += ms_attn;
-    last_timings_.expert_compute_ms += ms_moe;
+  // Collect exact zero-stall GPU stage timings from CUDA events only when profiling is enabled.
+  if (profile_stages_) {
+    const int n_layers = manifest_.config.n_layers;
+    for (int lid = 0; lid < n_layers; ++lid) {
+      float ms_attn = 0.0f, ms_moe = 0.0f;
+      const std::size_t b = static_cast<std::size_t>(lid) * 5ULL;
+      cudaEventElapsedTime(&ms_attn, stage_events_[b + 0], stage_events_[b + 1]);
+      cudaEventElapsedTime(&ms_moe, stage_events_[b + 2], stage_events_[b + 3]);
+      last_timings_.attn_ms += ms_attn;
+      last_timings_.expert_compute_ms += ms_moe;
+    }
+    float ms_head = 0.0f;
+    const std::size_t eh = static_cast<std::size_t>(n_layers) * 5ULL;
+    cudaEventElapsedTime(&ms_head, stage_events_[eh + 0], stage_events_[eh + 1]);
+    last_timings_.head_ms = ms_head;
   }
-  float ms_head = 0.0f;
-  const std::size_t eh = static_cast<std::size_t>(n_layers) * 5ULL;
-  cudaEventElapsedTime(&ms_head, stage_events_[eh + 0], stage_events_[eh + 1]);
-  last_timings_.head_ms = ms_head;
   last_timings_.total_ms = elapsed_ms(t_all);
   return next_token;
 }
@@ -3540,14 +3608,15 @@ std::vector<int> DeepSeekV41Runtime::speculative_decode_step(
   for (int i = 0; i < B; ++i) batch_tokens[1 + i] = drafts[i];
   forward_batch_layers(batch_tokens, start_pos, K, LogitsMode::All, L3BudgetMode::Decode);
 
-  // 4. Download K * vocab_size logits and run exact greedy / lossless T>0 point-mass rejection verification!
+  // 4. Download K * vocab_size logits via pinned host DMA (0 page-faults!) and run exact verification!
   const int V = cfg.vocab_size;
-  std::vector<float> h_logits(static_cast<std::size_t>(K) * V);
+  float* h_logits_ptr = h_logits_pinned_;
   WHALORD_CUDA_CHECK(cudaMemcpyAsync(
-      h_logits.data(), d_logits_, h_logits.size() * sizeof(float), cudaMemcpyDeviceToHost, compute_stream_));
+      h_logits_ptr, d_logits_, static_cast<std::size_t>(K) * V * sizeof(float),
+      cudaMemcpyDeviceToHost, compute_stream_));
   WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
   if (!lexotomy_rules_.empty()) {
-    for (int i = 0; i < K; ++i) apply_lexotomy_host(h_logits.data() + static_cast<std::size_t>(i) * V);
+    for (int i = 0; i < K; ++i) apply_lexotomy_host(h_logits_ptr + static_cast<std::size_t>(i) * V);
   }
 
   std::vector<int> accepted;
@@ -3555,7 +3624,7 @@ std::vector<int> DeepSeekV41Runtime::speculative_decode_step(
   int accepted_drafts = 0;
 
   for (int i = 0; i < B; ++i) {
-    const float* li = h_logits.data() + static_cast<std::size_t>(i) * V;
+    const float* li = h_logits_ptr + static_cast<std::size_t>(i) * V;
     const int d_tok = drafts[i];
     const std::uint64_t seed = rng_seed + static_cast<std::uint64_t>(start_pos + i) * 0x9E3779B97F4A7C15ULL;
     if (temperature <= 1e-5f) {
@@ -3607,7 +3676,7 @@ std::vector<int> DeepSeekV41Runtime::speculative_decode_step(
 
   // If ALL 5 drafts were accepted, emit the 6th bonus token from logits[5]!
   if (accepted_drafts == B) {
-    const float* l5 = h_logits.data() + static_cast<std::size_t>(B) * V;
+    const float* l5 = h_logits_ptr + static_cast<std::size_t>(B) * V;
     accepted.push_back(sample_logits_host(
         l5, temperature, top_p, top_k,
         rng_seed + static_cast<std::uint64_t>(start_pos + B) * 0x9E3779B97F4A7C15ULL));
@@ -3656,19 +3725,21 @@ std::vector<int> DeepSeekV41Runtime::speculative_decode_step(
       3ULL * cfg.dim * sizeof(float), cudaMemcpyDeviceToDevice, compute_stream_));
   WHALORD_CUDA_CHECK(cudaStreamSynchronize(compute_stream_));
 
-  // Collect exact zero-stall GPU stage timings from CUDA events!
-  for (int lid = 0; lid < cfg.n_layers; ++lid) {
-    float ms_attn = 0.0f, ms_moe = 0.0f;
-    const std::size_t b = static_cast<std::size_t>(lid) * 5ULL;
-    cudaEventElapsedTime(&ms_attn, stage_events_[b + 0], stage_events_[b + 1]);
-    cudaEventElapsedTime(&ms_moe, stage_events_[b + 2], stage_events_[b + 3]);
-    last_timings_.attn_ms += ms_attn;
-    last_timings_.expert_compute_ms += ms_moe;
+  // Collect exact zero-stall GPU stage timings from CUDA events only when profiling is enabled.
+  if (profile_stages_) {
+    for (int lid = 0; lid < cfg.n_layers; ++lid) {
+      float ms_attn = 0.0f, ms_moe = 0.0f;
+      const std::size_t b = static_cast<std::size_t>(lid) * 5ULL;
+      cudaEventElapsedTime(&ms_attn, stage_events_[b + 0], stage_events_[b + 1]);
+      cudaEventElapsedTime(&ms_moe, stage_events_[b + 2], stage_events_[b + 3]);
+      last_timings_.attn_ms += ms_attn;
+      last_timings_.expert_compute_ms += ms_moe;
+    }
+    float ms_head = 0.0f;
+    const std::size_t eh = static_cast<std::size_t>(cfg.n_layers) * 5ULL;
+    cudaEventElapsedTime(&ms_head, stage_events_[eh + 0], stage_events_[eh + 1]);
+    last_timings_.head_ms = ms_head;
   }
-  float ms_head = 0.0f;
-  const std::size_t eh = static_cast<std::size_t>(cfg.n_layers) * 5ULL;
-  cudaEventElapsedTime(&ms_head, stage_events_[eh + 0], stage_events_[eh + 1]);
-  last_timings_.head_ms = ms_head;
 
   ++spec_stats_.verify_steps;
   spec_stats_.drafted_tokens += static_cast<std::uint64_t>(B);
@@ -4050,8 +4121,10 @@ int DeepSeekV41Runtime::prefill_prompt_ex(
         is_last_chunk ? LogitsMode::LastOnly : LogitsMode::None,
         L3BudgetMode::Prefill);
     if (dspark_.loaded()) {
+      const int seed_start = std::max(0, (N - 1) - cfg.window_size);
       const int seed_cnt = is_last_chunk ? (K - 1) : K;
       for (int t = 0; t < seed_cnt; ++t) {
+        if (pos + t < seed_start) continue;
         dspark_.seed_main_kv(
             d_main_hiddens_ + static_cast<std::size_t>(t) * 3ULL * cfg.dim,
             d_inv_freq_window_, pos + t, opts_.device_id, compute_stream_);
@@ -5213,19 +5286,21 @@ int DeepSeekV41Runtime::decode_step_ex(
     emit_tap_tokens_internal(TapPhase::Decode, pos + 1, std::span<const std::int32_t>(&tid32, 1));
   }
 
-  const int n_layers = manifest_.config.n_layers;
-  for (int lid = 0; lid < n_layers; ++lid) {
-    float ms_attn = 0.0f, ms_moe = 0.0f;
-    const std::size_t b = static_cast<std::size_t>(lid) * 5ULL;
-    cudaEventElapsedTime(&ms_attn, stage_events_[b + 0], stage_events_[b + 1]);
-    cudaEventElapsedTime(&ms_moe, stage_events_[b + 2], stage_events_[b + 3]);
-    last_timings_.attn_ms += ms_attn;
-    last_timings_.expert_compute_ms += ms_moe;
+  if (profile_stages_) {
+    const int n_layers = manifest_.config.n_layers;
+    for (int lid = 0; lid < n_layers; ++lid) {
+      float ms_attn = 0.0f, ms_moe = 0.0f;
+      const std::size_t b = static_cast<std::size_t>(lid) * 5ULL;
+      cudaEventElapsedTime(&ms_attn, stage_events_[b + 0], stage_events_[b + 1]);
+      cudaEventElapsedTime(&ms_moe, stage_events_[b + 2], stage_events_[b + 3]);
+      last_timings_.attn_ms += ms_attn;
+      last_timings_.expert_compute_ms += ms_moe;
+    }
+    float ms_head = 0.0f;
+    const std::size_t eh = static_cast<std::size_t>(n_layers) * 5ULL;
+    cudaEventElapsedTime(&ms_head, stage_events_[eh + 0], stage_events_[eh + 1]);
+    last_timings_.head_ms = ms_head;
   }
-  float ms_head = 0.0f;
-  const std::size_t eh = static_cast<std::size_t>(n_layers) * 5ULL;
-  cudaEventElapsedTime(&ms_head, stage_events_[eh + 0], stage_events_[eh + 1]);
-  last_timings_.head_ms = ms_head;
   last_timings_.total_ms = elapsed_ms(t_all);
   return next_tok;
 }

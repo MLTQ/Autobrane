@@ -91,7 +91,7 @@ class QsaTieredSlab {
   void ensure_selected_resident(std::int32_t layer, const std::int32_t* selected_dev,
                                 const std::int32_t* counts_dev, const std::int32_t* positions_dev,
                                 std::int32_t T, std::int32_t top_blocks, std::int32_t block_sz,
-                                cudaStream_t stream);
+                                cudaStream_t stream, std::int32_t sealed_end_pos = -1);
 
   // Prefix-cache compatibility helpers: copy logical aligned slice `[tok_start, tok_start+tok_count)`
   // (plus sink if `tok_start == 0`) directly from/to Cold Store + GPU sink/page table.

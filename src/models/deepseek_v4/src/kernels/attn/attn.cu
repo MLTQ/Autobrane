@@ -107,6 +107,8 @@ __device__ __forceinline__ std::uint16_t f32_to_bf16_u16(float f) {
   return static_cast<std::uint16_t>((u + round_bias) >> 16);
 }
 
+// Computes the `half = rope_dim/2` FP64 sincos pairs ONCE per position into SMEM (64x fewer
+// 1/64-rate FP64 sincos calls on RTX 4090!) and rotates all `n_heads` using coalesced float2 I/O.
 __global__ void apply_rope_tail_yarn_pos_f32_kernel(
     float* __restrict__ x,
     const double* __restrict__ inv_freq,
@@ -116,10 +118,32 @@ __global__ void apply_rope_tail_yarn_pos_f32_kernel(
     int rope_dim,
     bool inverse) {
   const int half = rope_dim >> 1;
-  const int idx = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+  const int tid = static_cast<int>(threadIdx.x);
+  __shared__ float2 sm_cs[128];
+  if (half <= 128) {
+    if (tid < half) {
+      const double ang = static_cast<double>(pos) * inv_freq[tid];
+      double sd = 0.0, cd = 0.0;
+      sincos(ang, &sd, &cd);
+      sm_cs[tid] = make_float2(static_cast<float>(cd), inverse ? static_cast<float>(-sd) : static_cast<float>(sd));
+    }
+    __syncthreads();
+    const int total = n_heads * half;
+    const int tail_off = head_dim - rope_dim;
+    for (int idx = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + tid; idx < total;
+         idx += static_cast<int>(gridDim.x) * static_cast<int>(blockDim.x)) {
+      const int j = idx % half;
+      const int h = idx / half;
+      const float2 cs = sm_cs[j];
+      float2* ptr2 = reinterpret_cast<float2*>(x + static_cast<std::size_t>(h) * head_dim + tail_off);
+      const float2 xv = ptr2[j];
+      ptr2[j] = make_float2(xv.x * cs.x - xv.y * cs.y, xv.x * cs.y + xv.y * cs.x);
+    }
+    return;
+  }
+  const int idx = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + tid;
   const int total = n_heads * half;
   if (idx >= total) return;
-
   const int j = idx % half;
   const int h = idx / half;
   const double ang = static_cast<double>(pos) * inv_freq[j];
@@ -127,12 +151,9 @@ __global__ void apply_rope_tail_yarn_pos_f32_kernel(
   sincos(ang, &sd, &cd);
   const float c = static_cast<float>(cd);
   const float s = inverse ? static_cast<float>(-sd) : static_cast<float>(sd);
-
-  float* ptr = x + static_cast<std::size_t>(h) * head_dim + (head_dim - rope_dim);
-  const float x0 = ptr[2 * j];
-  const float x1 = ptr[2 * j + 1];
-  ptr[2 * j] = x0 * c - x1 * s;
-  ptr[2 * j + 1] = x0 * s + x1 * c;
+  float2* ptr2 = reinterpret_cast<float2*>(x + static_cast<std::size_t>(h) * head_dim + (head_dim - rope_dim));
+  const float2 xv = ptr2[j];
+  ptr2[j] = make_float2(xv.x * c - xv.y * s, xv.x * s + xv.y * c);
 }
 
 __global__ void cast_f32_to_bf16_u16_kernel(
@@ -1784,8 +1805,11 @@ void launch_apply_rope_tail_yarn_pos_f32(
     int rope_dim,
     bool inverse,
     cudaStream_t stream) {
-  const int total = n_heads * (rope_dim / 2);
-  apply_rope_tail_yarn_pos_f32_kernel<<<(total + 255) / 256, 256, 0, stream>>>(
+  const int half = rope_dim >> 1;
+  const int total = n_heads * half;
+  if (total <= 0) return;
+  const int blocks = (half <= 128) ? 1 : ((total + 255) / 256);
+  apply_rope_tail_yarn_pos_f32_kernel<<<blocks, 256, 0, stream>>>(
       x, inv_freq, pos, n_heads, head_dim, rope_dim, inverse);
 }
 
@@ -2089,6 +2113,8 @@ void launch_compressor_pool2_f32(
 
 namespace {
 
+// 1 CTA per token b (when half <= 128): computes 32 FP64 sincos ONCE per token into SMEM
+// (64x fewer FP64 sincos calls across 64 heads!) then rotates all heads with float2 I/O.
 __global__ void apply_rope_tail_yarn_batch_f32_kernel(
     float* __restrict__ x,
     const double* __restrict__ inv_freq,
@@ -2100,9 +2126,37 @@ __global__ void apply_rope_tail_yarn_batch_f32_kernel(
     int rope_dim,
     bool inverse) {
   const int half = rope_dim >> 1;
+  const int tid = static_cast<int>(threadIdx.x);
+  if (half <= 128) {
+    const int b = static_cast<int>(blockIdx.x);
+    if (b >= B) return;
+    __shared__ float2 sm_cs[128];
+    if (tid < half) {
+      const int pos = start_pos + b * pos_stride;
+      const double ang = static_cast<double>(pos) * inv_freq[tid];
+      double sd = 0.0, cd = 0.0;
+      sincos(ang, &sd, &cd);
+      sm_cs[tid] = make_float2(static_cast<float>(cd), inverse ? static_cast<float>(-sd) : static_cast<float>(sd));
+    }
+    __syncthreads();
+    const int per_tok = n_heads * half;
+    const int tail_off = head_dim - rope_dim;
+    float* xb = x + static_cast<std::size_t>(b) * static_cast<std::size_t>(n_heads) * static_cast<std::size_t>(head_dim) +
+                static_cast<std::size_t>(tail_off);
+    for (int idx = tid; idx < per_tok; idx += static_cast<int>(blockDim.x)) {
+      const int j = idx % half;
+      const int h = idx / half;
+      const float2 cs = sm_cs[j];
+      float2* ptr2 = reinterpret_cast<float2*>(xb + static_cast<std::size_t>(h) * static_cast<std::size_t>(head_dim));
+      const float2 xv = ptr2[j];
+      ptr2[j] = make_float2(xv.x * cs.x - xv.y * cs.y, xv.x * cs.y + xv.y * cs.x);
+    }
+    return;
+  }
+
   const std::size_t idx =
       static_cast<std::size_t>(blockIdx.x) * static_cast<std::size_t>(blockDim.x) +
-      static_cast<std::size_t>(threadIdx.x);
+      static_cast<std::size_t>(tid);
   const std::size_t total =
       static_cast<std::size_t>(B) * static_cast<std::size_t>(n_heads) * static_cast<std::size_t>(half);
   if (idx >= total) return;
@@ -2119,14 +2173,12 @@ __global__ void apply_rope_tail_yarn_batch_f32_kernel(
   const float c = static_cast<float>(cd);
   const float s = inverse ? static_cast<float>(-sd) : static_cast<float>(sd);
 
-  float* ptr =
+  float2* ptr2 = reinterpret_cast<float2*>(
       x + (static_cast<std::size_t>(b) * static_cast<std::size_t>(n_heads) + static_cast<std::size_t>(h)) *
               static_cast<std::size_t>(head_dim) +
-      static_cast<std::size_t>(head_dim - rope_dim);
-  const float x0 = ptr[2 * j];
-  const float x1 = ptr[2 * j + 1];
-  ptr[2 * j] = x0 * c - x1 * s;
-  ptr[2 * j + 1] = x0 * s + x1 * c;
+      static_cast<std::size_t>(head_dim - rope_dim));
+  const float2 xv = ptr2[j];
+  ptr2[j] = make_float2(xv.x * c - xv.y * s, xv.x * s + xv.y * c);
 }
 
 __global__ void quant_rows_f32_to_i8_kernel(
@@ -2460,9 +2512,15 @@ void launch_apply_rope_tail_yarn_batch_f32(
     bool inverse,
     cudaStream_t stream) {
   if (B <= 0 || n_heads <= 0 || rope_dim <= 0) return;
-  const std::size_t total =
-      static_cast<std::size_t>(B) * static_cast<std::size_t>(n_heads) * static_cast<std::size_t>(rope_dim >> 1);
-  apply_rope_tail_yarn_batch_f32_kernel<<<static_cast<unsigned int>((total + 255ULL) / 256ULL), 256, 0, stream>>>(
+  const int half = rope_dim >> 1;
+  const unsigned int blocks =
+      (half <= 128)
+          ? static_cast<unsigned int>(B)
+          : static_cast<unsigned int>(
+                (static_cast<std::size_t>(B) * static_cast<std::size_t>(n_heads) * static_cast<std::size_t>(half) +
+                 255ULL) /
+                256ULL);
+  apply_rope_tail_yarn_batch_f32_kernel<<<blocks, 256, 0, stream>>>(
       x, inv_freq, start_pos, pos_stride, B, n_heads, head_dim, rope_dim, inverse);
 }
 

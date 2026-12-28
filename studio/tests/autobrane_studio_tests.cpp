@@ -27,6 +27,10 @@
 #include "autobrane_flight.h"
 #include "autobrane_tile.h"
 #include "brane_atlas.h"
+#include "concept_brane.h"
+#include "mapper_reeb.h"
+#include "thick_brane.h"
+#include "attractor_poincare.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
 #include "lens_widget.h"
@@ -35,6 +39,7 @@
 #include "perplexity_histogram.h"
 #include "portalfilepicker.h"
 #include "space_viewer.h"
+#include "strand_tile.h"
 #include "svg_icon_provider.h"
 #include "tap_scope.h"
 #include "theme.h"
@@ -1158,6 +1163,12 @@ private slots:
         qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
         qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
         qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
+        qmlRegisterType<StrandBraneTileItem>("Autobrane", 1, 0, "StrandBraneTile");
+        qmlRegisterType<ConceptBraneItem>("Autobrane", 1, 0, "ConceptBraneItem");
+        qmlRegisterType<MapperReebItem>("Autobrane", 1, 0, "MapperReebItem");
+        qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
+        qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
+        qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
 
         g_qmlWarnings.clear();
         g_prevHandler = qInstallMessageHandler(captureQmlMessages);
@@ -3147,6 +3158,929 @@ private slots:
                     << "ms; top xeno concept:" << realXeno.topConcepts().value(0).toMap().value(QStringLiteral("name")).toString()
                     << "top qwen4 autobrane concept:" << realTile.topConcept;
         }
+    }
+
+    void choirStrandGridAndFocusNeverBlanks() {
+        if (QQuickStyle::name().isEmpty())
+            QQuickStyle::setStyle(QStringLiteral("Material"));
+        qmlRegisterType<TapScopeItem>("Autobrane", 1, 0, "TapScopeItem");
+        qmlRegisterType<AutobraneFlightItem>("Autobrane", 1, 0, "AutobraneFlightItem");
+        qmlRegisterType<SpaceViewerItem>("Autobrane", 1, 0, "SpaceViewerItem");
+        qmlRegisterType<LensWidgetItem>("Autobrane", 1, 0, "LensWidgetItem");
+        qmlRegisterType<LogitLensCanvas>("Autobrane", 1, 0, "LogitLensCanvas");
+        qmlRegisterType<JacobianLensCanvas>("Autobrane", 1, 0, "JacobianLensCanvas");
+        qmlRegisterType<PerplexityHistogramItem>("Autobrane", 1, 0, "PerplexityHistogramItem");
+        qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
+        qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
+        qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
+        qmlRegisterType<StrandBraneTileItem>("Autobrane", 1, 0, "StrandBraneTile");
+        qmlRegisterType<ConceptBraneItem>("Autobrane", 1, 0, "ConceptBraneItem");
+        qmlRegisterType<MapperReebItem>("Autobrane", 1, 0, "MapperReebItem");
+        qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
+        qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
+        qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
+
+        g_qmlWarnings.clear();
+        g_prevHandler = qInstallMessageHandler(captureQmlMessages);
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(g_prevHandler); });
+
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        // Prefer the real Choir 11-sheet pack when installed locally; otherwise synthesize an 11-sheet pack.
+        QString packPath = QDir::homePath() +
+                           QStringLiteral("/Code/Choir/results/xenobrane/choir-1.15b-strand-11sheet-fhk-10k-256d-autobrane.bin");
+        if (!QFileInfo::exists(packPath)) {
+            packPath = tempDir.filePath(QStringLiteral("choir_11sheet.bin"));
+            constexpr int C = 96;
+            constexpr int K = 4;
+            constexpr int T = 11;
+            constexpr int H = 4;
+            QJsonArray concepts;
+            std::vector<float> lon(C), lat(C), can(C), u(C * K, 0.f);
+            for (int i = 0; i < C; ++i) {
+                const float lo = -0.92f + 1.84f * float(i % 12) / 11.f;
+                const float la = -0.84f + 1.68f * float(i / 12) / 7.f;
+                lon[i] = lo;
+                lat[i] = la;
+                can[i] = 0.25f + 0.70f * (0.5f + 0.5f * std::sin(float(i) * 0.73f));
+                concepts.append(QJsonObject{{QStringLiteral("n"), QStringLiteral("Concept %1").arg(i)}, {QStringLiteral("d"), 0}});
+                const float a = float(i) * 0.37f;
+                const float v0 = std::cos(a), v1 = std::sin(a), v2 = std::cos(2.f * a), v3 = std::sin(3.f * a);
+                const float inv = 1.f / std::sqrt(v0 * v0 + v1 * v1 + v2 * v2 + v3 * v3);
+                u[i * K + 0] = v0 * inv;
+                u[i * K + 1] = v1 * inv;
+                u[i * K + 2] = v2 * inv;
+                u[i * K + 3] = v3 * inv;
+            }
+            const QJsonArray tapLabels{QStringLiteral("Trunk"), QStringLiteral("Calliope"), QStringLiteral("Clio"),
+                                       QStringLiteral("Erato"), QStringLiteral("Euterpe"), QStringLiteral("Melpomene"),
+                                       QStringLiteral("Polyhymnia"), QStringLiteral("Terpsichore"),
+                                       QStringLiteral("Thalia"), QStringLiteral("Urania"), QStringLiteral("Mix")};
+            QJsonObject meta{
+                {QStringLiteral("fam_tag"), QStringLiteral("Choir · 11-Sheet")},
+                {QStringLiteral("mode"), QStringLiteral("Strand Choir")},
+                {QStringLiteral("tap_labels"), tapLabels},
+                {QStringLiteral("domains"), QJsonArray{QJsonObject{{QStringLiteral("n"), QStringLiteral("Core")}, {QStringLiteral("c"), QStringLiteral("#38BDF8")}}}},
+                {QStringLiteral("concepts"), concepts},
+            };
+            const QByteArray metaBytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+            QFile pf(packPath);
+            QVERIFY(pf.open(QIODevice::WriteOnly));
+            const quint32 hdr[7] = {1u, quint32(C), quint32(K), quint32(T), quint32(H), 1u, quint32(metaBytes.size())};
+            pf.write("XBRN", 4);
+            pf.write(reinterpret_cast<const char *>(hdr), sizeof(hdr));
+            const qint32 blocks[T] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+            const float pcos[T] = {0.82f, 0.84f, 0.85f, 0.83f, 0.86f, 0.84f, 0.85f, 0.83f, 0.84f, 0.86f, 0.88f};
+            pf.write(reinterpret_cast<const char *>(blocks), sizeof(blocks));
+            pf.write(reinterpret_cast<const char *>(pcos), sizeof(pcos));
+            auto wf = [&](const std::vector<float> &v) {
+                pf.write(reinterpret_cast<const char *>(v.data()), qint64(v.size() * sizeof(float)));
+            };
+            wf(lon);
+            wf(lat);
+            wf(can);
+            wf(u);
+            wf(std::vector<float>(T * (H + H * K + K), 0.f));
+            pf.write(metaBytes);
+            pf.close();
+        }
+
+        Translator translator(tempDir.path() + QStringLiteral("/language"));
+        Theme theme(tempDir.path());
+        EngineClient engineClient;
+        engineClient.setTapSocketPath(tempDir.filePath(QStringLiteral("choir-test.sock")));
+        engineClient.setApiBaseUrl(QStringLiteral("http://127.0.0.1:1"));
+        PortalFilePicker filePicker;
+
+        engineClient.ingestStatusJson(QJsonObject{
+            {QStringLiteral("active_model"), QStringLiteral("choir")},
+            {QStringLiteral("swapping"), false},
+            {QStringLiteral("backends"),
+             QJsonObject{
+                 {QStringLiteral("choir"),
+                  QJsonObject{
+                      {QStringLiteral("id"), QStringLiteral("choir")},
+                      {QStringLiteral("display_name"), QStringLiteral("Choir-1.15B Toroid")},
+                      {QStringLiteral("loaded"), true},
+                      {QStringLiteral("autobrane_pack_path"), packPath},
+                  }},
+             }},
+        });
+
+        QQmlApplicationEngine qmlEngine;
+        qmlEngine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("engine"), &engineClient);
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("filePicker"), &filePicker);
+
+        const QByteArray hostQml = R"QML(
+import QtQuick
+import QtQuick.Window
+import "qrc:/"
+
+Window {
+    id: win
+    width: 1360
+    height: 860
+    visible: true
+    color: theme.ground
+
+    AutobranePage {
+        id: choirPage
+        objectName: "choirAutobranePage"
+        anchors.fill: parent
+        modelId: "choir"
+        displayName: "Choir-1.15B Toroid"
+        accentCol: "#38BDF8"
+        secondaryCol: "#A78BFA"
+        pageActive: true
+    }
+}
+)QML";
+        qmlEngine.loadData(hostQml, QUrl(QStringLiteral("qrc:/choir_test_host.qml")));
+        QVERIFY2(!qmlEngine.rootObjects().isEmpty(), qPrintable(g_qmlWarnings.join(QStringLiteral("\n"))));
+        auto *win = qobject_cast<QQuickWindow *>(qmlEngine.rootObjects().first());
+        QVERIFY(win);
+
+        auto *page = win->findChild<QQuickItem *>(QStringLiteral("choirAutobranePage"));
+        QVERIFY(page);
+        auto *flight = page->findChild<AutobraneFlightItem *>();
+        QVERIFY(flight);
+        QTRY_VERIFY_WITH_TIMEOUT(flight->loaded(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->property("isStrandModel").toBool(), true, 2000);
+        QCOMPARE(page->property("strandCount").toInt(), 9);
+        QCOMPARE(page->property("strandGridActive").toBool(), true);
+        QCOMPARE(page->property("strandGridMode").toString(), QStringLiteral("3d"));
+        QCOMPARE(flight->suspendRender(), true);
+
+        // Ingest a short live multi-strand trace with distinct per-strand activations so all 9 Muses
+        // and the focused 3D / Map / Layers views render real live peaks.
+        int packHiddenDim = 4;
+        {
+            QFile pf(packPath);
+            if (pf.open(QIODevice::ReadOnly)) {
+                char magic[4] = {};
+                quint32 hdr[7] = {};
+                if (pf.read(magic, 4) == 4 && pf.read(reinterpret_cast<char *>(hdr), sizeof(hdr)) == sizeof(hdr) &&
+                    std::memcmp(magic, "XBRN", 4) == 0 && hdr[4] > 0) {
+                    packHiddenDim = int(hdr[4]);
+                }
+            }
+        }
+        const int nTaps = flight->numTaps();
+        const QStringList demoToks{QStringLiteral("The"), QStringLiteral(" choir"), QStringLiteral(" weaves"), QStringLiteral(" meaning")};
+        for (int s = 0; s < demoToks.size(); ++s) {
+            std::vector<float> taps(static_cast<std::size_t>(nTaps * packHiddenDim), 0.f);
+            for (int t = 0; t < nTaps; ++t) {
+                float *row = taps.data() + static_cast<std::size_t>(t * packHiddenDim);
+                const float phase = float(t + 1) * 1.37f + float(s) * 0.41f;
+                for (int h = 0; h < packHiddenDim; ++h) {
+                    row[h] = std::sin(float(h + 1) * 0.13f * float(t + 1) + phase) +
+                             0.65f * std::cos(float(h + 3) * 0.29f * float((t * 3 + s) % 11 + 1));
+                }
+            }
+            flight->ingestLiveTap(taps, nTaps, packHiddenDim, 100 + s, demoToks[s], s, false, false);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(flight->tokenCount() >= demoToks.size(), 2000);
+
+        const QString shotDir = qEnvironmentVariable("AUTOBRANE_SCREENSHOT_DIR");
+        auto grabShot = [&](const QString &name) -> QImage {
+            QTest::qWait(140);
+            const QImage img = win->grabWindow();
+            if (!shotDir.isEmpty()) {
+                QDir().mkpath(shotDir);
+                img.save(QDir(shotDir).filePath(name));
+            }
+            return img;
+        };
+
+        auto nonUniformRatio = [](const QImage &img, const QRect &r) -> double {
+            const QRect cr = r.intersected(img.rect());
+            if (cr.width() < 20 || cr.height() < 20) return 0.0;
+            const QRgb ref = img.pixel(cr.left() + 4, cr.top() + 4);
+            int diff = 0;
+            int total = 0;
+            for (int y = cr.top(); y < cr.bottom(); y += 3) {
+                for (int x = cr.left(); x < cr.right(); x += 3) {
+                    const QRgb c = img.pixel(x, y);
+                    const int d = std::abs(qRed(c) - qRed(ref)) +
+                                  std::abs(qGreen(c) - qGreen(ref)) +
+                                  std::abs(qBlue(c) - qBlue(ref));
+                    if (d > 14) ++diff;
+                    ++total;
+                }
+            }
+            return total > 0 ? double(diff) / double(total) : 0.0;
+        };
+
+        auto clickObj = [&](const QString &objName) {
+            auto *item = visibleItem(win->contentItem(), objName);
+            QVERIFY2(item != nullptr, qPrintable(QStringLiteral("Missing QML item: ") + objName));
+            const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+            QTest::qWait(90);
+        };
+
+        // 1. Verify 3D Strand Grid renders cleanly in Daylight & Obsidian Dark
+        QTest::qWait(160);
+        grabShot(QStringLiteral("choir_01_strands_3d_daylight.png"));
+        theme.setLightMode(false);
+        grabShot(QStringLiteral("choir_02_strands_3d_dark.png"));
+
+        // 2. Verify 2D Map toggle in grid works and switches back to 3D
+        clickObj(QStringLiteral("strandGridMode_2d"));
+        QCOMPARE(page->property("strandGridMode").toString(), QStringLiteral("2d"));
+        grabShot(QStringLiteral("choir_03_strands_2d_dark.png"));
+        clickObj(QStringLiteral("strandGridMode_3d"));
+        QCOMPARE(page->property("strandGridMode").toString(), QStringLiteral("3d"));
+
+        // 3. Click a strand tile from the Choir grid (Calliope = tap 1): must NOT render blank!
+        clickObj(QStringLiteral("strandTile_0"));
+        QCOMPARE(page->property("strandFocusIdx").toInt(), 1);
+        QCOMPARE(page->property("strandGridActive").toBool(), false);
+        QCOMPARE(flight->suspendRender(), false);
+        QCOMPARE(int(std::round(flight->depthT())), 1);
+
+        const QRect flightRect = QRect(
+            flight->mapToScene(QPointF(0, 0)).toPoint(),
+            QSize(int(flight->width()), int(flight->height())));
+
+        // Verify 3D, Map, and Layers are ALL visibly rendered (non-blank!) in Dark Mode
+        QCOMPARE(flight->displayMode(), QStringLiteral("stack"));
+        const QImage img3D = grabShot(QStringLiteral("choir_04_focus_3d_dark.png"));
+        QVERIFY2(nonUniformRatio(img3D, flightRect) > 0.08,
+                 qPrintable(QStringLiteral("Choir focused 3D pane rendered blank! ratio=%1").arg(nonUniformRatio(img3D, flightRect))));
+
+        clickObj(QStringLiteral("view_map"));
+        QCOMPARE(flight->displayMode(), QStringLiteral("map"));
+        const QImage imgMap = grabShot(QStringLiteral("choir_05_focus_map_dark.png"));
+        QVERIFY2(nonUniformRatio(imgMap, flightRect) > 0.05,
+                 qPrintable(QStringLiteral("Choir focused Map pane rendered blank! ratio=%1").arg(nonUniformRatio(imgMap, flightRect))));
+
+        clickObj(QStringLiteral("view_layers"));
+        QCOMPARE(flight->displayMode(), QStringLiteral("layers"));
+        const QImage imgLayers = grabShot(QStringLiteral("choir_06_focus_layers_dark.png"));
+        QVERIFY2(nonUniformRatio(imgLayers, flightRect) > 0.02,
+                 qPrintable(QStringLiteral("Choir focused Layers pane rendered blank! ratio=%1").arg(nonUniformRatio(imgLayers, flightRect))));
+
+        // 4. Return to grid, then switch directly to Trunk and Mix — neither may leave suspendRender stuck!
+        clickObj(QStringLiteral("view_stack"));
+        clickObj(QStringLiteral("strandView_strands"));
+        QCOMPARE(page->property("strandGridActive").toBool(), true);
+        QCOMPARE(flight->suspendRender(), true);
+
+        clickObj(QStringLiteral("strandView_trunk"));
+        QCOMPARE(page->property("strandGridActive").toBool(), false);
+        QCOMPARE(flight->suspendRender(), false);
+        QCOMPARE(int(std::round(flight->depthT())), 0);
+
+        clickObj(QStringLiteral("strandView_mix"));
+        QCOMPARE(page->property("strandGridActive").toBool(), false);
+        QCOMPARE(flight->suspendRender(), false);
+        QCOMPARE(int(std::round(flight->depthT())), 10);
+
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join(QStringLiteral("\n"))));
+    }
+
+    void controlBraneFlowFieldOverlayAndUi() {
+        if (QQuickStyle::name().isEmpty())
+            QQuickStyle::setStyle(QStringLiteral("Material"));
+        qmlRegisterType<TapScopeItem>("Autobrane", 1, 0, "TapScopeItem");
+        qmlRegisterType<AutobraneFlightItem>("Autobrane", 1, 0, "AutobraneFlightItem");
+        qmlRegisterType<SpaceViewerItem>("Autobrane", 1, 0, "SpaceViewerItem");
+        qmlRegisterType<LensWidgetItem>("Autobrane", 1, 0, "LensWidgetItem");
+        qmlRegisterType<LogitLensCanvas>("Autobrane", 1, 0, "LogitLensCanvas");
+        qmlRegisterType<JacobianLensCanvas>("Autobrane", 1, 0, "JacobianLensCanvas");
+        qmlRegisterType<PerplexityHistogramItem>("Autobrane", 1, 0, "PerplexityHistogramItem");
+        qmlRegisterType<LinkMassCanvas>("Autobrane", 1, 0, "LinkMassCanvas");
+        qmlRegisterType<XenobraneStudioItem>("Autobrane", 1, 0, "XenobraneStudioItem");
+        qmlRegisterType<AutobraneTileItem>("Autobrane", 1, 0, "AutobraneTile");
+        qmlRegisterType<StrandBraneTileItem>("Autobrane", 1, 0, "StrandBraneTile");
+        qmlRegisterType<ConceptBraneItem>("Autobrane", 1, 0, "ConceptBraneItem");
+        qmlRegisterType<MapperReebItem>("Autobrane", 1, 0, "MapperReebItem");
+        qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
+        qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
+        qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
+
+        g_qmlWarnings.clear();
+        g_prevHandler = qInstallMessageHandler(captureQmlMessages);
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(g_prevHandler); });
+
+        const QString qwenPack = QDir::homePath() +
+            QStringLiteral("/.local/share/autobrane/xenobrane/autobrane_packs/qwen4-frontier_xenobrane_10k_256d-autobrane.bin");
+        const QString cbFile = QDir::homePath() +
+            QStringLiteral("/.local/share/autobrane/control_branes/openfrontier_pilot/ot_gated_cbrane.cbrane.json");
+        if (!QFileInfo::exists(qwenPack) || !QFileInfo::exists(cbFile)) {
+            QSKIP("Real Qwen4 10K pack or OpenFrontier Control-Brane file not present locally");
+        }
+
+        QTemporaryDir tempDir;
+        Translator translator(tempDir.path() + QStringLiteral("/language"));
+        Theme theme(tempDir.path());
+        EngineClient engineClient;
+        engineClient.setTapSocketPath(tempDir.filePath(QStringLiteral("cb-test.sock")));
+        engineClient.setApiBaseUrl(QStringLiteral("http://127.0.0.1:1"));
+        PortalFilePicker filePicker;
+        engineClient.ingestStatusJson(QJsonObject{
+            {QStringLiteral("active_model"), QStringLiteral("qwen4")},
+            {QStringLiteral("backends"),
+             QJsonObject{
+                 {QStringLiteral("qwen4"),
+                  QJsonObject{
+                      {QStringLiteral("id"), QStringLiteral("qwen4")},
+                      {QStringLiteral("display_name"), QStringLiteral("Qwen 4")},
+                      {QStringLiteral("loaded"), true},
+                      {QStringLiteral("autobrane_pack_path"), qwenPack},
+                  }},
+             }},
+        });
+
+        QQmlApplicationEngine qmlEngine;
+        qmlEngine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("engine"), &engineClient);
+        qmlEngine.rootContext()->setContextProperty(QStringLiteral("filePicker"), &filePicker);
+
+        const QByteArray hostQml = R"QML(
+import QtQuick
+import QtQuick.Window
+import "qrc:/"
+
+Window {
+    width: 1360
+    height: 860
+    visible: true
+    color: theme.ground
+
+    AutobranePage {
+        id: page
+        objectName: "qwenCbPage"
+        anchors.fill: parent
+        modelId: "qwen4"
+        displayName: "Qwen 4"
+        accentCol: "#A855F7"
+        secondaryCol: "#C084FC"
+        pageActive: true
+    }
+}
+)QML";
+        qmlEngine.loadData(hostQml, QUrl(QStringLiteral("qrc:/cb_test_host.qml")));
+        QVERIFY2(!qmlEngine.rootObjects().isEmpty(), qPrintable(g_qmlWarnings.join(QStringLiteral("\n"))));
+        auto *win = qobject_cast<QQuickWindow *>(qmlEngine.rootObjects().first());
+        QVERIFY(win);
+        auto *page = win->findChild<QQuickItem *>(QStringLiteral("qwenCbPage"));
+        QVERIFY(page);
+        auto *flight = page->findChild<AutobraneFlightItem *>();
+        QVERIFY(flight);
+        QTRY_VERIFY_WITH_TIMEOUT(flight->loaded(), 5000);
+        QTest::qWait(120);
+
+        // Open CB drawer and mount the real OpenFrontier OT+Gate Control-Brane flow field
+        auto *cbBtn = visibleItem(win->contentItem(), QStringLiteral("controlBraneToggle"));
+        QVERIFY(cbBtn != nullptr);
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier,
+                          cbBtn->mapToScene(cbBtn->boundingRect().center()).toPoint());
+        QTest::qWait(80);
+        QVERIFY(page->property("controlBraneOpen").toBool());
+
+        QVERIFY(flight->loadControlBraneFlowFile(cbFile));
+        QVERIFY(flight->showControlFlow());
+        QVERIFY2(flight->controlFlowArrowCount() >= 40,
+                 qPrintable(QStringLiteral("Expected >=40 3D flow arrows, got %1").arg(flight->controlFlowArrowCount())));
+        flight->setControlFlowScale(0.45);
+
+        const QString shotDir = qEnvironmentVariable("AUTOBRANE_SCREENSHOT_DIR");
+        QTest::qWait(160);
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            win->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("cb_flow_daylight.png")));
+            theme.setLightMode(false);
+            QTest::qWait(140);
+            win->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("cb_flow_dark.png")));
+        }
+
+        // Clear and verify arrows reset cleanly
+        flight->clearControlBraneFlow();
+        QCOMPARE(flight->controlFlowArrowCount(), 0);
+        QCOMPARE(flight->showControlFlow(), false);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join(QStringLiteral("\n"))));
+    }
+
+    void sheafbraneMatingHonestyOverlayAndTearQuivers() {
+        const QString v2Path = QDir::homePath() +
+            QStringLiteral("/.local/share/autobrane/xenobrane/operational_potemkin_31.xbrn2");
+        const QString v1Path = QDir::homePath() +
+            QStringLiteral("/.local/share/autobrane/xenobrane/autobrane_packs/qwen4-operational_potemkin_31-autobrane.bin");
+        if (!QFileInfo::exists(v2Path) || !QFileInfo::exists(v1Path)) {
+            QSKIP("Operational Sheafbrane packs not present on disk");
+        }
+
+        // 1. BraneAtlas::loadV1Pack loads Mating Honesty + Sheaf Ghosts cleanly
+        QString atlasErr;
+        auto atlas = BraneAtlas::loadV1Pack(v1Path, &atlasErr);
+        QVERIFY2(atlas != nullptr, qPrintable(atlasErr));
+        QCOMPARE(atlas->braneKind, QStringLiteral("operational_sheaf"));
+        QVERIFY(atlas->hasMatingHonesty);
+        QVERIFY(atlas->meanMatingHonesty > 0.0f && atlas->meanMatingHonesty < 1.0f);
+        QCOMPARE(atlas->conceptCount(), 31);
+        QVERIFY(atlas->concepts[0].matingHonesty >= 0.f && atlas->concepts[0].matingHonesty <= 1.f);
+        QVERIFY(atlas->concepts[0].hasSheafGhost);
+
+        // 2. XenobraneStudioItem loads XBRN v2 Sheafbrane & auto-activates SHEAF overlay cleanly
+        XenobraneStudioItem xeno;
+        xeno.setSize(QSizeF(800, 520));
+        QVERIFY(xeno.loadBundleFile(v2Path));
+        QCOMPARE(xeno.braneKind(), QStringLiteral("operational_sheaf"));
+        QVERIFY(xeno.hasMatingHonesty());
+        QVERIFY(xeno.meanMatingHonesty() > 0.0 && xeno.meanMatingHonesty() < 1.0);
+        QVERIFY(xeno.showMatingOverlay());  // auto-activated on operational sheaf bundle
+        xeno.setShowFidelityOverlay(true);
+        QVERIFY(xeno.showFidelityOverlay());
+        QVERIFY(!xeno.showMatingOverlay());  // mutually exclusive
+        xeno.setShowMatingOverlay(true);
+        QVERIFY(xeno.showMatingOverlay());
+        QVERIFY(!xeno.showFidelityOverlay());  // mutually exclusive
+
+        QImage xImg(800, 520, QImage::Format_ARGB32_Premultiplied);
+        xImg.fill(Qt::black);
+        QPainter xp(&xImg);
+        xeno.paint(&xp);
+        xp.end();
+
+        // 3. AutobraneFlightItem loads XBRN v1 Sheafbrane, auto-activates SHEAF & paints Tear Quivers
+        AutobraneFlightItem flight;
+        flight.setSize(QSizeF(800, 520));
+        flight.setPackPath(v1Path);
+        QVERIFY(flight.loaded());
+        QCOMPARE(flight.braneKind(), QStringLiteral("operational_sheaf"));
+        QVERIFY(flight.hasMatingHonesty());
+        QVERIFY(flight.meanMatingHonesty() > 0.0 && flight.meanMatingHonesty() < 1.0);
+        QVERIFY(flight.showMatingOverlay());  // auto-activated on operational sheaf pack
+        QImage fImg(800, 520, QImage::Format_ARGB32_Premultiplied);
+        fImg.fill(Qt::black);
+        QPainter fp(&fImg);
+        flight.paint(&fp);
+        fp.end();
+    }
+
+    void testIndividualConceptViewerAndModes() {
+        // Build a synthetic 64-concept 32D manifold with 2 member models for Ghost-vs-Solid testing
+        ConceptSpaceSnapshot snap;
+        snap.valid = true;
+        snap.isXenobrane = true;
+        snap.kDim = 32;
+        snap.conceptCount = 64;
+        snap.defaultFocalId = 0;
+        snap.uCanonical.resize(size_t(snap.conceptCount) * snap.kDim);
+
+        ConceptSpaceSnapshot::MemberSpace mem;
+        mem.modelId = QStringLiteral("qwen4");
+        mem.displayName = QStringLiteral("Qwen 4");
+        mem.themeColor = QColor(QStringLiteral("#A855F7"));
+        mem.uAligned.resize(snap.uCanonical.size());
+
+        const QColor domCols[4] = {QColor("#38BDF8"), QColor("#A78BFA"), QColor("#34D399"), QColor("#FB923C")};
+        for (int i = 0; i < snap.conceptCount; ++i) {
+            ConceptSpaceSnapshot::ConceptInfo ci;
+            ci.id = i;
+            ci.name = QStringLiteral("Concept_%1").arg(i);
+            ci.fullName = ci.name;
+            ci.domainName = QStringLiteral("Domain_%1").arg(i % 4);
+            ci.domainColor = domCols[i % 4];
+            snap.concepts.push_back(ci);
+
+            double sq = 0.0, sqM = 0.0;
+            for (int k = 0; k < snap.kDim; ++k) {
+                const double base = std::sin(double(i + 1) * 0.37 * (k + 1)) +
+                                    (k == (i % 4) ? 1.8 : 0.0) +
+                                    (i < 24 && k == 0 ? 1.2 : 0.0);
+                const double mVal = base + 0.12 * std::cos(double(i + 3) * 0.51 * (k + 2));
+                snap.uCanonical[size_t(i) * snap.kDim + k] = float(base);
+                mem.uAligned[size_t(i) * snap.kDim + k] = float(mVal);
+                sq += base * base;
+                sqM += mVal * mVal;
+            }
+            const float inv = 1.f / float(std::sqrt(sq));
+            const float invM = 1.f / float(std::sqrt(sqM));
+            for (int k = 0; k < snap.kDim; ++k) {
+                snap.uCanonical[size_t(i) * snap.kDim + k] *= inv;
+                mem.uAligned[size_t(i) * snap.kDim + k] *= invM;
+            }
+        }
+        snap.members.push_back(std::move(mem));
+
+        ConceptBraneItem viewer;
+        viewer.setSize(QSizeF(720, 480));
+        viewer.setSnapshotDirect(snap);
+
+        // 1. Single-Concept Focal Autobrane (Flat Map + Blueprint Fit Residual + Reference Wireframe)
+        QVERIFY(!viewer.wrapGlobe());
+        QVERIFY(viewer.hasBlueprintRef());
+        QCOMPARE(viewer.colorMode(), QStringLiteral("residual"));
+        QVERIFY(viewer.metrics().value("topCos").toDouble() > 0.0);
+        QVERIFY(viewer.metrics().value("peakRelief").toDouble() > 0.0);
+        QVERIFY(viewer.metrics().contains("residualRmse"));
+        QVERIFY(viewer.metrics().contains("mnn25Pct"));
+        QVERIFY(!viewer.topNeighbors().isEmpty());
+
+        auto renderCheck = [&](const QString &tag) {
+            QImage img(720, 480, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            viewer.paint(&p);
+            p.end();
+            int nonBg = 0;
+            for (int y = 0; y < img.height(); y += 4)
+                for (int x = 0; x < img.width(); x += 4)
+                    if (img.pixelColor(x, y) != viewer.bgColor()) ++nonBg;
+            QVERIFY2(nonBg > 40, qPrintable(QStringLiteral("Rendered image blank for %1").arg(tag)));
+        };
+        renderCheck(QStringLiteral("focal_flat_residual"));
+
+        // 2. Relief Height mode + 3D Globe wrap + Bin Size adjustment
+        viewer.setColorMode(QStringLiteral("height"));
+        viewer.setBinSizeDeg(14.0);
+        viewer.setWrapGlobe(true);
+        QVERIFY(viewer.wrapGlobe());
+        renderCheck(QStringLiteral("focal_globe_height"));
+
+        // 3. Camera presets & Concept hopping with history
+        viewer.setCameraPreset(QStringLiteral("top"));
+        viewer.setCameraPreset(QStringLiteral("horizon"));
+        viewer.focusConcept(5);
+        QCOMPARE(viewer.conceptId(), 5);
+        QVERIFY(viewer.canGoBack());
+        viewer.goBack();
+        QCOMPARE(viewer.conceptId(), 0);
+        QVERIFY(!viewer.canGoBack());
+
+        // 4. AutobraneFlightItem & XenobraneStudioItem accept "concept" & "mapper" displayModes
+        AutobraneFlightItem ab;
+        ab.setDisplayMode(QStringLiteral("concept"));
+        QCOMPARE(ab.displayMode(), QStringLiteral("concept"));
+        ab.setDisplayMode(QStringLiteral("mapper"));
+        QCOMPARE(ab.displayMode(), QStringLiteral("mapper"));
+        const auto abSnap = ab.buildConceptSnapshot();
+        QVERIFY(abSnap.valid);
+        QVERIFY(abSnap.conceptCount > 0);
+    }
+
+    void testLive3DMapperReebEmergence() {
+        // Build a synthetic 240-concept 32D manifold with 4 distinct domain flares
+        ConceptSpaceSnapshot snap;
+        snap.valid = true;
+        snap.isXenobrane = false;
+        snap.kDim = 32;
+        snap.conceptCount = 240;
+        snap.uCanonical.resize(size_t(snap.conceptCount) * snap.kDim, 0.f);
+
+        const QColor domCols[4] = {QColor("#38BDF8"), QColor("#A855F7"), QColor("#F59E0B"), QColor("#10B981")};
+        for (int i = 0; i < snap.conceptCount; ++i) {
+            const int d = i % 4;
+            ConceptSpaceSnapshot::ConceptInfo ci;
+            ci.id = i;
+            ci.name = QStringLiteral("Flare%1_C%2").arg(d).arg(i);
+            ci.fullName = ci.name;
+            ci.domainName = QStringLiteral("Domain_%1").arg(d);
+            ci.domainColor = domCols[d];
+            snap.concepts.push_back(ci);
+
+            const float t = float(i / 4) / 60.f;
+            double sq = 0.0;
+            for (int k = 0; k < snap.kDim; ++k) {
+                float v = 0.15f * std::sin(float((i + 1) * (k + 3)) * 0.29f);
+                if (k == d * 2) v += 1.6f * (0.4f + 0.6f * t);
+                if (k == d * 2 + 1) v += 0.9f * (1.f - 0.5f * t);
+                if (k == 8) v += 0.45f * std::cos(t * 3.14159f);
+                snap.uCanonical[size_t(i) * snap.kDim + k] = v;
+                sq += double(v) * double(v);
+            }
+            const float inv = 1.f / float(std::sqrt(std::max(1e-12, sq)));
+            for (int k = 0; k < snap.kDim; ++k) snap.uCanonical[size_t(i) * snap.kDim + k] *= inv;
+        }
+
+        MapperReebItem mapper;
+        mapper.setSize(QSizeF(800, 520));
+        mapper.setSnapshotDirect(snap);
+
+        QVERIFY(mapper.built());
+        QVERIFY2(mapper.clusterCount() >= 12, qPrintable(QString("Expected dense clusters, got %1").arg(mapper.clusterCount())));
+        QVERIFY2(mapper.edgeCount() >= 10, qPrintable(QString("Expected simplicial nerve edges, got %1").arg(mapper.edgeCount())));
+        QVERIFY(mapper.betti0() >= 1);
+
+        // Stream 16 live tokens bridging Domain 0 + Domain 2 with high out-of-backbone hidden ξ⊥ energy!
+        std::vector<float> emergentVec(size_t(snap.kDim), 0.f);
+        emergentVec[0] = 0.45f;  // Domain 0 flare
+        emergentVec[4] = 0.45f;  // Domain 2 flare (distant!)
+        emergentVec[15] = 0.72f; // Orthogonal hidden sub-lexical ξ⊥ direction!
+        emergentVec[21] = 0.48f;
+        for (int t = 0; t < 16; ++t) {
+            LiveMapperToken tok;
+            tok.z = emergentVec;
+            tok.z[16] = 0.08f * std::sin(float(t) * 0.4f);
+            tok.oob = 0.74f;
+            tok.tokText = QStringLiteral("tok_%1").arg(t);
+            tok.pos = t;
+            mapper.ingestLiveToken(tok, t == 0);
+        }
+
+        QCOMPARE(mapper.liveTokenCount(), 16);
+        QVERIFY2(mapper.emergentNodeCount() >= 1, "Expected live 3D emergent bridge node to spawn");
+        QVERIFY2(mapper.hiddenXiNodeCount() >= 1, "Expected hidden sub-lexical ξ⊥ bridge detection");
+        QVERIFY2(mapper.liveHiddenXiScore() > 0.40, "Expected elevated liveHiddenXiScore");
+        QVERIFY2(mapper.lastUpdateUs() < 5000.0, qPrintable(QString("Per-token update too slow: %1 us").arg(mapper.lastUpdateUs())));
+        QVERIFY(!mapper.emergentBridges().isEmpty());
+
+        // Select emergent bridge and verify inspector payload
+        mapper.selectCluster(0, true);
+        const QVariantMap sel = mapper.selectedCluster();
+        QVERIFY(sel.value("valid").toBool());
+        QVERIFY(sel.value("isEmergent").toBool());
+        QVERIFY(sel.value("isHiddenXi").toBool());
+
+        // Render both Single 3D Orbit and Synchronized 4-Panel (a-d) modes cleanly
+        auto checkRender = [&](const QString &mode) {
+            mapper.setViewMode(mode);
+            QImage img(800, 520, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            mapper.paint(&p);
+            p.end();
+            int nonBg = 0;
+            for (int y = 0; y < img.height(); y += 4)
+                for (int x = 0; x < img.width(); x += 4)
+                    if (img.pixelColor(x, y) != mapper.bgColor()) ++nonBg;
+            QVERIFY2(nonBg > 80, qPrintable(QString("Mapper render blank in mode %1").arg(mode)));
+        };
+        checkRender(QStringLiteral("single3d"));
+        checkRender(QStringLiteral("quad"));
+    }
+
+    void testThickBraneBipolarDecompositionAndRender() {
+        constexpr int H = 64;
+
+        // 1. Build two Living Library atoms (1 causal xeno +y, 1 machinery -y) + 1 privileged sink dim
+        std::vector<ThickLibraryAtom> atoms(2);
+        atoms[0].atomId = QStringLiteral("xi_xeno_01");
+        atoms[0].status = QStringLiteral("xeno");
+        atoms[0].label = QStringLiteral("Undescribable Verification Bridge");
+        atoms[0].causalVerified = true;
+        atoms[0].causalRatio = 3.4f;
+        atoms[0].heldoutAuroc = 0.51f;
+        atoms[0].shuffledAuroc = 0.49f;
+        atoms[0].outOfBraneRatio = 0.91f;
+        atoms[0].direction.assign(H, 0.f);
+        atoms[0].direction[10] = 1.f;
+
+        atoms[1].atomId = QStringLiteral("xi_mach_01");
+        atoms[1].status = QStringLiteral("machinery");
+        atoms[1].label = QStringLiteral("Always-On Stream Bus");
+        atoms[1].firingFreq = 0.96f;
+        atoms[1].direction.assign(H, 0.f);
+        atoms[1].direction[20] = 1.f;
+
+        std::vector<ThickPrivilegedDim> privs = {ThickPrivilegedDim{3, 0.25f, 38.0f}};
+
+        // 2. Build a 3-token native R^H snapshot where BOTH token 0 ("the") and token 1 ("Wait,")
+        //    have ~89.4% legacy OOB (crustVarShare = 0.20, oobVar = 0.80), but opposite vertical polarity!
+        ThickBraneSnapshot snap;
+        snap.valid = true;
+        snap.isPreview = false;
+        snap.modelKey = QStringLiteral("qwen4");
+        snap.hiddenDim = H;
+        snap.kDim = 256;
+        snap.numTaps = 4;
+        snap.activeTapIdx = 1;
+        snap.activeTokenIdx = 0;
+        snap.tapLabels = {QStringLiteral("L9"), QStringLiteral("L19"), QStringLiteral("L29"), QStringLiteral("L39")};
+        snap.hasMatingHonesty = true;
+        snap.hasSheafGhosts = true;
+        snap.crustGrid.assign(size_t(ThickBraneSnapshot::kGridX * ThickBraneSnapshot::kGridZ), 0.25f);
+
+        ThickConceptPeak pk0;
+        pk0.conceptId = 42;
+        pk0.name = QStringLiteral("Iterated Dominance");
+        pk0.domain = QStringLiteral("Game Theory");
+        pk0.lon = 0.15f;
+        pk0.lat = 0.10f;
+        pk0.matingHonesty = 0.28f;
+        pk0.hasSheafGhost = true;
+        pk0.sheafGhostLon = 0.62f;
+        pk0.sheafGhostLat = 0.44f;
+        snap.crustPeaks.push_back(pk0);
+
+        // Token 0: "the" — 89.4% OOB dominated BELOW by privileged sink (dim 3) + machinery atom (dim 20)
+        ThickStepRaw t0;
+        t0.stepIdx = 0;
+        t0.tokText = QStringLiteral("the");
+        t0.crustLon = -0.45f;
+        t0.crustLat = -0.20f;
+        t0.crustVarShare = 0.20f;
+        t0.outOfBraneAmp = std::sqrt(0.80f);
+        t0.totalCenteredSq = 1.0f;
+        t0.hasRawH = true;
+        t0.hPerp.assign(H, 0.f);
+        t0.hPerp[3] = 0.55f;   // Privileged sink (-y)
+        t0.hPerp[20] = 0.60f;  // Machinery atom (-y)
+        t0.hPerp[31] = 0.12f;  // Small dense remainder
+        t0.hPerpFinal.assign(H, 0.f);
+        t0.hPerpFinal[31] = -0.10f;  // Depth-damped
+        snap.steps.push_back(t0);
+
+        // Token 1: "Wait," — SAME 89.4% OOB dominated ABOVE by xeno atom (dim 10) + opLift (dim 40) + dense bulk
+        ThickStepRaw t1;
+        t1.stepIdx = 1;
+        t1.tokText = QStringLiteral("Wait,");
+        t1.inThinking = true;
+        t1.crustLon = 0.20f;
+        t1.crustLat = 0.25f;
+        t1.crustVarShare = 0.20f;
+        t1.outOfBraneAmp = std::sqrt(0.80f);
+        t1.totalCenteredSq = 1.0f;
+        t1.hasRawH = true;
+        t1.hPerp.assign(H, 0.f);
+        t1.hPerp[10] = 0.55f;  // Causal xeno atom (+y)
+        t1.hPerp[40] = 0.45f;  // Depth-persistent operational lift (+y)
+        t1.hPerp[41] = 0.30f;  // Uncharted dense bulk (+y)
+        t1.hPerp[42] = 0.28f;  // Uncharted dense bulk (+y)
+        t1.hPerpFinal.assign(H, 0.f);
+        t1.hPerpFinal[40] = 1.0f;
+        snap.steps.push_back(t1);
+
+        // Token 2: distinct dense vector so flight eRank_perp > 1.5
+        ThickStepRaw t2 = t1;
+        t2.stepIdx = 2;
+        t2.tokText = QStringLiteral("check");
+        t2.crustLon = 0.45f;
+        t2.crustLat = 0.12f;
+        t2.hPerp.assign(H, 0.f);
+        t2.hPerp[45] = 0.50f;
+        t2.hPerp[46] = 0.45f;
+        t2.hPerp[10] = 0.30f;
+        snap.steps.push_back(t2);
+
+        ThickBraneItem thick;
+        thick.setSize(QSizeF(820, 500));
+        thick.setLibraryDirect(atoms, privs);
+        thick.setSnapshotDirect(snap);
+
+        QVERIFY(thick.valid());
+        QVERIFY(thick.exactNativeH());
+        QVERIFY(thick.hasPotemkinTears());
+        QVERIFY2(thick.eRankPerp() > 1.5, qPrintable(QString("Expected eRankPerp > 1.5, got %1").arg(thick.eRankPerp())));
+
+        // Verify exact Pythagorean energy conservation on Token 0 ("the") -> predominantly BELOW
+        const double sum0 = thick.abovePct() + thick.crustPct() + thick.belowPct();
+        QVERIFY2(std::abs(sum0 - 100.0) < 0.05, qPrintable(QString("Energy conservation error: %1").arg(sum0)));
+        QVERIFY2(thick.belowPct() > 65.0, qPrintable(QString("Expected 'the' belowPct > 65%, got %1").arg(thick.belowPct())));
+        QVERIFY(thick.sinkPct() > 20.0);
+        QVERIFY(thick.machineryPct() > 25.0);
+        QVERIFY2(thick.altitudeY() < -0.25, qPrintable(QString("Expected negative altitude for 'the', got %1").arg(thick.altitudeY())));
+
+        // Switch to Token 1 ("Wait,") -> SAME ~89.4% OOB, predominantly ABOVE!
+        thick.setActiveTokenIdx(1);
+        const double sum1 = thick.abovePct() + thick.crustPct() + thick.belowPct();
+        QVERIFY2(std::abs(sum1 - 100.0) < 0.05, qPrintable(QString("Energy conservation error: %1").arg(sum1)));
+        QVERIFY2(thick.abovePct() > 65.0, qPrintable(QString("Expected 'Wait,' abovePct > 65%, got %1").arg(thick.abovePct())));
+        QVERIFY(thick.xenoPct() > 20.0);
+        QVERIFY(thick.opLiftPct() > 15.0);
+        QVERIFY(thick.denseBulkPct() > 10.0);
+        QVERIFY2(thick.altitudeY() > 0.25, qPrintable(QString("Expected positive altitude for 'Wait,', got %1").arg(thick.altitudeY())));
+
+        // Verify left-drawer catalog + Bulk PCA unfolding
+        QVERIFY(thick.allNodes().size() >= 4);
+        thick.setHoveredNodeId(thick.allNodes().first().toMap().value("id").toString());
+        thick.setBulkLayout(QStringLiteral("bulk_pca"));
+        QCOMPARE(thick.bulkLayout(), QStringLiteral("bulk_pca"));
+        const QPointF p0 = thick.tokenPlaneCoord(0);
+        const QPointF p1 = thick.tokenPlaneCoord(1);
+        QVERIFY2(std::hypot(p0.x() - p1.x(), p0.y() - p1.y()) > 0.1,
+                 "Expected Bulk PCA layout to unfold distinct h_perp tokens spatially");
+
+        // Render both Flat Slab (Bulk PCA + Crust Co-Fire) and 3D Planet Cutaway + 2D Slice offscreen
+        auto checkThickRender = [&](bool planet) {
+            thick.setWrapGlobe(planet);
+            QImage img(820, 500, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            thick.paint(&p);
+            p.end();
+            int nonBg = 0;
+            for (int y = 0; y < img.height(); y += 4)
+                for (int x = 0; x < img.width(); x += 4)
+                    if (img.pixelColor(x, y) != thick.bgColor()) ++nonBg;
+            QVERIFY2(nonBg > 80, qPrintable(QString("ThickBrane render blank (planet=%1)").arg(planet)));
+        };
+        checkThickRender(false);
+        thick.setBulkLayout(QStringLiteral("crust"));
+        checkThickRender(false);
+        checkThickRender(true);
+
+        ThickBraneSliceItem slice;
+        slice.setSize(QSizeF(320, 140));
+        slice.setThickBrane(&thick);
+        QImage sImg(320, 140, QImage::Format_ARGB32_Premultiplied);
+        sImg.fill(Qt::black);
+        QPainter sp(&sImg);
+        slice.paint(&sp);
+        sp.end();
+        int sliceNonBg = 0;
+        for (int y = 0; y < sImg.height(); y += 2)
+            for (int x = 0; x < sImg.width(); x += 2)
+                if (sImg.pixelColor(x, y) != slice.bgColor()) ++sliceNonBg;
+        QVERIFY2(sliceNonBg > 40, "ThickBraneSliceItem render blank");
+
+        // Verify AutobraneFlightItem accepts "thick" displayMode and exports a valid ThickBraneSnapshot
+        AutobraneFlightItem ab;
+        ab.setDisplayMode(QStringLiteral("thick"));
+        QCOMPARE(ab.displayMode(), QStringLiteral("thick"));
+        const auto abThick = ab.extractThickBraneSnapshot();
+        QVERIFY(abThick.valid);
+    }
+
+    void testAttractorPoincareCoupledFlux() {
+        AutobraneFlightItem ab;
+        ab.setModelKey(QStringLiteral("qwen4"));
+        ab.setDisplayMode(QStringLiteral("attractor"));
+        QCOMPARE(ab.displayMode(), QStringLiteral("attractor"));
+
+        const QString saePack = QDir::homePath() + QStringLiteral("/.local/share/autobrane/autobrane/qwen4-native-sae-16384.bin");
+        if (QFileInfo::exists(saePack)) {
+            ab.setPackPath(saePack);
+            QVERIFY(ab.isNativeSaePack());
+        }
+
+        AttractorPoincareItem ap;
+        ap.setSize(QSizeF(1280, 680));
+        ap.setSource(&ab);
+        ap.refreshFromSource();
+
+        QVERIFY(ap.built());
+        QVERIFY(ap.focalConceptId() >= 0);
+        QVERIFY(!ap.focalConceptName().isEmpty());
+        QVERIFY(!ap.outgoingLinks().isEmpty());
+        QVERIFY(ap.totalOutgoingFlux() > 0.0);
+
+        // Render Hidden-xi mode and verify non-blank across BOTH Left (Attractor) and Right (Poincare) panes
+        auto renderCheck = [&](const QString &mode, const QString &savePath) {
+            ap.setFieldMode(mode);
+            QImage img(1280, 680, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            ap.paint(&p);
+            p.end();
+            int leftNonBg = 0, rightNonBg = 0;
+            for (int y = 60; y < img.height() - 30; y += 4) {
+                for (int x = 20; x < 620; x += 4)
+                    if (img.pixelColor(x, y) != ap.bgColor()) ++leftNonBg;
+                for (int x = 680; x < 1250; x += 4)
+                    if (img.pixelColor(x, y) != ap.bgColor()) ++rightNonBg;
+            }
+            QVERIFY2(leftNonBg > 200, "Attractor Phase Portrait pane rendered blank");
+            QVERIFY2(rightNonBg > 200, "Poincare Hyperbolic Disk pane rendered blank");
+            if (!savePath.isEmpty()) img.save(savePath);
+        };
+        renderCheck(QStringLiteral("xi"),
+                    QStringLiteral("/home/m/.gemini/antigravity/brain/ad780c2b-44da-47b9-b1d2-b2b9a0716d4a/scratch/attractor_poincare_preview.png"));
+        renderCheck(QStringLiteral("ftle"), QString());
+        renderCheck(QStringLiteral("flux"), QString());
+
+        // Real GPU Nonlinear Flow Field end-to-end verification (when live autobrane-serve has qwen4 loaded)
+        ap.setApiBaseUrl(QStringLiteral("http://127.0.0.1:8010"));
+        ap.setModelKey(QStringLiteral("qwen4"));
+        ap.setModelLoaded(true);
+        ap.runRealGpuFlowProbe();
+        QTRY_VERIFY_WITH_TIMEOUT(!ap.gpuFlowBusy(), 8000);
+        if (ap.hasRealGpuFlow()) {
+            qInfo() << "Live GPU Flow Summary:" << ap.gpuFlowSummary()
+                    << "div=[" << ap.minDivergence() << ".." << ap.maxDivergence() << "]"
+                    << "FTLE_spread=" << ap.maxFtleRidge();
+            QVERIFY2(ap.gpuFlowSummary().contains(QStringLiteral("REAL GPU")), "Expected REAL GPU provenance");
+            QVERIFY2(ap.minDivergence() < -0.05 && ap.maxDivergence() > 0.05,
+                     "Real GPU nonlinear transformer flow must exhibit BOTH sinks (div<0) and repellers/bifurcations (div>0)");
+            QVERIFY2(ap.maxFtleRidge() > 0.05, "Expected real full-H Cauchy-Green FTLE stretching ridge");
+            renderCheck(QStringLiteral("ftle"),
+                        QStringLiteral("/home/m/.gemini/antigravity/brain/ad780c2b-44da-47b9-b1d2-b2b9a0716d4a/scratch/attractor_gpu_ftle.png"));
+            renderCheck(QStringLiteral("xi"),
+                        QStringLiteral("/home/m/.gemini/antigravity/brain/ad780c2b-44da-47b9-b1d2-b2b9a0716d4a/scratch/attractor_gpu_xi.png"));
+        } else {
+            qInfo() << "Live GPU Flow skipped (backend unloaded/busy):" << ap.gpuFlowSummary();
+        }
+        ap.setModelLoaded(false);
+
+        // Test jumping to top outgoing concept and swimming/backtracking via goBack()
+        const int origId = ap.focalConceptId();
+        const int nextId = ap.outgoingLinks().first().toMap().value(QStringLiteral("id")).toInt();
+        QVERIFY(nextId >= 0 && nextId != origId);
+        ap.focusConcept(nextId, false);
+        QCOMPARE(ap.focalConceptId(), nextId);
+        QVERIFY(ap.canGoBack());
+        ap.goBack();
+        QTRY_COMPARE_WITH_TIMEOUT(ap.focalConceptId(), origId, 1800);
+        QVERIFY(!ap.canGoBack());
     }
 
 private:

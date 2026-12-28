@@ -175,12 +175,31 @@ __global__ void hc_pre_f32_kernel(
     int B,
     int D) {
   const int b = static_cast<int>(blockIdx.y);
-  const int d = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
-  if (b >= B || d >= D) return;
+  if (b >= B) return;
   const float* x = x_streams + static_cast<std::size_t>(b) * 4ULL * static_cast<std::size_t>(D);
   const float* p = pre + static_cast<std::size_t>(b) * 4ULL;
+  const float p0 = p[0], p1 = p[1], p2 = p[2], p3 = p[3];
+  if ((D & 3) == 0) {
+    const int d4 = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+    const int n4 = D >> 2;
+    if (d4 >= n4) return;
+    const float4* x0 = reinterpret_cast<const float4*>(x + 0 * D);
+    const float4* x1 = reinterpret_cast<const float4*>(x + 1 * D);
+    const float4* x2 = reinterpret_cast<const float4*>(x + 2 * D);
+    const float4* x3 = reinterpret_cast<const float4*>(x + 3 * D);
+    const float4 v0 = x0[d4], v1 = x1[d4], v2 = x2[d4], v3 = x3[d4];
+    float4* out4 = reinterpret_cast<float4*>(y_out + static_cast<std::size_t>(b) * static_cast<std::size_t>(D));
+    out4[d4] = make_float4(
+        fmaf(p0, v0.x, fmaf(p1, v1.x, fmaf(p2, v2.x, p3 * v3.x))),
+        fmaf(p0, v0.y, fmaf(p1, v1.y, fmaf(p2, v2.y, p3 * v3.y))),
+        fmaf(p0, v0.z, fmaf(p1, v1.z, fmaf(p2, v2.z, p3 * v3.z))),
+        fmaf(p0, v0.w, fmaf(p1, v1.w, fmaf(p2, v2.w, p3 * v3.w))));
+    return;
+  }
+  const int d = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+  if (d >= D) return;
   y_out[static_cast<std::size_t>(b) * static_cast<std::size_t>(D) + d] =
-      p[0] * x[0 * D + d] + p[1] * x[1 * D + d] + p[2] * x[2 * D + d] + p[3] * x[3 * D + d];
+      p0 * x[0 * D + d] + p1 * x[1 * D + d] + p2 * x[2 * D + d] + p3 * x[3 * D + d];
 }
 
 __global__ void hc_post_f32_kernel(
@@ -192,14 +211,39 @@ __global__ void hc_post_f32_kernel(
     int B,
     int D) {
   const int b = static_cast<int>(blockIdx.y);
-  const int d = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
-  if (b >= B || d >= D) return;
-  const float xd = x_sublayer[static_cast<std::size_t>(b) * static_cast<std::size_t>(D) + d];
+  if (b >= B) return;
   const float* res = residual + static_cast<std::size_t>(b) * 4ULL * static_cast<std::size_t>(D);
   const float* po = post + static_cast<std::size_t>(b) * 4ULL;
   const float* cm = comb + static_cast<std::size_t>(b) * 16ULL;
   float* out = y_streams + static_cast<std::size_t>(b) * 4ULL * static_cast<std::size_t>(D);
 
+  if ((D & 3) == 0) {
+    const int d4 = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+    const int n4 = D >> 2;
+    if (d4 >= n4) return;
+    const float4 xd = reinterpret_cast<const float4*>(
+        x_sublayer + static_cast<std::size_t>(b) * static_cast<std::size_t>(D))[d4];
+    const float4 r0 = reinterpret_cast<const float4*>(res + 0 * D)[d4];
+    const float4 r1 = reinterpret_cast<const float4*>(res + 1 * D)[d4];
+    const float4 r2 = reinterpret_cast<const float4*>(res + 2 * D)[d4];
+    const float4 r3 = reinterpret_cast<const float4*>(res + 3 * D)[d4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const float c0 = cm[0 * 4 + i], c1 = cm[1 * 4 + i], c2 = cm[2 * 4 + i], c3 = cm[3 * 4 + i];
+      const float pi = po[i];
+      float4* o4 = reinterpret_cast<float4*>(out + i * D);
+      o4[d4] = make_float4(
+          fmaf(pi, xd.x, fmaf(c0, r0.x, fmaf(c1, r1.x, fmaf(c2, r2.x, c3 * r3.x)))),
+          fmaf(pi, xd.y, fmaf(c0, r0.y, fmaf(c1, r1.y, fmaf(c2, r2.y, c3 * r3.y)))),
+          fmaf(pi, xd.z, fmaf(c0, r0.z, fmaf(c1, r1.z, fmaf(c2, r2.z, c3 * r3.z)))),
+          fmaf(pi, xd.w, fmaf(c0, r0.w, fmaf(c1, r1.w, fmaf(c2, r2.w, c3 * r3.w)))));
+    }
+    return;
+  }
+
+  const int d = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+  if (d >= D) return;
+  const float xd = x_sublayer[static_cast<std::size_t>(b) * static_cast<std::size_t>(D) + d];
   const float r0 = res[0 * D + d];
   const float r1 = res[1 * D + d];
   const float r2 = res[2 * D + d];
@@ -378,7 +422,8 @@ void launch_hc_pre_f32(
     int B,
     int D,
     cudaStream_t stream) {
-  dim3 grid((D + 255) / 256, B);
+  const int n = ((D & 3) == 0) ? (D >> 2) : D;
+  dim3 grid((n + 255) / 256, B);
   hc_pre_f32_kernel<<<grid, 256, 0, stream>>>(x_streams, pre, y_out, B, D);
 }
 
@@ -391,7 +436,8 @@ void launch_hc_post_f32(
     int B,
     int D,
     cudaStream_t stream) {
-  dim3 grid((D + 255) / 256, B);
+  const int n = ((D & 3) == 0) ? (D >> 2) : D;
+  dim3 grid((n + 255) / 256, B);
   hc_post_f32_kernel<<<grid, 256, 0, stream>>>(x_sublayer, residual, post, comb, y_streams, B, D);
 }
 

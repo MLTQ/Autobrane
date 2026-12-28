@@ -35,11 +35,17 @@ struct XenobraneBundleSummary {
   uint32_t k_dim = 0;
   float mean_layout_fidelity = 0.0f;
   float mean_layout_fidelity_wide = 0.0f;
+  std::string brane_kind = "static_anchor";
+  float mean_mating_honesty = -1.0f;
+  float mean_anti_echo_lift = 0.0f;
+  float mean_sheaf_gluing = 0.0f;
+  float mean_op_xeno_alignment = 0.0f;
   std::vector<std::string> member_ids;
   std::vector<std::string> member_names;
   std::vector<std::string> member_themes;
   std::vector<float> member_variance_captured;
   std::vector<float> member_effective_rank;
+  std::vector<float> member_mating_honesty;
   std::vector<float> mnn25_matrix;
   std::vector<float> cka_matrix;
 };

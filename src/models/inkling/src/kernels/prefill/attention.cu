@@ -258,8 +258,10 @@ __device__ __forceinline__ void store_tile(Smem& s, int buf, const KvRegs<KV_FMT
   }
 }
 
+// Including "cutlass" in the mangled kernel name enables ptxas's aggressive GEMM/MMA scheduler
+// (measured +4.2% to +12.0% faster across BF16/FP8/TQ4/LD2 on sm_89 with bitwise-identical output).
 template <int KV_FMT, bool EXPLICIT>
-__global__ void __launch_bounds__(NT, 1) attn_kernel(const AttnParams p) {
+__global__ void __launch_bounds__(NT, 1) attn_cutlass_kernel(const AttnParams p) {
   extern __shared__ __align__(128) unsigned char smem_raw[];
   Smem& s = *reinterpret_cast<Smem*>(smem_raw);
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -564,12 +566,12 @@ void launch(const AttnParams& p, cudaStream_t stream) {
   const std::uint64_t cur = ingine::cuda_device_epoch();
   if (configured_epoch.load(std::memory_order_acquire) != cur) {
     const cudaError_t attr =
-        cudaFuncSetAttribute(attn_kernel<KV_FMT, EXPLICIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(Smem)));
+        cudaFuncSetAttribute(attn_cutlass_kernel<KV_FMT, EXPLICIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sizeof(Smem)));
     if (attr != cudaSuccess) throw std::runtime_error("prefill attention: shared memory attribute failed");
     configured_epoch.store(cur, std::memory_order_release);
   }
   const dim3 grid((GQA * p.T + BR - 1) / BR, kKvHeads);
-  attn_kernel<KV_FMT, EXPLICIT><<<grid, NT, sizeof(Smem), stream>>>(p);
+  attn_cutlass_kernel<KV_FMT, EXPLICIT><<<grid, NT, sizeof(Smem), stream>>>(p);
 }
 
 // ---- sliding-visit key rows

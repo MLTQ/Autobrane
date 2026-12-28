@@ -16,4 +16,8 @@ studio/.qmake.stash
 /models/
 /results/
 .cache/
+__pycache__/
+*.pyc
 compile_commands.json
+
+docs/assets/*

@@ -124,8 +124,12 @@ class ModelWeights {
   void release();
 
   bool embed_on_cpu() const noexcept { return embed_on_cpu_; }
+  bool embed_gpu_accessible() const noexcept { return !embed_on_cpu_ || embed_dev_mapped_; }
   bool w4a8_packed() const noexcept { return w4a8_packed_; }
   const kernels::QuantMatrixView& embed_tokens() const noexcept { return embed_tokens_; }
+  const kernels::QuantMatrixView& embed_tokens_gpu() const noexcept {
+    return embed_dev_mapped_ ? embed_tokens_dev_ : embed_tokens_;
+  }
   const kernels::QuantMatrixView& lm_head() const noexcept { return lm_head_; }
   const kernels::PackedQ4MmaMatrix& lm_head_mma() const noexcept { return lm_head_mma_; }
   const __nv_bfloat16* final_norm() const noexcept { return final_norm_; }
@@ -142,6 +146,7 @@ class ModelWeights {
 
   int device_id_ = 0;
   bool embed_on_cpu_ = true;
+  bool embed_dev_mapped_ = false;
   bool w4a8_packed_ = false;
   std::vector<void*> gpu_allocs_;
   std::vector<void*> host_allocs_;
@@ -149,6 +154,7 @@ class ModelWeights {
   std::size_t host_bytes_ = 0;
 
   kernels::QuantMatrixView embed_tokens_;
+  kernels::QuantMatrixView embed_tokens_dev_;
   kernels::QuantMatrixView lm_head_;
   kernels::PackedQ4MmaMatrix lm_head_mma_;
   const __nv_bfloat16* final_norm_ = nullptr;

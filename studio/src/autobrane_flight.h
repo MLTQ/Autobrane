@@ -24,6 +24,11 @@
 #include <memory>
 #include <vector>
 
+struct ConceptSpaceSnapshot;
+struct LiveMapperToken;
+struct ThickBraneSnapshot;
+struct AttractorFlowData;
+
 #ifndef DIRECT_XENOBRANE_SOURCE
 #include "tap_scope.h"
 #endif
@@ -65,8 +70,16 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(int conceptCount READ conceptCount NOTIFY packChanged)
     Q_PROPERTY(int packKDim READ packKDim NOTIFY packChanged)
     Q_PROPERTY(double meanLayoutFidelity READ meanLayoutFidelity NOTIFY packChanged)
+    Q_PROPERTY(double meanMatingHonesty READ meanMatingHonesty NOTIFY packChanged)
+    Q_PROPERTY(bool hasMatingHonesty READ hasMatingHonesty NOTIFY packChanged)
+    Q_PROPERTY(QString braneKind READ braneKind NOTIFY packChanged)
     Q_PROPERTY(double liveOutOfBrane READ liveOutOfBrane NOTIFY frameChanged)
     Q_PROPERTY(bool showFidelityOverlay READ showFidelityOverlay WRITE setShowFidelityOverlay NOTIFY displayChanged)
+    Q_PROPERTY(bool showMatingOverlay READ showMatingOverlay WRITE setShowMatingOverlay NOTIFY displayChanged)
+    Q_PROPERTY(bool showControlFlow READ showControlFlow WRITE setShowControlFlow NOTIFY displayChanged)
+    Q_PROPERTY(double controlFlowScale READ controlFlowScale WRITE setControlFlowScale NOTIFY displayChanged)
+    Q_PROPERTY(QString controlBraneName READ controlBraneName NOTIFY displayChanged)
+    Q_PROPERTY(int controlFlowArrowCount READ controlFlowArrowCount NOTIFY displayChanged)
     Q_PROPERTY(QStringList tapLabels READ tapLabels NOTIFY packChanged)
     Q_PROPERTY(QString famTag READ famTag NOTIFY packChanged)
     Q_PROPERTY(QString modeText READ modeText NOTIFY packChanged)
@@ -130,6 +143,28 @@ class AutobraneFlightItem : public FlightCanvas {
     Q_PROPERTY(bool hasCausalOverlay READ hasCausalOverlay NOTIFY causalOverlayChanged)
     Q_PROPERTY(int causalEdgeCount READ causalEdgeCount NOTIFY causalOverlayChanged)
     Q_PROPERTY(QString causalOverlaySummary READ causalOverlaySummary NOTIFY causalOverlayChanged)
+
+    // Whole-Field Concept Scan & Interactive Click-to-Mine (/v1/autobrane/super_selfie)
+    Q_PROPERTY(bool superSelfieBusy READ superSelfieBusy NOTIFY superSelfieChanged)
+    Q_PROPERTY(QString superSelfieStatus READ superSelfieStatus NOTIFY superSelfieChanged)
+    Q_PROPERTY(bool showSuperSelfieLabels READ showSuperSelfieLabels WRITE setShowSuperSelfieLabels NOTIFY superSelfieChanged)
+    Q_PROPERTY(QVariantList superSelfieResults READ superSelfieResults NOTIFY superSelfieChanged)
+    Q_PROPERTY(bool clickToMine READ clickToMine WRITE setClickToMine NOTIFY superSelfieChanged)
+    Q_PROPERTY(QString clickMineMode READ clickMineMode WRITE setClickMineMode NOTIFY superSelfieChanged)
+
+    // Live Sparse Top-K SAE Encoder & Exact Decoder Feature Steering
+    Q_PROPERTY(bool hasSaeEncoder READ hasSaeEncoder NOTIFY packChanged)
+    Q_PROPERTY(bool useLiveSae READ useLiveSae WRITE setUseLiveSae NOTIFY viewChanged)
+    Q_PROPERTY(int saeTopK READ saeTopK NOTIFY packChanged)
+    Q_PROPERTY(int saeApexLayer READ saeApexLayer NOTIFY packChanged)
+    Q_PROPERTY(QString saeStatus READ saeStatus NOTIFY packChanged)
+
+    // Atlas Source Mode Switching (Native SAE vs 10k Wiki FHK)
+    Q_PROPERTY(bool isNativeSaePack READ isNativeSaePack NOTIFY packChanged)
+    Q_PROPERTY(bool hasSaePack READ hasSaePack NOTIFY packChanged)
+    Q_PROPERTY(bool hasWikiPack READ hasWikiPack NOTIFY packChanged)
+    Q_PROPERTY(QString saePackPath READ saePackPath NOTIFY packChanged)
+    Q_PROPERTY(QString wikiPackPath READ wikiPackPath NOTIFY packChanged)
 
 public:
     static constexpr int kMaxTaps = 64;
@@ -210,9 +245,21 @@ public:
     int conceptCount() const;
     int packKDim() const;
     double meanLayoutFidelity() const;
+    double meanMatingHonesty() const;
+    bool hasMatingHonesty() const;
+    QString braneKind() const;
     double liveOutOfBrane() const { return m_liveOutOfBrane; }
     bool showFidelityOverlay() const { return m_showFidelityOverlay; }
     void setShowFidelityOverlay(bool v);
+    bool showMatingOverlay() const { return m_showMatingOverlay; }
+    void setShowMatingOverlay(bool v);
+
+    bool showControlFlow() const { return m_showControlFlow; }
+    void setShowControlFlow(bool v);
+    double controlFlowScale() const { return m_controlFlowScale; }
+    void setControlFlowScale(double v);
+    QString controlBraneName() const { return m_controlBraneName; }
+    int controlFlowArrowCount() const { return static_cast<int>(m_controlFlowArrows.size()); }
     QStringList tapLabels() const;
     QString famTag() const;
     QString modeText() const;
@@ -342,6 +389,51 @@ public:
     Q_INVOKABLE void setThoughtChainOverlay(const QVariantMap &chainResult);
     Q_INVOKABLE void clearThoughtChainOverlay();
     Q_INVOKABLE void jumpToModelLayer(int modelLayer);
+    Q_INVOKABLE bool loadControlBraneFlowFile(const QString &path);
+    Q_INVOKABLE void clearControlBraneFlow();
+
+    // Whole-Field Concept Scan & Click-to-Mine (atlas-free batched concept extraction across brane positions)
+    bool superSelfieBusy() const { return m_superSelfieReply != nullptr; }
+    QString superSelfieStatus() const { return m_superSelfieStatus; }
+    bool showSuperSelfieLabels() const { return m_showSuperSelfieLabels; }
+    void setShowSuperSelfieLabels(bool v);
+    QVariantList superSelfieResults() const { return m_superSelfieResults; }
+    bool clickToMine() const { return m_clickToMine; }
+    void setClickToMine(bool v);
+    QString clickMineMode() const { return m_clickMineMode; }
+    void setClickMineMode(const QString &mode);
+    Q_INVOKABLE void runSuperSelfieFieldScan(const QString &mode = QStringLiteral("simd"),
+                                             int numPoints = 64, bool activePeakOnly = true);
+    Q_INVOKABLE void mineAtLonLat(float lon, float lat, const QString &mode = QStringLiteral("simd"));
+    Q_INVOKABLE void clearSuperSelfieField();
+
+    // Live Sparse Top-K SAE Encoder & Exact Decoder Steering
+    bool hasSaeEncoder() const { return m_sae != nullptr; }
+    bool useLiveSae() const { return m_useLiveSae && m_sae != nullptr; }
+    void setUseLiveSae(bool v);
+    int saeTopK() const;
+    int saeApexLayer() const;
+    QString saeStatus() const { return m_saeStatus; }
+
+    // Atlas Source Mode Switching (Native SAE vs 10k Wiki FHK)
+    bool isNativeSaePack() const;
+    bool hasSaePack() const { return !m_saePackPath.isEmpty(); }
+    bool hasWikiPack() const { return !m_wikiPackPath.isEmpty(); }
+    QString saePackPath() const { return m_saePackPath; }
+    QString wikiPackPath() const { return m_wikiPackPath; }
+
+    // Individual Concept Viewer, 3D Live Mapper-Reeb & Thick Brane bridge helpers
+    ConceptSpaceSnapshot buildConceptSnapshot() const;
+    std::vector<LiveMapperToken> extractLiveMapperTrajectory(int tapIdx = -1, int maxTokens = 256) const;
+    ThickBraneSnapshot extractThickBraneSnapshot(int tapIdx = -1, int maxTokens = 64) const;
+    AttractorFlowData extractAttractorFlowData(int tapIdx = -1);
+    bool projectUnitHToBraneLonLat(const float *dirH, int hDim, int tapIdx,
+                                   float &outLon, float &outLat, float &outOob,
+                                   QString &outNearestConcept) const;
+    std::vector<float> projectResidualToK(const float *hF32, int hDim, int tapIdx) const;
+    std::vector<float> liftKBatchToResiduals(const std::vector<float> &zBatch, int count,
+                                             int tapIdx = -1, int *outHiddenDim = nullptr);
+    std::vector<float> exactSaeDecoderVec(int conceptId) const;
 
 public slots:
     // Direct ingestion slot for live multi-depth taps [numTaps * H] FP32
@@ -371,6 +463,8 @@ signals:
     void sculptPinStrengthChanged(const QString &pinId, double strength);
     void loomChainChanged();
     void causalOverlayChanged();
+    void superSelfieChanged();
+    void liveMapperStepArrived(int stepIdx, bool isReset);
 
 protected:
     void hoverMoveEvent(QHoverEvent *event) override;
@@ -403,6 +497,7 @@ private:
     struct ConceptMeta {
         QString name;
         QString fullName;
+        QString prompt;
         QString domain;
         int domainIdx = -1;
         bool isXeno = false;
@@ -428,6 +523,16 @@ private:
         std::vector<float> layoutFidelity;  // [C] optional per-concept 15-NN layout fidelity [0..1]
         float meanLayoutFidelity = -1.f;
         bool hasLayoutFidelity = false;
+        QString braneKind = QStringLiteral("static_anchor");
+        std::vector<float> matingHonesty;   // [C] optional label-free Mating Honesty [0..1]
+        std::vector<float> antiEchoLift;    // [C] optional 1 - cos(define, op)
+        std::vector<float> sheafGluing;     // [C] optional cos(sheaf_pred_op, op)
+        std::vector<float> opXenoAlignment; // [C] optional LOFO operational alignment
+        std::vector<float> sheafGhostLon;   // [C] optional Sheaf-predicted ghost lon
+        std::vector<float> sheafGhostLat;   // [C] optional Sheaf-predicted ghost lat
+        float meanMatingHonesty = -1.f;
+        bool hasMatingHonesty = false;
+        bool hasSheafGhosts = false;
         std::vector<float> cU3;             // [C * 3]
         std::vector<float> uXeno;           // [C * K]
         std::vector<float> muX;             // [numTaps * H]
@@ -452,6 +557,7 @@ private:
         std::vector<float> outOfBrane;                  // [numTaps] ||h_perp|| / ||h_c|| in [0..1], <0 if n/a
         std::vector<std::array<float, 3>> pos3;         // [numTaps]
         std::vector<std::vector<std::uint16_t>> rawH16; // [numTaps][H] unit-normed native residual (FP16)
+        std::vector<float> rawHNorm;                    // [numTaps] original L2 norm of native residual
     };
 
     struct PeakDecodeEntry {
@@ -547,6 +653,7 @@ private:
     void evalZToCoarse(const float *z, int kDim, std::vector<float> &outCoarse, bool captureTop10);
     void rebuildCanopyGrid();
     void rebuildFidelityGrid();
+    void rebuildMatingGrid();
     void adaptPreviewPackForLive(int numTapsIn, int hiddenDim);
     void rebuildAllEma();
     void computeAttractorFromZ(const float *z, int kDim, float out3[3]) const;
@@ -558,6 +665,7 @@ private:
     void refreshSearchResults();
     void updateSurfaceHover(bool triggerRepaint = true);
     void ensureTapPinv(int tapIdx);
+    void rebuildControlFlowField();
     int semanticAnchorTap() const;
     void clearPeakDecodeState();
     bool isHoverSubPeak(int primaryId, const std::vector<LocalSpikeHit> &cluster, float localSpikeH) const;
@@ -575,6 +683,7 @@ private:
 
     // Concept Sculpting, Locked Excitations/Ablations & Counterfactual Branch helpers
     void projectTapsIntoStep(const float *tapsNxH, int numTapsIn, int hiddenDim, FlightStep &step);
+    void flushDeferredTaps(int budgetMs);
     QString resolvedApiBaseUrl() const;
     std::vector<float> buildContrastiveVecFromZ(const float *z, int kDim);
     QJsonObject serializeSculptPinJson(const SculptPin &pin) const;
@@ -624,15 +733,28 @@ private:
 
     std::vector<float> m_coarseCan;  // [kCoarseGrid]
     std::vector<float> m_coarseAct;  // [kCoarseGrid]
-    std::vector<float> m_coarseFid;  // [kCoarseGrid]
-    std::vector<float> m_curZCan;    // [kNGrid]
-    std::vector<float> m_curZAct;    // [kNGrid]
-    std::vector<float> m_curZFid;    // [kNGrid]
+    std::vector<float> m_coarseFid;     // [kCoarseGrid]
+    std::vector<float> m_coarseMating;  // [kCoarseGrid]
+    std::vector<float> m_curZCan;       // [kNGrid]
+    std::vector<float> m_curZAct;       // [kNGrid]
+    std::vector<float> m_curZFid;       // [kNGrid]
+    std::vector<float> m_curZMating;    // [kNGrid]
     std::vector<float> m_curRes;     // [C]
     std::vector<float> m_rawSims;    // [C] (active layer cosines)
     std::vector<float> m_tmpSims;    // [C] (scratch buffer for ghost layers)
     std::vector<GhostLayer> m_activeGhosts;
 
+    struct DeferredTap {
+        std::vector<float> tapsNxH;
+        int numTapsIn = 0;
+        int hiddenDim = 0;
+        int tokenId = -1;
+        QString tokText;
+        int pos = 0;
+        bool inThinking = false;
+        bool isPrefill = false;
+    };
+    std::deque<DeferredTap> m_deferredTaps;
     std::deque<FlightStep> m_steps;
     int m_nextStepSeq = 1;
     std::uint64_t m_flightGen = 1;
@@ -666,6 +788,33 @@ private:
     bool m_showDomainLabels = false;
     bool m_showPeakLabels = false;
     bool m_showFidelityOverlay = false;
+    bool m_showMatingOverlay = false;
+    bool m_showControlFlow = false;
+    double m_controlFlowScale = 0.45;
+    QString m_controlBraneName;
+    struct ControlFlowLayerData {
+        int layer = -1;
+        int rank = 0;
+        bool nonlinear = false;
+        bool hasGate = false;
+        float gateB = 0.f;
+        std::vector<float> M1k;  // [rank * K]
+        std::vector<float> M2k;  // [K * rank]
+        std::vector<float> ck;   // [rank]
+        std::vector<float> dk;   // [K]
+        std::vector<float> wgk;  // [K]
+    };
+    struct ControlFlowArrow {
+        float lon = 0.f;
+        float lat = 0.f;
+        float dLon = 0.f;
+        float dLat = 0.f;
+        float mag = 0.f;
+        float gate = 1.f;
+    };
+    std::vector<ControlFlowLayerData> m_controlFlowLayers;
+    std::vector<ControlFlowArrow> m_controlFlowArrows;
+    int m_controlFlowTapIdx = -1;
     bool m_autoSpin = false;
     bool m_liveFollow = true;
     bool m_loopPlayback = true;
@@ -701,6 +850,7 @@ private:
     bool m_fbDirty = true;
     bool m_canopyDirty = true;
     bool m_fidelityDirty = true;
+    bool m_matingDirty = true;
     double m_liveOutOfBrane = -1.0;
 
     // Active-brane hover-to-focus state
@@ -775,6 +925,56 @@ private:
     std::vector<CausalNode> m_causalNodes;
     std::vector<CausalEdge> m_causalEdges;
     QString m_causalOverlaySummary;
+
+    // Whole-Field Concept Scan & Click-to-Mine overlay pins (atlas-free model-native labels)
+    struct SuperSelfieFieldPin {
+        float lon = 0.f;
+        float lat = 0.f;
+        float height = 0.f;
+        QString label;
+        QString simdLabel;
+        QString patchscopeLabel;
+        float confidence = 0.f;
+        int basinId = 0;
+        bool isPeak = false;
+        bool isUserMined = false;
+    };
+    std::vector<float> interpolateLonLatToK(float lon, float lat) const;
+    void rebuildSuperSelfieResults();
+    std::vector<SuperSelfieFieldPin> m_superSelfiePins;
+    QVariantList m_superSelfieResults;
+    QString m_superSelfieStatus;
+    bool m_showSuperSelfieLabels = true;
+    bool m_clickToMine = false;
+    QString m_clickMineMode = QStringLiteral("simd");
+    QPointer<QNetworkReply> m_superSelfieReply;
+
+    struct SaeEncoderData {
+        int M = 0;
+        int H = 0;
+        int topK = 48;
+        int apexLayer = -1;
+        int apexTapIdx = 0;
+        float rmsScale = 1.f;
+        std::vector<float> mean;                 // [H]
+        std::vector<float> bPre;                 // [H]
+        std::vector<float> bEnc;                 // [M]
+        std::vector<std::uint16_t> wEncBf16;     // [M * H] row-major BF16
+        std::vector<std::uint16_t> wDecBf16;     // [M * H] row-major unit-norm BF16
+    };
+    void loadSaeEncoderForPack();
+    void discoverSiblingPacks();
+    bool evalSaeSparseToCoarse(int t0, int t1, float ut, int tapIdx, std::vector<float> &outCoarse);
+    std::shared_ptr<SaeEncoderData> m_sae;
+    bool m_useLiveSae = true;
+    QString m_saeStatus;
+    QString m_saePackPath;
+    QString m_wikiPackPath;
+
+    // Cached cross-layer cortical flow operator M[K*K], b[K] for Attractor Phase Portrait
+    int m_layerFlowCacheTap = -1;
+    std::vector<float> m_layerFlowCacheM;
+    std::vector<float> m_layerFlowCacheB;
 
     QTimer m_timer;
 };

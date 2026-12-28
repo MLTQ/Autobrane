@@ -481,15 +481,25 @@ MemoryEstimate estimate_memory(const ModelConfig& cfg, const MemoryEstimateOptio
           std::uint64_t(cfg.qsa_head_dim) / 16ull;
       break;
     case KvFormat::K4V4:
-      // TQ4: D/2 + 2 bytes per K head and D/2 + 2 bytes per V head (= D + 4 bytes/kv_head/tok).
-      bytes_per_kv_head_tok = std::uint64_t(cfg.qsa_head_dim) + 4ull;
+      // TQ4 (D + 4 B/head/tok) + 16-tok INT4 BMS table ((D/2 + D/8) * 2 / 16 = 20 B/head/tok @ D=256).
+      bytes_per_kv_head_tok =
+          std::uint64_t(cfg.qsa_head_dim) + 4ull +
+          (2ull * (std::uint64_t(cfg.qsa_head_dim) / 2ull + std::uint64_t(cfg.qsa_head_dim) / 8ull)) / 16ull;
       break;
   }
+  const std::uint64_t sink_ring_bytes =
+      (opt.kv_format == KvFormat::K4V4)
+          ? n_qsa * 128ull * std::uint64_t(cfg.qsa_kv_heads) * std::uint64_t(cfg.qsa_head_dim) * 4ull
+          : 0ull;
   const std::uint64_t full_kv_bytes =
-      n_qsa * std::uint64_t(opt.max_ctx) * std::uint64_t(cfg.qsa_kv_heads) * bytes_per_kv_head_tok;
-  if (opt.kv_slab_tokens > 0 && opt.kv_slab_tokens < opt.max_ctx && opt.kv_format == KvFormat::K4V4) {
+      n_qsa * std::uint64_t(opt.max_ctx) * std::uint64_t(cfg.qsa_kv_heads) * bytes_per_kv_head_tok +
+      sink_ring_bytes;
+  if (opt.kv_slab_tokens > 0 && opt.kv_slab_tokens < opt.max_ctx &&
+      (opt.kv_format == KvFormat::K4V4 || opt.kv_format == KvFormat::K8V8 ||
+       opt.kv_format == KvFormat::K8V4)) {
     est.qsa_kv_bytes = n_qsa * std::uint64_t(opt.kv_slab_tokens) * std::uint64_t(cfg.qsa_kv_heads) *
-                       bytes_per_kv_head_tok;
+                           bytes_per_kv_head_tok +
+                       sink_ring_bytes + (38ull << 20);
     est.qsa_cold_kv_bytes = full_kv_bytes;
   } else {
     est.qsa_kv_bytes = full_kv_bytes;

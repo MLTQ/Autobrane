@@ -464,6 +464,12 @@ class NemoChonkBackend final : public ModelBackend {
             delta.is_thinking = parser.in_thinking();
             delta.reasoning_text = sd.reasoning_delta;
             delta.text = sd.content_delta;
+            if (sd.finished_tool_call) {
+              const int idx = std::max(0, static_cast<int>(parser.tool_calls().size()) - 1);
+              delta.tool_calls.push_back(ToolCall{
+                  idx, sd.completed_tool_call.id, sd.completed_tool_call.name,
+                  sd.completed_tool_call.arguments_json});
+            }
           } else {
             const std::string piece = tokenizer_->decode_token(tid, /*skip_special_tokens=*/true);
             delta.text = piece;
@@ -482,7 +488,8 @@ class NemoChonkBackend final : public ModelBackend {
             }
           }
 
-          if (on_tokens && (!delta.text.empty() || !delta.reasoning_text.empty())) {
+          if (on_tokens &&
+              (!delta.text.empty() || !delta.reasoning_text.empty() || !delta.tool_calls.empty())) {
             if (!on_tokens(delta)) {
               callback_stopped = true;
               return false;
@@ -492,7 +499,20 @@ class NemoChonkBackend final : public ModelBackend {
         },
         &lstats, nullptr, nullptr);
 
-    if (use_mistral_parser) parser.flush_pending_tool_calls();
+    if (use_mistral_parser) {
+      const auto flushed = parser.flush_pending_tool_calls();
+      if (on_tokens && !flushed.empty()) {
+        TokenDelta td;
+        const int base_idx = std::max(
+            0, static_cast<int>(parser.tool_calls().size()) - static_cast<int>(flushed.size()));
+        for (std::size_t i = 0; i < flushed.size(); ++i) {
+          td.tool_calls.push_back(ToolCall{
+              base_idx + static_cast<int>(i), flushed[i].id, flushed[i].name,
+              flushed[i].arguments_json});
+        }
+        on_tokens(td);
+      }
+    }
 
     // Record last run for counterfactual branch_steer()
     last_run_prompt_ids_ = prompt_ids;
@@ -512,6 +532,12 @@ class NemoChonkBackend final : public ModelBackend {
     if (use_mistral_parser) {
       out.full_text = parser.full_content();
       out.full_reasoning = parser.full_reasoning();
+      const auto& ptcs = parser.tool_calls();
+      out.tool_calls.reserve(ptcs.size());
+      for (std::size_t i = 0; i < ptcs.size(); ++i) {
+        out.tool_calls.push_back(
+            ToolCall{static_cast<int>(i), ptcs[i].id, ptcs[i].name, ptcs[i].arguments_json});
+      }
     } else {
       out.full_text = raw_accum;
     }
@@ -1285,6 +1311,10 @@ class NemoChonkBackend final : public ModelBackend {
     res.elapsed_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return res;
+  }
+
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_lens_.loaded() ? &rs_lens_ : nullptr;
   }
 
   std::string decode_token_text(int32_t token_id) const override {

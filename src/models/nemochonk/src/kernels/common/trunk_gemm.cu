@@ -290,7 +290,20 @@ __global__ void __launch_bounds__(256) k_pp_xq_f32(
   }
 }
 
-template <bool X16, int PP_STAGES>
+struct standard_ptxas_opt {};
+struct cutlass_ptxas_opt {};
+template <bool Enable>
+struct ptxas_opt_tag {
+  using type = standard_ptxas_opt;
+};
+template <>
+struct ptxas_opt_tag<true> {
+  using type = cutlass_ptxas_opt;
+};
+
+// Measured on sm_89: <false, 3> gains +7.1%, while <true, 3> regresses -1.6%; opt-in only for <false, 3>.
+template <bool X16, int PP_STAGES,
+          typename PtxasTag = typename ptxas_opt_tag<(!X16 && PP_STAGES == 3)>::type>
 __global__ void __launch_bounds__(kPpThreads, 1) k_pp_gemm_f32(
     const std::int8_t* __restrict__ ah, const std::int8_t* __restrict__ al,
     const float* __restrict__ xs, const std::int8_t* __restrict__ wq,

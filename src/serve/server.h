@@ -54,6 +54,23 @@ class AutobraneServer {
                                    const std::string& pinned_model_key) const;
   bool is_auto_load_allowed(const nlohmann::json& body) const;
   decision_api::AutoThinkConfig auto_think_config_snapshot() const;
+  struct DynTempConfig {
+    bool enabled = false;               // When true: overrides incoming API temperature settings
+    float temperature = 0.70f;          // Answer high-entropy ceiling (T_max)
+    float thinking_temperature = 0.90f; // <think> high-entropy ceiling (T_think)
+    float dyn_temp_min = 0.15f;         // Low-entropy floor (T_min)
+    float dyn_temp_h_lo = 0.15f;        // Low-entropy threshold (nats)
+    float dyn_temp_h_hi = 1.80f;        // High-entropy saturation (nats)
+    float dyn_temp_v_damp = 0.20f;      // Varentropy heavy-tail damping
+    bool dyn_temp_answer_only = false;  // Keep <think> warm; apply cooling only in answer
+    bool thermal_kick = false;          // Smooth repetition-pressure ramp inside <think>
+  };
+  DynTempConfig dyn_temp_config_snapshot() const;
+  static nlohmann::json dyn_temp_config_to_json(const DynTempConfig& c);
+  static void apply_dyn_temp_config_patch(DynTempConfig& c, const nlohmann::json& j);
+  void load_dyn_temp_state();
+  void save_dyn_temp_state_locked() const;
+  void apply_sampling_from_request(const nlohmann::json& body, SamplingParams& sp) const;
   nlohmann::json server_config_json() const;
   nlohmann::json model_config_json(const std::string& model_key) const;
   double apply_steering_if_loaded(const std::string& model_key);
@@ -75,6 +92,7 @@ class AutobraneServer {
   std::atomic<bool> start_unloaded_{true};
   std::atomic<bool> auto_load_{true};
   decision_api::AutoThinkConfig auto_think_cfg_;
+  DynTempConfig dyn_temp_cfg_;
   nlohmann::json last_auto_think_json_;
   decision_api::PmiNullCache pmi_cache_;
   std::atomic<std::uint64_t> decision_req_counter_{0};

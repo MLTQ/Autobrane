@@ -52,6 +52,11 @@ std::string detect_checkpoint_family(const std::filesystem::path& model_dir) {
       if (j.contains("torus_arch") || j.contains("strand_k") || j.contains("attn_res")) {
         return "choir";
       }
+      if (j.contains("config") && j["config"].is_object() && j.contains("vocab") &&
+          j["vocab"].is_array() && j["config"].contains("period") &&
+          j["config"].contains("width")) {
+        return "daughter";
+      }
     } catch (...) {
     }
   }

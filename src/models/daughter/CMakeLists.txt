@@ -1,0 +1,9 @@
+add_library(autobrane_model_daughter STATIC
+  daughter_backend.cpp
+)
+autobrane_public_includes(autobrane_model_daughter)
+autobrane_internal_includes(autobrane_model_daughter)
+target_link_libraries(autobrane_model_daughter PUBLIC
+  autobrane_core
+  autobrane_interp
+)

@@ -132,6 +132,11 @@ class VRAMCoordinator {
                               bool apply_if_loaded = true);
   [[nodiscard]] std::vector<SculptLockSpec> armed_sculpt_locks(const std::string& model_key) const;
 
+  // Manage armed Control-Brane dynamical operator per model (persisted across model swaps).
+  void set_armed_control_brane(const std::string& model_key, ControlBraneSpec spec,
+                               bool apply_if_loaded = true);
+  [[nodiscard]] ControlBraneSpec armed_control_brane(const std::string& model_key) const;
+
   // Non-disruptive read-only status (never triggers swaps or GPU loads).
   [[nodiscard]] CoordinatorStatus status() const;
   [[nodiscard]] const AutobraneConfig& config() const noexcept { return cfg_; }
@@ -169,6 +174,7 @@ class VRAMCoordinator {
 
   std::map<std::string, std::unique_ptr<ModelBackend>> backends_;
   std::map<std::string, std::vector<SculptLockSpec>> armed_locks_;
+  std::map<std::string, ControlBraneSpec> armed_control_branes_;
   std::map<std::string, bool> config_dirty_;
   std::string active_key_;
   bool swapping_ = false;

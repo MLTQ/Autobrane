@@ -175,6 +175,14 @@ class DSparkDrafter {
   float* h_embed_noise_ = nullptr;
   int* d_argmax_out_ = nullptr;
   float* d_conf_out_ = nullptr;
+  // Persistent pre-uploaded identity pre-mix, async draft token/conf ring, and 2-stage argmax scratch.
+  float* d_id_pre_ = nullptr;         // [B, 4]
+  int* d_draft_toks_ = nullptr;       // [B + 1] (slot 0 = input_token, slots 1..B = drafted)
+  float* d_draft_confs_ = nullptr;    // [B]
+  float* d_argmax_blk_v_ = nullptr;   // [64]
+  int* d_argmax_blk_i_ = nullptr;     // [64]
+  int* h_draft_toks_ = nullptr;       // [B + 1] pinned
+  float* h_draft_confs_ = nullptr;    // [B] pinned
 };
 
 }  // namespace whalord

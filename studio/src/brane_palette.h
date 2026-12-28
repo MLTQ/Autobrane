@@ -104,6 +104,30 @@ inline Profile profileFor(const QString &modelKey, bool light) {
         };
     }
 
+    // Daughter (EIM-1): malachite jade depths & moonlit gold
+    if (k == QLatin1String("daughter") || k == QLatin1String("eim1")) {
+        if (light) {
+            return {
+                {hex(0xD8E4E2), hex(0x8CD5CA), hex(0x14B8A6), hex(0x0D9488), hex(0xF5D06B)},
+                hex(0x0F3D38),
+                hex(0x3D7A72),
+                hex(0xB45309),
+                hex(0x0A2622),
+                hex(0xFEF3C7),
+                false,
+            };
+        }
+        return {
+            {hex(0x040B0B), hex(0x0D312E), hex(0x149A8A), hex(0x2DD4BF), hex(0xFDE68A)},
+            hex(0xCCFBF1),
+            hex(0x2E6F67),
+            hex(0xFCD34D),
+            hex(0x071C1B),
+            hex(0xFEF08A),
+            true,
+        };
+    }
+
     // Qwen 4: deep royal violets, amethyst & luminous orchid purples
     if (k == QLatin1String("qwen4") || k == QLatin1String("qwen")) {
         if (light) {

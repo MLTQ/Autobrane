@@ -10,6 +10,7 @@
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include <cuda_fp8.h>
 #include <cuda_runtime.h>
 
 #include <cmath>
@@ -18,7 +19,12 @@
 namespace mask::kernels {
 
 // Exact FP8 E4M3FN (finite-only, bias=7, max=448.0) -> float32 decoder (host + device).
+// On device (sm_89+), uses native single-instruction FP8 E4M3 conversion instead of software ldexpf!
 __host__ __device__ __forceinline__ float fp8_e4m3fn_to_float(std::uint8_t bits) noexcept {
+#ifdef __CUDA_ARCH__
+  if ((bits & 0x7Fu) == 0x7Fu) return 0.0f;  // exact NaN guard matching host
+  return __half2float(__half(__nv_cvt_fp8_to_halfraw(bits, __NV_E4M3)));
+#else
   const std::uint32_t sign = (bits >> 7) & 1u;
   const std::uint32_t exp = (bits >> 3) & 0xFu;
   const std::uint32_t mant = bits & 0x7u;
@@ -33,9 +39,13 @@ __host__ __device__ __forceinline__ float fp8_e4m3fn_to_float(std::uint8_t bits)
     val = ldexpf(m, e);
   }
   return sign ? -val : val;
+#endif
 }
 
 __host__ __device__ __forceinline__ std::uint8_t float_to_fp8_e4m3fn(float v) noexcept {
+#ifdef __CUDA_ARCH__
+  return static_cast<std::uint8_t>(__nv_cvt_float_to_fp8(v, __NV_SATFINITE, __NV_E4M3));
+#else
   const std::uint8_t sign = (v < 0.0f || std::signbit(v)) ? 0x80u : 0u;
   float a = fabsf(v);
   if (!(a > 0.0f)) return sign;
@@ -61,6 +71,7 @@ __host__ __device__ __forceinline__ std::uint8_t float_to_fp8_e4m3fn(float v) no
   if (exp <= 0) return sign;
   return static_cast<std::uint8_t>(sign | (static_cast<std::uint8_t>(exp) << 3) |
                                    static_cast<std::uint8_t>(mant & 7));
+#endif
 }
 
 // UE8M0 power-of-two scale (MXFP8/MXFP4): 2^(e - 127)

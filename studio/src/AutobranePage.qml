@@ -199,6 +199,53 @@ Item {
     }
 
     property bool opticsExpanded: false
+    property bool controlBraneOpen: false
+    property bool simdBarOpen: false
+    property string manualPackOverride: ""
+    property bool wikiModeRequested: false
+    readonly property bool inWikiMode: !flight.isNativeSaePack || root.wikiModeRequested
+    property var cbCandidates: []
+
+    onModelIdChanged: {
+        root.manualPackOverride = ""
+        root.wikiModeRequested = false
+    }
+
+    function switchAtlasSource(mode) {
+        if (mode === "sae") {
+            if (!flight.hasSaePack) return
+            root.wikiModeRequested = false
+            if (flight.packPath !== flight.saePackPath) {
+                root.manualPackOverride = flight.saePackPath
+                if (engine.activeModel === root.modelId && engine.tapRecordedPackets > 0)
+                    engine.replayLiveTaps(root.modelId, false)
+            }
+        } else if (mode === "wiki") {
+            if (flight.hasWikiPack) {
+                root.wikiModeRequested = false
+                if (flight.packPath !== flight.wikiPackPath) {
+                    root.manualPackOverride = flight.wikiPackPath
+                    if (engine.activeModel === root.modelId && engine.tapRecordedPackets > 0)
+                        engine.replayLiveTaps(root.modelId, false)
+                }
+            } else {
+                // Model has no 10k Wiki pack on disk yet — enter Wiki mode to unlock Fit
+                root.wikiModeRequested = true
+            }
+        }
+    }
+    readonly property var cbState: (engine.controlBraneByModel && engine.controlBraneByModel[root.modelId])
+                                   ? engine.controlBraneByModel[root.modelId] : ({})
+    readonly property bool cbActive: Boolean(cbState.active) || flight.controlFlowArrowCount > 0
+    readonly property real cbGain: (cbState && cbState.scale !== undefined && cbState.active)
+                                   ? Number(cbState.scale) : flight.controlFlowScale
+
+    function mountControlBranePath(path) {
+        if (!path || path.length === 0) return
+        var g = Math.max(0.05, Math.min(1.0, flight.controlFlowScale))
+        flight.loadControlBraneFlowFile(path)
+        if (engine.connected) engine.loadControlBraneFile(root.modelId, path, g)
+    }
 
     // ── Strand models (Choir Muses, Kotodama Strands, any K-strand model): Trunk / Strands / Mix ──
     // The backend streams K + 2 sheets: [Trunk, Strand_0 .. Strand_{K-1}, Mix].
@@ -211,21 +258,19 @@ Item {
     }
     readonly property int strandCount: isStrandModel ? Math.max(0, flight.numTaps - 2) : 0
     property string strandView: "strands"   // "trunk" | "strands" | "mix"
+    property string strandGridMode: "3d"    // "3d" | "2d" for the Strands 3xN grid tiles
+    property real strandYaw: -0.26          // shared 3D orbit angle across all strand tiles
+    property real strandPitch: 0.56
     property int strandFocusIdx: -1         // tap index of a strand opened in 3D from the grid (-1 = grid)
     readonly property bool strandGridActive: isStrandModel && strandView === "strands" && strandFocusIdx < 0
 
     function strandColor(k) { return strandPalette[((k % strandPalette.length) + strandPalette.length) % strandPalette.length] }
 
     function applyStrandView() {
-        if (!isStrandModel) {
-            flight.suspendRender = false
-            return
-        }
-        if (strandGridActive) {
-            flight.suspendRender = true
-            return
-        }
-        flight.suspendRender = false
+        // Compute directly instead of reading `strandGridActive`, whose QML binding may not
+        // have re-evaluated yet inside `onStrandFocusIdxChanged` / `onStrandViewChanged`.
+        var gridActive = isStrandModel && strandView === "strands" && strandFocusIdx < 0
+        if (!isStrandModel || gridActive) return
         flight.fullStack = false
         flight.showAdjGhosts = false
         if (strandView === "trunk") flight.depthT = 0
@@ -246,6 +291,8 @@ Item {
     }
     onStrandFocusIdxChanged: applyStrandView()
     onIsStrandModelChanged: applyStrandView()
+    onStrandGridActiveChanged: applyStrandView()
+    Component.onCompleted: applyStrandView()
 
     Connections {
         target: flight
@@ -263,7 +310,8 @@ Item {
         }
         function onAutobranePackReady(mid, path) {
             if (mid === root.modelId && path && path.length > 0) {
-                flight.packPath = path
+                root.wikiModeRequested = false
+                root.manualPackOverride = path
                 flight.reloadPack()
                 if (engine.activeModel === root.modelId && engine.tapRecordedPackets > 0)
                     engine.replayLiveTaps(root.modelId, false)
@@ -325,8 +373,11 @@ Item {
     Connections {
         target: filePicker
         function onOpenSelected(path, tag) {
-            if (tag === "autobrane_pack_" + root.modelId)
-                flight.packPath = path
+            if (tag === "autobrane_pack_" + root.modelId) {
+                root.wikiModeRequested = false
+                root.manualPackOverride = path
+            } else if (tag === "control_brane_" + root.modelId)
+                root.mountControlBranePath(path)
         }
     }
 
@@ -510,15 +561,126 @@ Item {
                         apiBaseUrl: engine.apiBaseUrl
                         decodeEndpoint: engine.apiBaseUrl + "/v1/autobrane/decode_peak"
                         packPath: {
+                            if (root.manualPackOverride.length > 0)
+                                return root.manualPackOverride
                             var b = engine.backends ? engine.backends[root.modelId] : null
                             return (b && b.autobrane_pack_path) ? String(b.autobrane_pack_path) : ""
                         }
                         accentColor: root.accentCol
                         secondaryColor: root.secondaryCol
                         bgColor: theme.well
+                        suspendRender: !root.pageActive || root.strandGridActive || flight.displayMode === "concept" || flight.displayMode === "mapper" || flight.displayMode === "attractor" || flight.displayMode === "thick"
                     }
 
                     ReadoutPointer { surface: flight }
+
+                    // ── Individual Concept Viewer (Single-Concept Focal Autobrane + SIMD Scan) ──
+                    ConceptViewerOverlay {
+                        id: conceptOverlay
+                        objectName: "autobraneConceptOverlay"
+                        visible: !root.strandGridActive && flight.displayMode === "concept"
+                        anchors.top: topHud.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 4
+                        surface: flight
+                        modelId: root.modelId
+                        multiModel: false
+                        showInspector: tools.showInspector
+                        groundCol: root.groundCol
+                        panelCol: root.panelCol
+                        cellCol: root.cellCol
+                        borderCol: root.borderCol
+                        accentCol: root.accentCol
+                        modelLoaded: engine.activeModel === root.modelId
+                    }
+
+                    // ── 3D Live Mapper-Reeb Topological Constellation (real-time per-token emergence) ──
+                    MapperReebOverlay {
+                        id: mapperOverlay
+                        objectName: "autobraneMapperOverlay"
+                        visible: !root.strandGridActive && flight.displayMode === "mapper"
+                        anchors.top: topHud.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 4
+                        surface: flight
+                        modelId: root.modelId
+                        multiModel: false
+                        showInspector: tools.showInspector
+                        groundCol: root.groundCol
+                        panelCol: root.panelCol
+                        cellCol: root.cellCol
+                        borderCol: root.borderCol
+                        accentCol: root.accentCol
+                        modelLoaded: engine.activeModel === root.modelId
+                        onFocusConceptRequested: function(cid) {
+                            flight.pinnedConceptId = cid
+                            flight.displayMode = "concept"
+                            conceptOverlay.focusConceptById(cid)
+                        }
+                    }
+
+                    // ── Coupled Side-by-Side Attractor Phase Portrait + Flux-Weighted Poincare Disk ──
+                    AttractorPoincareOverlay {
+                        id: attractorOverlay
+                        objectName: "autobraneAttractorOverlay"
+                        visible: !root.strandGridActive && flight.displayMode === "attractor"
+                        anchors.top: topHud.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 4
+                        surface: flight
+                        modelId: root.modelId
+                        showInspector: tools.showInspector
+                        groundCol: root.groundCol
+                        panelCol: root.panelCol
+                        cellCol: root.cellCol
+                        borderCol: root.borderCol
+                        accentCol: root.accentCol
+                        modelLoaded: engine.activeModel === root.modelId
+                        onFocusConceptRequested: function(cid) {
+                            flight.pinnedConceptId = cid
+                            flight.displayMode = "concept"
+                            conceptOverlay.focusConceptById(cid)
+                        }
+                    }
+
+                    // ── 3D Thick Brane Observatory (Xeno +y / 256D Crust 0 / Machinery & Sinks -y) ──
+                    ThickBraneOverlay {
+                        id: thickOverlay
+                        objectName: "autobraneThickOverlay"
+                        visible: !root.strandGridActive && flight.displayMode === "thick"
+                        anchors.top: topHud.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.topMargin: 4
+                        surface: flight
+                        modelId: root.modelId
+                        multiModel: false
+                        showInspector: tools.showInspector
+                        groundCol: root.groundCol
+                        panelCol: root.panelCol
+                        cellCol: root.cellCol
+                        borderCol: root.borderCol
+                        accentCol: root.accentCol
+                        modelLoaded: engine.activeModel === root.modelId
+                        onFocusConceptRequested: function(cid) {
+                            flight.pinnedConceptId = cid
+                            flight.displayMode = "concept"
+                            conceptOverlay.focusConceptById(cid)
+                        }
+                        onOpenAtomsRequested: {
+                            flight.displayMode = "stack"
+                            tools.showInspector = true
+                            root.sidebarMode = 1
+                            if (engine.connected) engine.fetchConceptLibrary(root.modelId)
+                        }
+                    }
 
                     // ── Strands view: 3 x N grid of separate, labeled per-strand branes (scrolls past 9) ──
                     Rectangle {
@@ -563,15 +725,23 @@ Item {
 
                                         StrandBraneTile {
                                             id: sTile
+                                            objectName: "strandTile_" + strandCell.index
                                             anchors.fill: parent
                                             surface: flight
                                             tapIndex: strandCell.index + 1
                                             modelKey: root.modelId
                                             title: root.layerLabelAt(strandCell.index + 1)
                                             subtitle: qsTr("Strand %1 of %2").arg(strandCell.index + 1).arg(root.strandCount)
+                                            renderMode: root.strandGridMode
+                                            yaw: root.strandYaw
+                                            pitch: root.strandPitch
                                             accentColor: root.strandColor(strandCell.index)
                                             bgColor: theme.well
                                             inkColor: theme.textPrimary
+                                            onOrbitDelta: function(dy, dp) {
+                                                root.strandYaw += dy
+                                                root.strandPitch = Math.max(0.16, Math.min(1.48, root.strandPitch + dp))
+                                            }
                                             onActivated: function(tap) { root.strandFocusIdx = tap }
                                         }
 
@@ -634,6 +804,32 @@ Item {
                                             if (root.strandView === modelData.id) root.strandFocusIdx = -1
                                             else root.strandView = modelData.id
                                         }
+                                    }
+                                }
+                            }
+
+                            // Grid projection toggle (3D deformed sheets vs 2D flat contour maps)
+                            Row {
+                                objectName: "strandGridModeBar"
+                                visible: root.strandGridActive
+                                spacing: -1
+                                Repeater {
+                                    model: [
+                                        { id: "3d", label: qsTr("3D"), head: qsTr("3D STRAND BRANES"),
+                                          tip: qsTr("Render every strand as its own 3D deformed wireframe brane. Drag any tile to orbit all strands together; click a tile to open it full-screen.") },
+                                        { id: "2d", label: qsTr("Map"), head: qsTr("2D CONTOUR MAPS"),
+                                          tip: qsTr("Render every strand as a flat top-down topographic contour map. Click a tile to open it full-screen.") }
+                                    ]
+                                    StudioButton {
+                                        required property var modelData
+                                        objectName: "strandGridMode_" + modelData.id
+                                        text: modelData.label
+                                        compact: true
+                                        solidActive: true
+                                        active: root.strandGridMode === modelData.id
+                                        tipHeading: modelData.head
+                                        tip: modelData.tip
+                                        onClicked: root.strandGridMode = modelData.id
                                     }
                                 }
                             }
@@ -701,17 +897,53 @@ Item {
                                 onClicked: filePicker.openFile(qsTr("Open Autobrane Pack (.bin)"), "autobrane_pack_" + root.modelId)
                             }
 
+                            // Native SAE vs 10k Wiki FHK Atlas Switcher
+                            Row {
+                                id: atlasModeSwitch
+                                objectName: "atlasModeSwitch"
+                                spacing: -1
+                                visible: flight.hasSaePack || flight.hasWikiPack
+                                AbPill {
+                                    objectName: "atlasSaeBtn"
+                                    text: qsTr("SAE")
+                                    active: !root.inWikiMode && flight.isNativeSaePack
+                                    activeColor: theme.emerald
+                                    pillEnabled: flight.hasSaePack && !root.buildRunning
+                                    tipHeading: qsTr("NATIVE SAE ATLAS")
+                                    tip: flight.hasSaePack
+                                         ? qsTr("Use the model-native Top-K Sparse Autoencoder feature atlas (with live SAE encoder & exact decoder steering).")
+                                         : qsTr("No Native SAE pack trained for %1 yet.").arg(root.displayName)
+                                    onClicked: root.switchAtlasSource("sae")
+                                }
+                                AbPill {
+                                    objectName: "atlasWikiBtn"
+                                    text: qsTr("Wiki")
+                                    active: root.inWikiMode
+                                    activeColor: root.accentCol
+                                    pillEnabled: !root.buildRunning
+                                    tipHeading: qsTr("10K WIKI FHK ATLAS")
+                                    tip: flight.hasWikiPack
+                                         ? qsTr("Switch to the 10k Full Human Knowledge (Wiki) reference atlas and enable Refit.")
+                                         : qsTr("Switch to Wiki mode to unlock Fit and build a 10k FHK reference pack for %1.").arg(root.displayName)
+                                    onClicked: root.switchAtlasSource("wiki")
+                                }
+                            }
+
                             AbPill {
+                                id: refitPackBtn
+                                objectName: "refitPackBtn"
                                 text: root.buildRunning
                                       ? (Math.round(Number(root.autobraneJob.progress || 0) * 100) + "%")
-                                      : (flight.loaded ? qsTr("Refit") : qsTr("Fit"))
+                                      : (flight.hasWikiPack ? qsTr("Refit") : qsTr("Fit"))
                                 active: root.buildRunning
                                 activeColor: root.buildRunning ? theme.amber : theme.borderStrong
-                                pillEnabled: engine.connected && !root.buildRunning
-                                tipHeading: qsTr("NATIVE C++/CUSOLVER PACK FIT")
+                                pillEnabled: root.inWikiMode && engine.connected && !root.buildRunning
+                                tipHeading: qsTr("NATIVE C++/CUSOLVER WIKI PACK FIT")
                                 tip: root.buildRunning
                                      ? String(root.autobraneJob.stage || qsTr("Building native XBRN v1 Autobrane pack…"))
-                                     : qsTr("Extract FHK-10K concepts from %1 and fit a 256D Plato's Key XBRN v1 pack natively.").arg(root.displayName)
+                                     : (!root.inWikiMode
+                                        ? qsTr("Refit rebuilds the 10k Wiki FHK pack. Switch to Wiki mode to enable Refit.")
+                                        : qsTr("Extract FHK-10K concepts from %1 and fit a 256D Plato's Key XBRN v1 pack natively.").arg(root.displayName))
                                 onClicked: engine.startAutobraneBuild(root.modelId, 10000, 256)
                             }
 
@@ -739,32 +971,40 @@ Item {
                             }
 
                             Rectangle {
+                                objectName: "oobThickPill"
                                 height: 24
                                 width: oobBadgeTxt.implicitWidth + 12
                                 radius: 0
                                 readonly property color oobCol: root.oobBadgeColor(flight.liveOutOfBrane)
-                                color: root.groundCol
+                                readonly property bool thickActive: flight.displayMode === "thick"
+                                color: thickActive ? Qt.rgba(oobCol.r, oobCol.g, oobCol.b, 0.22) : root.groundCol
                                 border.width: 1
-                                border.color: root.borderCol
+                                border.color: thickActive ? oobCol : root.borderCol
                                 Text {
                                     id: oobBadgeTxt
                                     anchors.centerIn: parent
-                                    font.family: "monospace"; font.pixelSize: 10; font.bold: flight.liveOutOfBrane >= 0
+                                    font.family: "monospace"; font.pixelSize: 10; font.bold: flight.liveOutOfBrane >= 0 || parent.thickActive
                                     color: flight.liveOutOfBrane >= 0 ? parent.oobCol : theme.textMuted
                                     text: flight.liveOutOfBrane >= 0
                                           ? ("OOB " + (flight.liveOutOfBrane * 100.0).toFixed(1) + "%")
                                           : "OOB —"
                                 }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: flight.displayMode = (flight.displayMode === "thick" ? "stack" : "thick")
+                                }
                                 HoverHandler { id: oobHov }
                                 StudioTip {
                                     visible: oobHov.hovered
-                                    heading: qsTr("OUT-OF-BRANE ENERGY (||h⊥|| / ||h||)")
-                                    text: qsTr("Residual hidden-state energy orthogonal to the %1D concept subspace.").arg(flight.packKDim)
+                                    heading: qsTr("OUT-OF-BRANE ENERGY (||h⊥|| / ||h||) · CLICK FOR THICK BRANE")
+                                    text: qsTr("Residual hidden-state energy orthogonal to the %1D concept subspace. Click to open Thick Brane view and decompose OOB into +y (Xeno / Op Lift / Dense Bulk) vs. −y (Syntax / Machinery / Sinks).").arg(flight.packKDim)
                                 }
                             }
 
                             AbPill {
-                                visible: tools.in3D
+                                visible: tools.in3D && !root.strandGridActive
                                 text: flight.meanLayoutFidelity >= 0
                                       ? ("FID " + Math.round(flight.meanLayoutFidelity * 100.0) + "%")
                                       : "FID"
@@ -773,6 +1013,85 @@ Item {
                                 tipHeading: qsTr("15-NN LAYOUT FIDELITY")
                                 tip: qsTr("Toggle 2.5D projection fidelity overlay (emerald = faithful local neighborhood, amber/crimson = distortion).")
                                 onClicked: flight.showFidelityOverlay = !flight.showFidelityOverlay
+                            }
+
+                            AbPill {
+                                visible: tools.in3D && !root.strandGridActive
+                                text: flight.hasMatingHonesty && flight.meanMatingHonesty >= 0
+                                      ? ("SHEAF " + Math.round(flight.meanMatingHonesty * 100.0) + "%")
+                                      : "SHEAF"
+                                active: flight.hasMatingHonesty && flight.showMatingOverlay
+                                activeColor: flight.meanMatingHonesty >= 0.62 ? theme.emerald
+                                             : (flight.meanMatingHonesty >= 0.45 ? theme.amber : theme.crimson)
+                                tipHeading: qsTr("OPERATIONAL SHEAF MATING HONESTY")
+                                tip: flight.hasMatingHonesty
+                                     ? qsTr("Overlay label-free Mating Honesty terrain and 3D Sheaf Tear-Vector quivers (Ghost → Actual Node). Emerald = coherent operational mating; crimson fault basins + shear arrows = Potemkin fractures.")
+                                     : qsTr("Open an Operational Sheafbrane pack (*-operational_*-autobrane.bin) to inspect Mating Honesty & Tear-Vector quivers.")
+                                onClicked: {
+                                    if (flight.hasMatingHonesty) {
+                                        flight.showMatingOverlay = !flight.showMatingOverlay
+                                    } else {
+                                        filePicker.openFile(qsTr("Open Operational Sheafbrane Pack (.bin)"), "autobrane_pack_" + root.modelId)
+                                    }
+                                }
+                            }
+
+                            AbPill {
+                                objectName: "controlBraneToggle"
+                                visible: !root.strandGridActive
+                                text: root.cbActive
+                                      ? ("CB · " + root.cbGain.toFixed(2))
+                                      : "CB"
+                                active: root.controlBraneOpen || root.cbActive
+                                activeColor: root.cbActive ? theme.emerald : theme.borderStrong
+                                tipHeading: qsTr("CONTROL-BRANE OPERATOR")
+                                tip: qsTr("Mount a state-dependent 256D Optimal-Transport Control-Brane (Brane-LoRA + drift gate), tune live gain α, and overlay its 3D flow-field quiver directly on the brane.")
+                                onClicked: {
+                                    root.controlBraneOpen = !root.controlBraneOpen
+                                    if (root.controlBraneOpen) {
+                                        root.simdBarOpen = false
+                                        root.cbCandidates = engine.discoverControlBranes()
+                                        if (engine.connected) engine.fetchControlBrane(root.modelId)
+                                    }
+                                }
+                            }
+
+                            AbPill {
+                                id: saeLiveBtn
+                                objectName: "saeLiveBtn"
+                                visible: flight.hasSaeEncoder && !root.strandGridActive
+                                text: flight.useLiveSae
+                                      ? qsTr("SAE · k=%1").arg(flight.saeTopK)
+                                      : qsTr("SAE Off")
+                                active: flight.useLiveSae
+                                activeColor: theme.emerald
+                                tipHeading: qsTr("LIVE SPARSE TOP-K SAE ENCODER")
+                                tip: flight.saeStatus.length > 0
+                                     ? flight.saeStatus + qsTr(" · Click to toggle sparse Top-K SAE encoding vs dense cosine projection. Shift+Click any peak to steer/ablate its exact SAE decoder vector.")
+                                     : qsTr("Toggle live Top-K sparse autoencoder encoding on the brane.")
+                                onClicked: flight.useLiveSae = !flight.useLiveSae
+                            }
+
+                            AbPill {
+                                id: simdFieldBtn
+                                objectName: "superSelfieFieldBtn"
+                                visible: tools.in3D && !root.strandGridActive
+                                text: flight.superSelfieBusy
+                                      ? qsTr("Scanning…")
+                                      : (flight.superSelfieResults.length > 0
+                                         ? qsTr("Scan · %1").arg(flight.superSelfieResults.length)
+                                         : qsTr("Concept Scan"))
+                                active: root.simdBarOpen || flight.superSelfieBusy || (flight.superSelfieResults.length > 0 && flight.showSuperSelfieLabels)
+                                activeColor: theme.amber
+                                pillEnabled: engine.connected && engine.activeModel === root.modelId && flight.loaded
+                                tipHeading: qsTr("ATLAS-FREE CONCEPT SCAN")
+                                tip: flight.superSelfieStatus.length > 0
+                                     ? flight.superSelfieStatus + qsTr(" · Click to open Concept Scan bar.")
+                                     : qsTr("Extract model-native concepts directly from active brane coordinates without relying on the 10K map.")
+                                onClicked: {
+                                    root.simdBarOpen = !root.simdBarOpen
+                                    if (root.simdBarOpen) root.controlBraneOpen = false
+                                }
                             }
 
                             Rectangle {
@@ -822,11 +1141,234 @@ Item {
                         }
                     }
 
+                    // Inline Super-SelfIE SIMD Field Scan Sub-Bar (sharp 0px Studio design language)
+                    Rectangle {
+                        id: simdFieldBar
+                        objectName: "simdFieldBar"
+                        visible: root.simdBarOpen && tools.in3D && !root.strandGridActive
+                        anchors.top: topHud.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.topMargin: 5
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        height: simdBarFlow.implicitHeight + 10
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.95)
+                        border.width: 1
+                        border.color: (flight.superSelfieResults.length > 0 || flight.superSelfieBusy) ? theme.amber : root.borderCol
+
+                        Rectangle {
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            width: 2; color: theme.amber
+                        }
+
+                        Flow {
+                            id: simdBarFlow
+                            anchors.fill: parent
+                            anchors.margins: 5
+                            anchors.leftMargin: 8
+                            spacing: 6
+
+                            Text {
+                                height: 24
+                                verticalAlignment: Text.AlignVCenter
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                color: flight.superSelfieResults.length > 0 ? theme.amber : theme.textMuted
+                                text: flight.superSelfieStatus.length > 0
+                                      ? ("CONCEPT SCAN · " + flight.superSelfieStatus)
+                                      : qsTr("CONCEPT SCAN · ATLAS-FREE EXTRACTION")
+                            }
+
+                            AbPill {
+                                text: qsTr("Active Peak (64)")
+                                activeColor: theme.amber
+                                pillEnabled: !flight.superSelfieBusy
+                                tipHeading: qsTr("EVERY-PEAK ACTIVE SCAN · 64 POSITIONS (~2.5 ms)")
+                                tip: qsTr("Guarantees every prominent peak on the active thought mountain and ridges is detected and labeled, replacing 10K map labels.")
+                                onClicked: flight.runSuperSelfieFieldScan("simd", 64, true)
+                            }
+
+                            AbPill {
+                                text: qsTr("Whole Map (128)")
+                                activeColor: theme.amber
+                                pillEnabled: !flight.superSelfieBusy
+                                tipHeading: qsTr("EVERY-PEAK WHOLE BRANE SCAN · 128 POSITIONS (~4 ms)")
+                                tip: qsTr("Detects and labels every mountain peak across the entire 3D brane plus a uniform surface grid.")
+                                onClicked: flight.runSuperSelfieFieldScan("simd", 128, false)
+                            }
+
+                            AbPill {
+                                text: qsTr("Peak Phrases (32)")
+                                activeColor: theme.cyan
+                                pillEnabled: !flight.superSelfieBusy
+                                tipHeading: qsTr("HYBRID PHRASE SCAN · ACTIVE PEAKS")
+                                tip: qsTr("Deduplicates every active peak first, then decodes multi-word natural-language phrases on the top unique basins.")
+                                onClicked: flight.runSuperSelfieFieldScan("hybrid", 32, true)
+                            }
+
+                            AbPill {
+                                objectName: "flightClickMineBtn"
+                                text: qsTr("Click-to-Mine")
+                                active: flight.clickToMine
+                                activeColor: theme.cyan
+                                pillEnabled: engine.connected && engine.activeModel === root.modelId && flight.loaded
+                                tipHeading: qsTr("INTERACTIVE 3D CLICK-TO-MINE")
+                                tip: qsTr("Click any point or peak on the 3D Autobrane terrain to lift its exact coordinate, decode a model-native concept live, and pin it in cyan.")
+                                onClicked: flight.clickToMine = !flight.clickToMine
+                            }
+
+                            AbPill {
+                                visible: flight.superSelfieResults.length > 0
+                                text: flight.showSuperSelfieLabels ? qsTr("Labels On") : qsTr("Labels Off")
+                                active: flight.showSuperSelfieLabels
+                                activeColor: theme.amber
+                                onClicked: flight.showSuperSelfieLabels = !flight.showSuperSelfieLabels
+                            }
+
+                            AbPill {
+                                visible: flight.superSelfieResults.length > 0
+                                text: qsTr("Clear")
+                                onClicked: flight.clearSuperSelfieField()
+                            }
+
+                            AbPill {
+                                objectName: "mineNativeWeightsBtn"
+                                text: engine.weightMineBusy ? qsTr("Mining Weights…") : qsTr("Mine Native Atlas (8K)")
+                                active: engine.weightMineBusy
+                                activeColor: theme.emerald
+                                pillEnabled: !engine.weightMineBusy && engine.connected && engine.activeModel === root.modelId
+                                tipHeading: qsTr("ZERO-CORPUS WEIGHT-SPACE CONCEPT MINER")
+                                tip: qsTr("Extract 8,192 model-native concepts directly from MLP & MoE checkpoint weights (zero Wikipedia atlas), auto-label on GPU, and load immediately into 3D Autobrane & Mapper.")
+                                onClicked: engine.mineNativeWeights(root.modelId, 8192, 256)
+                            }
+                        }
+                    }
+
+                    // Inline Control-Brane Mount, Live Gain & 3D Flow-Field Quiver Bar
+                    Rectangle {
+                        id: controlBraneBar
+                        objectName: "controlBraneBar"
+                        visible: root.controlBraneOpen && !root.strandGridActive
+                        anchors.top: topHud.bottom
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.topMargin: 5
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        height: cbBarFlow.implicitHeight + 10
+                        radius: 0
+                        color: Qt.rgba(root.panelCol.r, root.panelCol.g, root.panelCol.b, 0.95)
+                        border.width: 1
+                        border.color: root.cbActive ? theme.emerald : root.borderCol
+
+                        Rectangle {
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                            width: 2; color: root.cbActive ? theme.emerald : theme.borderStrong
+                        }
+
+                        Flow {
+                            id: cbBarFlow
+                            anchors.fill: parent
+                            anchors.margins: 5
+                            anchors.leftMargin: 8
+                            spacing: 6
+
+                            Text {
+                                height: 24
+                                verticalAlignment: Text.AlignVCenter
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                color: root.cbActive ? theme.emerald : theme.textMuted
+                                text: root.cbActive
+                                      ? (String(root.cbState.name || flight.controlBraneName || "Control-Brane") +
+                                         (flight.controlFlowArrowCount > 0 ? (" · " + flight.controlFlowArrowCount + " vec") : ""))
+                                      : qsTr("CONTROL-BRANE · IDLE")
+                            }
+
+                            AbPill {
+                                objectName: "controlBraneOpenFile"
+                                text: qsTr("Mount")
+                                tipHeading: qsTr("OPEN CONTROL-BRANE (.cbrane.json)")
+                                tip: qsTr("Select a model-specific .cbrane.json or portable 256D Xenobrane Control-Brane file to mount live on GPU and display its 3D flow field.")
+                                onClicked: filePicker.openFile(qsTr("Mount Control-Brane (.cbrane.json)"), "control_brane_" + root.modelId)
+                            }
+
+                            Repeater {
+                                model: root.cbCandidates.slice(0, 4)
+                                delegate: AbPill {
+                                    required property var modelData
+                                    text: String(modelData.name || "cbrane").slice(0, 22)
+                                    active: (String(root.cbState.path || "") === String(modelData.path || "")) ||
+                                            (flight.controlBraneName.length > 0 && String(modelData.name || "").indexOf(flight.controlBraneName) >= 0)
+                                    activeColor: theme.emerald
+                                    tipHeading: String(modelData.folder || "CONTROL-BRANE").toUpperCase()
+                                    tip: qsTr("%1 (%2 KB) — click to mount live on %3.").arg(modelData.path).arg(Number(modelData.size_kb || 0).toFixed(0)).arg(root.displayName)
+                                    onClicked: root.mountControlBranePath(String(modelData.path || ""))
+                                }
+                            }
+
+                            Row {
+                                spacing: 4
+                                height: 24
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    font.family: "monospace"; font.pixelSize: 10
+                                    color: theme.textMuted
+                                    text: qsTr("α %1").arg(cbGainSlider.value.toFixed(2))
+                                }
+                                Slider {
+                                    id: cbGainSlider
+                                    objectName: "controlBraneGainSlider"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 112
+                                    height: 20
+                                    from: 0.0
+                                    to: 1.0
+                                    stepSize: 0.05
+                                    value: root.cbGain
+                                    onMoved: {
+                                        flight.controlFlowScale = value
+                                        if (engine.connected && root.cbState.active) {
+                                            engine.setControlBraneScale(root.modelId, value)
+                                        }
+                                    }
+                                }
+                            }
+
+                            AbPill {
+                                objectName: "controlBraneFlowToggle"
+                                text: qsTr("Flow")
+                                active: flight.showControlFlow
+                                activeColor: theme.cyan
+                                pillEnabled: flight.controlFlowArrowCount > 0 || flight.controlBraneName.length > 0
+                                tipHeading: qsTr("3D FLOW-FIELD QUIVER OVERLAY")
+                                tip: qsTr("Draw the Optimal-Transport Control-Brane vector field across the 3D brane (amber = drift-gate active correction basins, cyan = gentle guidance flow).")
+                                onClicked: flight.showControlFlow = !flight.showControlFlow
+                            }
+
+                            AbPill {
+                                objectName: "controlBraneClear"
+                                visible: root.cbActive
+                                text: "×"
+                                active: true
+                                activeColor: theme.amber
+                                tipHeading: qsTr("UNMOUNT CONTROL-BRANE")
+                                tip: qsTr("Clear the active Control-Brane from GPU and hide its 3D flow field.")
+                                onClicked: {
+                                    flight.clearControlBraneFlow()
+                                    if (engine.connected) engine.clearControlBrane(root.modelId)
+                                }
+                            }
+                        }
+                    }
+
                     // Live Flight HUD Title Strip
                     Rectangle {
                         id: hudTitlePill
-                        visible: tools.in3D
-                        anchors.top: topHud.bottom
+                        visible: tools.in3D && !root.strandGridActive
+                        anchors.top: controlBraneBar.visible
+                                     ? controlBraneBar.bottom
+                                     : (simdFieldBar.visible ? simdFieldBar.bottom : topHud.bottom)
                         anchors.left: parent.left
                         anchors.topMargin: 6
                         anchors.leftMargin: 8
@@ -852,8 +1394,8 @@ Item {
                     Rectangle {
                         id: loomChainBanner
                         objectName: "autobraneLoomChainBanner"
-                        visible: flight.hasLoomChain
-                        anchors.top: tools.in3D ? hudTitlePill.bottom : topHud.bottom
+                        visible: flight.hasLoomChain && flight.displayMode !== "thick"
+                        anchors.top: (tools.in3D && !root.strandGridActive) ? hudTitlePill.bottom : topHud.bottom
                         anchors.left: parent.left
                         anchors.topMargin: 5
                         anchors.leftMargin: 8
@@ -1040,6 +1582,20 @@ Item {
                             spacing: 3
 
                             RowLayout {
+                                visible: flight.showMatingOverlay
+                                spacing: 6
+                                Rectangle {
+                                    width: 18; height: 4; radius: 0
+                                    gradient: Gradient {
+                                        orientation: Gradient.Horizontal
+                                        GradientStop { position: 0.0; color: theme.crimson }
+                                        GradientStop { position: 0.45; color: theme.amber }
+                                        GradientStop { position: 1.0; color: theme.emerald }
+                                    }
+                                }
+                                Text { text: qsTr("Sheaf Mating: crimson tear = Potemkin · emerald = coherent"); font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
+                            }
+                            RowLayout {
                                 visible: flight.showFidelityOverlay
                                 spacing: 6
                                 Rectangle {
@@ -1054,7 +1610,7 @@ Item {
                                 Text { text: qsTr("15-NN Fidelity: <10% distorted · ≥30% faithful"); font.family: "monospace"; font.pixelSize: 9; color: theme.textPrimary }
                             }
                             RowLayout {
-                                visible: !flight.showFidelityOverlay
+                                visible: !flight.showFidelityOverlay && !flight.showMatingOverlay
                                 spacing: 6
                                 Rectangle { width: 16; height: 2; color: theme.textPrimary }
                                 Text { text: qsTr("Active Wireframe Brane"); font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary }
@@ -1306,7 +1862,7 @@ Item {
 
         // Scrollable minimal flight inspector
         Rectangle {
-            visible: tools.showInspector && !flight.probing
+            visible: tools.showInspector && !flight.probing && flight.displayMode !== "concept" && flight.displayMode !== "thick" && flight.displayMode !== "attractor"
             Layout.preferredWidth: root.width < 1120 ? 290 : 326
             Layout.fillHeight: true
             color: root.panelCol

@@ -1,6 +1,7 @@
 #include "kernels/engram/engram.h"
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <unordered_set>
 
@@ -60,13 +61,36 @@ __global__ void engram_gate_add_f32_kernel(
   const __nv_bfloat16* kw = k_weight + static_cast<std::size_t>(c) * static_cast<std::size_t>(dim);
 
   float h_sq = 0.0f, k_sq = 0.0f, dot = 0.0f;
-  for (int d = tid; d < dim; d += 256) {
-    const float hv = hc[d];
-    const float kv = kc[d];
-    const float w = __bfloat162float(qw[d]) * __bfloat162float(kw[d]);
-    h_sq = fmaf(hv, hv, h_sq);
-    k_sq = fmaf(kv, kv, k_sq);
-    dot = fmaf(hv * w, kv, dot);
+  if ((dim & 3) == 0) {
+    const float4* h4 = reinterpret_cast<const float4*>(hc);
+    const float4* k4 = reinterpret_cast<const float4*>(kc);
+    const uint2* qw4 = reinterpret_cast<const uint2*>(qw);
+    const uint2* kw4 = reinterpret_cast<const uint2*>(kw);
+    const int d4 = dim >> 2;
+    for (int d = tid; d < d4; d += 256) {
+      const float4 hv = h4[d];
+      const float4 kv = k4[d];
+      const uint2 qp = qw4[d];
+      const uint2 kp = kw4[d];
+      const float2 q0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&qp.x));
+      const float2 q1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&qp.y));
+      const float2 k0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&kp.x));
+      const float2 k1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&kp.y));
+      h_sq = fmaf(hv.x, hv.x, fmaf(hv.y, hv.y, fmaf(hv.z, hv.z, fmaf(hv.w, hv.w, h_sq))));
+      k_sq = fmaf(kv.x, kv.x, fmaf(kv.y, kv.y, fmaf(kv.z, kv.z, fmaf(kv.w, kv.w, k_sq))));
+      dot = fmaf(hv.x * (q0.x * k0.x), kv.x,
+                 fmaf(hv.y * (q0.y * k0.y), kv.y,
+                      fmaf(hv.z * (q1.x * k1.x), kv.z, fmaf(hv.w * (q1.y * k1.y), kv.w, dot))));
+    }
+  } else {
+    for (int d = tid; d < dim; d += 256) {
+      const float hv = hc[d];
+      const float kv = kc[d];
+      const float w = __bfloat162float(qw[d]) * __bfloat162float(kw[d]);
+      h_sq = fmaf(hv, hv, h_sq);
+      k_sq = fmaf(kv, kv, k_sq);
+      dot = fmaf(hv * w, kv, dot);
+    }
   }
 
   __shared__ float sm_h[8], sm_k[8], sm_d[8];
@@ -100,8 +124,23 @@ __global__ void engram_gate_add_f32_kernel(
   __syncthreads();
 
   const float gate = sm_gate;
-  for (int d = tid; d < dim; d += 256) {
-    hc[d] = fmaf(gate, val[d], hc[d]);
+  if ((dim & 3) == 0) {
+    float4* h4 = reinterpret_cast<float4*>(hc);
+    const float4* v4 = reinterpret_cast<const float4*>(val);
+    const int d4 = dim >> 2;
+    for (int d = tid; d < d4; d += 256) {
+      float4 hv = h4[d];
+      const float4 vv = v4[d];
+      hv.x = fmaf(gate, vv.x, hv.x);
+      hv.y = fmaf(gate, vv.y, hv.y);
+      hv.z = fmaf(gate, vv.z, hv.z);
+      hv.w = fmaf(gate, vv.w, hv.w);
+      h4[d] = hv;
+    }
+  } else {
+    for (int d = tid; d < dim; d += 256) {
+      hc[d] = fmaf(gate, val[d], hc[d]);
+    }
   }
 }
 
@@ -131,13 +170,36 @@ __global__ void engram_gate_add_batch_f32_kernel(
   const __nv_bfloat16* kw = k_weight + static_cast<std::size_t>(c) * static_cast<std::size_t>(dim);
 
   float h_sq = 0.0f, k_sq = 0.0f, dot = 0.0f;
-  for (int d = tid; d < dim; d += 256) {
-    const float hv = hc[d];
-    const float kv = kc[d];
-    const float w = __bfloat162float(qw[d]) * __bfloat162float(kw[d]);
-    h_sq = fmaf(hv, hv, h_sq);
-    k_sq = fmaf(kv, kv, k_sq);
-    dot = fmaf(hv * w, kv, dot);
+  if ((dim & 3) == 0) {
+    const float4* h4 = reinterpret_cast<const float4*>(hc);
+    const float4* k4 = reinterpret_cast<const float4*>(kc);
+    const uint2* qw4 = reinterpret_cast<const uint2*>(qw);
+    const uint2* kw4 = reinterpret_cast<const uint2*>(kw);
+    const int d4 = dim >> 2;
+    for (int d = tid; d < d4; d += 256) {
+      const float4 hv = h4[d];
+      const float4 kv = k4[d];
+      const uint2 qp = qw4[d];
+      const uint2 kp = kw4[d];
+      const float2 q0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&qp.x));
+      const float2 q1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&qp.y));
+      const float2 k0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&kp.x));
+      const float2 k1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&kp.y));
+      h_sq = fmaf(hv.x, hv.x, fmaf(hv.y, hv.y, fmaf(hv.z, hv.z, fmaf(hv.w, hv.w, h_sq))));
+      k_sq = fmaf(kv.x, kv.x, fmaf(kv.y, kv.y, fmaf(kv.z, kv.z, fmaf(kv.w, kv.w, k_sq))));
+      dot = fmaf(hv.x * (q0.x * k0.x), kv.x,
+                 fmaf(hv.y * (q0.y * k0.y), kv.y,
+                      fmaf(hv.z * (q1.x * k1.x), kv.z, fmaf(hv.w * (q1.y * k1.y), kv.w, dot))));
+    }
+  } else {
+    for (int d = tid; d < dim; d += 256) {
+      const float hv = hc[d];
+      const float kv = kc[d];
+      const float w = __bfloat162float(qw[d]) * __bfloat162float(kw[d]);
+      h_sq = fmaf(hv, hv, h_sq);
+      k_sq = fmaf(kv, kv, k_sq);
+      dot = fmaf(hv * w, kv, dot);
+    }
   }
 
   __shared__ float sm_h[8], sm_k[8], sm_d[8];
@@ -171,8 +233,23 @@ __global__ void engram_gate_add_batch_f32_kernel(
   __syncthreads();
 
   const float gate = sm_gate;
-  for (int d = tid; d < dim; d += 256) {
-    hc[d] = fmaf(gate, val[d], hc[d]);
+  if ((dim & 3) == 0) {
+    float4* h4 = reinterpret_cast<float4*>(hc);
+    const float4* v4 = reinterpret_cast<const float4*>(val);
+    const int d4 = dim >> 2;
+    for (int d = tid; d < d4; d += 256) {
+      float4 hv = h4[d];
+      const float4 vv = v4[d];
+      hv.x = fmaf(gate, vv.x, hv.x);
+      hv.y = fmaf(gate, vv.y, hv.y);
+      hv.z = fmaf(gate, vv.z, hv.z);
+      hv.w = fmaf(gate, vv.w, hv.w);
+      h4[d] = hv;
+    }
+  } else {
+    for (int d = tid; d < dim; d += 256) {
+      hc[d] = fmaf(gate, val[d], hc[d]);
+    }
   }
 }
 
@@ -257,6 +334,10 @@ void EngramFp4Store::open(const std::string& engram_dir) {
       (d / "layer_14_scale.bin").string(),
   };
   store_.open_files(files);
+  for (int li = 0; li < 2; ++li) {
+    ram_cache_[li].resize(kCacheSlots);
+    for (auto& e : ram_cache_[li]) e.tag = kEmptyTag;
+  }
   opened_ = true;
 }
 
@@ -277,13 +358,45 @@ void EngramFp4Store::fetch_batch_rows(
   const std::uint16_t w_fid = static_cast<std::uint16_t>(engram_layer_idx * 2);
   const std::uint16_t s_fid = static_cast<std::uint16_t>(engram_layer_idx * 2 + 1);
   const int total_rows = num_tokens * 24;
-  std::vector<ReadRequest> reqs;
-  reqs.reserve(static_cast<std::size_t>(total_rows) * 2ULL);
+  auto& cache = ram_cache_[engram_layer_idx & 1];
+  const bool use_cache = (cache.size() == kCacheSlots);
+
+  reqs_scratch_.clear();
+  miss_list_scratch_.clear();
+  reqs_scratch_.reserve(static_cast<std::size_t>(total_rows) * 2ULL);
+  miss_list_scratch_.reserve(static_cast<std::size_t>(total_rows));
+
   for (int i = 0; i < total_rows; ++i) {
-    reqs.push_back({w_fid, row_ids_flat[i] * 128ULL, 128ULL, out_weights + static_cast<std::size_t>(i) * 128ULL});
-    reqs.push_back({s_fid, row_ids_flat[i] * 8ULL, 8ULL, out_scales + static_cast<std::size_t>(i) * 8ULL});
+    const std::uint64_t rid = row_ids_flat[i];
+    std::uint8_t* dst_w = out_weights + static_cast<std::size_t>(i) * 128ULL;
+    std::uint8_t* dst_s = out_scales + static_cast<std::size_t>(i) * 8ULL;
+    if (use_cache) {
+      // Splitmix64-style index mix so contiguous prime-modded row_ids spread uniformly across slots.
+      const std::size_t slot = static_cast<std::size_t>((rid * 0x9E3779B97F4A7C15ULL) >> 47) & (kCacheSlots - 1ULL);
+      const auto& ce = cache[slot];
+      if (ce.tag == rid) {
+        std::memcpy(dst_w, ce.weight, 128ULL);
+        std::memcpy(dst_s, ce.scale, 8ULL);
+        continue;
+      }
+      miss_list_scratch_.emplace_back(rid, i);
+    }
+    reqs_scratch_.push_back({w_fid, rid * 128ULL, 128ULL, dst_w});
+    reqs_scratch_.push_back({s_fid, rid * 8ULL, 8ULL, dst_s});
   }
-  store_.read_batch(reqs);
+
+  if (!reqs_scratch_.empty()) {
+    store_.read_batch(reqs_scratch_);
+    if (use_cache) {
+      for (const auto& [rid, i] : miss_list_scratch_) {
+        const std::size_t slot = static_cast<std::size_t>((rid * 0x9E3779B97F4A7C15ULL) >> 47) & (kCacheSlots - 1ULL);
+        auto& ce = cache[slot];
+        std::memcpy(ce.weight, out_weights + static_cast<std::size_t>(i) * 128ULL, 128ULL);
+        std::memcpy(ce.scale, out_scales + static_cast<std::size_t>(i) * 8ULL, 8ULL);
+        ce.tag = rid;
+      }
+    }
+  }
 }
 
 void launch_engram_fp4_dequant_f32(

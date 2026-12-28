@@ -35,18 +35,31 @@ struct BraneAtlas {
         float lat = 0.f;
         float canopyH = 0.25f;
         float layoutFidelity = -1.f;
+        float matingHonesty = -1.f;     // [0, 1] composite label-free Mating Honesty (< 0 if static pack)
+        float antiEchoLift = 0.f;       // [0, 2] 1 - cos(define, op)
+        float sheafGluing = 0.f;        // [-1, 1] cos(sheaf_pred_op, op)
+        float opXenoAlignment = 0.f;    // [-1, 1] LOFO operational peer alignment
+        float sheafGhostLon = 0.f;      // [-1, 1] Sheaf-predicted ghost longitude
+        float sheafGhostLat = 0.f;      // [-1, 1] Sheaf-predicted ghost latitude
+        bool hasSheafGhost = false;
         std::array<float, 3> u3{1.f, 0.f, 0.f};
     };
 
     QString packPath;
     QString famTag;
     QString mode;
+    QString braneKind = QStringLiteral("static_anchor");
     int kDim = 64;
     int numTaps = 0;
     QStringList tapLabels;
     bool isXenobrane = false;
     bool hasLayoutFidelity = false;
     float meanLayoutFidelity = -1.f;
+    bool hasMatingHonesty = false;
+    float meanMatingHonesty = -1.f;
+    float meanAntiEchoLift = 0.f;
+    float meanSheafGluing = 0.f;
+    float meanOpXenoAlignment = 0.f;
 
     std::vector<Domain> domains;
     std::vector<Concept> concepts;
@@ -64,8 +77,11 @@ struct BraneAtlas {
     std::vector<float> curZCan;      // [kNGrid]
     std::vector<float> coarseFid;    // [kCoarseGrid]
     std::vector<float> curZFid;      // [kNGrid]
+    std::vector<float> coarseMating; // [kCoarseGrid]
+    std::vector<float> curZMating;   // [kNGrid]
     bool canopyDirty = true;
     bool fidelityDirty = true;
+    bool matingDirty = true;
 
     BraneAtlas();
 
@@ -75,6 +91,7 @@ struct BraneAtlas {
     void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
     void rebuildCanopyField(float sharpnessDeg);
     void rebuildFidelityField(float sharpnessDeg);
+    void rebuildMatingField(float sharpnessDeg);
     void evalZToCoarse(const float *z, int zDim, float sharpnessDeg, std::vector<float> &outCoarse,
                        std::vector<float> *simsOut = nullptr, std::vector<float> *resOut = nullptr,
                        std::vector<int> *top10Out = nullptr, QString *topConceptOut = nullptr,

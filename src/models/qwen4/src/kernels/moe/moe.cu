@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -24,7 +25,35 @@ namespace qwunner::kernels {
 namespace {
 
 __constant__ float4 kVQ2_cb[256];
+__constant__ uint2 kVQ2_cb_bf16[256];
 __constant__ float kOQ3_cb[8] = {-1.0f, -0.618f, -0.353f, -0.114f, 0.114f, 0.353f, 0.618f, 1.0f};
+// Pre-packed BF16 bytes for register-only prmt.b32 OQ3 decode (zero __constant__ bank serialization!):
+// [0]=lo_bytes(0..3), [1]=lo_bytes(4..7), [2]=hi_bytes(0..3), [3]=hi_bytes(4..7).
+__constant__ std::uint32_t kOQ3_prmt[4] = {0xE9B51E80u, 0x801EB5E9u, 0xBDBEBFBFu, 0x3F3F3E3Du};
+
+struct Oq3LutRegs {
+  std::uint32_t lo03, lo47, hi03, hi47;
+};
+
+__device__ __forceinline__ Oq3LutRegs load_oq3_lut_regs() {
+  return {kOQ3_prmt[0], kOQ3_prmt[1], kOQ3_prmt[2], kOQ3_prmt[3]};
+}
+
+// Register-only prmt.b32 decode of 4 3-bit OQ3 codes (low 12 bits of `codes12`) -> 2 scaled BF16x2.
+__device__ __forceinline__ void oq3_decode4_bf16x2(std::uint32_t codes12, const Oq3LutRegs& lut,
+                                                   __nv_bfloat162 sc, std::uint32_t& out0,
+                                                   std::uint32_t& out1) {
+  const std::uint32_t sel = (codes12 & 7u) | (((codes12 >> 3) & 7u) << 4) |
+                            (((codes12 >> 6) & 7u) << 8) | (((codes12 >> 9) & 7u) << 12);
+  const std::uint32_t lo4 = nvfp4_prmt_b32(lut.lo03, lut.lo47, sel);
+  const std::uint32_t hi4 = nvfp4_prmt_b32(lut.hi03, lut.hi47, sel);
+  const std::uint32_t raw0 = nvfp4_prmt_b32(lo4, hi4, 0x5140u);
+  const std::uint32_t raw1 = nvfp4_prmt_b32(lo4, hi4, 0x7362u);
+  const __nv_bfloat162 s0 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&raw0), sc);
+  const __nv_bfloat162 s1 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&raw1), sc);
+  out0 = *reinterpret_cast<const std::uint32_t*>(&s0);
+  out1 = *reinterpret_cast<const std::uint32_t*>(&s1);
+}
 
 // ============================================================================
 // 1. Router: Fast Warp Top-K-Before-Softmax (E <= 256, norm_topk) + General Fallback
@@ -265,15 +294,10 @@ __device__ __forceinline__ void load_x32(std::uint32_t (&xv)[16], const __nv_bfl
   }
 }
 
-__device__ __forceinline__ std::uint32_t nvfp4_byte_to_bf16x2_scaled(std::uint8_t byte,
-                                                                     __nv_bfloat162 sc) {
-  const float2 f = nvfp4_unpack_byte_f2(byte);
-  const __nv_bfloat162 b = __hmul2(__floats2bfloat162_rn(f.x, f.y), sc);
-  return *reinterpret_cast<const std::uint32_t*>(&b);
-}
-
 template <MoeFormat Fmt>
-__device__ __forceinline__ void mma_frag32(const TcFrag<Fmt>& f, float (&d)[4]) {
+__device__ __forceinline__ void mma_frag32(const TcFrag<Fmt>& f, float (&d)[4],
+                                           const Oq3LutRegs& oq3_lut,
+                                           const uint2* __restrict__ s_vq2) {
   if constexpr (Fmt == MoeFormat::NVFP4_G16) {
     const float2 s0f = fp8x2_e4m3_to_float2(f.r0.s);
     const float2 s1f = fp8x2_e4m3_to_float2(f.r1.s);
@@ -285,43 +309,40 @@ __device__ __forceinline__ void mma_frag32(const TcFrag<Fmt>& f, float (&d)[4]) 
     const std::uint32_t w1[4] = {f.r1.q.x, f.r1.q.y, f.r1.q.z, f.r1.q.w};
 #pragma unroll
     for (int w = 0; w < 4; ++w) {
+      std::uint32_t a[4], b[4];
+      bf16x2_from_e2m1x4(w0[w], a);
+      bf16x2_from_e2m1x4(w1[w], b);
       const __nv_bfloat162 sc0 = (w < 2) ? s0_lo : s0_hi;
       const __nv_bfloat162 sc1 = (w < 2) ? s1_lo : s1_hi;
-      const std::uint32_t a0 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w0[w]), sc0);
-      const std::uint32_t a1 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w0[w] >> 8), sc0);
-      const std::uint32_t b0 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w1[w]), sc1);
-      const std::uint32_t b1 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w1[w] >> 8), sc1);
-      mma_bf16(d[0], d[1], d[2], d[3], a0, b0, a1, b1, f.x[4 * w + 0], f.x[4 * w + 1]);
-      const std::uint32_t a2 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w0[w] >> 16), sc0);
-      const std::uint32_t a3 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w0[w] >> 24), sc0);
-      const std::uint32_t b2 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w1[w] >> 16), sc1);
-      const std::uint32_t b3 = nvfp4_byte_to_bf16x2_scaled(static_cast<std::uint8_t>(w1[w] >> 24), sc1);
-      mma_bf16(d[0], d[1], d[2], d[3], a2, b2, a3, b3, f.x[4 * w + 2], f.x[4 * w + 3]);
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const __nv_bfloat162 ca = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&a[i]), sc0);
+        const __nv_bfloat162 cb = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&b[i]), sc1);
+        a[i] = *reinterpret_cast<const std::uint32_t*>(&ca);
+        b[i] = *reinterpret_cast<const std::uint32_t*>(&cb);
+      }
+      mma_bf16(d[0], d[1], d[2], d[3], a[0], b[0], a[1], b[1], f.x[4 * w + 0], f.x[4 * w + 1]);
+      mma_bf16(d[0], d[1], d[2], d[3], a[2], b[2], a[3], b[3], f.x[4 * w + 2], f.x[4 * w + 3]);
     }
   } else if constexpr (Fmt == MoeFormat::OQ3) {
     const float2 s0f = fp8x2_e4m3_to_float2(f.r0.s);
     const float2 s1f = fp8x2_e4m3_to_float2(f.r1.s);
+    const __nv_bfloat162 sc0[2] = {__float2bfloat162_rn(s0f.x), __float2bfloat162_rn(s0f.y)};
+    const __nv_bfloat162 sc1[2] = {__float2bfloat162_rn(s1f.x), __float2bfloat162_rn(s1f.y)};
     const std::uint64_t g0[2] = {
         static_cast<std::uint64_t>(f.r0.w0) | (static_cast<std::uint64_t>(f.r0.w1 & 0xFFFFu) << 32),
         static_cast<std::uint64_t>(f.r0.w1 >> 16) | (static_cast<std::uint64_t>(f.r0.w2) << 16)};
     const std::uint64_t g1[2] = {
         static_cast<std::uint64_t>(f.r1.w0) | (static_cast<std::uint64_t>(f.r1.w1 & 0xFFFFu) << 32),
         static_cast<std::uint64_t>(f.r1.w1 >> 16) | (static_cast<std::uint64_t>(f.r1.w2) << 16)};
-    const float sc0[2] = {s0f.x, s0f.y};
-    const float sc1[2] = {s1f.x, s1f.y};
 #pragma unroll
     for (int gi = 0; gi < 2; ++gi) {
 #pragma unroll
       for (int q = 0; q < 4; ++q) {
         const int sh = q * 12;
-        const std::uint32_t a0 = pack_bf16x2(kOQ3_cb[(g0[gi] >> (sh + 0)) & 7u] * sc0[gi],
-                                             kOQ3_cb[(g0[gi] >> (sh + 3)) & 7u] * sc0[gi]);
-        const std::uint32_t a1 = pack_bf16x2(kOQ3_cb[(g0[gi] >> (sh + 6)) & 7u] * sc0[gi],
-                                             kOQ3_cb[(g0[gi] >> (sh + 9)) & 7u] * sc0[gi]);
-        const std::uint32_t b0 = pack_bf16x2(kOQ3_cb[(g1[gi] >> (sh + 0)) & 7u] * sc1[gi],
-                                             kOQ3_cb[(g1[gi] >> (sh + 3)) & 7u] * sc1[gi]);
-        const std::uint32_t b1 = pack_bf16x2(kOQ3_cb[(g1[gi] >> (sh + 6)) & 7u] * sc1[gi],
-                                             kOQ3_cb[(g1[gi] >> (sh + 9)) & 7u] * sc1[gi]);
+        std::uint32_t a0, a1, b0, b1;
+        oq3_decode4_bf16x2(static_cast<std::uint32_t>(g0[gi] >> sh), oq3_lut, sc0[gi], a0, a1);
+        oq3_decode4_bf16x2(static_cast<std::uint32_t>(g1[gi] >> sh), oq3_lut, sc1[gi], b0, b1);
         const int xk = gi * 8 + q * 2;
         mma_bf16(d[0], d[1], d[2], d[3], a0, b0, a1, b1, f.x[xk], f.x[xk + 1]);
       }
@@ -329,22 +350,25 @@ __device__ __forceinline__ void mma_frag32(const TcFrag<Fmt>& f, float (&d)[4]) 
   } else if constexpr (Fmt == MoeFormat::VQ2) {
     const float2 s0f = fp8x2_e4m3_to_float2(f.r0.s);
     const float2 s1f = fp8x2_e4m3_to_float2(f.r1.s);
+    const __nv_bfloat162 sc0[2] = {__float2bfloat162_rn(s0f.x), __float2bfloat162_rn(s0f.y)};
+    const __nv_bfloat162 sc1[2] = {__float2bfloat162_rn(s1f.x), __float2bfloat162_rn(s1f.y)};
     const std::uint32_t idx0[2] = {f.r0.idx.x, f.r0.idx.y};
     const std::uint32_t idx1[2] = {f.r1.idx.x, f.r1.idx.y};
-    const float sc0[2] = {s0f.x, s0f.y};
-    const float sc1[2] = {s1f.x, s1f.y};
 #pragma unroll
     for (int gi = 0; gi < 2; ++gi) {
 #pragma unroll
       for (int q = 0; q < 4; ++q) {
-        const float4 c0 = kVQ2_cb[(idx0[gi] >> (8 * q)) & 0xFFu];
-        const float4 c1 = kVQ2_cb[(idx1[gi] >> (8 * q)) & 0xFFu];
-        const std::uint32_t a0 = pack_bf16x2(c0.x * sc0[gi], c0.y * sc0[gi]);
-        const std::uint32_t a1 = pack_bf16x2(c0.z * sc0[gi], c0.w * sc0[gi]);
-        const std::uint32_t b0 = pack_bf16x2(c1.x * sc1[gi], c1.y * sc1[gi]);
-        const std::uint32_t b1 = pack_bf16x2(c1.z * sc1[gi], c1.w * sc1[gi]);
+        const uint2 c0 = s_vq2[(idx0[gi] >> (8 * q)) & 0xFFu];
+        const uint2 c1 = s_vq2[(idx1[gi] >> (8 * q)) & 0xFFu];
+        const __nv_bfloat162 ma0 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&c0.x), sc0[gi]);
+        const __nv_bfloat162 ma1 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&c0.y), sc0[gi]);
+        const __nv_bfloat162 mb0 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&c1.x), sc1[gi]);
+        const __nv_bfloat162 mb1 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&c1.y), sc1[gi]);
         const int xk = gi * 8 + q * 2;
-        mma_bf16(d[0], d[1], d[2], d[3], a0, b0, a1, b1, f.x[xk], f.x[xk + 1]);
+        mma_bf16(d[0], d[1], d[2], d[3], *reinterpret_cast<const std::uint32_t*>(&ma0),
+                 *reinterpret_cast<const std::uint32_t*>(&mb0),
+                 *reinterpret_cast<const std::uint32_t*>(&ma1),
+                 *reinterpret_cast<const std::uint32_t*>(&mb1), f.x[xk], f.x[xk + 1]);
       }
     }
   } else {
@@ -378,7 +402,9 @@ __global__ void __launch_bounds__(128, 6)
                             const std::int32_t* __restrict__ idx, MoeExpertsView ex, int T,
                             int top_k, __nv_bfloat16* __restrict__ out) {
   constexpr int kUpWarps = 4;
-  __shared__ float red[kUpWarps][32][4];
+  // Transposed [kUpWarps][4][32] layout eliminates 4-way SMEM bank conflicts on store & reduce!
+  __shared__ float red[kUpWarps][4][32];
+  __shared__ uint2 s_vq2[(Fmt == MoeFormat::VQ2) ? 256 : 1];
   __shared__ std::uint64_t s_mask;
   __shared__ int s_expert;
 
@@ -399,6 +425,12 @@ __global__ void __launch_bounds__(128, 6)
     s_mask = mask;
     s_expert = e;
   }
+  if constexpr (Fmt == MoeFormat::VQ2) {
+    s_vq2[threadIdx.x] = kVQ2_cb_bf16[threadIdx.x];
+    s_vq2[threadIdx.x + 128] = kVQ2_cb_bf16[threadIdx.x + 128];
+    __syncthreads();
+  }
+  const Oq3LutRegs oq3_lut = (Fmt == MoeFormat::OQ3) ? load_oq3_lut_regs() : Oq3LutRegs{};
 
   const int K = ex.hidden;
   const int I = ex.inter;
@@ -426,7 +458,7 @@ __global__ void __launch_bounds__(128, 6)
       nxt.r1 = load_chunk32<Fmt>(ex.up_w, ex.up_s, row_idx, K, cn, pol);
       load_x32(nxt.x, xrow, cn);
     }
-    mma_frag32<Fmt>(cur, d);
+    mma_frag32<Fmt>(cur, d, oq3_lut, s_vq2);
   }
   // Handle any tail blocks if (K/128) is not divisible by 4.
   for (int c_blk = n_iters * kUpWarps + warp; c_blk < (K >> 7); c_blk += kUpWarps) {
@@ -435,11 +467,11 @@ __global__ void __launch_bounds__(128, 6)
     cur.r0 = load_chunk32<Fmt>(ex.gate_w, ex.gate_s, row_idx, K, cn, pol);
     cur.r1 = load_chunk32<Fmt>(ex.up_w, ex.up_s, row_idx, K, cn, pol);
     load_x32(cur.x, xrow, cn);
-    mma_frag32<Fmt>(cur, d);
+    mma_frag32<Fmt>(cur, d, oq3_lut, s_vq2);
   }
 
 #pragma unroll
-  for (int v = 0; v < 4; ++v) red[warp][lane][v] = d[v];
+  for (int v = 0; v < 4; ++v) red[warp][v][lane] = d[v];
   __syncthreads();
 
   if (warp == 0) {
@@ -451,7 +483,7 @@ __global__ void __launch_bounds__(128, 6)
 #pragma unroll
     for (int ww = 0; ww < kUpWarps; ++ww) {
 #pragma unroll
-      for (int v = 0; v < 4; ++v) s[v] += red[ww][lane][v];
+      for (int v = 0; v < 4; ++v) s[v] += red[ww][v][lane];
     }
     const float g0 = s[0] * gf;
     const float g1 = s[1] * gf;
@@ -491,13 +523,16 @@ __global__ void __launch_bounds__(4 * DownPar * 32, 1)
     moe_down_tc_combine_kernel(const __nv_bfloat16* __restrict__ act,
                                const std::int32_t* __restrict__ idx,
                                const float* __restrict__ wts, MoeExpertsView ex, int T, int top_k,
-                               float* __restrict__ out) {
+                               float* __restrict__ out,
+                               const __nv_bfloat16* __restrict__ shared_out,
+                               const float* __restrict__ shared_gate_l, int shared_gate_stride) {
   constexpr int kTile = 16;
   constexpr int kDownGroups = 4;  // 4 warps cooperate across K in 128-element stripes
   constexpr int kDownWarps = kDownGroups * DownPar;
   constexpr int kYbufStride = kTile + 2;  // bank-conflict-free epilogue
   __shared__ float part[2][kDownWarps][4][32];
   __shared__ float ybuf[MaxM][8][kYbufStride];
+  __shared__ uint2 s_vq2[(Fmt == MoeFormat::VQ2) ? 256 : 1];
   __shared__ int uexp[8 * MaxM];
   __shared__ unsigned long long umask[8 * MaxM];
   __shared__ float swts[8 * MaxM];
@@ -510,6 +545,11 @@ __global__ void __launch_bounds__(4 * DownPar * 32, 1)
   const int tile = static_cast<int>(blockIdx.x);
   const int nslots = T * top_k;
   const std::uint32_t tk_mask = (1u << top_k) - 1u;
+
+  if constexpr (Fmt == MoeFormat::VQ2) {
+    for (int i = threadIdx.x; i < 256; i += blockDim.x) s_vq2[i] = kVQ2_cb_bf16[i];
+  }
+  const Oq3LutRegs oq3_lut = (Fmt == MoeFormat::OQ3) ? load_oq3_lut_regs() : Oq3LutRegs{};
 
   if (warp == 0) {
     const int lo = (lane < nslots) ? idx[lane] : -1;
@@ -546,13 +586,40 @@ __global__ void __launch_bounds__(4 * DownPar * 32, 1)
     return km ? (act + (static_cast<std::int64_t>(g) * top_k + (__ffs(km) - 1)) * K) : nullptr;
   };
 
+  // Software-pipeline across experts when n_chunks == kDownGroups (I == 512, Qwen4's exact shape!):
+  // overlaps DRAM load of expert (u + DownPar) with MMA + SMEM reduction of expert u.
+  const bool fast_pipe = (n_chunks == kDownGroups);
+  TcFrag<Fmt> nxt_fr;
+  if (fast_pipe && p < U) {
+    const int e0 = uexp[p];
+    const std::int64_t r0_idx = static_cast<std::int64_t>(e0) * R + tile * kTile + g;
+    const int c = 4 * j_warp + t;
+    nxt_fr.r0 = load_chunk32<Fmt>(ex.down_w, ex.down_s, r0_idx, K, c, pol);
+    nxt_fr.r1 = load_chunk32<Fmt>(ex.down_w, ex.down_s, r0_idx + 8, K, c, pol);
+    load_x32(nxt_fr.x, xrow_for(p), c);
+  }
+
   int stage = 0;
 #pragma unroll 1
   for (int base = 0; base < U; base += DownPar) {
     const int st = stage;
     const int u = base + p;
     float d[4] = {0.f, 0.f, 0.f, 0.f};
-    if (u < U) {
+    if (fast_pipe) {
+      const TcFrag<Fmt> cur_fr = nxt_fr;
+      const int u_nxt = u + DownPar;
+      if (u_nxt < U) {
+        const int en = uexp[u_nxt];
+        const std::int64_t rn_idx = static_cast<std::int64_t>(en) * R + tile * kTile + g;
+        const int c = 4 * j_warp + t;
+        nxt_fr.r0 = load_chunk32<Fmt>(ex.down_w, ex.down_s, rn_idx, K, c, pol);
+        nxt_fr.r1 = load_chunk32<Fmt>(ex.down_w, ex.down_s, rn_idx + 8, K, c, pol);
+        load_x32(nxt_fr.x, xrow_for(u_nxt), c);
+      }
+      if (u < U) {
+        mma_frag32<Fmt>(cur_fr, d, oq3_lut, s_vq2);
+      }
+    } else if (u < U) {
       const int e = uexp[u];
       const std::int64_t r0_idx = static_cast<std::int64_t>(e) * R + tile * kTile + g;
       const std::int64_t r1_idx = r0_idx + 8;
@@ -563,7 +630,7 @@ __global__ void __launch_bounds__(4 * DownPar * 32, 1)
         fr.r0 = load_chunk32<Fmt>(ex.down_w, ex.down_s, r0_idx, K, c, pol);
         fr.r1 = load_chunk32<Fmt>(ex.down_w, ex.down_s, r1_idx, K, c, pol);
         load_x32(fr.x, xr, c);
-        mma_frag32<Fmt>(fr, d);
+        mma_frag32<Fmt>(fr, d, oq3_lut, s_vq2);
       }
     }
 #pragma unroll
@@ -601,6 +668,10 @@ __global__ void __launch_bounds__(4 * DownPar * 32, 1)
     float acc = 0.f;
     for (int k = 0; k < top_k; ++k) {
       acc = fmaf(swts[n * top_k + k], ybuf[n][k][r], acc);
+    }
+    if (shared_out != nullptr && shared_gate_l != nullptr) {
+      const float sg = sigmoid_f(shared_gate_l[static_cast<std::int64_t>(n) * shared_gate_stride]);
+      acc = fmaf(sg, __bfloat162float(shared_out[static_cast<std::int64_t>(n) * R + ch]), acc);
     }
     out[static_cast<std::int64_t>(n) * R + ch] = acc;
   }
@@ -936,43 +1007,49 @@ __device__ __forceinline__ int swz64(int row, int chunk8) {
 template <MoeFormat Fmt>
 __device__ __forceinline__ void load_w_mma_b(const void* w_base, const void* s_base,
                                              std::int64_t row_idx, int K, int g16, int t,
-                                             std::uint64_t pol, unsigned& b0, unsigned& b1) {
+                                             std::uint64_t pol, const Oq3LutRegs& oq3_lut,
+                                             const uint2* __restrict__ s_vq2, unsigned& b0,
+                                             unsigned& b1) {
   if constexpr (Fmt == MoeFormat::NVFP4_G16) {
     const auto* w = static_cast<const std::uint8_t*>(w_base) + row_idx * (K >> 1) + g16 * 8;
     const auto* s = static_cast<const std::uint8_t*>(s_base) + row_idx * (K >> 4) + g16;
     const __nv_bfloat162 sc = __float2bfloat162_rn(fp8_e4m3_to_float(*s));
     const uint2 wd = ldg_stream_u2(w, pol);
-    const std::uint8_t byte_lo = static_cast<std::uint8_t>((wd.x >> (8 * t)) & 0xFFu);
-    const std::uint8_t byte_hi = static_cast<std::uint8_t>((wd.y >> (8 * t)) & 0xFFu);
-    b0 = nvfp4_byte_to_bf16x2_scaled(byte_lo, sc);
-    b1 = nvfp4_byte_to_bf16x2_scaled(byte_hi, sc);
+    const std::uint32_t two_bytes =
+        ((wd.x >> (8 * t)) & 0xFFu) | (((wd.y >> (8 * t)) & 0xFFu) << 8);
+    std::uint32_t r0, r1;
+    bf16x2_from_e2m1x2_pair_sw(two_bytes, r0, r1);
+    const __nv_bfloat162 s0 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&r0), sc);
+    const __nv_bfloat162 s1 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&r1), sc);
+    b0 = *reinterpret_cast<const std::uint32_t*>(&s0);
+    b1 = *reinterpret_cast<const std::uint32_t*>(&s1);
   } else if constexpr (Fmt == MoeFormat::OQ3) {
     const auto* w16 = reinterpret_cast<const std::uint16_t*>(
         static_cast<const std::uint8_t*>(w_base) + row_idx * ((K * 3) >> 3)) + g16 * 3;
     const auto* s = static_cast<const std::uint8_t*>(s_base) + row_idx * (K >> 4) + g16;
-    const float sc = fp8_e4m3_to_float(*s);
+    const __nv_bfloat162 sc = __float2bfloat162_rn(fp8_e4m3_to_float(*s));
     const std::uint64_t bits = static_cast<std::uint64_t>(ldg_stream_u16(w16 + 0, pol)) |
                                (static_cast<std::uint64_t>(ldg_stream_u16(w16 + 1, pol)) << 16) |
                                (static_cast<std::uint64_t>(ldg_stream_u16(w16 + 2, pol)) << 32);
     const int sh_lo = 6 * t;
     const int sh_hi = 24 + 6 * t;
-    b0 = pack_bf16x2(kOQ3_cb[(bits >> sh_lo) & 7u] * sc, kOQ3_cb[(bits >> (sh_lo + 3)) & 7u] * sc);
-    b1 = pack_bf16x2(kOQ3_cb[(bits >> sh_hi) & 7u] * sc, kOQ3_cb[(bits >> (sh_hi + 3)) & 7u] * sc);
+    const std::uint32_t codes12 = static_cast<std::uint32_t>(((bits >> sh_lo) & 0x3Fu) |
+                                                             (((bits >> sh_hi) & 0x3Fu) << 6));
+    oq3_decode4_bf16x2(codes12, oq3_lut, sc, b0, b1);
   } else if constexpr (Fmt == MoeFormat::VQ2) {
     const auto* w = reinterpret_cast<const std::uint32_t*>(
         static_cast<const std::uint8_t*>(w_base) + row_idx * (K >> 2)) + g16;
     const auto* s = static_cast<const std::uint8_t*>(s_base) + row_idx * (K >> 4) + g16;
-    const float sc = fp8_e4m3_to_float(*s);
+    const __nv_bfloat162 sc = __float2bfloat162_rn(fp8_e4m3_to_float(*s));
     const std::uint32_t idx4 = ldg_stream_u32(w, pol);
-    const float4 clo = kVQ2_cb[(idx4 >> (8 * (t >> 1))) & 0xFFu];
-    const float4 chi = kVQ2_cb[(idx4 >> (8 * (2 + (t >> 1)))) & 0xFFu];
-    if ((t & 1) == 0) {
-      b0 = pack_bf16x2(clo.x * sc, clo.y * sc);
-      b1 = pack_bf16x2(chi.x * sc, chi.y * sc);
-    } else {
-      b0 = pack_bf16x2(clo.z * sc, clo.w * sc);
-      b1 = pack_bf16x2(chi.z * sc, chi.w * sc);
-    }
+    const uint2 clo = s_vq2[(idx4 >> (8 * (t >> 1))) & 0xFFu];
+    const uint2 chi = s_vq2[(idx4 >> (8 * (2 + (t >> 1)))) & 0xFFu];
+    const std::uint32_t r0 = ((t & 1) == 0) ? clo.x : clo.y;
+    const std::uint32_t r1 = ((t & 1) == 0) ? chi.x : chi.y;
+    const __nv_bfloat162 s0 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&r0), sc);
+    const __nv_bfloat162 s1 = __hmul2(*reinterpret_cast<const __nv_bfloat162*>(&r1), sc);
+    b0 = *reinterpret_cast<const std::uint32_t*>(&s0);
+    b1 = *reinterpret_cast<const std::uint32_t*>(&s1);
   } else {
     const auto* w = static_cast<const __nv_bfloat16*>(w_base) + row_idx * K + g16 * 16;
     b0 = load_vec<std::uint32_t>(w + 2 * t);
@@ -990,10 +1067,15 @@ __global__ void __launch_bounds__(256, TM <= 16 ? 4 : 2)
   constexpr int kStages = 2;
   constexpr int MT = TM / 16;
   __shared__ __align__(128) __nv_bfloat16 a_smem[kStages][TM * BK];
+  __shared__ uint2 s_vq2[(Fmt == MoeFormat::VQ2) ? 256 : 1];
 
   const int ntiles_n = (ex.inter + 63) / 64;
   const int tile_idx = static_cast<int>(blockIdx.x) / ntiles_n;
   if (tile_idx >= *ws.tiles_n) return;
+  if constexpr (Fmt == MoeFormat::VQ2) {
+    s_vq2[threadIdx.x] = kVQ2_cb_bf16[threadIdx.x];
+  }
+  const Oq3LutRegs oq3_lut = (Fmt == MoeFormat::OQ3) ? load_oq3_lut_regs() : Oq3LutRegs{};
   const int n0 = (static_cast<int>(blockIdx.x) - tile_idx * ntiles_n) * 64;
 
   const int4 tile = ws.tiles[tile_idx];
@@ -1059,8 +1141,10 @@ __global__ void __launch_bounds__(256, TM <= 16 ? 4 : 2)
                     smem_addr(A + swz64(mt * 16 + (lane & 15), kk * 2 + (lane >> 4))));
       }
       unsigned bg0, bg1, bu0, bu1;
-      load_w_mma_b<Fmt>(ex.gate_w, ex.gate_s, w_row_idx, H, ks * 4 + kk, t, pol, bg0, bg1);
-      load_w_mma_b<Fmt>(ex.up_w, ex.up_s, w_row_idx, H, ks * 4 + kk, t, pol, bu0, bu1);
+      load_w_mma_b<Fmt>(ex.gate_w, ex.gate_s, w_row_idx, H, ks * 4 + kk, t, pol, oq3_lut, s_vq2,
+                        bg0, bg1);
+      load_w_mma_b<Fmt>(ex.up_w, ex.up_s, w_row_idx, H, ks * 4 + kk, t, pol, oq3_lut, s_vq2,
+                        bu0, bu1);
 #pragma unroll
       for (int mt = 0; mt < MT; ++mt) {
         mma_bf16(acc_g[mt][0], acc_g[mt][1], acc_g[mt][2], acc_g[mt][3], a_frag[mt][0],
@@ -1103,10 +1187,15 @@ __global__ void __launch_bounds__(256, TM <= 16 ? 4 : 2)
   constexpr int kStages = 2;
   constexpr int MT = TM / 16;
   __shared__ __align__(128) __nv_bfloat16 a_smem[kStages][TM * BK];
+  __shared__ uint2 s_vq2[(Fmt == MoeFormat::VQ2) ? 256 : 1];
 
   const int ntiles_n = (ex.hidden + 127) / 128;
   const int tile_idx = static_cast<int>(blockIdx.x) / ntiles_n;
   if (tile_idx >= *ws.tiles_n) return;
+  if constexpr (Fmt == MoeFormat::VQ2) {
+    s_vq2[threadIdx.x] = kVQ2_cb_bf16[threadIdx.x];
+  }
+  const Oq3LutRegs oq3_lut = (Fmt == MoeFormat::OQ3) ? load_oq3_lut_regs() : Oq3LutRegs{};
   const int n0 = (static_cast<int>(blockIdx.x) - tile_idx * ntiles_n) * 128;
 
   const int4 tile = ws.tiles[tile_idx];
@@ -1167,8 +1256,10 @@ __global__ void __launch_bounds__(256, TM <= 16 ? 4 : 2)
                     smem_addr(A + swz64(mt * 16 + (lane & 15), kk * 2 + (lane >> 4))));
       }
       unsigned b00, b01, b10, b11;
-      load_w_mma_b<Fmt>(ex.down_w, ex.down_s, w_idx0, I, ks * 4 + kk, t, pol, b00, b01);
-      load_w_mma_b<Fmt>(ex.down_w, ex.down_s, w_idx1, I, ks * 4 + kk, t, pol, b10, b11);
+      load_w_mma_b<Fmt>(ex.down_w, ex.down_s, w_idx0, I, ks * 4 + kk, t, pol, oq3_lut, s_vq2,
+                        b00, b01);
+      load_w_mma_b<Fmt>(ex.down_w, ex.down_s, w_idx1, I, ks * 4 + kk, t, pol, oq3_lut, s_vq2,
+                        b10, b11);
 #pragma unroll
       for (int mt = 0; mt < MT; ++mt) {
         mma_bf16(acc[mt][0][0], acc[mt][0][1], acc[mt][0][2], acc[mt][0][3], a_frag[mt][0],
@@ -1284,12 +1375,39 @@ void launch_fallback_prefill(const __nv_bfloat16* x, const std::int32_t* idx, co
 // Public Launchers
 // ============================================================================
 
+static std::uint16_t host_f32_to_bf16_bits(float v) noexcept {
+  std::uint32_t u = 0;
+  std::memcpy(&u, &v, sizeof(float));
+  const std::uint32_t rb = 0x7FFFu + ((u >> 16) & 1u);
+  return static_cast<std::uint16_t>((u + rb) >> 16);
+}
+
 void moe_set_vq2_codebook(const float* h_cb_256x4) {
   QWUNNER_CUDA_CHECK(cudaMemcpyToSymbol(kVQ2_cb, h_cb_256x4, 256 * sizeof(float4)));
+  uint2 bf[256];
+  for (int i = 0; i < 256; ++i) {
+    const std::uint16_t b0 = host_f32_to_bf16_bits(h_cb_256x4[4 * i + 0]);
+    const std::uint16_t b1 = host_f32_to_bf16_bits(h_cb_256x4[4 * i + 1]);
+    const std::uint16_t b2 = host_f32_to_bf16_bits(h_cb_256x4[4 * i + 2]);
+    const std::uint16_t b3 = host_f32_to_bf16_bits(h_cb_256x4[4 * i + 3]);
+    bf[i] = make_uint2(static_cast<std::uint32_t>(b0) | (static_cast<std::uint32_t>(b1) << 16),
+                       static_cast<std::uint32_t>(b2) | (static_cast<std::uint32_t>(b3) << 16));
+  }
+  QWUNNER_CUDA_CHECK(cudaMemcpyToSymbol(kVQ2_cb_bf16, bf, 256 * sizeof(uint2)));
 }
 
 void moe_set_oq3_codebook(const float* h_cb_8) {
   QWUNNER_CUDA_CHECK(cudaMemcpyToSymbol(kOQ3_cb, h_cb_8, 8 * sizeof(float)));
+  std::uint16_t bf[8];
+  for (int i = 0; i < 8; ++i) bf[i] = host_f32_to_bf16_bits(h_cb_8[i]);
+  std::uint32_t prmt[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 4; ++i) {
+    prmt[0] |= static_cast<std::uint32_t>(bf[i] & 0xFFu) << (8 * i);
+    prmt[1] |= static_cast<std::uint32_t>(bf[i + 4] & 0xFFu) << (8 * i);
+    prmt[2] |= static_cast<std::uint32_t>((bf[i] >> 8) & 0xFFu) << (8 * i);
+    prmt[3] |= static_cast<std::uint32_t>((bf[i + 4] >> 8) & 0xFFu) << (8 * i);
+  }
+  QWUNNER_CUDA_CHECK(cudaMemcpyToSymbol(kOQ3_prmt, prmt, 4 * sizeof(std::uint32_t)));
 }
 
 void moe_route_softmax(const float* logits, std::int32_t logits_stride, std::int32_t T,
@@ -1362,7 +1480,10 @@ void moe_up_swiglu(const __nv_bfloat16* x, const std::int32_t* idx, const MoeExp
 
 void moe_down_combine(const __nv_bfloat16* act, const std::int32_t* idx, const float* wts,
                       const MoeExpertsView& experts, std::int32_t T, std::int32_t top_k,
-                      float* out, cudaStream_t stream) {
+                      float* out, cudaStream_t stream,
+                      const __nv_bfloat16* shared_out,
+                      const float* shared_gate_l,
+                      std::int32_t shared_gate_stride) {
   if (T <= 0) return;
   if (T <= 8 && top_k >= 1 && top_k <= 8 && (experts.inter % 128) == 0 &&
       (experts.hidden % 16) == 0) {
@@ -1371,7 +1492,7 @@ void moe_down_combine(const __nv_bfloat16* act, const std::int32_t* idx, const f
       auto launch_m = [&]<int MaxM>() {
         constexpr int kDownPar = 2;  // 8 warps = 256 threads: optimal SM occupancy on sm_89 & sm_120a
         moe_down_tc_combine_kernel<Fmt, MaxM, kDownPar><<<grid, 4 * kDownPar * 32, 0, stream>>>(
-            act, idx, wts, experts, T, top_k, out);
+            act, idx, wts, experts, T, top_k, out, shared_out, shared_gate_l, shared_gate_stride);
       };
       if (T <= 4) launch_m.template operator()<4>();
       else if (T <= 6) launch_m.template operator()<6>();
@@ -1406,6 +1527,14 @@ void moe_down_combine(const __nv_bfloat16* act, const std::int32_t* idx, const f
       moe_down_combine_fallback_kernel<MoeFormat::BF16><<<grid, kMoeWarps * 32, 0, stream>>>(
           act, idx, wts, experts, T, top_k, out);
       break;
+  }
+  if (shared_out != nullptr && shared_gate_l != nullptr) {
+    // Fallback path: caller expects fused shared_expert_add if passed.
+    // (Only reached for exotic unaligned shapes; standard Qwen4 always uses the TC path above.)
+    extern void shared_expert_add(float*, const __nv_bfloat16*, const float*, std::int32_t,
+                                  std::int32_t, std::int32_t, cudaStream_t);
+    shared_expert_add(out, shared_out, shared_gate_l, shared_gate_stride, T, experts.hidden,
+                      stream);
   }
   QWUNNER_CUDA_CHECK(cudaGetLastError());
 }

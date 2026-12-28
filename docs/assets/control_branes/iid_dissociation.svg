@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 465" width="1080" height="465">
+  <rect width="1080" height="465" fill="#F6F5F1"/>
+  <rect x="0.5" y="0.5" width="1079" height="464" fill="none" stroke="#D6D3C9"/>
+  <text x="24" y="30" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="11" font-weight="700" letter-spacing="1.4" fill="#5C6470">FIG. 02  /  THE CORE DISSOCIATION ON STRICT IID DEEPMATH (QWEN4-35B-A3B, N = 36 HELD-OUT)</text>
+  <line x1="24" y1="42" x2="1056" y2="42" stroke="#D6D3C9"/>
+  <rect x="192" y="86" width="306" height="318" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="192" y="64" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">A. TEACHER SOLUTION ΔNLL</text>
+  <text x="192" y="78" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Left = better (95% bootstrap CI)</text>
+  <rect x="514" y="86" width="344" height="318" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="514" y="64" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">B. BOXED COMPLETION vs PRECISION</text>
+  <text x="514" y="78" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Audited exact-match stays flat (44–50%)</text>
+  <rect x="874" y="86" width="182" height="318" fill="#FFFFFF" stroke="#D6D3C9"/>
+  <text x="874" y="64" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="10.5" font-weight="700" fill="#16181D">C. PROSE OOD ΔNLL</text>
+  <text x="874" y="78" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Left = safer (N = 10)</text>
+  <line x1="237.0" y1="86" x2="237.0" y2="404" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="237.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.015</text>
+  <line x1="282.0" y1="86" x2="282.0" y2="404" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="282.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.010</text>
+  <line x1="327.0" y1="86" x2="327.0" y2="404" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="327.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.005</text>
+  <line x1="372.0" y1="86" x2="372.0" y2="404" stroke="#16181D" stroke-width="1.2"/>
+  <text x="372.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.000</text>
+  <line x1="417.0" y1="86" x2="417.0" y2="404" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="417.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.005</text>
+  <line x1="530.0" y1="86" x2="530.0" y2="404" stroke="#E9E6DD"/>
+  <text x="530.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">0%</text>
+  <line x1="608.0" y1="86" x2="608.0" y2="404" stroke="#E9E6DD"/>
+  <text x="608.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">25%</text>
+  <line x1="686.0" y1="86" x2="686.0" y2="404" stroke="#E9E6DD"/>
+  <text x="686.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">50%</text>
+  <line x1="764.0" y1="86" x2="764.0" y2="404" stroke="#E9E6DD"/>
+  <text x="764.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">75%</text>
+  <line x1="842.0" y1="86" x2="842.0" y2="404" stroke="#E9E6DD"/>
+  <text x="842.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">100%</text>
+  <line x1="677.3" y1="86" x2="677.3" y2="404" stroke="#16181D" stroke-dasharray="3 3" opacity="0.45"/>
+  <line x1="921.0" y1="86" x2="921.0" y2="404" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="921.0" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">-0.04</text>
+  <line x1="979.7" y1="86" x2="979.7" y2="404" stroke="#16181D" stroke-width="1.2"/>
+  <text x="979.7" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.00</text>
+  <line x1="1038.4" y1="86" x2="1038.4" y2="404" stroke="#E9E6DD" stroke-width="1.0"/>
+  <text x="1038.4" y="420" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">+0.04</text>
+  <text x="182" y="112.7" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#16181D">Baseline (s=0)</text>
+  <text x="378.0" y="112.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">1.0420 (ref)</text>
+  <line x1="686.0" y1="108.7" x2="824.5" y2="108.7" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="681.0" y="103.7" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="824.5" cy="108.7" r="5.5" fill="#2C7A51"/>
+  <polygon points="677.3,102.7 683.3,108.7 677.3,114.7 671.3,108.7" fill="#16181D"/>
+  <text x="832.5" y="112.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#2C7A51">94%</text>
+  <text x="686.0" y="99.7" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#1F6F8B">50%</text>
+  <text x="984.7" y="112.2" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">1.808</text>
+  <line x1="24" y1="131.4" x2="1056" y2="131.4" stroke="#E9E6DD"/>
+  <text x="182" y="158.1" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#16181D">Random Null 256D</text>
+  <rect x="344.1" y="146.1" width="27.9" height="16" fill="#7A828E" opacity="0.82"/>
+  <line x1="309.9" y1="154.1" x2="378.3" y2="154.1" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="309.9" y1="150.6" x2="309.9" y2="157.6" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="378.3" y1="150.6" x2="378.3" y2="157.6" stroke="#16181D" stroke-width="1.3"/>
+  <text x="492" y="157.6" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">p=0.176</text>
+  <line x1="711.9" y1="154.1" x2="797.4" y2="154.1" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="706.9" y="149.1" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="797.4" cy="154.1" r="5.5" fill="#2C7A51"/>
+  <polygon points="686.0,148.1 692.0,154.1 686.0,160.1 680.0,154.1" fill="#16181D"/>
+  <text x="805.4" y="157.6" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#2C7A51">86%</text>
+  <text x="711.9" y="145.1" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#1F6F8B">58%</text>
+  <rect x="979.7" y="147.1" width="34.1" height="14" fill="#9C3D54" opacity="0.82"/>
+  <text x="1017.7" y="157.6" text-anchor="start" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#9C3D54">+0.023</text>
+  <line x1="24" y1="176.9" x2="1056" y2="176.9" stroke="#E9E6DD"/>
+  <text x="182" y="203.6" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#16181D">Static Pin 256D</text>
+  <rect x="319.8" y="191.6" width="52.2" height="16" fill="#7B8A9C" opacity="0.82"/>
+  <line x1="281.1" y1="199.6" x2="358.5" y2="199.6" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="281.1" y1="196.1" x2="281.1" y2="203.1" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="358.5" y1="196.1" x2="358.5" y2="203.1" stroke="#16181D" stroke-width="1.3"/>
+  <text x="492" y="203.1" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">p=0.019</text>
+  <line x1="720.6" y1="199.6" x2="756.8" y2="199.6" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="715.6" y="194.6" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="756.8" cy="199.6" r="5.5" fill="#B5541A"/>
+  <polygon points="668.5,193.6 674.5,199.6 668.5,205.6 662.5,199.6" fill="#16181D"/>
+  <text x="764.8" y="203.1" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#B5541A">73%</text>
+  <text x="720.6" y="190.6" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#1F6F8B">61%</text>
+  <rect x="916.0" y="192.6" width="63.7" height="14" fill="#2C7A51" opacity="0.82"/>
+  <text x="912.0" y="203.1" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#2C7A51">-0.043</text>
+  <line x1="24" y1="222.3" x2="1056" y2="222.3" stroke="#E9E6DD"/>
+  <text x="182" y="249.0" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="400" fill="#16181D">OT-Gated 256D</text>
+  <rect x="331.5" y="237.0" width="40.5" height="16" fill="#6B4C9A" opacity="0.82"/>
+  <line x1="303.6" y1="245.0" x2="359.4" y2="245.0" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="303.6" y1="241.5" x2="303.6" y2="248.5" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="359.4" y1="241.5" x2="359.4" y2="248.5" stroke="#16181D" stroke-width="1.3"/>
+  <text x="492" y="248.5" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">p=0.021</text>
+  <line x1="738.1" y1="245.0" x2="764.0" y2="245.0" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="759.0" y="240.0" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="738.1" cy="245.0" r="5.5" fill="#B5541A"/>
+  <polygon points="686.0,239.0 692.0,245.0 686.0,251.0 680.0,245.0" fill="#16181D"/>
+  <text x="772.0" y="248.5" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#1F6F8B">75%</text>
+  <text x="738.1" y="260.0" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#B5541A">67%</text>
+  <rect x="940.9" y="238.0" width="38.7" height="14" fill="#2C7A51" opacity="0.82"/>
+  <text x="936.9" y="248.5" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#2C7A51">-0.026</text>
+  <line x1="24" y1="267.7" x2="1056" y2="267.7" stroke="#E9E6DD"/>
+  <text x="182" y="294.4" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#16181D">OT-Gated Hybrid-512</text>
+  <rect x="255.9" y="282.4" width="116.1" height="16" fill="#1F6F8B" opacity="0.82"/>
+  <line x1="209.1" y1="290.4" x2="303.6" y2="290.4" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="209.1" y1="286.9" x2="209.1" y2="293.9" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="303.6" y1="286.9" x2="303.6" y2="293.9" stroke="#16181D" stroke-width="1.3"/>
+  <text x="492" y="293.9" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">p=7.2e-5</text>
+  <line x1="696.3" y1="290.4" x2="789.9" y2="290.4" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="784.9" y="285.4" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="696.3" cy="290.4" r="5.5" fill="#B5541A"/>
+  <polygon points="668.5,284.4 674.5,290.4 668.5,296.4 662.5,290.4" fill="#16181D"/>
+  <text x="797.9" y="293.9" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#1F6F8B">83%</text>
+  <text x="696.3" y="305.4" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#B5541A">53%</text>
+  <rect x="935.1" y="283.4" width="44.6" height="14" fill="#2C7A51" opacity="0.82"/>
+  <text x="931.1" y="293.9" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#2C7A51">-0.030</text>
+  <line x1="24" y1="313.1" x2="1056" y2="313.1" stroke="#E9E6DD"/>
+  <text x="182" y="339.9" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#16181D">OT-Gated Full-H 2048</text>
+  <rect x="277.5" y="327.9" width="94.5" height="16" fill="#1F6F8B" opacity="0.82"/>
+  <line x1="234.3" y1="335.9" x2="319.8" y2="335.9" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="234.3" y1="332.4" x2="234.3" y2="339.4" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="319.8" y1="332.4" x2="319.8" y2="339.4" stroke="#16181D" stroke-width="1.3"/>
+  <text x="492" y="339.4" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">p=2.2e-4</text>
+  <line x1="705.3" y1="335.9" x2="807.4" y2="335.9" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="802.4" y="330.9" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="705.3" cy="335.9" r="5.5" fill="#B5541A"/>
+  <polygon points="686.0,329.9 692.0,335.9 686.0,341.9 680.0,335.9" fill="#16181D"/>
+  <text x="815.4" y="339.4" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#1F6F8B">89%</text>
+  <text x="705.3" y="350.9" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#B5541A">56%</text>
+  <rect x="938.4" y="328.9" width="41.2" height="14" fill="#2C7A51" opacity="0.82"/>
+  <text x="934.4" y="339.4" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#2C7A51">-0.028</text>
+  <line x1="24" y1="358.6" x2="1056" y2="358.6" stroke="#E9E6DD"/>
+  <text x="182" y="385.3" text-anchor="end" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11.5" font-weight="700" fill="#16181D">On-Policy Hybrid-512</text>
+  <rect x="372.0" y="373.3" width="9.9" height="16" fill="#B5541A" opacity="0.82"/>
+  <line x1="333.3" y1="381.3" x2="429.6" y2="381.3" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="333.3" y1="377.8" x2="333.3" y2="384.8" stroke="#16181D" stroke-width="1.3"/>
+  <line x1="429.6" y1="377.8" x2="429.6" y2="384.8" stroke="#16181D" stroke-width="1.3"/>
+  <text x="492" y="384.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#5C6470">p=0.944</text>
+  <line x1="711.9" y1="381.3" x2="738.1" y2="381.3" stroke="#D6D3C9" stroke-width="2.5"/>
+  <rect x="733.1" y="376.3" width="10" height="10" fill="#1F6F8B"/>
+  <circle cx="711.9" cy="381.3" r="5.5" fill="#B5541A"/>
+  <polygon points="651.4,375.3 657.4,381.3 651.4,387.3 645.4,381.3" fill="#16181D"/>
+  <text x="746.1" y="384.8" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#1F6F8B">67%</text>
+  <text x="711.9" y="396.3" text-anchor="middle" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9" fill="#B5541A">58%</text>
+  <rect x="976.6" y="374.3" width="3.1" height="14" fill="#7A828E" opacity="0.82"/>
+  <text x="972.6" y="384.8" text-anchor="end" font-family="'JetBrains Mono', 'Space Mono', monospace" font-size="9.5" fill="#7A828E">-0.002</text>
+  <rect x="514" y="435" width="10" height="10" fill="#1F6F8B"/>
+  <text x="530" y="444" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#16181D">\boxed{} completion rate</text>
+  <circle cx="678" cy="440" r="5" fill="#B5541A"/>
+  <text x="689" y="444" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#16181D">Precision | \boxed{}</text>
+  <polygon points="804,434 810,440 804,446 798,440" fill="#16181D"/>
+  <text x="816" y="444" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="11" fill="#16181D">Audited Exact-Match (N=36)</text>
+  <text x="24" y="444" font-family="'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" fill="#5C6470">Error bars: 95% paired bootstrap CI (4,000 resamples); Wilcoxon signed-rank p.</text>
+</svg>

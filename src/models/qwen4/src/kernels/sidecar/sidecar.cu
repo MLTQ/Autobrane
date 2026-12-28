@@ -222,7 +222,8 @@ struct QsaSidecar::Impl {
     while (!stop.load(std::memory_order_acquire)) {
       const std::uint32_t req = __atomic_load_n(&db_host->req_seq, __ATOMIC_ACQUIRE);
       if (req <= seen) {
-        if (++idle_spins > 4000) {
+        // Stay awake across the ~0.5-1.5 ms gap between consecutive QSA layers during active decode!
+        if (++idle_spins > 200000) {
           std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
         continue;

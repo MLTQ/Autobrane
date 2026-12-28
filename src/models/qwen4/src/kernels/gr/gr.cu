@@ -935,4 +935,127 @@ void gr_loop_bridge(const float* X_entry, float* X_exit_inout, const float* beta
   QWUNNER_CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+
+constexpr int kGrCbMaxRank = 64;
+constexpr int kGrCbMaxRegs = 32;
+
+__global__ void __launch_bounds__(kGrThreads) gr_control_brane_kernel(
+    float* __restrict__ X, int hidden, int streams, int rank, bool nonlinear,
+    const float* __restrict__ d_mu, const float* __restrict__ d_A, const float* __restrict__ d_c,
+    const float* __restrict__ d_B_T, const float* __restrict__ d_bias,
+    const float* __restrict__ d_gate_w, float gate_b, const float* __restrict__ d_global_scale,
+    float layer_scale, float max_rms_ratio) {
+  const float g_scale = d_global_scale ? (*d_global_scale) : 1.0f;
+  const float total_scale = g_scale * layer_scale;
+  if (fabsf(total_scale) < 1e-7f) return;
+
+  const int t = static_cast<int>(blockIdx.x);
+  float* xt = X + static_cast<std::int64_t>(t) * streams * hidden;
+  const float inv_s = 1.0f / static_cast<float>(streams);
+
+  __shared__ float smem[kGrWarps];
+  __shared__ float s_u[kGrCbMaxRank];
+
+  const int eff_rank = (rank < 0) ? 0 : (rank > kGrCbMaxRank ? kGrCbMaxRank : rank);
+  float h_reg[kGrCbMaxRegs];
+  float h_hat[kGrCbMaxRegs];
+  float d_reg[kGrCbMaxRegs];
+
+  // 1. Compute stream-averaged residual (matches W_PK / extract_residuals exactly!) and its RMS
+  float ss_h = 0.0f;
+  int n_regs = 0;
+  for (int d = threadIdx.x; d < hidden && n_regs < kGrCbMaxRegs; d += kGrThreads, ++n_regs) {
+    float v = 0.0f;
+    for (int s = 0; s < streams; ++s) {
+      v += xt[static_cast<std::int64_t>(s) * hidden + d];
+    }
+    v *= inv_s;
+    h_reg[n_regs] = v;
+    ss_h = fmaf(v, v, ss_h);
+  }
+  const float r_h = sqrtf(block_sum_f(ss_h, smem) / static_cast<float>(hidden) + 1e-8f);
+  const float inv_rh = 1.0f / r_h;
+
+  for (int k = 0; k < n_regs; ++k) {
+    const int d = threadIdx.x + k * kGrThreads;
+    h_hat[k] = (d_mu ? (h_reg[k] - d_mu[d]) : h_reg[k]) * inv_rh;
+  }
+
+  // 2. Project h_hat into rank-R Control-Brane subspace
+  for (int r = 0; r < eff_rank; ++r) {
+    const float* ar = d_A + static_cast<std::int64_t>(r) * hidden;
+    float acc = 0.0f;
+    for (int k = 0; k < n_regs; ++k) {
+      const int d = threadIdx.x + k * kGrThreads;
+      acc = fmaf(ar[d], h_hat[k], acc);
+    }
+    const float dot = block_sum_f(acc, smem);
+    if (threadIdx.x == 0) {
+      float u = (d_c ? d_c[r] : 0.0f) + dot;
+      if (nonlinear) u = u / (1.0f + expf(-u));
+      s_u[r] = u;
+    }
+    __syncthreads();
+  }
+
+  // 3. Optional state-dependent failure-basin gate g(h_hat)
+  float gate = 1.0f;
+  if (d_gate_w != nullptr) {
+    float g_acc = 0.0f;
+    for (int k = 0; k < n_regs; ++k) {
+      const int d = threadIdx.x + k * kGrThreads;
+      g_acc = fmaf(d_gate_w[d], h_hat[k], g_acc);
+    }
+    const float g_logit = block_sum_f(g_acc, smem) + gate_b;
+    gate = 1.0f / (1.0f + expf(-g_logit));
+  }
+
+  // 4. Lift back from 256D brane to residual space and apply RMS-clamped delta across all GR streams
+  float ss_d = 0.0f;
+  for (int k = 0; k < n_regs; ++k) {
+    const int d = threadIdx.x + k * kGrThreads;
+    float dv = d_bias ? d_bias[d] : 0.0f;
+    for (int r = 0; r < eff_rank; ++r) {
+      dv = fmaf(s_u[r], d_B_T[static_cast<std::int64_t>(r) * hidden + d], dv);
+    }
+    d_reg[k] = dv;
+    ss_d = fmaf(dv, dv, ss_d);
+  }
+  const float rms_d = sqrtf(block_sum_f(ss_d, smem) / static_cast<float>(hidden) + 1e-12f);
+  const float clamp =
+      (max_rms_ratio > 0.0f && rms_d > max_rms_ratio) ? (max_rms_ratio / rms_d) : 1.0f;
+  const float base_eff = total_scale * gate * clamp;
+
+  for (int s = 0; s < streams; ++s) {
+    float* xs = xt + static_cast<std::int64_t>(s) * hidden;
+    float ss_s = 0.0f;
+    for (int k = 0; k < n_regs; ++k) {
+      const int d = threadIdx.x + k * kGrThreads;
+      const float sv = xs[d];
+      ss_s = fmaf(sv, sv, ss_s);
+    }
+    const float r_s = sqrtf(block_sum_f(ss_s, smem) / static_cast<float>(hidden) + 1e-8f);
+    const float eff_s = base_eff * r_s;
+    for (int k = 0; k < n_regs; ++k) {
+      const int d = threadIdx.x + k * kGrThreads;
+      xs[d] = fmaf(eff_s, d_reg[k], xs[d]);
+    }
+  }
+}
+
+}  // namespace
+
+void gr_apply_control_brane(float* X, std::int32_t T, std::int32_t hidden, std::int32_t streams,
+                            std::int32_t rank, bool nonlinear, const float* d_mu, const float* d_A,
+                            const float* d_c, const float* d_B_T, const float* d_bias,
+                            const float* d_gate_w, float gate_b, const float* d_global_scale,
+                            float layer_scale, float max_rms_ratio, cudaStream_t stream) {
+  if (T <= 0 || hidden <= 0 || streams <= 0 || X == nullptr || fabsf(layer_scale) < 1e-7f) return;
+  gr_control_brane_kernel<<<static_cast<unsigned int>(T), kGrThreads, 0, stream>>>(
+      X, hidden, streams, rank, nonlinear, d_mu, d_A, d_c, d_B_T, d_bias, d_gate_w, gate_b,
+      d_global_scale, layer_scale, max_rms_ratio);
+  QWUNNER_CUDA_CHECK(cudaGetLastError());
+}
+
 }  // namespace qwunner::kernels

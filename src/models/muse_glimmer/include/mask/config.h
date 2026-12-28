@@ -27,6 +27,7 @@ enum class KvCacheMode : std::uint8_t {
   BF16 = 0,          // BF16 on all 52 layers (13.3 KiB/tok global)
   FP8 = 1,           // FP8-E4M3 per-head-block scales on 13 global layers, BF16 on 39 SWA layers (6.9 KiB/tok global)
   Q4_GS32_ZPF16 = 2, // QAT-native fractional_q4 gs=32 on 13 global layers, BF16 on 39 SWA layers (3.7 KiB/tok global -> 1M in 3.88 GiB!)
+  SELECTIVE_Q3 = 3,  // Selective Attention v2 (dyadic tree + Q4 router + Q3 cold KV + residual centroids) on 13 global NoPE layers
 };
 
 inline const char* kv_cache_mode_name(KvCacheMode m) noexcept {
@@ -34,6 +35,7 @@ inline const char* kv_cache_mode_name(KvCacheMode m) noexcept {
     case KvCacheMode::BF16: return "bf16";
     case KvCacheMode::FP8: return "fp8";
     case KvCacheMode::Q4_GS32_ZPF16: return "q4_gs32_zpf16";
+    case KvCacheMode::SELECTIVE_Q3: return "selective";
   }
   return "unknown";
 }

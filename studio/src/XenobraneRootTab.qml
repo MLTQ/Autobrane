@@ -369,6 +369,43 @@ Item {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                // Quick-switch pill for Operational Sheafbrane bundle whenever available in engine.xenoBundles
+                StudioButton {
+                    visible: {
+                        const arr = engine.xenoBundles || []
+                        return arr.some(b => b.brane_kind === "operational_sheaf" ||
+                                             String(b.bundle_id || "").indexOf("operational") >= 0)
+                    }
+                    compact: true
+                    Layout.rightMargin: 8
+                    text: xenoCanvas.hasMatingHonesty && xenoCanvas.meanMatingHonesty >= 0
+                          ? ("SHEAF " + Math.round(xenoCanvas.meanMatingHonesty * 100.0) + "%")
+                          : "SHEAF"
+                    active: xenoCanvas.hasMatingHonesty && xenoCanvas.showMatingOverlay
+                    accent: xenoCanvas.meanMatingHonesty >= 0.62 ? theme.emerald
+                            : (xenoCanvas.meanMatingHonesty >= 0.45 ? theme.amber : theme.crimson)
+                    tipHeading: qsTr("OPERATIONAL SHEAFBRANE")
+                    tip: xenoCanvas.hasMatingHonesty
+                         ? qsTr("Toggle Mating Honesty terrain & 3D Sheaf Tear-Vector quivers (Ghost → Actual Node).")
+                         : qsTr("Switch directly to the Operational Sheafbrane bundle (3-role operational fibers, Mating Honesty & Tear-Vector quivers).")
+                    onClicked: {
+                        if (xenoCanvas.hasMatingHonesty) {
+                            xenoCanvas.showMatingOverlay = !xenoCanvas.showMatingOverlay
+                            if (root.subView === 0) root.subView = 1
+                            return
+                        }
+                        const arr = engine.xenoBundles || []
+                        const sb = arr.find(b => b.brane_kind === "operational_sheaf" ||
+                                                 String(b.bundle_id || "").indexOf("operational") >= 0)
+                        if (sb && sb.path && xenoCanvas.loadBundleFile(sb.path)) {
+                            root.bundleError = ""
+                            root.openedBundle = null
+                            root.selectedBundleId = sb.bundle_id
+                            root.syncFlightModelsFromBundle(sb)
+                            root.subView = 1
+                        }
+                    }
+                }
                 Text {
                     visible: root.width >= 1040
                     text: root.activeBundle.name || root.activeBundle.bundle_id || "—"
@@ -698,7 +735,7 @@ Item {
 
                             XenobraneStudioItem {
                                 id: xenoCanvas
-                                visible: !root.inAutobraneGrid
+                                visible: !root.inAutobraneGrid && xenoCanvas.displayMode !== "concept" && xenoCanvas.displayMode !== "mapper"
                                 anchors.fill: parent
                                 anchors.topMargin: tools.in3D ? 0 : xenoTopHud.y + xenoTopHud.height + 2
                                 bgColor: theme.well
@@ -707,9 +744,83 @@ Item {
                             // Floating Top HUD Control & Camera Strip (matching LeChatonFat!)
                             ReadoutPointer {
                                 objectName: "xenoReadoutPointer"
-                                active: !root.inAutobraneGrid
+                                active: !root.inAutobraneGrid && xenoCanvas.displayMode !== "concept" && xenoCanvas.displayMode !== "mapper" && xenoCanvas.displayMode !== "thick"
                                 surface: xenoCanvas
                                 multiModel: true
+                            }
+
+                            // ── Individual Concept Viewer (Single-Concept Focal Autobrane) ──
+                            ConceptViewerOverlay {
+                                id: xenoConceptOverlay
+                                objectName: "xenoConceptOverlay"
+                                visible: !root.inAutobraneGrid && xenoCanvas.displayMode === "concept"
+                                anchors.top: xenoTopHud.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 4
+                                surface: xenoCanvas
+                                modelId: ""
+                                multiModel: true
+                                showInspector: tools.showInspector
+                                groundCol: root.groundCol
+                                panelCol: root.panelCol
+                                cellCol: root.cellCol
+                                borderCol: root.borderCol
+                                accentCol: root.accentCol
+                                modelLoaded: false
+                            }
+
+                            // ── 3D Live Mapper-Reeb (Xenobrane Cross-Model Tension Δ) ──
+                            MapperReebOverlay {
+                                id: xenoMapperOverlay
+                                objectName: "xenoMapperOverlay"
+                                visible: !root.inAutobraneGrid && xenoCanvas.displayMode === "mapper"
+                                anchors.top: xenoTopHud.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 4
+                                surface: xenoCanvas
+                                modelId: ""
+                                multiModel: true
+                                showInspector: tools.showInspector
+                                groundCol: root.groundCol
+                                panelCol: root.panelCol
+                                cellCol: root.cellCol
+                                borderCol: root.borderCol
+                                accentCol: root.accentCol
+                                modelLoaded: false
+                                onFocusConceptRequested: function(cid) {
+                                    xenoCanvas.displayMode = "concept"
+                                    xenoConceptOverlay.focusConceptById(cid)
+                                }
+                            }
+
+                            // ── 3D Thick Brane Observatory (Xenobrane Bipolar OOB Thickness) ──
+                            ThickBraneOverlay {
+                                id: xenoThickOverlay
+                                objectName: "xenoThickOverlay"
+                                visible: !root.inAutobraneGrid && xenoCanvas.displayMode === "thick"
+                                anchors.top: xenoTopHud.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.topMargin: 4
+                                surface: xenoCanvas
+                                modelId: ""
+                                multiModel: true
+                                showInspector: tools.showInspector
+                                groundCol: root.groundCol
+                                panelCol: root.panelCol
+                                cellCol: root.cellCol
+                                borderCol: root.borderCol
+                                accentCol: root.accentCol
+                                modelLoaded: false
+                                onFocusConceptRequested: function(cid) {
+                                    xenoCanvas.displayMode = "concept"
+                                    xenoConceptOverlay.focusConceptById(cid)
+                                }
                             }
 
                             // ── All-Autobranes Live Multi-Pane Grid (one distinct Autobrane per highlighted model) ──
@@ -1749,7 +1860,7 @@ Item {
 
                 // Scrollable flight inspector
                 Rectangle {
-                    visible: tools.showInspector && !xenoCanvas.probing
+                    visible: tools.showInspector && !xenoCanvas.probing && xenoCanvas.displayMode !== "concept" && xenoCanvas.displayMode !== "thick"
                     Layout.preferredWidth: root.width < 1120 ? 310 : 354
                     Layout.fillHeight: true
                     color: root.panelCol
@@ -1807,6 +1918,36 @@ Item {
                                                 tipHeading: qsTr("LAYOUT FIDELITY OVERLAY")
                                                 tip: qsTr("Color-code local 256D→2D projection fidelity across the terrain.")
                                                 onClicked: xenoCanvas.showFidelityOverlay = !xenoCanvas.showFidelityOverlay
+                                            }
+                                            XenoPill {
+                                                visible: tools.in3D && !root.inAutobraneGrid
+                                                text: xenoCanvas.hasMatingHonesty && xenoCanvas.meanMatingHonesty >= 0
+                                                      ? ("SHEAF " + Math.round(xenoCanvas.meanMatingHonesty * 100.0) + "%")
+                                                      : "SHEAF"
+                                                active: xenoCanvas.hasMatingHonesty && xenoCanvas.showMatingOverlay
+                                                activeColor: xenoCanvas.meanMatingHonesty >= 0.62 ? theme.emerald
+                                                             : (xenoCanvas.meanMatingHonesty >= 0.45 ? theme.amber : theme.crimson)
+                                                tipHeading: qsTr("OPERATIONAL SHEAF MATING HONESTY")
+                                                tip: xenoCanvas.hasMatingHonesty
+                                                     ? qsTr("Overlay Mating Honesty tension field and 3D Sheaf Tear-Vector quivers (Ghost → Actual Node) to expose Potemkin fracture basins.")
+                                                     : qsTr("Click to load an Operational Sheafbrane bundle (3-role fibers with Mating Honesty & Tear-Vector quivers).")
+                                                onClicked: {
+                                                    if (xenoCanvas.hasMatingHonesty) {
+                                                        xenoCanvas.showMatingOverlay = !xenoCanvas.showMatingOverlay
+                                                        return
+                                                    }
+                                                    const arr = engine.xenoBundles || []
+                                                    const sb = arr.find(b => b.brane_kind === "operational_sheaf" ||
+                                                                             String(b.bundle_id || "").indexOf("operational") >= 0)
+                                                    if (sb && sb.path && xenoCanvas.loadBundleFile(sb.path)) {
+                                                        root.bundleError = ""
+                                                        root.openedBundle = null
+                                                        root.selectedBundleId = sb.bundle_id
+                                                        root.syncFlightModelsFromBundle(sb)
+                                                    } else {
+                                                        filePicker.openFile(qsTr("Open Operational Sheafbrane (.xbrn2)"), "xeno_bundle")
+                                                    }
+                                                }
                                             }
                                         }
                                         StudioButton {

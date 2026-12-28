@@ -2,11 +2,13 @@
 
 #include <cuda_runtime.h>
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <future>
 #include <list>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -160,7 +162,17 @@ class HybridExpertCache {
     int l2_slot = 0;
     std::size_t lead_bytes = 0;
   };
-  std::future<std::uint64_t> prefetch_fut_;
+  // Persistent background I/O worker thread (eliminates 40x/token std::async pthread_create/join!).
+  void prefetch_worker_loop();
+  std::thread prefetch_worker_;
+  std::mutex prefetch_mu_;
+  std::condition_variable prefetch_cv_;
+  std::condition_variable prefetch_done_cv_;
+  std::vector<DirectReadRequest> prefetch_reqs_;
+  std::uint64_t prefetch_bytes_ = 0;
+  bool prefetch_has_job_ = false;
+  bool prefetch_busy_ = false;
+  bool prefetch_stop_ = false;
   std::unordered_map<int, InflightPrefetch> inflight_prefetch_;
 
   const ManifestInfo& manifest_;

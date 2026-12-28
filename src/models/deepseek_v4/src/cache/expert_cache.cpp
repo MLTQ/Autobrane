@@ -71,11 +71,39 @@ HybridExpertCache::HybridExpertCache(const ManifestInfo& manifest, const ExpertC
   l1_pinned_bytes_ = pinned_total;
 
   allocate_pools();
+  prefetch_worker_ = std::thread(&HybridExpertCache::prefetch_worker_loop, this);
 }
 
 HybridExpertCache::~HybridExpertCache() {
   wait_prefetch_l2();
+  {
+    std::lock_guard<std::mutex> lk(prefetch_mu_);
+    prefetch_stop_ = true;
+  }
+  prefetch_cv_.notify_one();
+  if (prefetch_worker_.joinable()) prefetch_worker_.join();
   free_pools();
+}
+
+void HybridExpertCache::prefetch_worker_loop() {
+  for (;;) {
+    std::vector<DirectReadRequest> local_reqs;
+    {
+      std::unique_lock<std::mutex> lk(prefetch_mu_);
+      prefetch_cv_.wait(lk, [&] { return prefetch_has_job_ || prefetch_stop_; });
+      if (prefetch_stop_ && !prefetch_has_job_) return;
+      local_reqs.swap(prefetch_reqs_);
+      prefetch_has_job_ = false;
+      prefetch_busy_ = true;
+    }
+    const std::uint64_t bytes = store_.read_batch_direct(local_reqs);
+    {
+      std::lock_guard<std::mutex> lk(prefetch_mu_);
+      prefetch_bytes_ += bytes;
+      prefetch_busy_ = false;
+    }
+    prefetch_done_cv_.notify_one();
+  }
 }
 
 int HybridExpertCache::class_for_size(std::size_t raw_bytes) const {
@@ -617,8 +645,11 @@ void* HybridExpertCache::place_in_l1_or_stage(
 }
 
 void HybridExpertCache::wait_prefetch_l2() {
-  if (prefetch_fut_.valid()) {
-    stats_.bytes_nvme_read += prefetch_fut_.get();
+  {
+    std::unique_lock<std::mutex> lk(prefetch_mu_);
+    prefetch_done_cv_.wait(lk, [&] { return !prefetch_has_job_ && !prefetch_busy_; });
+    stats_.bytes_nvme_read += prefetch_bytes_;
+    prefetch_bytes_ = 0;
   }
   for (const auto& [key, pf] : inflight_prefetch_) {
     auto& pool = classes_[pf.class_id];
@@ -657,11 +688,12 @@ void HybridExpertCache::start_prefetch_l2_async(const std::vector<std::pair<int,
   }
   if (reqs.empty()) return;
 
-  prefetch_fut_ = std::async(
-      std::launch::async,
-      [this, reqs = std::move(reqs)]() -> std::uint64_t {
-        return store_.read_batch_direct(reqs);
-      });
+  {
+    std::lock_guard<std::mutex> lk(prefetch_mu_);
+    prefetch_reqs_ = std::move(reqs);
+    prefetch_has_job_ = true;
+  }
+  prefetch_cv_.notify_one();
 }
 
 void HybridExpertCache::begin_acquire_batch(

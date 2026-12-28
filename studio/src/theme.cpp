@@ -106,6 +106,11 @@ void Theme::initTabPalettes() {
          QStringLiteral("logo_nvidia"),
          QStringLiteral("#76B900"), QStringLiteral("#A3E635"),
          QStringLiteral("#4D7C0F"), QStringLiteral("#65A30D")},
+
+        {QStringLiteral("daughter"), QStringLiteral("Daughter (EIM-1)"), QStringLiteral("EIM1"),
+         QStringLiteral("logo_daughter"),
+         QStringLiteral("#2DD4BF"), QStringLiteral("#FDE68A"),
+         QStringLiteral("#0D9488"), QStringLiteral("#B45309")},
     };
 }
 

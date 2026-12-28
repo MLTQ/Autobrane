@@ -1075,17 +1075,480 @@ void XenobraneMath::compute_layout_fidelity(const float* u_xeno, int C, int K, c
   }
 }
 
+namespace {
+
+// Pearson correlation between two equal-length double vectors (returns 0 if constant or len < 2).
+double pearson_corr(const std::vector<double>& a, const std::vector<double>& b) {
+  const std::size_t n = std::min(a.size(), b.size());
+  if (n < 2) return 0.0;
+  double ma = 0.0, mb = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    ma += a[i];
+    mb += b[i];
+  }
+  ma /= static_cast<double>(n);
+  mb /= static_cast<double>(n);
+  double num = 0.0, da = 0.0, db = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const double xa = a[i] - ma;
+    const double xb = b[i] - mb;
+    num += xa * xb;
+    da += xa * xa;
+    db += xb * xb;
+  }
+  const double den = std::sqrt(da * db);
+  return (den > 1e-12) ? std::clamp(num / den, -1.0, 1.0) : 0.0;
+}
+
+// Solves SPD system (A + lambda I) x = b via in-place Cholesky factorization (k x k, k <= 64).
+bool solve_spd_cholesky(std::vector<double>& A, const std::vector<double>& b, int k,
+                        double lambda, std::vector<double>& x_out) {
+  x_out.assign(static_cast<std::size_t>(k), 0.0);
+  if (k <= 0) return false;
+  for (int i = 0; i < k; ++i) {
+    A[static_cast<std::size_t>(i) * k + i] += lambda;
+  }
+  // L stored in lower triangle of A
+  for (int i = 0; i < k; ++i) {
+    for (int j = 0; j <= i; ++j) {
+      double sum = A[static_cast<std::size_t>(i) * k + j];
+      for (int p = 0; p < j; ++p) {
+        sum -= A[static_cast<std::size_t>(i) * k + p] * A[static_cast<std::size_t>(j) * k + p];
+      }
+      if (i == j) {
+        if (sum <= 1e-12) return false;
+        A[static_cast<std::size_t>(i) * k + i] = std::sqrt(sum);
+      } else {
+        A[static_cast<std::size_t>(i) * k + j] = sum / A[static_cast<std::size_t>(j) * k + j];
+      }
+    }
+  }
+  // Forward substitution L y = b
+  std::vector<double> y(static_cast<std::size_t>(k), 0.0);
+  for (int i = 0; i < k; ++i) {
+    double sum = b[static_cast<std::size_t>(i)];
+    for (int p = 0; p < i; ++p) {
+      sum -= A[static_cast<std::size_t>(i) * k + p] * y[static_cast<std::size_t>(p)];
+    }
+    y[static_cast<std::size_t>(i)] = sum / A[static_cast<std::size_t>(i) * k + i];
+  }
+  // Back substitution L^T x = y
+  for (int i = k - 1; i >= 0; --i) {
+    double sum = y[static_cast<std::size_t>(i)];
+    for (int p = i + 1; p < k; ++p) {
+      sum -= A[static_cast<std::size_t>(p) * k + i] * x_out[static_cast<std::size_t>(p)];
+    }
+    x_out[static_cast<std::size_t>(i)] = sum / A[static_cast<std::size_t>(i) * k + i];
+  }
+  return true;
+}
+
+inline double dot_rows_f64(const double* a, const double* b, int D) {
+  double s = 0.0;
+  for (int k = 0; k < D; ++k) s += a[k] * b[k];
+  return s;
+}
+
+inline float sigmoid_f32(double x) {
+  const double xc = std::clamp(x, -20.0, 20.0);
+  return static_cast<float>(1.0 / (1.0 + std::exp(-xc)));
+}
+
+}  // namespace
+
+void XenobraneMath::compute_sheaf_mating_honesty(
+    const std::vector<ConceptMeta>& concepts,
+    const std::vector<ModelConceptActivations>& models,
+    const std::vector<int>& opt_idx,
+    XbrnV2Bundle& bundle) {
+  const int M = static_cast<int>(models.size());
+  const int C = static_cast<int>(concepts.size());
+  if (M <= 0 || C < 3 || static_cast<int>(bundle.members.size()) != M) return;
+
+  bool any_operational = false;
+  for (const auto& m : models) {
+    if (m.has_operational_fibers()) {
+      any_operational = true;
+      break;
+    }
+  }
+  if (!any_operational) return;
+
+  bundle.brane_kind = "operational_sheaf";
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr double kLatScale = 0.46 * kPi;
+
+  // Precompute 3D unit sphere coordinates for each concept on the bundle's map
+  std::vector<std::array<double, 3>> sph_xyz(static_cast<std::size_t>(C));
+  for (int i = 0; i < C; ++i) {
+    const double lon_r = (i < static_cast<int>(bundle.lon.size()) ? bundle.lon[i] : 0.0f) * kPi;
+    const double lat_r = (i < static_cast<int>(bundle.lat.size()) ? bundle.lat[i] : 0.0f) * kLatScale;
+    const double cl = std::cos(lat_r);
+    sph_xyz[static_cast<std::size_t>(i)] = {cl * std::cos(lon_r), cl * std::sin(lon_r), std::sin(lat_r)};
+  }
+
+  // Group concept indices by domain for within-domain relational triangle invariance
+  std::unordered_map<int, std::vector<int>> dom_members;
+  for (int i = 0; i < C; ++i) {
+    dom_members[concepts[static_cast<std::size_t>(i)].domain_id].push_back(i);
+  }
+
+  // Prepare centered-unit [C, H] role matrices at each model's optimal operational depth
+  struct ModelRoleMats {
+    bool valid = false;
+    int H = 0;
+    std::vector<double> u_def;
+    std::vector<double> u_edit;
+    std::vector<double> u_gen;
+    std::vector<double> u_op;
+  };
+  std::vector<ModelRoleMats> rmats(static_cast<std::size_t>(M));
+  int valid_models = 0;
+
+  for (int m = 0; m < M; ++m) {
+    if (!models[m].has_operational_fibers()) continue;
+    const int H = models[m].hidden_dim;
+    const int T = static_cast<int>(models[m].tap_blocks.size());
+    if (H <= 0 || T <= 0) continue;
+    // Operational Potemkin lift & sheaf gluing emerge in mid-to-late semantic layers (>= 2/3 depth)
+    const int base_d = (m < static_cast<int>(opt_idx.size())) ? opt_idx[m] : (T / 2);
+    const int d = std::clamp(std::max(base_d, (T * 2) / 3), 0, T - 1);
+    const std::size_t slice = static_cast<std::size_t>(C) * H;
+    const std::size_t off = static_cast<std::size_t>(d) * slice;
+    if (models[m].h_define_layers.size() < off + slice) continue;
+    const bool has_edit = models[m].h_edit_layers.size() >= off + slice;
+    const bool has_gen = models[m].h_generate_layers.size() >= off + slice;
+    if (!has_edit && !has_gen) continue;
+
+    auto& rm = rmats[static_cast<std::size_t>(m)];
+    rm.valid = true;
+    rm.H = H;
+    rm.u_def = centered_unit_rows(models[m].h_define_layers.data() + off, C, H);
+
+    if (models[m].h_layers.size() >= off + slice) {
+      rm.u_op = centered_unit_rows(models[m].h_layers.data() + off, C, H);
+    } else if (has_edit && has_gen) {
+      std::vector<float> pooled(slice);
+      const float* pe = models[m].h_edit_layers.data() + off;
+      const float* pg = models[m].h_generate_layers.data() + off;
+      for (std::size_t k = 0; k < slice; ++k) pooled[k] = 0.5f * (pe[k] + pg[k]);
+      rm.u_op = centered_unit_rows(pooled.data(), C, H);
+    } else if (has_edit) {
+      rm.u_op = centered_unit_rows(models[m].h_edit_layers.data() + off, C, H);
+    } else {
+      rm.u_op = centered_unit_rows(models[m].h_generate_layers.data() + off, C, H);
+    }
+
+    rm.u_edit = has_edit ? centered_unit_rows(models[m].h_edit_layers.data() + off, C, H) : rm.u_op;
+    rm.u_gen = has_gen ? centered_unit_rows(models[m].h_generate_layers.data() + off, C, H) : rm.u_op;
+    ++valid_models;
+  }
+  if (valid_models == 0) return;
+
+  // Determine a deterministic peer set N_c (size <= 32) per concept for fast O(C * k^3) Sheaf Gluing & LOFO Op-Xeno.
+  // For C <= 64 (e.g. Potemkin 31), use all j != c so results match full-matrix ridge sheaf gluing identically.
+  std::vector<std::vector<int>> sheaf_peers(static_cast<std::size_t>(C));
+  const int k_sheaf_max = (C <= 64) ? (C - 1) : 32;
+  for (int c = 0; c < C; ++c) {
+    if (C <= 64) {
+      sheaf_peers[static_cast<std::size_t>(c)].reserve(static_cast<std::size_t>(C - 1));
+      for (int j = 0; j < C; ++j) {
+        if (j != c) sheaf_peers[static_cast<std::size_t>(c)].push_back(j);
+      }
+    } else {
+      // Top-32 peers in shared bundle.u_xeno space (fast, shared across models for LOFO Op-Xeno)
+      const int K = static_cast<int>(bundle.k_dim);
+      const float* uc = bundle.u_xeno.data() + static_cast<std::size_t>(c) * K;
+      std::vector<std::pair<float, int>> scored;
+      scored.reserve(static_cast<std::size_t>(C - 1));
+      for (int j = 0; j < C; ++j) {
+        if (j == c) continue;
+        const float* uj = bundle.u_xeno.data() + static_cast<std::size_t>(j) * K;
+        float s = 0.0f;
+        for (int k = 0; k < K; ++k) s += uc[k] * uj[k];
+        scored.emplace_back(s, j);
+      }
+      std::nth_element(scored.begin(), scored.begin() + k_sheaf_max, scored.end(),
+                       [](const auto& a, const auto& b) { return a.first > b.first; });
+      sheaf_peers[static_cast<std::size_t>(c)].reserve(static_cast<std::size_t>(k_sheaf_max));
+      for (int p = 0; p < k_sheaf_max; ++p) {
+        sheaf_peers[static_cast<std::size_t>(c)].push_back(scored[static_cast<std::size_t>(p)].second);
+      }
+    }
+  }
+
+  // Precompute per-model WITHIN-DOMAIN operational relational rows (strips domain-template confounds!)
+  // for LOFO Op-Xeno alignment, plus domain-centered unit vectors for within-domain Sheaf Gluing.
+  std::vector<std::vector<int>> rel_peers_by_c(static_cast<std::size_t>(C));
+  for (int c = 0; c < C; ++c) {
+    const auto& dlist = dom_members[concepts[static_cast<std::size_t>(c)].domain_id];
+    if (dlist.size() >= 4) {
+      const std::size_t step = std::max<std::size_t>(1, dlist.size() / 64);
+      for (std::size_t idx = 0; idx < dlist.size(); idx += step) {
+        if (dlist[idx] != c) rel_peers_by_c[static_cast<std::size_t>(c)].push_back(dlist[idx]);
+      }
+    } else {
+      rel_peers_by_c[static_cast<std::size_t>(c)] = sheaf_peers[static_cast<std::size_t>(c)];
+    }
+  }
+
+  std::vector<std::vector<std::vector<double>>> op_rel_rows(
+      static_cast<std::size_t>(M), std::vector<std::vector<double>>(static_cast<std::size_t>(C)));
+  for (int m = 0; m < M; ++m) {
+    if (!rmats[static_cast<std::size_t>(m)].valid) continue;
+    const auto& rm = rmats[static_cast<std::size_t>(m)];
+    for (int c = 0; c < C; ++c) {
+      const auto& peers = rel_peers_by_c[static_cast<std::size_t>(c)];
+      auto& row = op_rel_rows[static_cast<std::size_t>(m)][static_cast<std::size_t>(c)];
+      row.resize(peers.size());
+      const double* u_c = rm.u_op.data() + static_cast<std::size_t>(c) * rm.H;
+      for (std::size_t p = 0; p < peers.size(); ++p) {
+        const double* u_j = rm.u_op.data() + static_cast<std::size_t>(peers[p]) * rm.H;
+        row[p] = dot_rows_f64(u_c, u_j, rm.H);
+      }
+    }
+  }
+
+  // Compute per-model Mating Honesty components + Spherical Sheaf-Predicted Ghost coordinates
+  for (int m = 0; m < M; ++m) {
+    if (!rmats[static_cast<std::size_t>(m)].valid) continue;
+    const auto& rm = rmats[static_cast<std::size_t>(m)];
+    auto& mm = bundle.members[static_cast<std::size_t>(m)];
+    mm.mating_honesty.assign(static_cast<std::size_t>(C), 0.5f);
+    mm.anti_echo_lift.assign(static_cast<std::size_t>(C), 0.0f);
+    mm.sheaf_gluing.assign(static_cast<std::size_t>(C), 0.0f);
+    mm.op_xeno_alignment.assign(static_cast<std::size_t>(C), 0.0f);
+    mm.rel_tri_invariance.assign(static_cast<std::size_t>(C), 0.0f);
+    mm.sheaf_ghost_lon.assign(static_cast<std::size_t>(C), 0.0f);
+    mm.sheaf_ghost_lat.assign(static_cast<std::size_t>(C), 0.0f);
+
+    double sum_hon = 0.0, sum_ae = 0.0, sum_sg = 0.0, sum_ox = 0.0;
+    for (int c = 0; c < C; ++c) {
+      const double* u_def_c = rm.u_def.data() + static_cast<std::size_t>(c) * rm.H;
+      const double* u_edit_c = rm.u_edit.data() + static_cast<std::size_t>(c) * rm.H;
+      const double* u_gen_c = rm.u_gen.data() + static_cast<std::size_t>(c) * rm.H;
+      const double* u_op_c = rm.u_op.data() + static_cast<std::size_t>(c) * rm.H;
+
+      // 1. Anti-Echo Operational Lift: 1 - cos(define, op)
+      const double cos_def_op = std::clamp(dot_rows_f64(u_def_c, u_op_c, rm.H), -1.0, 1.0);
+      const double anti_echo = 1.0 - cos_def_op;
+
+      // 2. Within-Domain Relational Triangle Invariance ({define, edit, generate})
+      const auto& rel_peers = rel_peers_by_c[static_cast<std::size_t>(c)];
+      std::vector<double> r_def(rel_peers.size()), r_edit(rel_peers.size()), r_gen(rel_peers.size());
+      for (std::size_t p = 0; p < rel_peers.size(); ++p) {
+        const int j = rel_peers[p];
+        r_def[p] = dot_rows_f64(u_def_c, rm.u_def.data() + static_cast<std::size_t>(j) * rm.H, rm.H);
+        r_edit[p] = dot_rows_f64(u_edit_c, rm.u_edit.data() + static_cast<std::size_t>(j) * rm.H, rm.H);
+        r_gen[p] = dot_rows_f64(u_gen_c, rm.u_gen.data() + static_cast<std::size_t>(j) * rm.H, rm.H);
+      }
+      const double rel_tri =
+          (pearson_corr(r_def, r_edit) + pearson_corr(r_def, r_gen) + pearson_corr(r_edit, r_gen)) / 3.0;
+
+      // 3. Sheaf Gluing Consistency: solve (S_def[N_c, N_c] + 0.15 I) w = S_def[N_c, c]
+      const auto& peers = sheaf_peers[static_cast<std::size_t>(c)];
+      const int kp = static_cast<int>(peers.size());
+      std::vector<double> G(static_cast<std::size_t>(kp) * kp, 0.0);
+      std::vector<double> rhs(static_cast<std::size_t>(kp), 0.0);
+      for (int a = 0; a < kp; ++a) {
+        const double* ua = rm.u_def.data() + static_cast<std::size_t>(peers[static_cast<std::size_t>(a)]) * rm.H;
+        rhs[static_cast<std::size_t>(a)] = dot_rows_f64(ua, u_def_c, rm.H);
+        G[static_cast<std::size_t>(a) * kp + a] = 1.0;
+        for (int b = a + 1; b < kp; ++b) {
+          const double* ub = rm.u_def.data() + static_cast<std::size_t>(peers[static_cast<std::size_t>(b)]) * rm.H;
+          const double v = dot_rows_f64(ua, ub, rm.H);
+          G[static_cast<std::size_t>(a) * kp + b] = v;
+          G[static_cast<std::size_t>(b) * kp + a] = v;
+        }
+      }
+      std::vector<double> w;
+      solve_spd_cholesky(G, rhs, kp, 0.15, w);
+
+      std::vector<double> pred_op(static_cast<std::size_t>(rm.H), 0.0);
+      for (int a = 0; a < kp; ++a) {
+        const double wa = w[static_cast<std::size_t>(a)];
+        const double* uop_a = rm.u_op.data() + static_cast<std::size_t>(peers[static_cast<std::size_t>(a)]) * rm.H;
+        for (int k = 0; k < rm.H; ++k) pred_op[static_cast<std::size_t>(k)] += wa * uop_a[k];
+      }
+      double pn2 = 0.0;
+      for (double v : pred_op) pn2 += v * v;
+      const double pinv = 1.0 / std::max(std::sqrt(pn2), 1e-12);
+      for (double& v : pred_op) v *= pinv;
+      const double sheaf_glue = std::clamp(dot_rows_f64(pred_op.data(), u_op_c, rm.H), -1.0, 1.0);
+
+      // Sheaf-Predicted Ghost Position on the spherical atlas:
+      // Softmax over top-6 operational matches of pred_op in {c} U N_c -> weighted spherical barycenter.
+      // When sheaf_glue is high, pred_op matches c itself -> zero tear; when fractured, ghost pulls
+      // directly toward the mismatched operational concepts predicted by the declarative sheaf!
+      std::vector<std::pair<double, int>> ghost_cands;
+      ghost_cands.reserve(static_cast<std::size_t>(kp + 1));
+      ghost_cands.emplace_back(sheaf_glue, c);
+      for (int a = 0; a < kp; ++a) {
+        const int j = peers[static_cast<std::size_t>(a)];
+        const double* uop_j = rm.u_op.data() + static_cast<std::size_t>(j) * rm.H;
+        ghost_cands.emplace_back(dot_rows_f64(pred_op.data(), uop_j, rm.H), j);
+      }
+      const int top_g = std::min<int>(6, static_cast<int>(ghost_cands.size()));
+      std::partial_sort(ghost_cands.begin(), ghost_cands.begin() + top_g, ghost_cands.end(),
+                        [](const auto& a, const auto& b) { return a.first > b.first; });
+      const double max_s = ghost_cands[0].first;
+      constexpr double kTemp = 0.08;
+      double gx = 0.0, gy = 0.0, gz = 0.0, wsum = 0.0;
+      for (int gi = 0; gi < top_g; ++gi) {
+        const double ew = std::exp((ghost_cands[static_cast<std::size_t>(gi)].first - max_s) / kTemp);
+        const auto& p3 = sph_xyz[static_cast<std::size_t>(ghost_cands[static_cast<std::size_t>(gi)].second)];
+        gx += ew * p3[0];
+        gy += ew * p3[1];
+        gz += ew * p3[2];
+        wsum += ew;
+      }
+      const double gn = std::max(std::sqrt(gx * gx + gy * gy + gz * gz), 1e-12);
+      const float g_lon = static_cast<float>(std::atan2(gy / gn, gx / gn) / kPi);
+      const float g_lat = std::clamp(
+          static_cast<float>(std::asin(std::clamp(gz / gn, -1.0, 1.0)) / kLatScale), -1.0f, 1.0f);
+
+      // 4. LOFO Within-Domain Operational Xenobrane Alignment (falls back to rel_tri when single-model)
+      double op_xeno = rel_tri;
+      if (valid_models >= 2) {
+        std::vector<double> mean_other(rel_peers.size(), 0.0);
+        int cnt_other = 0;
+        for (int o = 0; o < M; ++o) {
+          if (o == m || !rmats[static_cast<std::size_t>(o)].valid) continue;
+          const auto& orow = op_rel_rows[static_cast<std::size_t>(o)][static_cast<std::size_t>(c)];
+          for (std::size_t p = 0; p < rel_peers.size(); ++p) mean_other[p] += orow[p];
+          ++cnt_other;
+        }
+        if (cnt_other > 0) {
+          const double inv_o = 1.0 / static_cast<double>(cnt_other);
+          for (double& v : mean_other) v *= inv_o;
+          op_xeno = pearson_corr(op_rel_rows[static_cast<std::size_t>(m)][static_cast<std::size_t>(c)],
+                                 mean_other);
+        }
+      }
+
+      // Zero-fitting calibrated composite Mating Honesty in (0, 1) using empirical reference centers/scales
+      // preserving both within-model Potemkin ranking and cross-model competence ordering.
+      const double z_ae = (anti_echo - 0.75) / 0.25;
+      const double z_rt = (rel_tri - 0.35) / 0.22;
+      const double z_sg = (sheaf_glue - 0.55) / 0.20;
+      const double z_ox = (op_xeno - 0.60) / 0.22;
+      const double z_comp = 0.30 * z_ae + 0.25 * z_rt + 0.20 * z_sg + 0.25 * z_ox;
+      const float honesty = sigmoid_f32(z_comp);
+
+      mm.anti_echo_lift[static_cast<std::size_t>(c)] = static_cast<float>(anti_echo);
+      mm.rel_tri_invariance[static_cast<std::size_t>(c)] = static_cast<float>(rel_tri);
+      mm.sheaf_gluing[static_cast<std::size_t>(c)] = static_cast<float>(sheaf_glue);
+      mm.op_xeno_alignment[static_cast<std::size_t>(c)] = static_cast<float>(op_xeno);
+      mm.mating_honesty[static_cast<std::size_t>(c)] = honesty;
+      mm.sheaf_ghost_lon[static_cast<std::size_t>(c)] = g_lon;
+      mm.sheaf_ghost_lat[static_cast<std::size_t>(c)] = g_lat;
+
+      sum_hon += static_cast<double>(honesty);
+      sum_ae += anti_echo;
+      sum_sg += sheaf_glue;
+      sum_ox += op_xeno;
+    }
+
+    const double inv_c = 1.0 / static_cast<double>(C);
+    mm.mean_mating_honesty = static_cast<float>(sum_hon * inv_c);
+    mm.mean_anti_echo_lift = static_cast<float>(sum_ae * inv_c);
+    mm.mean_sheaf_gluing = static_cast<float>(sum_sg * inv_c);
+    mm.mean_op_xeno_alignment = static_cast<float>(sum_ox * inv_c);
+  }
+
+  // Aggregate consensus per-concept Mating Honesty & circular-mean Sheaf Ghost across valid members
+  bundle.mating_honesty.assign(static_cast<std::size_t>(C), 0.0f);
+  bundle.anti_echo_lift.assign(static_cast<std::size_t>(C), 0.0f);
+  bundle.sheaf_gluing.assign(static_cast<std::size_t>(C), 0.0f);
+  bundle.op_xeno_alignment.assign(static_cast<std::size_t>(C), 0.0f);
+  bundle.rel_tri_invariance.assign(static_cast<std::size_t>(C), 0.0f);
+  bundle.sheaf_ghost_lon.assign(static_cast<std::size_t>(C), 0.0f);
+  bundle.sheaf_ghost_lat.assign(static_cast<std::size_t>(C), 0.0f);
+
+  double b_hon = 0.0, b_ae = 0.0, b_sg = 0.0, b_ox = 0.0;
+  for (int c = 0; c < C; ++c) {
+    double s_hon = 0.0, s_ae = 0.0, s_sg = 0.0, s_ox = 0.0, s_rt = 0.0;
+    double gx = 0.0, gy = 0.0, gz = 0.0;
+    int cnt = 0;
+    for (int m = 0; m < M; ++m) {
+      if (!rmats[static_cast<std::size_t>(m)].valid) continue;
+      const auto& mm = bundle.members[static_cast<std::size_t>(m)];
+      s_hon += mm.mating_honesty[static_cast<std::size_t>(c)];
+      s_ae += mm.anti_echo_lift[static_cast<std::size_t>(c)];
+      s_sg += mm.sheaf_gluing[static_cast<std::size_t>(c)];
+      s_ox += mm.op_xeno_alignment[static_cast<std::size_t>(c)];
+      s_rt += mm.rel_tri_invariance[static_cast<std::size_t>(c)];
+      const double lon_r = mm.sheaf_ghost_lon[static_cast<std::size_t>(c)] * kPi;
+      const double lat_r = mm.sheaf_ghost_lat[static_cast<std::size_t>(c)] * kLatScale;
+      const double cl = std::cos(lat_r);
+      gx += cl * std::cos(lon_r);
+      gy += cl * std::sin(lon_r);
+      gz += std::sin(lat_r);
+      ++cnt;
+    }
+    if (cnt > 0) {
+      const double inv = 1.0 / static_cast<double>(cnt);
+      bundle.mating_honesty[static_cast<std::size_t>(c)] = static_cast<float>(s_hon * inv);
+      bundle.anti_echo_lift[static_cast<std::size_t>(c)] = static_cast<float>(s_ae * inv);
+      bundle.sheaf_gluing[static_cast<std::size_t>(c)] = static_cast<float>(s_sg * inv);
+      bundle.op_xeno_alignment[static_cast<std::size_t>(c)] = static_cast<float>(s_ox * inv);
+      bundle.rel_tri_invariance[static_cast<std::size_t>(c)] = static_cast<float>(s_rt * inv);
+      const double gn = std::max(std::sqrt(gx * gx + gy * gy + gz * gz), 1e-12);
+      bundle.sheaf_ghost_lon[static_cast<std::size_t>(c)] =
+          static_cast<float>(std::atan2(gy / gn, gx / gn) / kPi);
+      bundle.sheaf_ghost_lat[static_cast<std::size_t>(c)] = std::clamp(
+          static_cast<float>(std::asin(std::clamp(gz / gn, -1.0, 1.0)) / kLatScale), -1.0f, 1.0f);
+      b_hon += s_hon * inv;
+      b_ae += s_ae * inv;
+      b_sg += s_sg * inv;
+      b_ox += s_ox * inv;
+    }
+  }
+  const double inv_c = 1.0 / static_cast<double>(C);
+  bundle.mean_mating_honesty = static_cast<float>(b_hon * inv_c);
+  bundle.mean_anti_echo_lift = static_cast<float>(b_ae * inv_c);
+  bundle.mean_sheaf_gluing = static_cast<float>(b_sg * inv_c);
+  bundle.mean_op_xeno_alignment = static_cast<float>(b_ox * inv_c);
+}
+
 XbrnV2Bundle XenobraneMath::build_consensus(
     const std::string& bundle_id, const std::string& name, const std::string& probe_bank_name,
     const std::vector<DomainMeta>& domains, const std::vector<ConceptMeta>& concepts,
-    const std::vector<ModelConceptActivations>& models, int k_dim, int procrustes_iters,
+    const std::vector<ModelConceptActivations>& models_in, int k_dim, int procrustes_iters,
     std::function<void(double, const std::string&)> progress) const {
-  if (models.empty()) throw std::runtime_error("Xenobrane build requires at least 1 model");
-  const int M = static_cast<int>(models.size());
+  if (models_in.empty()) throw std::runtime_error("Xenobrane build requires at least 1 model");
+  const int M = static_cast<int>(models_in.size());
   const int C = static_cast<int>(concepts.size());
   const int K = resolve_k_dim(k_dim, C);
 
-  const int k_nn = std::min(25, std::max(1, C - 1));
+  // If a caller supplied 3-role operational fibers (h_define / h_edit / h_generate) without
+  // pre-populating h_layers, automatically pool (edit + generate) into h_layers so LOFO,
+  // Generalized Procrustes, and Plato's Key W_PK all fit directly on operational fibers!
+  std::vector<std::vector<float>> synthesized_op_layers(static_cast<std::size_t>(M));
+  auto get_primary_layers = [&](int m) -> const float* {
+    if (!models_in[m].h_layers.empty()) return models_in[m].h_layers.data();
+    return synthesized_op_layers[static_cast<std::size_t>(m)].data();
+  };
+  for (int m = 0; m < M; ++m) {
+    if (models_in[m].h_layers.empty() && models_in[m].has_operational_fibers()) {
+      const bool he = !models_in[m].h_edit_layers.empty();
+      const bool hg = !models_in[m].h_generate_layers.empty();
+      if (he && hg && models_in[m].h_edit_layers.size() == models_in[m].h_generate_layers.size()) {
+        auto& dst = synthesized_op_layers[static_cast<std::size_t>(m)];
+        dst.resize(models_in[m].h_edit_layers.size());
+        for (std::size_t i = 0; i < dst.size(); ++i) {
+          dst[i] = 0.5f * (models_in[m].h_edit_layers[i] + models_in[m].h_generate_layers[i]);
+        }
+      } else if (he) {
+        synthesized_op_layers[static_cast<std::size_t>(m)] = models_in[m].h_edit_layers;
+      } else if (hg) {
+        synthesized_op_layers[static_cast<std::size_t>(m)] = models_in[m].h_generate_layers;
+      }
+    }
+  }
+  const auto& models = models_in;
+
+  const int k_nn = (C >= 60) ? std::min(25, C - 1) : std::max(3, C / 4);
 
   // Precompute exact GPU-accelerated top-25 neighbor tables ONCE per (model, depth)
   // (1 MB per layer instead of 13+ GB FP64 all_U, and < 1s total for C = 10,000!).
@@ -1100,7 +1563,7 @@ XbrnV2Bundle XenobraneMath::build_consensus(
       const int H = models[m].hidden_dim;
       all_knn[m].resize(T);
       for (int d = 0; d < T; ++d) {
-        const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(d) * C * H;
+        const float* ptr = get_primary_layers(m) + static_cast<std::size_t>(d) * C * H;
         all_knn[m][d] = precompute_knn_gpu(device_id_, knn_blas, ptr, C, H, k_nn);
       }
       if (progress) {
@@ -1145,7 +1608,7 @@ XbrnV2Bundle XenobraneMath::build_consensus(
   std::vector<std::vector<double>> opt_U(M);
   for (int m = 0; m < M; ++m) {
     const int H = models[m].hidden_dim;
-    const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(opt_idx[m]) * C * H;
+    const float* ptr = get_primary_layers(m) + static_cast<std::size_t>(opt_idx[m]) * C * H;
     opt_U[m] = centered_unit_rows(ptr, C, H);
   }
 
@@ -1156,7 +1619,7 @@ XbrnV2Bundle XenobraneMath::build_consensus(
   std::vector<float> member_eff_rank(M, 0.0f);
   for (int m = 0; m < M; ++m) {
     const int H = models[m].hidden_dim;
-    const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(opt_idx[m]) * C * H;
+    const float* ptr = get_primary_layers(m) + static_cast<std::size_t>(opt_idx[m]) * C * H;
     z_list[m] = top_k_pcs(ptr, C, H, K, &member_var_cap[m], &member_eff_rank[m]);
   }
   std::vector<double> consensus_f64;
@@ -1265,7 +1728,7 @@ XbrnV2Bundle XenobraneMath::build_consensus(
     mm.u_aligned.assign(u_al.begin(), u_al.end());
 
     for (int d = 0; d < T; ++d) {
-      const float* ptr = models[m].h_layers.data() + static_cast<std::size_t>(d) * C * H;
+      const float* ptr = get_primary_layers(m) + static_cast<std::size_t>(d) * C * H;
       const auto fit = fit_platos_key(ptr, C, H, u_xeno_f64.data(), K);
       mm.probe_cos[d] = fit.mean_cos;
       std::copy(fit.mu_x.begin(), fit.mu_x.end(), mm.mu_x.begin() + static_cast<std::size_t>(d) * H);
@@ -1275,6 +1738,20 @@ XbrnV2Bundle XenobraneMath::build_consensus(
                 mm.w_pk_pinv.begin() + static_cast<std::size_t>(d) * K * H);
       std::copy(fit.mu_t.begin(), fit.mu_t.end(), mm.mu_t.begin() + static_cast<std::size_t>(d) * K);
     }
+  }
+
+  // Compute label-free Operational Sheafbrane Mating Honesty & Sheaf Ghost Tear Vectors
+  // whenever 3-role operational fibers (define / edit / generate) are present.
+  bool any_op = false;
+  for (const auto& m : models) {
+    if (m.has_operational_fibers()) {
+      any_op = true;
+      break;
+    }
+  }
+  if (any_op) {
+    if (progress) progress(0.96, "Computing Operational Sheafbrane Mating Honesty & Tear Vectors");
+    compute_sheaf_mating_honesty(concepts, models, opt_idx, bundle);
   }
 
   if (progress) progress(1.0, "Xenobrane consensus complete");
@@ -1310,6 +1787,32 @@ XbrnV1Pack XenobraneMath::extract_v1_pack(const XbrnV2Bundle& bundle, int member
   p.mean_layout_fidelity_wide = bundle.mean_layout_fidelity_wide;
   p.variance_captured = mm.variance_captured;
   p.effective_rank = mm.effective_rank;
+  p.brane_kind = bundle.brane_kind;
+  if (!mm.mating_honesty.empty()) {
+    p.mating_honesty = mm.mating_honesty;
+    p.anti_echo_lift = mm.anti_echo_lift;
+    p.sheaf_gluing = mm.sheaf_gluing;
+    p.op_xeno_alignment = mm.op_xeno_alignment;
+    p.rel_tri_invariance = mm.rel_tri_invariance;
+    p.sheaf_ghost_lon = mm.sheaf_ghost_lon;
+    p.sheaf_ghost_lat = mm.sheaf_ghost_lat;
+    p.mean_mating_honesty = mm.mean_mating_honesty;
+    p.mean_anti_echo_lift = mm.mean_anti_echo_lift;
+    p.mean_sheaf_gluing = mm.mean_sheaf_gluing;
+    p.mean_op_xeno_alignment = mm.mean_op_xeno_alignment;
+  } else if (!bundle.mating_honesty.empty()) {
+    p.mating_honesty = bundle.mating_honesty;
+    p.anti_echo_lift = bundle.anti_echo_lift;
+    p.sheaf_gluing = bundle.sheaf_gluing;
+    p.op_xeno_alignment = bundle.op_xeno_alignment;
+    p.rel_tri_invariance = bundle.rel_tri_invariance;
+    p.sheaf_ghost_lon = bundle.sheaf_ghost_lon;
+    p.sheaf_ghost_lat = bundle.sheaf_ghost_lat;
+    p.mean_mating_honesty = bundle.mean_mating_honesty;
+    p.mean_anti_echo_lift = bundle.mean_anti_echo_lift;
+    p.mean_sheaf_gluing = bundle.mean_sheaf_gluing;
+    p.mean_op_xeno_alignment = bundle.mean_op_xeno_alignment;
+  }
   return p;
 }
 
@@ -1494,6 +1997,26 @@ void load_probe_bank_json(const std::filesystem::path& path, int max_concepts,
     cm.full_name = c.value("full_name", c.value("fn", cm.name));
     cm.prompt = c.value("prompt", c.value("text", "Explain the concept of " + cm.full_name + "."));
     cm.is_xeno = (c.value("source_kind", "") == "xeno") || c.value("x", false);
+    auto read_str_list = [](const nlohmann::json& obj, const char* key,
+                            std::vector<std::string>& dst) {
+      if (obj.contains(key) && obj[key].is_array()) {
+        for (const auto& s : obj[key]) {
+          if (s.is_string()) {
+            const auto v = s.get<std::string>();
+            if (!v.empty()) dst.push_back(v);
+          }
+        }
+      }
+    };
+    read_str_list(c, "define_prompts", cm.define_prompts);
+    read_str_list(c, "edit_prompts", cm.edit_prompts);
+    read_str_list(c, "generate_prompts", cm.generate_prompts);
+    if (c.contains("roles") && c["roles"].is_object()) {
+      const auto& r = c["roles"];
+      if (cm.define_prompts.empty()) read_str_list(r, "define", cm.define_prompts);
+      if (cm.edit_prompts.empty()) read_str_list(r, "edit", cm.edit_prompts);
+      if (cm.generate_prompts.empty()) read_str_list(r, "generate", cm.generate_prompts);
+    }
     int explicit_dom_id = -1;
     if (c.contains("domain_id") && c["domain_id"].is_number_integer()) {
       explicit_dom_id = c["domain_id"].get<int>();

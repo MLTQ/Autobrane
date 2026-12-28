@@ -39,4 +39,21 @@ void jvp_perturb_bf16(__nv_bfloat16* h, int tok_slot, const float* d_dir,
 void apply_lexotomy_f32(float* d_logits, const int32_t* d_tok_ids, const float* d_biases,
                         int count, int V, cudaStream_t stream);
 
+// State-dependent Control-Brane operator on BF16 [T, H]:
+//   r_h = RMS(h), h_hat = (h - mu) / r_h, u = c + A @ h_hat, u' = silu(u) if nonlinear,
+//   g = sigmoid(dot(gate_w, h_hat) + gate_b) if gate_w != nullptr else 1.0,
+//   delta = bias + B_T^T @ u', h += (eff_scale * g * r_h * clamp) * delta.
+void control_brane_apply_bf16(__nv_bfloat16* h, int T, int H, int rank, bool nonlinear,
+                              const float* d_mu, const float* d_A, const float* d_c,
+                              const float* d_B_T, const float* d_bias, const float* d_gate_w,
+                              float gate_b, float scale, float max_rms_ratio,
+                              cudaStream_t stream);
+
+// CUDA-graph-safe FP32 multi-stream variant on [T, streams, H] (reads *d_global_scale on device):
+void control_brane_apply_f32(float* X, int T, int streams, int H, int rank, bool nonlinear,
+                             const float* d_mu, const float* d_A, const float* d_c,
+                             const float* d_B_T, const float* d_bias, const float* d_gate_w,
+                             float gate_b, const float* d_global_scale, float layer_scale,
+                             float max_rms_ratio, cudaStream_t stream);
+
 }  // namespace autobrane::kernels

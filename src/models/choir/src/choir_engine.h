@@ -464,6 +464,11 @@ private:
     uint16_t *m_dMergeUpSubset = nullptr;
     uint16_t *m_dMergeDownSubset = nullptr;
     int32_t *m_dPresentIdx = nullptr;
+    float *m_dPresentMask = nullptr;
+    int m_presentMaskCap = 0;
+    std::vector<float> m_presentMaskHost;
+    std::vector<float> m_natAlphaHost;
+    std::vector<float> m_natPhaseHost;
     float *m_dMergeW = nullptr;
     float *m_dLogits = nullptr;
     float *m_dPatchVec = nullptr; // [D] FP32 scratch for LayerPatchSpec

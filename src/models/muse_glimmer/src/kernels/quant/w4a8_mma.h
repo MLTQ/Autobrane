@@ -222,6 +222,7 @@ struct VecKernelArgs {
   std::int8_t* codes_hi = nullptr;            // [n_tok, code_stride] (when act16 != 0)
   float* scale = nullptr;                     // [n_tok]
   std::int32_t* gsum = nullptr;               // [n_tok, gsum_stride]
+  std::int32_t* zero_gsum = nullptr;          // optional [n_tok, zero_gsum_stride] buffer zeroed for next op
   float* wide = nullptr;                      // [n_tok, k] fallback buffer when k > smem limit
   std::uint64_t raw_seg_stride = 0;
   std::uint32_t raw_seg = 1;
@@ -235,6 +236,8 @@ struct VecKernelArgs {
   std::uint32_t tap_stride = 0;
   std::uint32_t code_stride = 0;
   std::uint32_t gsum_stride = 0;
+  std::uint32_t zero_gsum_count = 0;
+  std::uint32_t zero_gsum_stride = 0;
   std::uint32_t conv_kernel = 0;
   std::uint32_t conv_groups = 0;
   std::uint32_t conv_gs = 0;

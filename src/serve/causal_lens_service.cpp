@@ -1,5 +1,6 @@
 #include "serve/causal_lens_service.h"
 
+#include "interp/rs_lens_pack.h"
 #include "interp/xenobrane_engine.h"
 
 #include <spdlog/spdlog.h>
@@ -2281,6 +2282,658 @@ nlohmann::json CausalLensService::space_atoms_to_json(const SpaceAtomsResult& re
       {"model_id", res.model_id},
       {"atoms", std::move(arr)},
       {"elapsed_ms", res.elapsed_ms},
+  };
+}
+
+// ── 5. Full Layer x Token Jacobian Readout Grid & Conceptual Attractions ───────────────────────────
+
+JacobianGridResult CausalLensService::run_jacobian_grid(const JacobianGridReq& req) {
+  const auto t0 = std::chrono::steady_clock::now();
+  JacobianGridResult res;
+  res.model_id = req.model_id;
+  res.lens_requested = (req.lens == "logit") ? "logit" : "jacobian";
+  res.hub_strip = req.hub_strip;
+
+  if (req.prompt.empty()) {
+    res.ok = false;
+    res.error = "prompt is required";
+    return res;
+  }
+
+  try {
+    coord_.with_model(req.model_id, "jacobian_grid", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+      const ModelInfo mi = b.info();
+      const int L = (mi.num_layers > 0) ? mi.num_layers : 12;
+      const int H = mi.hidden_dim;
+      const int V = mi.vocab_size;
+      const int top_k = std::clamp(req.top_k, 1, std::min(32, std::max(1, V)));
+      const int stride = std::clamp(req.layer_stride, 1, std::max(1, L));
+
+      // Optional greedy continuation before reading the whole sequence through the lens.
+      std::string full_prompt = req.prompt;
+      int n_prompt_est = 0;
+      const auto prompt_ids_initial = b.encode_plain_text(req.prompt);
+      n_prompt_est = static_cast<int>(prompt_ids_initial.size());
+
+      if (req.generate_tokens > 0) {
+        const auto tg0 = std::chrono::steady_clock::now();
+        Prompt gp;
+        gp.raw_text = req.prompt;
+        gp.enable_thinking = false;
+        GenerateParams gpar;
+        gpar.max_new_tokens = std::clamp(req.generate_tokens, 1, 32);
+        gpar.think_budget = 0;
+        gpar.sampling.temperature = 0.0f;
+        gpar.sampling.top_k = 1;
+        gpar.stream_taps = false;
+        gpar.enable_spec = false;
+        std::string cont;
+        b.generate(
+            gp, gpar,
+            [&](const TokenDelta& d) {
+              if (!d.text.empty()) cont += d.text;
+              return !cancel.load();
+            },
+            cancel);
+        res.continuation = cont;
+        full_prompt += cont;
+        res.gen_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg0)
+                .count();
+      }
+
+      std::vector<int> all_layers(static_cast<std::size_t>(L));
+      std::iota(all_layers.begin(), all_layers.end(), 0);
+
+      ResidualExtractReq er;
+      er.prompts = {full_prompt};
+      er.layers = all_layers;
+      er.pool = "all_tokens";
+      er.readout = "final";
+      er.cancel = &cancel;
+      const ResidualBatch rb = b.extract_residuals(er);
+      const int T_full = rb.num_items;
+      if (T_full <= 0 || rb.num_layers != L || rb.hidden_dim != H) {
+        throw std::runtime_error("Backend returned invalid residual trajectory for Jacobian grid");
+      }
+
+      const int max_pos = std::clamp(req.max_positions, 1, T_full);
+      const int pos_start = T_full - max_pos;
+      const int T = max_pos;
+
+      res.token_ids.assign(rb.token_ids.begin() + pos_start, rb.token_ids.begin() + T_full);
+      res.token_texts.assign(rb.token_texts.begin() + pos_start, rb.token_texts.begin() + T_full);
+      if (n_prompt_est <= 0 || req.generate_tokens <= 0) {
+        res.n_prompt = T;
+      } else {
+        res.n_prompt = std::clamp(n_prompt_est - pos_start, 0, T);
+      }
+
+      // Select displayed layers (always include final layer L-1 as "out").
+      std::vector<int> sel_layers;
+      for (int l = 0; l < L; l += stride) sel_layers.push_back(l);
+      if (sel_layers.empty() || sel_layers.back() != L - 1) sel_layers.push_back(L - 1);
+      res.layers = sel_layers;
+      res.layer_labels.reserve(sel_layers.size());
+      res.depth_bands.reserve(sel_layers.size());
+      for (int l : sel_layers) {
+        res.layer_labels.push_back(l == L - 1 ? "out" : ("L" + std::to_string(l)));
+        res.depth_bands.push_back(RSLensPack::depth_band(l, L));
+      }
+
+      const RSLensPack* rs_pack = b.rs_lens_pack();
+      const bool have_pack = (rs_pack != nullptr && rs_pack->loaded() && rs_pack->has_r());
+      const bool use_j_pack = (res.lens_requested == "jacobian" && have_pack);
+      res.has_jacobian_pack = have_pack;
+      res.lens_used = use_j_pack ? "jacobian_r_pack" : "logit_direct";
+
+      // Rearrange raw residuals from [T_full, L, H] into [L, T, H] for fast cache & batching.
+      auto cache = std::make_shared<JacobianGridCache>();
+      cache->model_id = req.model_id;
+      cache->lens_used = res.lens_used;
+      cache->hub_strip = req.hub_strip;
+      cache->total_model_layers = L;
+      cache->hidden_dim = H;
+      cache->layers = sel_layers;
+      cache->token_ids = rb.token_ids;
+      cache->token_texts = rb.token_texts;
+      cache->raw_all_layers.resize(static_cast<std::size_t>(L) * T_full * H);
+      for (int t = 0; t < T_full; ++t) {
+        for (int l = 0; l < L; ++l) {
+          const float* src = rb.data.data() +
+                             (static_cast<std::size_t>(t) * L + static_cast<std::size_t>(l)) * H;
+          float* dst = cache->raw_all_layers.data() +
+                       (static_cast<std::size_t>(l) * T_full + static_cast<std::size_t>(t)) * H;
+          std::memcpy(dst, src, static_cast<std::size_t>(H) * sizeof(float));
+        }
+      }
+
+      const int nL = static_cast<int>(sel_layers.size());
+      cache->transported_grid.resize(static_cast<std::size_t>(nL) * T * H);
+      res.cells.resize(static_cast<std::size_t>(nL) * T);
+
+      std::vector<float> raw_slice(static_cast<std::size_t>(T) * H);
+      std::vector<float> trans_slice(static_cast<std::size_t>(T) * H);
+      std::vector<int> sort_idx;
+
+      for (int li = 0; li < nL; ++li) {
+        if (cancel.load()) throw std::runtime_error("Jacobian grid cancelled");
+        const int l = sel_layers[static_cast<std::size_t>(li)];
+        const float* layer_base =
+            cache->raw_all_layers.data() +
+            (static_cast<std::size_t>(l) * T_full + static_cast<std::size_t>(pos_start)) * H;
+        std::memcpy(raw_slice.data(), layer_base, static_cast<std::size_t>(T) * H * sizeof(float));
+
+        // Final layer (l == L - 1) is already in final_mix output basis; earlier layers use J_l.
+        if (use_j_pack && l < L - 1 && l < rs_pack->layers()) {
+          rs_pack->apply_r_batch(l, raw_slice, T, trans_slice, req.hub_strip, rs_pack->final_rms());
+        } else {
+          std::memcpy(trans_slice.data(), raw_slice.data(),
+                      static_cast<std::size_t>(T) * H * sizeof(float));
+        }
+
+        std::memcpy(cache->transported_grid.data() + static_cast<std::size_t>(li) * T * H,
+                    trans_slice.data(), static_cast<std::size_t>(T) * H * sizeof(float));
+
+        const auto logits_batch = b.project_residuals_to_logits(trans_slice, T);
+        const int V_eff = (T > 0) ? static_cast<int>(logits_batch.size() / static_cast<std::size_t>(T))
+                                  : 0;
+        if (V_eff <= 0) continue;
+        if (static_cast<int>(sort_idx.size()) != V_eff) {
+          sort_idx.resize(static_cast<std::size_t>(V_eff));
+        }
+        const int kk = std::min(top_k, V_eff);
+
+        for (int t = 0; t < T; ++t) {
+          const float* lg = logits_batch.data() + static_cast<std::size_t>(t) * V_eff;
+          const auto probs = softmax_vec(lg, V_eff);
+          double ent = 0.0;
+          for (int v = 0; v < V_eff; ++v) {
+            const double p = probs[static_cast<std::size_t>(v)];
+            if (p > 1e-12) ent -= p * std::log(p);
+          }
+
+          std::iota(sort_idx.begin(), sort_idx.end(), 0);
+          std::partial_sort(sort_idx.begin(), sort_idx.begin() + kk, sort_idx.end(),
+                            [&](int a, int b_idx) { return lg[a] > lg[b_idx]; });
+
+          JacobianGridCell cell;
+          cell.layer = l;
+          cell.pos = t;
+          cell.entropy = static_cast<float>(ent);
+          cell.top_k.reserve(static_cast<std::size_t>(kk));
+          for (int k = 0; k < kk; ++k) {
+            const int tid = sort_idx[static_cast<std::size_t>(k)];
+            cell.top_k.push_back(JacobianGridTokenProb{
+                tid, b.decode_token_text(tid), probs[static_cast<std::size_t>(tid)], lg[tid]});
+          }
+          res.cells[static_cast<std::size_t>(li) * T + t] = std::move(cell);
+        }
+      }
+
+      {
+        std::lock_guard<std::mutex> lk(jgrid_mu_);
+        cache->run_id = next_jgrid_run_id_++;
+        res.run_id = cache->run_id;
+        jgrid_cache_[req.model_id] = std::move(cache);
+      }
+    });
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+
+  res.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return res;
+}
+
+JacobianRankResult CausalLensService::compute_jacobian_ranks(const JacobianRankReq& req) {
+  const auto t0 = std::chrono::steady_clock::now();
+  JacobianRankResult res;
+  res.token_id = req.token_id;
+
+  std::shared_ptr<JacobianGridCache> cache;
+  {
+    std::lock_guard<std::mutex> lk(jgrid_mu_);
+    auto it = jgrid_cache_.find(req.model_id);
+    if (it != jgrid_cache_.end()) cache = it->second;
+  }
+  if (!cache || cache->layers.empty() || cache->hidden_dim <= 0) {
+    res.ok = false;
+    res.error = "Run the Jacobian grid first before computing pinned token ranks";
+    return res;
+  }
+
+  const int nL = static_cast<int>(cache->layers.size());
+  const int H = cache->hidden_dim;
+  const int T = static_cast<int>(cache->transported_grid.size() /
+                                 (static_cast<std::size_t>(nL) * static_cast<std::size_t>(H)));
+  if (T <= 0) {
+    res.ok = false;
+    res.error = "Cached grid is empty";
+    return res;
+  }
+
+  try {
+    coord_.with_model(req.model_id, "jacobian_ranks", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+      res.token_text = b.decode_token_text(req.token_id);
+      res.num_layers = nL;
+      res.num_pos = T;
+      res.ranks.assign(static_cast<std::size_t>(nL) * T, 1);
+      res.probs.assign(static_cast<std::size_t>(nL) * T, 0.0f);
+
+      for (int li = 0; li < nL; ++li) {
+        if (cancel.load()) throw std::runtime_error("Rank computation cancelled");
+        const float* layer_ptr =
+            cache->transported_grid.data() + static_cast<std::size_t>(li) * T * H;
+        const auto logits_batch = b.project_residuals_to_logits(
+            std::span<const float>(layer_ptr, static_cast<std::size_t>(T) * H), T);
+        const int V_eff = static_cast<int>(logits_batch.size() / static_cast<std::size_t>(T));
+        if (V_eff <= 0 || req.token_id < 0 || req.token_id >= V_eff) continue;
+
+        for (int t = 0; t < T; ++t) {
+          const float* lg = logits_batch.data() + static_cast<std::size_t>(t) * V_eff;
+          const float target_lg = lg[req.token_id];
+          int rank = 1;
+          float max_lg = lg[0];
+          for (int v = 0; v < V_eff; ++v) {
+            if (lg[v] > target_lg) ++rank;
+            if (lg[v] > max_lg) max_lg = lg[v];
+          }
+          double sum_exp = 0.0;
+          for (int v = 0; v < V_eff; ++v) {
+            sum_exp += std::exp(static_cast<double>(lg[v] - max_lg));
+          }
+          const float prob = static_cast<float>(
+              std::exp(static_cast<double>(target_lg - max_lg)) / std::max(sum_exp, 1e-12));
+          res.ranks[static_cast<std::size_t>(li) * T + t] = rank;
+          res.probs[static_cast<std::size_t>(li) * T + t] = prob;
+        }
+      }
+    });
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+
+  res.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  return res;
+}
+
+JacobianCellReadsResult CausalLensService::compute_jacobian_cell_reads(
+    const JacobianCellReadsReq& req) {
+  const auto t0 = std::chrono::steady_clock::now();
+  JacobianCellReadsResult res;
+  res.model_id = req.model_id;
+  res.layer = req.layer;
+  res.pos = req.pos;
+  res.scope = (req.scope == "cumulative") ? "cumulative" : "layer";
+
+  std::shared_ptr<JacobianGridCache> cache;
+  const std::string cache_key =
+      std::to_string(req.layer) + ":" + std::to_string(req.pos) + ":" + res.scope;
+  {
+    std::lock_guard<std::mutex> lk(jgrid_mu_);
+    auto it = jgrid_cache_.find(req.model_id);
+    if (it != jgrid_cache_.end()) {
+      cache = it->second;
+      auto cit = cache->cell_reads_cache.find(cache_key);
+      if (cit != cache->cell_reads_cache.end()) {
+        return cit->second;
+      }
+    }
+  }
+
+  if (!cache || cache->token_ids.empty() || cache->hidden_dim <= 0) {
+    res.ok = false;
+    res.error = "Run the Jacobian grid first";
+    return res;
+  }
+
+  const int L = cache->total_model_layers;
+  const int H = cache->hidden_dim;
+  const int T_full = static_cast<int>(cache->token_ids.size());
+  const int nL_grid = static_cast<int>(cache->layers.size());
+  const int T_grid = static_cast<int>(cache->transported_grid.size() /
+                                      (static_cast<std::size_t>(nL_grid) * H));
+  const int pos_start = T_full - T_grid;
+  const int l = std::clamp(req.layer, 0, L - 1);
+  const int grid_pos = std::clamp(req.pos, 0, std::max(0, T_grid - 1));
+  const int full_pos = pos_start + grid_pos;
+
+  res.layer = l;
+  res.pos = grid_pos;
+  res.pos_text = (full_pos < static_cast<int>(cache->token_texts.size()))
+                     ? cache->token_texts[static_cast<std::size_t>(full_pos)]
+                     : "";
+  res.depth_band = RSLensPack::depth_band(l, L);
+
+  if (l == 0 || grid_pos == 0) {
+    res.method = (l == 0) ? "input_embedding" : "causal_ablation";
+    res.self_share = 1.0f;
+    JacobianCellReadSource self_s;
+    self_s.pos = grid_pos;
+    self_s.token_text = res.pos_text;
+    self_s.is_self = true;
+    self_s.share = 1.0f;
+    self_s.norm = 1.0f;
+    res.sources.push_back(std::move(self_s));
+    res.elapsed_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return res;
+  }
+
+  auto raw_at = [&](int layer_idx, int full_t) -> const float* {
+    return cache->raw_all_layers.data() +
+           (static_cast<std::size_t>(layer_idx) * T_full + static_cast<std::size_t>(full_t)) * H;
+  };
+
+  const float* h_cur = raw_at(l, full_pos);
+  const float* h_prev = raw_at(l - 1, full_pos);
+  std::vector<float> write_vec(static_cast<std::size_t>(H));
+  for (int d = 0; d < H; ++d) write_vec[static_cast<std::size_t>(d)] = h_cur[d] - h_prev[d];
+  const double prev_norm = std::max(norm_f32(h_prev, H), 1e-8);
+  const double write_norm = norm_f32(write_vec.data(), H);
+  res.write_strength = static_cast<float>(write_norm / prev_norm);
+
+  try {
+    coord_.with_model(
+        req.model_id, "jacobian_cell_reads", [&](ModelBackend& b, std::atomic<bool>& cancel) {
+          const int max_src = std::clamp(req.max_sources, 1, 24);
+          const int g_start = std::max(0, grid_pos - max_src);
+          const int patch_l = (res.scope == "cumulative") ? 0 : (l - 1);
+
+          struct RawSrc {
+            int grid_s = 0;
+            bool is_self = false;
+            float norm = 0.0f;
+            std::vector<float> delta;
+          };
+          std::vector<RawSrc> collected;
+          std::vector<float> sum_cross(static_cast<std::size_t>(H), 0.0f);
+          bool used_patched = false;
+
+          for (int gs = g_start; gs < grid_pos; ++gs) {
+            if (cancel.load()) throw std::runtime_error("Cell reads cancelled");
+            const int fs = pos_start + gs;
+            const float* src_h = raw_at(patch_l, fs);
+            std::vector<float> unit_dir(src_h, src_h + H);
+            if (!normalize_unit(unit_dir)) continue;
+
+            PatchedForwardReq pr;
+            pr.token_ids = cache->token_ids;
+            pr.patch_layer = patch_l;
+            pr.patch_layer_end = patch_l;
+            pr.patch_pos = fs;
+            pr.delta_vec = std::move(unit_dir);
+            pr.scale = 1.0f;
+            pr.directional_ablate = true;
+            pr.capture_layers = {l};
+            pr.return_logits = false;
+            const PatchedForwardResult pat = b.eval_patched_forward(pr);
+            if (!pat.supported ||
+                pat.captured_residuals.size() < static_cast<std::size_t>(full_pos + 1) * H) {
+              used_patched = false;
+              collected.clear();
+              break;
+            }
+            used_patched = true;
+            const float* h_ab =
+                pat.captured_residuals.data() + static_cast<std::size_t>(full_pos) * H;
+            RawSrc item;
+            item.grid_s = gs;
+            item.delta.resize(static_cast<std::size_t>(H));
+            for (int d = 0; d < H; ++d) {
+              const float dv = h_cur[d] - h_ab[d];
+              item.delta[static_cast<std::size_t>(d)] = dv;
+              sum_cross[static_cast<std::size_t>(d)] += dv;
+            }
+            item.norm = static_cast<float>(norm_f32(item.delta.data(), H));
+            collected.push_back(std::move(item));
+          }
+
+          if (used_patched) {
+            res.method = "causal_ablation";
+            // Residual self-contribution at position `grid_pos`
+            RawSrc self_item;
+            self_item.grid_s = grid_pos;
+            self_item.is_self = true;
+            self_item.delta.resize(static_cast<std::size_t>(H));
+            for (int d = 0; d < H; ++d) {
+              self_item.delta[static_cast<std::size_t>(d)] =
+                  write_vec[static_cast<std::size_t>(d)] - sum_cross[static_cast<std::size_t>(d)];
+            }
+            self_item.norm = static_cast<float>(norm_f32(self_item.delta.data(), H));
+            collected.push_back(std::move(self_item));
+          } else {
+            // Fallback for backends without eval_patched_forward: positive cosine alignment with write_vec
+            res.method = "residual_fallback";
+            for (int gs = g_start; gs <= grid_pos; ++gs) {
+              const int fs = pos_start + gs;
+              const float* sh = raw_at(patch_l, fs);
+              const double sn = std::max(norm_f32(sh, H), 1e-8);
+              const double wn = std::max(write_norm, 1e-8);
+              const double align = std::max(0.0, dot_f32(sh, write_vec.data(), H) / (sn * wn));
+              RawSrc item;
+              item.grid_s = gs;
+              item.is_self = (gs == grid_pos);
+              item.norm = static_cast<float>(align * wn);
+              item.delta.assign(sh, sh + H);
+              collected.push_back(std::move(item));
+            }
+          }
+
+          // Sort descending by contribution norm and compute normalized shares.
+          double total_norm = 0.0;
+          for (const auto& it : collected) total_norm += static_cast<double>(it.norm);
+          const double inv_tot = total_norm > 1e-12 ? (1.0 / total_norm) : 0.0;
+          std::sort(collected.begin(), collected.end(),
+                    [](const RawSrc& a, const RawSrc& b_it) { return a.norm > b_it.norm; });
+
+          // Keep top 8 sources for concept readout (`carries:`) + all shares for grid arcs.
+          const int n_keep = std::min<int>(static_cast<int>(collected.size()), 12);
+          std::vector<float> batch_in(static_cast<std::size_t>(n_keep) * H);
+          std::vector<float> batch_out(static_cast<std::size_t>(n_keep) * H);
+          const double target_rms = std::max(rms_f32(raw_at(L - 1, full_pos), H), 1e-3);
+
+          for (int i = 0; i < n_keep; ++i) {
+            std::memcpy(batch_in.data() + static_cast<std::size_t>(i) * H,
+                        collected[static_cast<std::size_t>(i)].delta.data(),
+                        static_cast<std::size_t>(H) * sizeof(float));
+          }
+
+          const RSLensPack* rs_pack = b.rs_lens_pack();
+          const bool use_j = (cache->lens_used == "jacobian_r_pack" && rs_pack && rs_pack->loaded() &&
+                              rs_pack->has_r() && l < L - 1 && l < rs_pack->layers());
+          if (use_j) {
+            rs_pack->apply_r_batch(l, batch_in, n_keep, batch_out, cache->hub_strip,
+                                   rs_pack->final_rms());
+          } else {
+            for (int i = 0; i < n_keep; ++i) {
+              float* dst = batch_out.data() + static_cast<std::size_t>(i) * H;
+              const float* src = batch_in.data() + static_cast<std::size_t>(i) * H;
+              const double r = std::max(rms_f32(src, H), 1e-8);
+              const float sc = static_cast<float>(target_rms / r);
+              for (int d = 0; d < H; ++d) dst[d] = src[d] * sc;
+            }
+          }
+
+          const auto logits_batch = b.project_residuals_to_logits(batch_out, n_keep);
+          const int V_eff =
+              (n_keep > 0) ? static_cast<int>(logits_batch.size() / static_cast<std::size_t>(n_keep))
+                           : 0;
+          std::vector<int> idx(static_cast<std::size_t>(std::max(0, V_eff)));
+
+          res.sources.reserve(collected.size());
+          for (std::size_t i = 0; i < collected.size(); ++i) {
+            const auto& item = collected[i];
+            const int fs = pos_start + item.grid_s;
+            JacobianCellReadSource s;
+            s.pos = item.grid_s;
+            s.is_self = item.is_self;
+            s.token_text = (fs < static_cast<int>(cache->token_texts.size()))
+                               ? cache->token_texts[static_cast<std::size_t>(fs)]
+                               : "";
+            s.norm = item.norm;
+            s.share = static_cast<float>(static_cast<double>(item.norm) * inv_tot);
+            if (s.is_self) res.self_share = s.share;
+
+            if (static_cast<int>(i) < n_keep && V_eff > 0) {
+              const float* lg = logits_batch.data() + i * static_cast<std::size_t>(V_eff);
+              const int kk = std::min(5, V_eff);
+              std::iota(idx.begin(), idx.end(), 0);
+              std::partial_sort(idx.begin(), idx.begin() + kk, idx.end(),
+                                [&](int a, int b_idx) { return lg[a] > lg[b_idx]; });
+              s.carries.reserve(static_cast<std::size_t>(kk));
+              for (int k = 0; k < kk; ++k) {
+                s.carries.push_back(b.decode_token_text(idx[static_cast<std::size_t>(k)]));
+              }
+            }
+            res.sources.push_back(std::move(s));
+          }
+        });
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+
+  res.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+  if (res.ok) {
+    std::lock_guard<std::mutex> lk(jgrid_mu_);
+    if (cache->cell_reads_cache.size() >= 64) cache->cell_reads_cache.clear();
+    cache->cell_reads_cache[cache_key] = res;
+  }
+  return res;
+}
+
+JacobianTokenizeResult CausalLensService::tokenize_pin_text(const std::string& model_id,
+                                                            const std::string& text) {
+  JacobianTokenizeResult res;
+  if (text.empty()) {
+    res.ok = false;
+    res.error = "text is required";
+    return res;
+  }
+  try {
+    coord_.with_model(model_id, "jacobian_tokenize", [&](ModelBackend& b, std::atomic<bool>&) {
+      std::unordered_set<int32_t> seen;
+      auto add_variant = [&](const std::string& v) {
+        const auto ids = b.encode_plain_text(v);
+        if (ids.empty()) return;
+        const int32_t tid = ids.back();
+        if (seen.insert(tid).second) {
+          res.candidates.push_back(
+              {tid, b.decode_token_text(tid), static_cast<int>(ids.size())});
+        }
+      };
+      add_variant(" " + text);
+      add_variant(text);
+      if (!text.empty() && std::islower(static_cast<unsigned char>(text[0]))) {
+        std::string cap = text;
+        cap[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cap[0])));
+        add_variant(" " + cap);
+        add_variant(cap);
+      }
+    });
+  } catch (const std::exception& ex) {
+    res.ok = false;
+    res.error = ex.what();
+  }
+  return res;
+}
+
+nlohmann::json CausalLensService::jacobian_grid_to_json(const JacobianGridResult& res) {
+  json cells_arr = json::array();
+  for (const auto& c : res.cells) {
+    json tk = json::array();
+    for (const auto& t : c.top_k) {
+      tk.push_back({{"id", t.id}, {"text", sanitize_utf8(t.text)}, {"prob", t.prob}, {"logit", t.logit}});
+    }
+    cells_arr.push_back({
+        {"layer", c.layer},
+        {"pos", c.pos},
+        {"entropy", c.entropy},
+        {"top_k", std::move(tk)},
+    });
+  }
+  return json{
+      {"ok", res.ok},
+      {"error", sanitize_utf8(res.error)},
+      {"model_id", res.model_id},
+      {"lens_requested", res.lens_requested},
+      {"lens_used", res.lens_used},
+      {"has_jacobian_pack", res.has_jacobian_pack},
+      {"hub_strip", res.hub_strip},
+      {"run_id", res.run_id},
+      {"n_prompt", res.n_prompt},
+      {"continuation", sanitize_utf8(res.continuation)},
+      {"token_ids", res.token_ids},
+      {"tokens", sanitize_vec(res.token_texts)},
+      {"layers", res.layers},
+      {"layer_labels", sanitize_vec(res.layer_labels)},
+      {"depth_bands", sanitize_vec(res.depth_bands)},
+      {"cells", std::move(cells_arr)},
+      {"gen_ms", res.gen_ms},
+      {"elapsed_ms", res.elapsed_ms},
+  };
+}
+
+nlohmann::json CausalLensService::jacobian_rank_to_json(const JacobianRankResult& res) {
+  return json{
+      {"ok", res.ok},
+      {"error", sanitize_utf8(res.error)},
+      {"token_id", res.token_id},
+      {"token_text", sanitize_utf8(res.token_text)},
+      {"num_layers", res.num_layers},
+      {"num_pos", res.num_pos},
+      {"ranks", res.ranks},
+      {"probs", res.probs},
+      {"elapsed_ms", res.elapsed_ms},
+  };
+}
+
+nlohmann::json CausalLensService::jacobian_cell_reads_to_json(const JacobianCellReadsResult& res) {
+  json srcs = json::array();
+  for (const auto& s : res.sources) {
+    srcs.push_back({
+        {"pos", s.pos},
+        {"text", sanitize_utf8(s.token_text)},
+        {"is_self", s.is_self},
+        {"share", s.share},
+        {"norm", s.norm},
+        {"carries", sanitize_vec(s.carries)},
+    });
+  }
+  return json{
+      {"ok", res.ok},
+      {"error", sanitize_utf8(res.error)},
+      {"model_id", res.model_id},
+      {"layer", res.layer},
+      {"pos", res.pos},
+      {"pos_text", sanitize_utf8(res.pos_text)},
+      {"scope", res.scope},
+      {"method", res.method},
+      {"depth_band", res.depth_band},
+      {"write_strength", res.write_strength},
+      {"self_share", res.self_share},
+      {"sources", std::move(srcs)},
+      {"elapsed_ms", res.elapsed_ms},
+  };
+}
+
+nlohmann::json CausalLensService::jacobian_tokenize_to_json(const JacobianTokenizeResult& res) {
+  json arr = json::array();
+  for (const auto& c : res.candidates) {
+    arr.push_back({{"id", c.id}, {"text", sanitize_utf8(c.text)}, {"n_pieces", c.n_pieces}});
+  }
+  return json{
+      {"ok", res.ok},
+      {"error", sanitize_utf8(res.error)},
+      {"candidates", std::move(arr)},
   };
 }
 

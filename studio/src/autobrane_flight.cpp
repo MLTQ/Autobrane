@@ -1,11 +1,16 @@
 #include "autobrane_flight.h"
+#include "attractor_poincare.h"
 #include "brane_palette.h"
+#include "concept_brane.h"
+#include "mapper_reeb.h"
+#include "thick_brane.h"
 #ifndef DIRECT_XENOBRANE_SOURCE
 #include "tap_scope.h"
 #endif
 
 #include <QCursor>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -17,6 +22,7 @@
 #include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSet>
 #include <QUrl>
 #include <QVariantMap>
 #include <QWheelEvent>
@@ -25,6 +31,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <thread>
 #include <unordered_map>
 
 namespace {
@@ -191,6 +198,49 @@ inline void shadeFidelityVertex(float hAct, float fid, float nx, float ny, float
     outB = clampf(bb * lit + spec * 0.92f, 0.f, 1.f);
 }
 
+// Operational Sheafbrane Mating Honesty color scale:
+// < 0.38 = crimson Potemkin fracture, ~0.52 = amber shear zone, >= 0.70 = coherent emerald mating.
+inline void matingHonestyColor(float h, float &r, float &g, float &b) {
+    const float v = clampf(h, 0.f, 1.f);
+    if (v < 0.52f) {
+        const float t = clampf((v - 0.30f) / 0.22f, 0.f, 1.f);
+        r = 0.88f + (0.96f - 0.88f) * t;
+        g = 0.11f + (0.62f - 0.11f) * t;
+        b = 0.28f + (0.04f - 0.28f) * t;
+    } else {
+        const float t = clampf((v - 0.52f) / 0.20f, 0.f, 1.f);
+        r = 0.96f + (0.06f - 0.96f) * t;
+        g = 0.62f + (0.76f - 0.62f) * t;
+        b = 0.04f + (0.52f - 0.04f) * t;
+    }
+}
+
+inline QColor matingHonestyQColor(float h) {
+    float r = 0.f, g = 0.f, b = 0.f;
+    matingHonestyColor(h, r, g, b);
+    return QColor::fromRgbF(r, g, b);
+}
+
+inline void shadeMatingVertex(float hAct, float h, float nx, float ny, float nz,
+                              float &outR, float &outG, float &outB) {
+    if (nz < 0.f) {
+        nx = -nx; ny = -ny; nz = -nz;
+    }
+    const float invN = 1.f / std::max(1e-6f, std::sqrt(nx * nx + ny * ny + nz * nz));
+    nx *= invN; ny *= invN; nz *= invN;
+
+    const float d1 = std::max(0.f, nx * -0.4259f + ny * 0.7382f + nz * 0.5205f);
+    const float nh = std::max(0.f, nx * -0.2512f + ny * 0.4354f + nz * 0.8652f);
+    const float spec = std::pow(nh, 20.f) * 0.18f;
+
+    float br = 0.f, bg = 0.f, bb = 0.f;
+    matingHonestyColor(h, br, bg, bb);
+    const float lit = 0.36f + 0.68f * d1 + smoothstepf(0.45f, 1.0f, hAct) * 0.22f;
+    outR = clampf(br * lit + spec * 0.90f, 0.f, 1.f);
+    outG = clampf(bg * lit + spec * 0.92f, 0.f, 1.f);
+    outB = clampf(bb * lit + spec * 0.92f, 0.f, 1.f);
+}
+
 void computeExactKnnFidelity(const float *uXeno, const float *cU3, int C, int K,
                              std::vector<float> &outFid, float &outMean) {
     outFid.assign(static_cast<std::size_t>(std::max(0, C)), 0.f);
@@ -335,9 +385,11 @@ AutobraneFlightItem::AutobraneFlightItem(QQuickItem *parent)
     m_coarseCan.assign(kCoarseGrid, 0.f);
     m_coarseAct.assign(kCoarseGrid, 0.f);
     m_coarseFid.assign(kCoarseGrid, 0.f);
+    m_coarseMating.assign(kCoarseGrid, 0.f);
     m_curZCan.assign(kNGrid, 0.f);
     m_curZAct.assign(kNGrid, 0.f);
     m_curZFid.assign(kNGrid, 0.f);
+    m_curZMating.assign(kNGrid, 0.f);
 
     m_peakDwellTimer.setSingleShot(true);
     connect(&m_peakDwellTimer, &QTimer::timeout, this, &AutobraneFlightItem::firePeakDecodeNow);
@@ -362,6 +414,7 @@ AutobraneFlightItem::~AutobraneFlightItem() {
     abortReply(m_extractReply);
     abortReply(m_lockReply);
     abortReply(m_branchReply);
+    abortReply(m_superSelfieReply);
 }
 
 void AutobraneFlightItem::initUnitGrids() {
@@ -511,7 +564,7 @@ void AutobraneFlightItem::setGenerationBusy(bool v) {
             m_tokenListDirty = false;
             rebuildTokenList();
         }
-        if (m_liveFrameDirty && m_liveFollow && !m_playingFlight) {
+        if ((m_liveFrameDirty || (m_fullStack && numTaps() > 4)) && m_liveFollow && !m_playingFlight) {
             m_liveFrameDirty = false;
             syncFrame(true);
             update();
@@ -532,8 +585,10 @@ void AutobraneFlightItem::setModelKey(const QString &key) {
     if (m_modelKey == k) return;
     probes()->reset();
     m_modelKey = k;
+    discoverSiblingPacks();
     m_fbDirty = true;
     emit modelKeyChanged();
+    emit packChanged();
     update();
 }
 
@@ -583,10 +638,33 @@ double AutobraneFlightItem::meanLayoutFidelity() const {
     return (m_pack && m_pack->hasLayoutFidelity) ? double(m_pack->meanLayoutFidelity) : -1.0;
 }
 
+double AutobraneFlightItem::meanMatingHonesty() const {
+    return (m_pack && m_pack->hasMatingHonesty) ? double(m_pack->meanMatingHonesty) : -1.0;
+}
+
+bool AutobraneFlightItem::hasMatingHonesty() const {
+    return m_pack && m_pack->hasMatingHonesty;
+}
+
+QString AutobraneFlightItem::braneKind() const {
+    return m_pack ? m_pack->braneKind : QStringLiteral("static_anchor");
+}
+
 void AutobraneFlightItem::setShowFidelityOverlay(bool v) {
     if (m_showFidelityOverlay == v) return;
     m_showFidelityOverlay = v;
+    if (m_showFidelityOverlay) m_showMatingOverlay = false;
     if (m_showFidelityOverlay && m_fidelityDirty) rebuildFidelityGrid();
+    m_fbDirty = true;
+    emit displayChanged();
+    update();
+}
+
+void AutobraneFlightItem::setShowMatingOverlay(bool v) {
+    if (m_showMatingOverlay == v) return;
+    m_showMatingOverlay = v;
+    if (m_showMatingOverlay) m_showFidelityOverlay = false;
+    if (m_showMatingOverlay && m_matingDirty) rebuildMatingGrid();
     m_fbDirty = true;
     emit displayChanged();
     update();
@@ -751,6 +829,7 @@ void AutobraneFlightItem::buildPreviewAtlas() {
 
     // Seed a rich 16-token preview cortical trajectory so solid terrain, L±1 ghosts, full stack, pillar & mind reader are live!
     probes()->reset();
+    m_deferredTaps.clear();
     m_steps.clear();
     static const char *kPreviewToks[16] = {
         "[THINK]", "Consider", "orthogonal", "Procrustes", "manifolds", "across",
@@ -933,6 +1012,52 @@ void AutobraneFlightItem::loadPackFile() {
         }
     }
 
+    // Optional Operational Sheafbrane Mating Honesty & Sheaf Ghost metadata
+    pk->braneKind = meta.value("brane_kind").toString(QStringLiteral("static_anchor"));
+    auto decodeU8Range = [&](const QString &key, float lo, float hi) -> std::vector<float> {
+        std::vector<float> out;
+        if (!meta.contains(key) || !meta.value(key).isString()) return out;
+        const QByteArray raw = QByteArray::fromBase64(meta.value(key).toString().toLatin1());
+        if (static_cast<std::size_t>(raw.size()) < C) return out;
+        out.resize(C);
+        const float span = hi - lo;
+        for (std::size_t i = 0; i < C; ++i) {
+            out[i] = lo + (float(static_cast<std::uint8_t>(raw[int(i)])) / 255.0f) * span;
+        }
+        return out;
+    };
+    auto decodeI16Unit = [&](const QString &key) -> std::vector<float> {
+        std::vector<float> out;
+        if (!meta.contains(key) || !meta.value(key).isString()) return out;
+        const QByteArray raw = QByteArray::fromBase64(meta.value(key).toString().toLatin1());
+        if (static_cast<std::size_t>(raw.size()) < C * 2) return out;
+        out.resize(C);
+        for (std::size_t i = 0; i < C; ++i) {
+            const std::uint16_t u =
+                static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[int(2 * i)])) |
+                (static_cast<std::uint16_t>(static_cast<std::uint8_t>(raw[int(2 * i + 1)])) << 8);
+            out[i] = clampf(float(static_cast<std::int16_t>(u)) / 32767.0f, -1.f, 1.f);
+        }
+        return out;
+    };
+    pk->matingHonesty = decodeU8Range(QStringLiteral("mating_honesty_u8_b64"), 0.f, 1.f);
+    pk->antiEchoLift = decodeU8Range(QStringLiteral("anti_echo_u8_b64"), 0.f, 2.f);
+    pk->sheafGluing = decodeU8Range(QStringLiteral("sheaf_gluing_u8_b64"), -1.f, 1.f);
+    pk->opXenoAlignment = decodeU8Range(QStringLiteral("op_xeno_u8_b64"), -1.f, 1.f);
+    pk->sheafGhostLon = decodeI16Unit(QStringLiteral("sheaf_ghost_lon_i16_b64"));
+    pk->sheafGhostLat = decodeI16Unit(QStringLiteral("sheaf_ghost_lat_i16_b64"));
+    pk->hasSheafGhosts = (pk->sheafGhostLon.size() == C && pk->sheafGhostLat.size() == C);
+    if (pk->matingHonesty.size() == C) {
+        pk->hasMatingHonesty = true;
+        double sumH = 0.0;
+        for (float v : pk->matingHonesty) sumH += double(v);
+        pk->meanMatingHonesty = float(sumH / double(C));
+    }
+    if (meta.contains("mean_mating_honesty") && meta.value("mean_mating_honesty").isDouble()) {
+        const double mh = meta.value("mean_mating_honesty").toDouble(-1.0);
+        if (mh >= 0.0) pk->meanMatingHonesty = clampf(float(mh), 0.f, 1.f);
+    }
+
     // Optional tap_labels array (backward-compatible fallback to "D{d}·L{tapBlocks[d]}")
     const QJsonArray lblArr = meta.value("tap_labels").toArray();
     pk->tapLabels.reserve(int(T));
@@ -964,10 +1089,23 @@ void AutobraneFlightItem::loadPackFile() {
 
     const QJsonArray carr = meta.value("concepts").toArray();
     pk->concepts.resize(C);
+    const bool isNativeSaePack = (pk->braneKind == QStringLiteral("native_sae"));
     for (std::size_t i = 0; i < C; ++i) {
         const auto obj = (int(i) < carr.size()) ? carr[int(i)].toObject() : QJsonObject{};
-        pk->concepts[i].name = obj.value("n").toString(QString("Concept %1").arg(i));
-        pk->concepts[i].fullName = obj.value("fn").toString(pk->concepts[i].name);
+        QString rawName = obj.value("n").toString(QString("Concept %1").arg(i));
+        pk->concepts[i].fullName = obj.value("fn").toString(rawName);
+        pk->concepts[i].prompt = obj.value("p").toString();
+        // Clean legacy "in → out" dual arrow labels into crisp single-concept badges on canvas
+        // while keeping the complete "in → out (SAE L.. F#..)" + corpus snippet in fullName & prompt!
+        if (isNativeSaePack && !rawName.startsWith(QStringLiteral("ξ["))) {
+            const int arrowIdx = rawName.indexOf(QStringLiteral(" → "));
+            if (arrowIdx > 0) {
+                const QString rhs = rawName.mid(arrowIdx + 3).trimmed();
+                const QString lhs = rawName.left(arrowIdx).trimmed();
+                rawName = (rhs.size() >= 3) ? rhs : ((lhs.size() >= 3) ? lhs : rhs);
+            }
+        }
+        pk->concepts[i].name = rawName;
         const QJsonValue dVal = obj.value("d");
         if (dVal.isDouble()) {
             const int di = dVal.toInt(-1);
@@ -1037,6 +1175,7 @@ void AutobraneFlightItem::loadPackFile() {
     m_liveFrameDirty = false;
     m_tokenListDirty = false;
     probes()->reset();
+    m_deferredTaps.clear();
     m_steps.clear();
     m_flightTokens.clear();
     m_lastIngestedPos = -1;
@@ -1081,11 +1220,21 @@ void AutobraneFlightItem::loadPackFile() {
     m_curRes.assign(C, 0.f);
     m_rawSims.assign(C, 0.f);
     m_tmpSims.assign(C, 0.f);
-    // Start right at the model's mid-depth semantic apex
-    m_depthT = std::clamp(double(semanticAnchorTap()), 0.0, double(std::max(0, pk->numTaps - 1)));
+    m_layerFlowCacheTap = -1;
+    m_layerFlowCacheM.clear();
+    m_layerFlowCacheB.clear();
+    discoverSiblingPacks();
+    loadSaeEncoderForPack();
+    // Start right at the SAE's trained apex layer (or mid-depth semantic apex)
+    if (m_sae) {
+        m_depthT = std::clamp(double(m_sae->apexTapIdx), 0.0, double(std::max(0, pk->numTaps - 1)));
+    } else {
+        m_depthT = std::clamp(double(semanticAnchorTap()), 0.0, double(std::max(0, pk->numTaps - 1)));
+    }
     m_kernSig = -1.f;
     m_canopyDirty = true;
     m_fidelityDirty = true;
+    m_matingDirty = true;
     m_fbDirty = true;
 
     m_statusText = QString("%1 · %2 concepts · %3D · %4L · %5")
@@ -1096,10 +1245,19 @@ void AutobraneFlightItem::loadPackFile() {
                        .arg(pk->isLiveFit ? "LIVE CORTICAL FIT" : "BOOTSTRAP");
     rebuildCanopyGrid();
     rebuildFidelityGrid();
+    rebuildMatingGrid();
+    // Auto-activate Sheaf Mating Honesty & Tear-Vector overlay whenever an Operational Sheafbrane pack is opened
+    if (pk->hasMatingHonesty) {
+        m_showMatingOverlay = true;
+        m_showFidelityOverlay = false;
+    } else {
+        m_showMatingOverlay = false;
+    }
     refreshSearchResults();
     syncFrame(true);
     emit flightTokensChanged();
     emit packChanged();
+    emit displayChanged();
     emit viewChanged();
     emit hoverChanged();
     emit sculptPinsChanged();
@@ -1266,10 +1424,19 @@ void AutobraneFlightItem::evalZToCoarse(const float *z, int kDim, std::vector<fl
     float *sims = captureTop10 ? m_rawSims.data() : m_tmpSims.data();
 
     float meanR = 0.f;
+    const int k4 = K & ~3;
     for (int i = 0; i < C; ++i) {
         const float *u = uBase + static_cast<std::size_t>(i) * static_cast<std::size_t>(KPack);
-        float dot = 0.f;
-        for (int k = 0; k < K; ++k) dot += u[k] * z[k];
+        float s0 = 0.f, s1 = 0.f, s2 = 0.f, s3 = 0.f;
+        int k = 0;
+        for (; k < k4; k += 4) {
+            s0 += u[k + 0] * z[k + 0];
+            s1 += u[k + 1] * z[k + 1];
+            s2 += u[k + 2] * z[k + 2];
+            s3 += u[k + 3] * z[k + 3];
+        }
+        float dot = (s0 + s1) + (s2 + s3);
+        for (; k < K; ++k) dot += u[k] * z[k];
         sims[i] = dot;
         meanR += dot;
     }
@@ -1368,6 +1535,42 @@ void AutobraneFlightItem::rebuildFidelityGrid() {
     upsampleBicubic(m_coarseFid, kCoarseLon, kCoarseLat, m_curZFid, kNLon, kNLat);
     for (float &v : m_curZFid) v = clampf(v, 0.f, 1.f);
     m_fidelityDirty = false;
+}
+
+void AutobraneFlightItem::rebuildMatingGrid() {
+    if (!m_pack || !m_pack->hasMatingHonesty ||
+        static_cast<int>(m_pack->matingHonesty.size()) != m_pack->numConcepts) {
+        m_coarseMating.assign(kCoarseGrid, 0.f);
+        m_curZMating.assign(kNGrid, 0.f);
+        m_matingDirty = false;
+        return;
+    }
+    ensureKernel(float(m_fmriSharpness));
+    const int C = m_pack->numConcepts;
+    m_coarseMating.assign(kCoarseGrid, 0.f);
+    if (static_cast<int>(m_kernOff.size()) == C + 1) {
+        const int *off = m_kernOff.data();
+        const int *cells = m_kernCell.data();
+        const float *kw = m_kernW.data();
+        const float *hon = m_pack->matingHonesty.data();
+        for (int p = 0; p < C; ++p) {
+            const float mv = clampf(hon[p], 0.f, 1.f);
+            const int a = off[p];
+            const int b = off[p + 1];
+            for (int m = a; m < b; ++m) {
+                m_coarseMating[static_cast<std::size_t>(cells[m])] += kw[m] * mv;
+            }
+        }
+        const float fallback = clampf(m_pack->meanMatingHonesty >= 0.f ? m_pack->meanMatingHonesty : 0.5f, 0.f, 1.f);
+        for (int g = 0; g < kCoarseGrid; ++g) {
+            const float den = m_kernDen[static_cast<std::size_t>(g)];
+            m_coarseMating[static_cast<std::size_t>(g)] =
+                (den > 1e-4f) ? clampf(m_coarseMating[static_cast<std::size_t>(g)] / den, 0.f, 1.f) : fallback;
+        }
+    }
+    upsampleBicubic(m_coarseMating, kCoarseLon, kCoarseLat, m_curZMating, kNLon, kNLat);
+    for (float &v : m_curZMating) v = clampf(v, 0.f, 1.f);
+    m_matingDirty = false;
 }
 
 float AutobraneFlightItem::sampleGrid(const std::vector<float> &grid, float lonN, float latN) const {
@@ -1500,6 +1703,7 @@ void AutobraneFlightItem::projectTapsIntoStep(const float *tapsNxH, int numTapsI
     step.outOfBrane.assign(static_cast<std::size_t>(T), -1.f);
     step.pos3.resize(static_cast<std::size_t>(T));
     step.rawH16.resize(static_cast<std::size_t>(T));
+    step.rawHNorm.assign(static_cast<std::size_t>(T), 1.f);
 
     // Project all T depth taps through closed-form Plato's Key W_PK[d]:
     //   x = unit(h) - mu_x[d]
@@ -1526,7 +1730,9 @@ void AutobraneFlightItem::projectTapsIntoStep(const float *tapsNxH, int numTapsI
             hUnit[static_cast<std::size_t>(i)] = hv;
             n2 += double(hv) * double(hv);
         }
-        const float invN = 1.f / std::max(1e-8f, float(std::sqrt(n2)));
+        const float rawNorm = std::max(1e-8f, float(std::sqrt(n2)));
+        step.rawHNorm[static_cast<std::size_t>(d)] = rawNorm;
+        const float invN = 1.f / rawNorm;
         auto &h16 = step.rawH16[static_cast<std::size_t>(d)];
         h16.resize(static_cast<std::size_t>(H));
         const float *muX = pk.muX.data() + static_cast<std::size_t>(d) * H;
@@ -1594,6 +1800,35 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         static_cast<int>(tapsNxH.size()) < numTapsIn * hiddenDim) {
         return;
     }
+
+    // When the Autobrane tab is hidden (e.g. user is chatting in Telemetry / Loader or steering
+    // in Affect Lab), NEVER run the multi-million-FLOP W_PK matrix projection synchronously on the
+    // GUI thread at 180+ tok/s! Queue the raw tap cheaply and time-slice project it on tab focus.
+    if (m_suspendRender || !isVisible()) {
+        if (!m_deferredTaps.empty()) {
+            const auto &prev = m_deferredTaps.back();
+            if (pos <= prev.pos || (isPrefill && !prev.isPrefill)) {
+                m_deferredTaps.clear();
+            }
+        }
+        DeferredTap dt;
+        dt.tapsNxH.assign(tapsNxH.begin(),
+                          tapsNxH.begin() + static_cast<std::size_t>(numTapsIn) * hiddenDim);
+        dt.numTapsIn = numTapsIn;
+        dt.hiddenDim = hiddenDim;
+        dt.tokenId = tokenId;
+        dt.tokText = tokText;
+        dt.pos = pos;
+        dt.inThinking = inThinking;
+        dt.isPrefill = isPrefill;
+        m_deferredTaps.push_back(std::move(dt));
+        constexpr std::size_t kMaxDeferred = 512;
+        if (m_deferredTaps.size() > kMaxDeferred) {
+            m_deferredTaps.pop_front();
+        }
+        return;
+    }
+
     if (!m_pack) {
         buildPreviewAtlas();
     }
@@ -1680,6 +1915,11 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
 
     if (m_liveFollow && !m_playingFlight) {
         m_playT = double(m_steps.size() - 1);
+        if (displayMode() == QStringLiteral("mapper")) {
+            // Fast path for live 3D Mapper-Reeb: skip 10K-concept terrain rasterization completely!
+            emit liveMapperStepArrived(static_cast<int>(m_steps.size()) - 1, newGenReset || firstStep);
+            return;
+        }
         if (firstStep || !m_lastFrameSyncTimer.isValid() || m_lastFrameSyncTimer.elapsed() >= 65) {
             m_liveFrameDirty = false;
             syncFrame(true);
@@ -1691,6 +1931,7 @@ void AutobraneFlightItem::ingestLiveTap(const std::vector<float> &tapsNxH, int n
         syncFrame(true);
         update();
     }
+    emit liveMapperStepArrived(static_cast<int>(m_steps.size()) - 1, newGenReset || firstStep);
 }
 
 int AutobraneFlightItem::activeLoomSegmentIdx() const {
@@ -1743,6 +1984,7 @@ bool AutobraneFlightItem::ingestLoomChainFlight(const QVariantMap &meta, const Q
     m_tokenListDirty = false;
     m_hasPreviewSteps = false;
     probes()->reset();
+    m_deferredTaps.clear();
     m_steps.clear();
     m_lastIngestedPos = -1;
     m_liveFollow = false;
@@ -2132,6 +2374,7 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     ensureKernel(float(m_fmriSharpness));
     if (m_canopyDirty) rebuildCanopyGrid();
     if (m_fidelityDirty) rebuildFidelityGrid();
+    if (m_matingDirty) rebuildMatingGrid();
 
     m_activeGhosts.clear();
 
@@ -2287,16 +2530,24 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
         const float invZ = 1.f / std::max(1e-8f, std::sqrt(zSq));
         for (int k = 0; k < K; ++k) curZ[static_cast<std::size_t>(k)] *= invZ;
     }
-    evalZToCoarse(curZ.data(), K, m_coarseAct, true);
+    const bool usedLiveSae =
+        m_useLiveSae && m_sae && !m_sculptPreviewActive &&
+        std::abs(clampedD - double(m_sae->apexTapIdx)) <= 0.55 &&
+        evalSaeSparseToCoarse(t0, t1, ut, m_sae->apexTapIdx, m_coarseAct);
+    if (!usedLiveSae) {
+        evalZToCoarse(curZ.data(), K, m_coarseAct, true);
+    }
     upsampleBicubic(m_coarseAct, kCoarseLon, kCoarseLat, m_curZAct, kNLon, kNLat);
 
     // 2. Adjacent moving Higher (L+1) & Lower (L-1) Ghost Branes — OR Full Exploded Cortical Stack!
     if (nL > 1) {
         std::vector<float> ghostZ(static_cast<std::size_t>(K), 0.f);
         if (m_fullStack) {
+            const bool fastLive = (m_generationBusy || m_playingFlight) && nL > 4;
             for (int li = 0; li < nL; ++li) {
                 if (!shouldDrawFullLayer(li)) continue;
                 const float diff = float(li) - float(clampedD);
+                if (fastLive && std::abs(diff) > 1.35f) continue;
                 GhostLayer gl;
                 gl.layerIdx = li;
                 gl.yOff = diff * effGap;
@@ -2406,9 +2657,17 @@ void AutobraneFlightItem::syncFrame(bool forceUi) {
     m_stepLabel = QString("Tok %1/%2 \"%3\" · %4 · %5")
                       .arg(t0 + 1).arg(nT).arg(tokClean).arg(curLayerLbl).arg(phaseTag);
     if (!m_top10.empty()) {
-        m_hudTitle = QString("[%1 %2] \"%3\" → Peak: %4 (cos=%5)")
-                         .arg(curLayerLbl, phaseTag, tokClean, pk.concepts[m_top10[0]].name)
-                         .arg(m_rawSims[m_top10[0]], 0, 'f', 2);
+        if (usedLiveSae && m_sae) {
+            m_hudTitle = QString("[%1 SAE k=%2 %3] \"%4\" → %5 (act=%6)")
+                             .arg(curLayerLbl)
+                             .arg(m_sae->topK)
+                             .arg(phaseTag, tokClean, pk.concepts[m_top10[0]].name)
+                             .arg(m_rawSims[m_top10[0]], 0, 'f', 2);
+        } else {
+            m_hudTitle = QString("[%1 %2] \"%3\" → Peak: %4 (cos=%5)")
+                             .arg(curLayerLbl, phaseTag, tokClean, pk.concepts[m_top10[0]].name)
+                             .arg(m_rawSims[m_top10[0]], 0, 'f', 2);
+        }
     }
 
     m_fbDirty = true;
@@ -2488,6 +2747,7 @@ void AutobraneFlightItem::setFmriSharpness(double v) {
     m_fmriSharpness = v;
     m_canopyDirty = true;
     m_fidelityDirty = true;
+    m_matingDirty = true;
     syncFrame(false);
     emit viewChanged();
     update();
@@ -2560,6 +2820,279 @@ void AutobraneFlightItem::setShowDomainLabels(bool v) {
 }
 void AutobraneFlightItem::setShowPeakLabels(bool v) {
     if (m_showPeakLabels != v) { m_showPeakLabels = v; emit viewChanged(); update(); }
+}
+void AutobraneFlightItem::setShowControlFlow(bool v) {
+    if (m_showControlFlow == v) return;
+    m_showControlFlow = v;
+    if (m_showControlFlow && m_controlFlowArrows.empty() && !m_controlFlowLayers.empty()) {
+        rebuildControlFlowField();
+    }
+    emit displayChanged();
+    update();
+}
+void AutobraneFlightItem::setControlFlowScale(double v) {
+    v = std::clamp(v, 0.0, 2.0);
+    if (std::abs(m_controlFlowScale - v) < 1e-4) return;
+    m_controlFlowScale = v;
+    emit displayChanged();
+    update();
+}
+void AutobraneFlightItem::clearControlBraneFlow() {
+    m_controlFlowLayers.clear();
+    m_controlFlowArrows.clear();
+    m_controlBraneName.clear();
+    m_showControlFlow = false;
+    m_controlFlowTapIdx = -1;
+    emit displayChanged();
+    update();
+}
+
+bool AutobraneFlightItem::loadControlBraneFlowFile(const QString &path) {
+    if (!m_pack || path.trimmed().isEmpty()) return false;
+    QFile f(path.trimmed());
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    QJsonParseError perr{};
+    const auto doc = QJsonDocument::fromJson(f.readAll(), &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject()) return false;
+
+    const QJsonObject rootObj = doc.object();
+    const auto layersArr = rootObj.value(QStringLiteral("layers")).toArray();
+    if (layersArr.isEmpty()) return false;
+
+    auto decodeF32 = [](const QJsonObject &obj, const QString &key) -> std::vector<float> {
+        const QString b64 = obj.value(key).toString();
+        if (b64.isEmpty()) return {};
+        const QByteArray raw = QByteArray::fromBase64(b64.toLatin1());
+        if (raw.isEmpty() || (raw.size() % int(sizeof(float))) != 0) return {};
+        std::vector<float> out(static_cast<std::size_t>(raw.size()) / sizeof(float));
+        std::memcpy(out.data(), raw.constData(), static_cast<std::size_t>(raw.size()));
+        return out;
+    };
+
+    const auto &pk = *m_pack;
+    const int K = pk.kDim;
+    const int H = pk.hiddenDim;
+    const int nTaps = pk.numTaps;
+    const bool isPortable = (rootObj.value(QStringLiteral("format")).toString() ==
+                             QLatin1String("xenobrane_control_brane_v1"));
+
+    // Parse layer index from tap labels (e.g. "L19" -> 19) for exact tap matching
+    std::vector<int> tapModelLayers(static_cast<std::size_t>(nTaps), 0);
+    for (int ti = 0; ti < nTaps; ++ti) {
+        int parsed = (ti < static_cast<int>(pk.tapBlocks.size())) ? pk.tapBlocks[static_cast<std::size_t>(ti)] : ti;
+        if (ti < pk.tapLabels.size()) {
+            const QString &lbl = pk.tapLabels[ti];
+            const int lpos = lbl.indexOf(QLatin1Char('L'));
+            if (lpos >= 0) {
+                int num = 0;
+                bool any = false;
+                for (int j = lpos + 1; j < lbl.size() && lbl[j].isDigit(); ++j) {
+                    num = num * 10 + (lbl[j].unicode() - '0');
+                    any = true;
+                }
+                if (any) parsed = num;
+            }
+        }
+        tapModelLayers[static_cast<std::size_t>(ti)] = parsed;
+    }
+
+    std::vector<ControlFlowLayerData> parsedLayers;
+    for (const QJsonValue &lv : layersArr) {
+        const QJsonObject lo = lv.toObject();
+        ControlFlowLayerData ld;
+        ld.layer = lo.value(isPortable ? QStringLiteral("source_layer") : QStringLiteral("layer")).toInt(-1);
+        ld.rank = std::clamp(lo.value(QStringLiteral("rank")).toInt(0), 0, 64);
+        ld.nonlinear = lo.value(QStringLiteral("nonlinear")).toBool(false);
+        ld.hasGate = lo.value(QStringLiteral("has_gate")).toBool(isPortable);
+        ld.gateB = float(lo.value(QStringLiteral("gate_b")).toDouble(0.0));
+
+        if (isPortable) {
+            if (lo.value(QStringLiteral("k_dim")).toInt(K) != K) continue;
+            ld.M1k = decodeF32(lo, QStringLiteral("M1_b64"));
+            ld.M2k = decodeF32(lo, QStringLiteral("M2_b64"));
+            ld.dk = decodeF32(lo, QStringLiteral("d_ot_b64"));
+            ld.wgk = decodeF32(lo, QStringLiteral("w_g_b64"));
+            if (static_cast<int>(ld.dk.size()) != K) ld.dk.assign(static_cast<std::size_t>(K), 0.f);
+            if (static_cast<int>(ld.wgk.size()) != K) { ld.wgk.clear(); ld.hasGate = false; }
+            parsedLayers.push_back(std::move(ld));
+            continue;
+        }
+
+        // Model-specific .cbrane.json: project (A, B_T, bias, gate_w) back into 256D Plato's Key space
+        int bestTi = 0;
+        int bestDist = 1000000;
+        for (int ti = 0; ti < nTaps; ++ti) {
+            const int d = std::abs(tapModelLayers[static_cast<std::size_t>(ti)] - ld.layer);
+            if (d < bestDist) { bestDist = d; bestTi = ti; }
+        }
+        ensureTapPinv(bestTi);
+        if (bestTi >= static_cast<int>(m_tapPinv.size()) ||
+            static_cast<int>(m_tapPinv[static_cast<std::size_t>(bestTi)].size()) != K * H ||
+            static_cast<int>(pk.wPk.size()) < (bestTi + 1) * H * K) {
+            continue;
+        }
+        const float *W = pk.wPk.data() + static_cast<std::size_t>(bestTi) * static_cast<std::size_t>(H) * K;
+        const float *Pinv = m_tapPinv[static_cast<std::size_t>(bestTi)].data();  // [K, H]
+
+        const auto A = decodeF32(lo, QStringLiteral("A_b64"));       // [R, H]
+        const auto BT = decodeF32(lo, QStringLiteral("B_T_b64"));    // [R, H]
+        const auto bias = decodeF32(lo, QStringLiteral("bias_b64")); // [H]
+        const auto cvec = decodeF32(lo, QStringLiteral("c_b64"));    // [R]
+        const auto gw = decodeF32(lo, QStringLiteral("gate_w_b64")); // [H]
+
+        const int R = (static_cast<int>(A.size()) == ld.rank * H &&
+                       static_cast<int>(BT.size()) == ld.rank * H) ? ld.rank : 0;
+        ld.rank = R;
+        if (R > 0) {
+            ld.M1k.assign(static_cast<std::size_t>(R) * K, 0.f);
+            ld.M2k.assign(static_cast<std::size_t>(K) * R, 0.f);
+            for (int r = 0; r < R; ++r) {
+                const float *ar = A.data() + static_cast<std::size_t>(r) * H;
+                const float *br = BT.data() + static_cast<std::size_t>(r) * H;
+                for (int k = 0; k < K; ++k) {
+                    const float *pkRow = Pinv + static_cast<std::size_t>(k) * H;
+                    float s1 = 0.f;
+                    float s2 = 0.f;
+                    for (int h = 0; h < H; ++h) {
+                        s1 += ar[h] * pkRow[h];
+                        s2 += br[h] * W[static_cast<std::size_t>(h) * K + k];
+                    }
+                    ld.M1k[static_cast<std::size_t>(r) * K + k] = s1;
+                    ld.M2k[static_cast<std::size_t>(k) * R + r] = s2;
+                }
+            }
+            if (static_cast<int>(cvec.size()) == R) ld.ck = cvec;
+        }
+        ld.dk.assign(static_cast<std::size_t>(K), 0.f);
+        if (static_cast<int>(bias.size()) == H) {
+            for (int k = 0; k < K; ++k) {
+                float s = 0.f;
+                for (int h = 0; h < H; ++h) s += bias[static_cast<std::size_t>(h)] * W[static_cast<std::size_t>(h) * K + k];
+                ld.dk[static_cast<std::size_t>(k)] = s;
+            }
+        }
+        if (ld.hasGate && static_cast<int>(gw.size()) == H) {
+            ld.wgk.assign(static_cast<std::size_t>(K), 0.f);
+            for (int k = 0; k < K; ++k) {
+                const float *pkRow = Pinv + static_cast<std::size_t>(k) * H;
+                float s = 0.f;
+                for (int h = 0; h < H; ++h) s += gw[static_cast<std::size_t>(h)] * pkRow[h];
+                ld.wgk[static_cast<std::size_t>(k)] = s;
+            }
+        } else {
+            ld.hasGate = false;
+        }
+        parsedLayers.push_back(std::move(ld));
+    }
+
+    if (parsedLayers.empty()) return false;
+    m_controlFlowLayers = std::move(parsedLayers);
+    m_controlBraneName = rootObj.value(QStringLiteral("name")).toString(QFileInfo(path).baseName());
+    if (rootObj.contains(QStringLiteral("scale"))) {
+        m_controlFlowScale = std::clamp(rootObj.value(QStringLiteral("scale")).toDouble(0.45), 0.0, 2.0);
+    }
+    m_showControlFlow = true;
+    m_controlFlowTapIdx = -1;
+    rebuildControlFlowField();
+    emit displayChanged();
+    update();
+    return true;
+}
+
+void AutobraneFlightItem::rebuildControlFlowField() {
+    m_controlFlowArrows.clear();
+    if (!m_pack || m_controlFlowLayers.empty()) return;
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    const int K = pk.kDim;
+    if (C <= 0 || K <= 0 || static_cast<int>(pk.uXeno.size()) < C * K) return;
+
+    const int nL = std::max(1, pk.numTaps);
+    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, nL - 1);
+    m_controlFlowTapIdx = dIdx;
+
+    // Select Control-Brane layer closest to active depth tap
+    const int li = std::clamp(
+        int(std::lround(double(dIdx) * double(m_controlFlowLayers.size() - 1) / double(std::max(1, nL - 1)))),
+        0, static_cast<int>(m_controlFlowLayers.size()) - 1);
+    const auto &ld = m_controlFlowLayers[static_cast<std::size_t>(li)];
+
+    // Stratified landmark grid (~120 concepts evenly spread across the 2.5D brane)
+    const int nLm = std::min<int>(128, static_cast<int>(m_attrLandmarks.size()));
+    if (nLm <= 4) return;
+    std::vector<int> gridIds;
+    gridIds.reserve(static_cast<std::size_t>(nLm));
+    const int lmStep = std::max(1, static_cast<int>(m_attrLandmarks.size()) / nLm);
+    for (int idx = 0; idx < static_cast<int>(m_attrLandmarks.size()) && static_cast<int>(gridIds.size()) < nLm;
+         idx += lmStep) {
+        gridIds.push_back(m_attrLandmarks[static_cast<std::size_t>(idx)]);
+    }
+
+    std::vector<float> u(static_cast<std::size_t>(std::max(1, ld.rank)), 0.f);
+    std::vector<float> dz(static_cast<std::size_t>(K), 0.f);
+    float maxMag = 1e-6f;
+
+    for (int cid : gridIds) {
+        const float *z = pk.uXeno.data() + static_cast<std::size_t>(cid) * K;
+        for (int r = 0; r < ld.rank; ++r) {
+            const float *m1r = ld.M1k.data() + static_cast<std::size_t>(r) * K;
+            float acc = (r < static_cast<int>(ld.ck.size())) ? ld.ck[static_cast<std::size_t>(r)] : 0.f;
+            for (int k = 0; k < K; ++k) acc += m1r[k] * z[k];
+            if (ld.nonlinear) acc = acc / (1.f + std::exp(-acc));
+            u[static_cast<std::size_t>(r)] = acc;
+        }
+        float gate = 1.f;
+        if (ld.hasGate && static_cast<int>(ld.wgk.size()) == K) {
+            float gLogit = ld.gateB;
+            for (int k = 0; k < K; ++k) gLogit += ld.wgk[static_cast<std::size_t>(k)] * z[k];
+            gate = 1.f / (1.f + std::exp(-std::clamp(gLogit, -12.f, 12.f)));
+        }
+        float norm2 = 0.f;
+        for (int k = 0; k < K; ++k) {
+            float v = (k < static_cast<int>(ld.dk.size())) ? ld.dk[static_cast<std::size_t>(k)] : 0.f;
+            for (int r = 0; r < ld.rank; ++r) {
+                v += ld.M2k[static_cast<std::size_t>(k) * ld.rank + r] * u[static_cast<std::size_t>(r)];
+            }
+            v *= gate;
+            dz[static_cast<std::size_t>(k)] = v;
+            norm2 += v * v;
+        }
+        const float mag = std::sqrt(norm2);
+        if (mag < 1e-6f) continue;
+        maxMag = std::max(maxMag, mag);
+
+        // Project 256D displacement dz into local tangent flow on the 2.5D concept atlas
+        const float lon0 = pk.lon[static_cast<std::size_t>(cid)];
+        const float lat0 = pk.lat[static_cast<std::size_t>(cid)];
+        float sumDLon = 0.f, sumDLat = 0.f, sumW = 0.f;
+        for (int oid : gridIds) {
+            if (oid == cid) continue;
+            const float *zo = pk.uXeno.data() + static_cast<std::size_t>(oid) * K;
+            float gain = 0.f;
+            for (int k = 0; k < K; ++k) gain += zo[k] * dz[static_cast<std::size_t>(k)];
+            if (gain <= 0.f) continue;
+            float dl = pk.lon[static_cast<std::size_t>(oid)] - lon0;
+            if (dl > 1.f) dl -= 2.f;
+            if (dl < -1.f) dl += 2.f;
+            const float da = pk.lat[static_cast<std::size_t>(oid)] - lat0;
+            const float dist2 = dl * dl + da * da;
+            const float w = gain * gain * std::exp(-dist2 * 1.6f);
+            sumDLon += w * dl;
+            sumDLat += w * da;
+            sumW += w;
+        }
+        if (sumW < 1e-8f) continue;
+        float vx = sumDLon / sumW;
+        float vy = sumDLat / sumW;
+        const float vlen = std::hypot(vx, vy);
+        if (vlen < 1e-5f) continue;
+        vx /= vlen;
+        vy /= vlen;
+        m_controlFlowArrows.push_back(ControlFlowArrow{lon0, lat0, vx, vy, mag, gate});
+    }
+    for (auto &a : m_controlFlowArrows) {
+        a.mag = std::clamp(a.mag / maxMag, 0.15f, 1.0f);
+    }
 }
 void AutobraneFlightItem::setAutoSpin(bool v) {
     if (m_autoSpin != v) { m_autoSpin = v; emit viewChanged(); update(); }
@@ -2681,6 +3214,7 @@ void AutobraneFlightItem::clearFlight() {
     m_tokenListDirty = false;
     m_hasPreviewSteps = false;
     probes()->reset();
+    m_deferredTaps.clear();
     m_steps.clear();
     m_lastIngestedPos = -1;
     m_playingFlight = false;
@@ -2708,11 +3242,16 @@ void AutobraneFlightItem::clearFlight() {
 }
 
 void AutobraneFlightItem::tickAnimation() {
-    if (!isVisible()) return;
+    if (!isVisible() || m_suspendRender) return;
     constexpr double dt = 0.016;
     m_animSec += dt;
     bool needUpdate = false;
     bool dirtyFrame = false;
+
+    if (!m_deferredTaps.empty()) {
+        flushDeferredTaps(10);
+        needUpdate = true;
+    }
 
     const double maxD = double(std::max(0, numTaps() - 1));
 
@@ -2777,14 +3316,14 @@ void AutobraneFlightItem::tickAnimation() {
         m_fbDirty = true;
         needUpdate = true;
     }
-    if (!needUpdate) {
-        const bool hasPulse = (m_pinnedConceptId >= 0 || m_hoverSurfaceValid || m_sidebarHoverId >= 0 ||
-                               !m_sculptPins.empty() || !m_causalNodes.empty() ||
-                               (m_showRibbon && !m_steps.empty()));
-        // Keep pulsing rings smooth at ~30 FPS (or ~20 FPS while generating) without saturating CPU!
+    if (!needUpdate && !m_dragging && !m_rightDragging) {
+        const bool hasPulse = (m_pinnedConceptId >= 0 || m_sidebarHoverId >= 0 ||
+                               !m_sculptPins.empty() ||
+                               (m_generationBusy && m_showRibbon && !m_steps.empty()));
+        // Keep pulsing rings smooth without burning idle CPU after generation finishes!
         if (hasPulse) {
             const int tickPhase = int(std::round(m_animSec / dt));
-            const int stride = m_generationBusy ? 3 : 2;
+            const int stride = m_generationBusy ? 4 : 6;
             if ((tickPhase % stride) == 0) needUpdate = true;
         }
     }
@@ -2867,9 +3406,12 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
             }
         }
     }
+    const bool interactiveDrag = (m_dragging || m_rightDragging);
     std::memcpy(bits, m_backdrop.data(), nPix * sizeof(std::uint32_t));
     std::fill(m_zbuf.begin(), m_zbuf.end(), -1e9f);
-    std::fill(m_pickValid.begin(), m_pickValid.end(), std::uint8_t(0));
+    if (!interactiveDrag) {
+        std::fill(m_pickValid.begin(), m_pickValid.end(), std::uint8_t(0));
+    }
     if (!m_pack) return;
 
     struct Vtx {
@@ -2885,7 +3427,9 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
     const float cyaw = std::cos(float(m_yaw)), syaw = std::sin(float(m_yaw));
     const float cpitch = std::cos(float(m_pitch)), spitch = std::sin(float(m_pitch));
     constexpr float kSphH = kActiveHScale * 0.62f;
-    const bool useFidShade = m_showFidelityOverlay && m_pack->hasLayoutFidelity &&
+    const bool useMatingShade = m_showMatingOverlay && m_pack->hasMatingHonesty &&
+                                static_cast<int>(m_curZMating.size()) == kNGrid;
+    const bool useFidShade = !useMatingShade && m_showFidelityOverlay && m_pack->hasLayoutFidelity &&
                              static_cast<int>(m_curZFid.size()) == kNGrid;
     const auto braneProf = BranePalette::profileFor(m_modelKey, light);
 
@@ -2944,7 +3488,9 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
             v.h = zb;
             v.lonN = lonN;
             v.latN = latN;
-            if (useFidShade) {
+            if (useMatingShade) {
+                shadeMatingVertex(zb, m_curZMating[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
+            } else if (useFidShade) {
                 shadeFidelityVertex(zb, m_curZFid[static_cast<std::size_t>(g)], nx1, nry, nrz, v.r, v.g, v.b);
             } else {
                 BranePalette::shadeVertex3D(braneProf, zb, nx1, nry, nrz, light, v.r, v.g, v.b);
@@ -2998,9 +3544,11 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
                 const float z = w0 * a.rz + w1 * b.rz + w2 * c.rz;
                 if (z <= zrow[x]) continue;
                 zrow[x] = z;
-                plonRow[x] = w0 * a.lonN + w1 * b.lonN + w2 * c.lonN;
-                platRow[x] = w0 * a.latN + w1 * b.latN + w2 * c.latN;
-                pvalRow[x] = 1;
+                if (!interactiveDrag) {
+                    plonRow[x] = w0 * a.lonN + w1 * b.lonN + w2 * c.lonN;
+                    platRow[x] = w0 * a.latN + w1 * b.latN + w2 * c.latN;
+                    pvalRow[x] = 1;
+                }
 
                 const float ph = w0 * a.h + w1 * b.h + w2 * c.h;
                 float fr = w0 * a.r + w1 * b.r + w2 * c.r;
@@ -3017,12 +3565,15 @@ void AutobraneFlightItem::rasterizeTerrain(int W, int H, float wEase) {
         }
     };
 
-    for (int j = 0; j < kNLat - 1; ++j) {
-        for (int i = 0; i < kNLon - 1; ++i) {
+    const int step = (interactiveDrag && nPix > 320000) ? 2 : 1;
+    for (int j = 0; j < kNLat - 1; j += step) {
+        const int j1 = std::min(kNLat - 1, j + step);
+        for (int i = 0; i < kNLon - 1; i += step) {
+            const int i1 = std::min(kNLon - 1, i + step);
             const int a = j * kNLon + i;
-            const int b = a + 1;
-            const int c = a + kNLon;
-            const int d = c + 1;
+            const int b = j * kNLon + i1;
+            const int c = j1 * kNLon + i;
+            const int d = j1 * kNLon + i1;
             drawTri(verts[a], verts[c], verts[b]);
             drawTri(verts[b], verts[c], verts[d]);
         }
@@ -4030,7 +4581,26 @@ void AutobraneFlightItem::addSculptPinFromConcept(int conceptId, double initialS
     const float *u = pk.uXeno.data() + static_cast<std::size_t>(conceptId) * K;
     std::memcpy(zVec.data(), u, static_cast<std::size_t>(K) * sizeof(float));
 
-    std::vector<float> steerVec = buildContrastiveVecFromZ(zVec.data(), K);
+    std::vector<float> steerVec;
+    bool usedExactSaeDec = false;
+    if (m_sae && conceptId >= 0 && conceptId < m_sae->M && m_sae->H == pk.hiddenDim &&
+        m_sae->wDecBf16.size() == static_cast<std::size_t>(m_sae->M) * static_cast<std::size_t>(m_sae->H)) {
+        steerVec.resize(static_cast<std::size_t>(pk.hiddenDim));
+        const std::uint16_t *row = m_sae->wDecBf16.data() + static_cast<std::size_t>(conceptId) * pk.hiddenDim;
+        double sq = 0.0;
+        for (int i = 0; i < pk.hiddenDim; ++i) {
+            std::uint32_t u = static_cast<std::uint32_t>(row[i]) << 16;
+            float f = 0.f;
+            std::memcpy(&f, &u, sizeof(float));
+            steerVec[static_cast<std::size_t>(i)] = f;
+            sq += double(f) * double(f);
+        }
+        const float inv = 1.f / std::max(1e-8f, float(std::sqrt(sq)));
+        for (float &v : steerVec) v *= inv;
+        usedExactSaeDec = true;
+    } else {
+        steerVec = buildContrastiveVecFromZ(zVec.data(), K);
+    }
     if (static_cast<int>(steerVec.size()) != pk.hiddenDim) return;
 
     const auto &c = pk.concepts[static_cast<std::size_t>(conceptId)];
@@ -4048,12 +4618,14 @@ void AutobraneFlightItem::addSculptPinFromConcept(int conceptId, double initialS
     pin.color = col;
     pin.strength = str;
     pin.locked = false;
-    pin.hasNativeVec = false;
+    pin.hasNativeVec = usedExactSaeDec;
     pin.zVec = std::move(zVec);
     pin.steerVec = std::move(steerVec);
     m_sculptPins.push_back(std::move(pin));
     m_sculptPreviewActive = true;
-    m_sculptStatus = QString("Sculpt handle on \"%1\" (W_PK^+) · drag 3D orb ↑/↓").arg(c.name.left(28));
+    m_sculptStatus = usedExactSaeDec
+                         ? QString("Exact SAE decoder pin on \"%1\" · drag 3D orb ↑/↓ to steer/ablate").arg(c.name.left(28))
+                         : QString("Sculpt handle on \"%1\" (W_PK^+) · drag 3D orb ↑/↓").arg(c.name.left(28));
     syncFrame(true);
     emit sculptPinsChanged();
     emit sculptChanged();
@@ -5121,17 +5693,27 @@ void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
             const float fv = pk.layoutFidelity[static_cast<std::size_t>(top.conceptId)];
             fidSuffix = QString("  ·  15-NN fid %1%").arg(int(std::round(clampf(fv, 0.f, 1.f) * 100.f)));
         }
-        if (probing()) {
+        if (m_clickToMine) {
+            m_hoverText = tr("Click-to-Mine (%1, %2)  ·  h %3%  ·  Click to extract & pin concept")
+                              .arg(m_hoverLon, 0, 'f', 2)
+                              .arg(m_hoverLat, 0, 'f', 2)
+                              .arg(int(std::round(clampf(localPeakH, 0.f, 1.f) * 100.f)));
+        } else if (probing()) {
             m_hoverText = tr("SelfIE probe (%1, %2)  ·  near %3  ·  Click to sample point")
                               .arg(m_hoverLon, 0, 'f', 2)
                               .arg(m_hoverLat, 0, 'f', 2)
                               .arg(c.name);
         } else if (hasLive) {
-            m_hoverText = QString("%1  ·  %2  ·  cos %3%4  ·  spike %5%%6  ·  Alt+Click: SelfIE")
-                              .arg(c.fullName, c.domain, top.cosVal >= 0.f ? "+" : "")
+            const QString ctxBit = (!c.prompt.isEmpty() && pk.braneKind == QStringLiteral("native_sae"))
+                                       ? QString("  ·  %1").arg(c.prompt.left(72))
+                                       : QString();
+            m_hoverText = QString("%1  ·  %2  ·  %3 %4%5  ·  spike %6%%7%8  ·  Shift+Click: Steer")
+                              .arg(c.fullName, c.domain,
+                                   useLiveSae() ? QStringLiteral("act") : QStringLiteral("cos"),
+                                   top.cosVal >= 0.f ? "+" : "")
                               .arg(top.cosVal, 0, 'f', 3)
                               .arg(int(std::round(clampf(localPeakH, 0.f, 1.f) * 100.f)))
-                              .arg(fidSuffix);
+                              .arg(fidSuffix, ctxBit);
             const int stepIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
             const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
             schedulePeakDecode(stepIdx, dIdx, top.conceptId, localPeakH, m_hoverSpikes, /*immediate=*/false);
@@ -5140,10 +5722,13 @@ void AutobraneFlightItem::updateSurfaceHover(bool triggerRepaint) {
             m_peakDwellTimer.stop();
             m_dwellTargetKey.clear();
             m_activePeakKey.clear();
-            m_hoverText = QString("%1  ·  %2  ·  density %3%%4")
+            const QString ctxBit = (!c.prompt.isEmpty() && pk.braneKind == QStringLiteral("native_sae"))
+                                       ? QString("  ·  %1").arg(c.prompt.left(72))
+                                       : QString();
+            m_hoverText = QString("%1  ·  %2  ·  density %3%%4%5")
                               .arg(c.fullName, c.domain)
                               .arg(int(std::round(clampf(top.cosVal, 0.f, 1.f) * 100.f)))
-                              .arg(fidSuffix);
+                              .arg(fidSuffix, ctxBit);
         }
     } else {
         m_peakDwellTimer.stop();
@@ -5346,19 +5931,34 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     const QString scoreTxt = hasLive
                                  ? QString("%1%2").arg(primaryVal >= 0.f ? "+" : "").arg(primaryVal, 0, 'f', 3)
                                  : QString("%1%").arg(int(std::round(clampf(primaryVal, 0.f, 1.f) * 100.f)));
+    const bool hasConceptMating = pk.hasMatingHonesty &&
+                                  primaryId < static_cast<int>(pk.matingHonesty.size());
+    const float conceptHon = hasConceptMating ? pk.matingHonesty[static_cast<std::size_t>(primaryId)] : -1.f;
+    const QString sheafTxt =
+        hasConceptMating
+            ? QString("Sheaf %1% · Lift %2 · Glue %3 · OpX %4")
+                  .arg(int(std::round(clampf(conceptHon, 0.f, 1.f) * 100.f)))
+                  .arg(primaryId < static_cast<int>(pk.antiEchoLift.size()) ? pk.antiEchoLift[static_cast<std::size_t>(primaryId)] : 0.f, 0, 'f', 2)
+                  .arg(primaryId < static_cast<int>(pk.sheafGluing.size()) ? pk.sheafGluing[static_cast<std::size_t>(primaryId)] : 0.f, 0, 'f', 2)
+                  .arg(primaryId < static_cast<int>(pk.opXenoAlignment.size()) ? pk.opXenoAlignment[static_cast<std::size_t>(primaryId)] : 0.f, 0, 'f', 2)
+            : QString();
     const QString metaTxt = QString("%1  ·  %2  ·  spike %3%%4")
                                 .arg(shortDomainName(c0.domain), layerLbl)
                                 .arg(int(std::round(clampf(localSpikeH, 0.f, 1.f) * 100.f)))
                                 .arg(fidTag);
-    if (m_showFidelityOverlay && hasConceptFid) {
+    if (m_showMatingOverlay && hasConceptMating) {
+        domCol = matingHonestyQColor(conceptHon);
+    } else if (m_showFidelityOverlay && hasConceptFid) {
         domCol = fidelityQColor(conceptFid);
     }
 
-    double cardW = std::max(tfm.horizontalAdvance(titleTxt) + tfm.horizontalAdvance(scoreTxt) + 28.0,
-                            sfm.horizontalAdvance(metaTxt) + 24.0);
-    cardW = std::clamp(cardW, 215.0, 320.0);
+    double cardW = std::max({tfm.horizontalAdvance(titleTxt) + tfm.horizontalAdvance(scoreTxt) + 28.0,
+                             double(sfm.horizontalAdvance(metaTxt)) + 24.0,
+                             double(sfm.horizontalAdvance(sheafTxt)) + 24.0});
+    cardW = std::clamp(cardW, 215.0, 345.0);
     const double stripH = showSelfIeStrip ? 15.0 : 0.0;
-    const double cardH = stripH + 44.0 + (nSub > 0 ? (10.0 + nSub * 15.0) : 0.0) + (fromCanvas ? 15.0 : 4.0);
+    const double sheafH = hasConceptMating ? 15.0 : 0.0;
+    const double cardH = stripH + 44.0 + sheafH + (nSub > 0 ? (10.0 + nSub * 15.0) : 0.0) + (fromCanvas ? 15.0 : 4.0);
 
     // Position smartly beside cursor/peak without clipping outside viewport
     double bx = anchorPt.x() + 18.0;
@@ -5417,6 +6017,11 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     painter->setFont(subFont);
     painter->setPen(QColor("#A8A79F"));
     painter->drawText(QRectF(bx + 10.0, y, cardW - 18.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft, metaTxt);
+    if (hasConceptMating) {
+        y += 15.0;
+        painter->setPen(matingHonestyQColor(conceptHon).lighter(115));
+        painter->drawText(QRectF(bx + 10.0, y, cardW - 18.0, 14.0), Qt::AlignVCenter | Qt::AlignLeft, sheafTxt);
+    }
 
     // Spike intensity micro-bar (sharp 0px)
     y += 15.0;
@@ -5463,10 +6068,31 @@ void AutobraneFlightItem::drawFocusInspectorCard(QPainter *painter, int W, int H
     }
 }
 
+void AutobraneFlightItem::flushDeferredTaps(int budgetMs) {
+    if (m_deferredTaps.empty() || m_suspendRender || !isVisible()) return;
+    QElapsedTimer timer;
+    timer.start();
+    while (!m_deferredTaps.empty()) {
+        DeferredTap dt = std::move(m_deferredTaps.front());
+        m_deferredTaps.pop_front();
+        ingestLiveTap(dt.tapsNxH, dt.numTapsIn, dt.hiddenDim, dt.tokenId,
+                      dt.tokText, dt.pos, dt.inThinking, dt.isPrefill);
+        if (budgetMs > 0 && timer.elapsed() >= budgetMs) break;
+    }
+}
+
 void AutobraneFlightItem::setSuspendRender(bool v) {
     if (m_suspendRender == v) return;
     m_suspendRender = v;
     m_fbDirty = true;
+    if (!m_suspendRender) {
+        if (!m_deferredTaps.empty()) {
+            flushDeferredTaps(12);
+        }
+        if (m_pack) {
+            syncFrame(true);
+        }
+    }
     emit viewChanged();
     update();
 }
@@ -5561,7 +6187,9 @@ void AutobraneFlightItem::paint(QPainter *painter) {
         m_liveFrameDirty = false;
         syncFrame(false);
     }
-    if (m_suspendRender) {
+    if (m_suspendRender || displayMode() == QStringLiteral("mapper") ||
+        displayMode() == QStringLiteral("concept") || displayMode() == QStringLiteral("thick") ||
+        displayMode() == QStringLiteral("attractor")) {
         painter->fillRect(boundingRect(), m_bgColor);
         return;
     }
@@ -5614,7 +6242,8 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                                   wireAlpha, 0.92f, false, 0.025f, W, H, wEase);
             }
 
-            // PASS 2: Lower & Upper Ghost Branes (architectural stacked wireframe plates)
+            // PASS 2: Lower & Upper Ghost Branes (cap distant background ghosts while dragging for 60 FPS!)
+            const bool dragMode = (m_dragging || m_rightDragging);
             std::vector<const GhostLayer *> lowerGhosts;
             std::vector<const GhostLayer *> upperGhosts;
             for (const auto &g : m_activeGhosts) {
@@ -5625,6 +6254,12 @@ void AutobraneFlightItem::paint(QPainter *painter) {
                       [](const GhostLayer *a, const GhostLayer *b) { return a->yOff < b->yOff; });
             std::sort(upperGhosts.begin(), upperGhosts.end(),
                       [](const GhostLayer *a, const GhostLayer *b) { return a->yOff < b->yOff; });
+            if (dragMode && lowerGhosts.size() > 2) {
+                lowerGhosts.erase(lowerGhosts.begin(), lowerGhosts.end() - 2);
+            }
+            if (dragMode && upperGhosts.size() > 2) {
+                upperGhosts.resize(2);
+            }
 
             for (const auto *g : lowerGhosts) {
                 const int ga = std::clamp(int(g->alpha * (light ? 0.68f : 0.66f)), 22, 114);
@@ -5779,6 +6414,112 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             painter->setPen(QPen(inkHi, 0.8));
             painter->setBrush(fc);
             painter->drawRect(QRectF(sx - 2.2, sy - 2.2, 4.4, 4.4));
+        }
+    }
+
+    // PASS 5A-ter: Operational Sheafbrane Mating Honesty Markers & 3D Sheaf Tear-Vector Quivers
+    if (m_showMatingOverlay && pk.hasMatingHonesty &&
+        static_cast<int>(pk.matingHonesty.size()) == pk.numConcepts) {
+        const int C = pk.numConcepts;
+        const int stride = std::max(1, C / 240);
+        const int focusHoverId = (m_sidebarHoverId >= 0)
+                                     ? m_sidebarHoverId
+                                     : (!m_hoverSpikes.empty() ? m_hoverSpikes[0].conceptId : -1);
+        for (int i = 0; i < C; i += stride) {
+            const float hon = pk.matingHonesty[static_cast<std::size_t>(i)];
+            const bool isFocused = (i == focusHoverId);
+            const float hS = sampleGrid(m_curZAct, pk.lon[i], pk.lat[i]);
+            float wx, wy, wz, rx, ry, rz, sx, sy, zd;
+            mapWorldPos(pk.lon[i], pk.lat[i], hS + 0.024f, 0.f, kActiveHScale, wEase, wx, wy, wz);
+            rotWorld(wx, wy, wz, rx, ry, rz);
+            if (wEase > 0.55f && rz < -0.05f) continue;
+            if (!projectPt(rx, ry, rz, float(W), float(H), wEase, sx, sy, zd)) continue;
+            if (sx < 8 || sx > W - 8 || sy < 44 || sy > H - 16) continue;
+
+            const QColor mc = matingHonestyQColor(hon);
+            const float tearSeverity = clampf(1.0f - hon, 0.f, 1.f);
+
+            if (pk.hasSheafGhosts && (isFocused || tearSeverity > 0.34f)) {
+                const float gLon = pk.sheafGhostLon[static_cast<std::size_t>(i)];
+                const float gLat = pk.sheafGhostLat[static_cast<std::size_t>(i)];
+                const float hG = sampleGrid(m_curZAct, gLon, gLat);
+                float gx, gy, gz, grx, gry, grz, gsx, gsy, gzd;
+                mapWorldPos(gLon, gLat, hG + 0.040f, 0.f, kActiveHScale, wEase, gx, gy, gz);
+                rotWorld(gx, gy, gz, grx, gry, grz);
+                if (!(wEase > 0.55f && grz < -0.05f) &&
+                    projectPt(grx, gry, grz, float(W), float(H), wEase, gsx, gsy, gzd)) {
+                    const double dx = double(sx - gsx);
+                    const double dy = double(sy - gsy);
+                    const double slen = std::hypot(dx, dy);
+                    if (slen >= 4.5 && slen <= 280.0 && (wEase > 0.5f || std::abs(pk.lon[i] - gLon) < 1.05f)) {
+                        QColor arrowCol = isFocused ? QColor(QStringLiteral("#F43F5E")) : mc;
+                        arrowCol.setAlpha(isFocused ? 245 : std::clamp(int(105.f + 135.f * tearSeverity), 95, 235));
+                        painter->setBrush(Qt::NoBrush);
+                        painter->setPen(QPen(arrowCol, isFocused ? 1.5 : 1.0, Qt::DashLine));
+                        painter->drawEllipse(QPointF(gsx, gsy), isFocused ? 4.2 : 2.8, isFocused ? 4.2 : 2.8);
+                        painter->setPen(QPen(arrowCol, isFocused ? 2.0 : (1.0 + 0.9 * double(tearSeverity)),
+                                             Qt::SolidLine, Qt::FlatCap));
+                        painter->drawLine(QPointF(gsx, gsy), QPointF(sx, sy));
+                        const double ux = dx / slen;
+                        const double uy = dy / slen;
+                        const double hLen = std::clamp(slen * 0.28, 4.5, 9.0);
+                        const double hW = hLen * 0.50;
+                        const QPointF tip(sx, sy);
+                        painter->drawLine(tip, QPointF(sx - ux * hLen - uy * hW, sy - uy * hLen + ux * hW));
+                        painter->drawLine(tip, QPointF(sx - ux * hLen + uy * hW, sy - uy * hLen - ux * hW));
+                    }
+                }
+            }
+
+            const double rad = isFocused ? 4.2 : (C <= 80 ? 3.2 : 2.4);
+            painter->setPen(QPen(inkHi, isFocused ? 1.3 : 0.8));
+            painter->setBrush(mc);
+            painter->drawRect(QRectF(sx - rad, sy - rad, rad * 2.0, rad * 2.0));
+        }
+    }
+
+    // PASS 5A-CB: 3D Optimal-Transport Control-Brane Flow-Field Quiver Overlay
+    if (m_showControlFlow && !m_controlFlowLayers.empty() && m_pack) {
+        if (m_controlFlowTapIdx != dIdx || m_controlFlowArrows.empty()) {
+            rebuildControlFlowField();
+        }
+        const float gScale = float(std::clamp(m_controlFlowScale, 0.08, 1.8));
+        for (const auto &ar : m_controlFlowArrows) {
+            const float len = (0.065f + 0.115f * ar.mag) * std::min(1.35f, 0.55f + gScale);
+            const float lon1 = clampf(ar.lon + ar.dLon * len, -0.98f, 0.98f);
+            const float lat1 = clampf(ar.lat + ar.dLat * len, -0.96f, 0.96f);
+            const float h0 = sampleGrid(m_curZAct, ar.lon, ar.lat) + 0.048f;
+            const float h1 = sampleGrid(m_curZAct, lon1, lat1) + 0.048f;
+            float wx0, wy0, wz0, rx0, ry0, rz0, sx0, sy0, zd0;
+            float wx1, wy1, wz1, rx1, ry1, rz1, sx1, sy1, zd1;
+            mapWorldPos(ar.lon, ar.lat, h0, 0.f, kActiveHScale, wEase, wx0, wy0, wz0);
+            rotWorld(wx0, wy0, wz0, rx0, ry0, rz0);
+            mapWorldPos(lon1, lat1, h1, 0.f, kActiveHScale, wEase, wx1, wy1, wz1);
+            rotWorld(wx1, wy1, wz1, rx1, ry1, rz1);
+            if (wEase > 0.55f && (rz0 < -0.04f || rz1 < -0.04f)) continue;
+            if (!projectPt(rx0, ry0, rz0, float(W), float(H), wEase, sx0, sy0, zd0)) continue;
+            if (!projectPt(rx1, ry1, rz1, float(W), float(H), wEase, sx1, sy1, zd1)) continue;
+            const double dx = double(sx1 - sx0);
+            const double dy = double(sy1 - sy0);
+            const double slen = std::hypot(dx, dy);
+            if (slen < 5.0 || slen > 140.0) continue;
+
+            // Color encodes drift-gate activation: high-gate correction basins = amber, gentle flow = cyan
+            QColor col = (ar.gate > 0.52f) ? amberCol : cyanCol;
+            col.setAlpha(std::clamp(int(120.f + 130.f * ar.mag), 90, 245));
+            painter->setPen(QPen(col, 1.15 + 0.65 * double(ar.mag), Qt::SolidLine, Qt::FlatCap));
+            painter->drawLine(QPointF(sx0, sy0), QPointF(sx1, sy1));
+
+            // Sharp geometric V-arrowhead
+            const double ux = dx / slen;
+            const double uy = dy / slen;
+            const double headLen = std::clamp(slen * 0.34, 4.0, 8.5);
+            const double headW = headLen * 0.52;
+            const QPointF tip(sx1, sy1);
+            const QPointF left(sx1 - ux * headLen - uy * headW, sy1 - uy * headLen + ux * headW);
+            const QPointF right(sx1 - ux * headLen + uy * headW, sy1 - uy * headLen - ux * headW);
+            painter->drawLine(tip, left);
+            painter->drawLine(tip, right);
         }
     }
 
@@ -6027,7 +6768,8 @@ void AutobraneFlightItem::paint(QPainter *painter) {
     const bool spotlight = !detailedMesh() && !m_showPeakLabels && m_pinnedConceptId < 0 &&
                            !m_hoverSurfaceValid && m_sidebarHoverId < 0 && m_sculptPins.empty() &&
                            m_causalNodes.empty();
-    if ((m_showPeakLabels || spotlight) && !m_top10.empty()) {
+    const bool suppressAtlasPeaks = (m_showSuperSelfieLabels && !m_superSelfiePins.empty());
+    if (!suppressAtlasPeaks && (m_showPeakLabels || spotlight) && !m_top10.empty()) {
         QFont lblFont("monospace", 8, QFont::DemiBold);
         painter->setFont(lblFont);
         QFontMetrics fm(lblFont);
@@ -6218,6 +6960,123 @@ void AutobraneFlightItem::paint(QPainter *painter) {
             painter->drawText(badge, Qt::AlignCenter, QString::number(probeNum));
         }
     }
+
+    // PASS 8: Atlas-Free Concept Scan & Click-to-Mine labels (guarantees every peak & mined pin is labeled)
+    if (m_showSuperSelfieLabels && !m_superSelfiePins.empty()) {
+        QFont sf(QStringLiteral("monospace"), 9, QFont::Bold);
+        painter->setFont(sf);
+        const QFontMetrics sfm(sf);
+        const QColor simdAccent(QStringLiteral("#F59E0B"));
+        const QColor simdBg = light ? QColor(255, 251, 235, 232) : QColor(14, 17, 26, 224);
+        const QColor simdInk = light ? QColor(QStringLiteral("#18181B")) : QColor(QStringLiteral("#FEF3C7"));
+        const QColor minedAccent(QStringLiteral("#22D3EE"));
+        const QColor minedBg = light ? QColor(236, 254, 255, 238) : QColor(8, 22, 32, 234);
+        const QColor minedInk = light ? QColor(QStringLiteral("#0E7490")) : QColor(QStringLiteral("#ECFEFF"));
+
+        std::vector<QRectF> placed;
+        QSet<QString> placedLabels;
+        std::vector<std::pair<float, int>> order;
+        order.reserve(m_superSelfiePins.size());
+        for (int i = 0; i < static_cast<int>(m_superSelfiePins.size()); ++i) {
+            const auto &p = m_superSelfiePins[static_cast<std::size_t>(i)];
+            const float prio = (p.isUserMined ? 100.f : 0.f) +
+                               (p.isPeak ? 20.f : 0.f) +
+                               p.height + p.confidence * 0.5f;
+            order.push_back({prio, i});
+        }
+        std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+
+        for (const auto &[prio, idx] : order) {
+            (void)prio;
+            const auto &pin = m_superSelfiePins[static_cast<std::size_t>(idx)];
+            if (pin.label.isEmpty()) continue;
+            const QString lblKey = pin.label.trimmed().toLower();
+            if (!pin.isUserMined && placedLabels.contains(lblKey)) continue;
+            const float hS = sampleGrid(m_curZAct, pin.lon, pin.lat);
+            float wx0, wy0, wz0, rx0, ry0, rz0, sx0, sy0, zd0;
+            mapWorldPos(pin.lon, pin.lat, hS + 0.015f, 0.f, kActiveHScale, wEase, wx0, wy0, wz0);
+            rotWorld(wx0, wy0, wz0, rx0, ry0, rz0);
+            if ((wEase > 0.55f && rz0 < -0.05f) ||
+                !projectPt(rx0, ry0, rz0, float(W), float(H), wEase, sx0, sy0, zd0)) {
+                continue;
+            }
+            const QPointF basePt(sx0, sy0);
+            const QString txt = pin.label.left(24);
+            const int tw = sfm.horizontalAdvance(txt) + 10;
+            const int th = sfm.height() + 4;
+
+            // 8 staggered leader-line candidate positions so clustered peaks all receive crisp labels
+            struct OffsetCand { double dx; double dy; };
+            const OffsetCand offsets[] = {
+                {0.0, -18.0},
+                {double(tw) * 0.42 + 8.0, -24.0},
+                {-double(tw) * 0.42 - 8.0, -24.0},
+                {0.0, -38.0},
+                {double(tw) * 0.50 + 12.0, -40.0},
+                {-double(tw) * 0.50 - 12.0, -40.0},
+                {0.0, 20.0},
+                {double(tw) * 0.55 + 10.0, 0.0},
+                {0.0, -56.0},
+                {-double(tw) * 0.55 - 10.0, 0.0}
+            };
+            const int maxCands = (pin.isPeak || pin.isUserMined) ? 10 : 6;
+            QRectF bestBox;
+            QPointF bestTip(sx0, sy0 - 18.0);
+            bool foundSlot = false;
+            for (int oi = 0; oi < maxCands; ++oi) {
+                const QPointF tip(sx0 + offsets[oi].dx, sy0 + offsets[oi].dy);
+                const double by = (offsets[oi].dy >= 0.0) ? tip.y() : (tip.y() - th);
+                QRectF cand(tip.x() - tw * 0.5, by, tw, th);
+                if (cand.left() < 8.0) cand.moveLeft(8.0);
+                if (cand.right() > W - 8.0) cand.moveRight(W - 8.0);
+                if (cand.top() < 8.0) cand.moveTop(8.0);
+                if (cand.bottom() > H - 8.0) cand.moveBottom(H - 8.0);
+                bool collides = false;
+                for (const auto &pb : placed) {
+                    if (pb.adjusted(-3, -2, 3, 2).intersects(cand)) { collides = true; break; }
+                }
+                if (!collides) {
+                    bestBox = cand;
+                    bestTip = QPointF(std::clamp(tip.x(), cand.left() + 4.0, cand.right() - 4.0),
+                                      (offsets[oi].dy >= 0.0) ? cand.top() : cand.bottom());
+                    foundSlot = true;
+                    break;
+                }
+            }
+            if (!foundSlot) {
+                // Guarantee every user-mined pin and prominent peak still shows a badge even in dense clusters
+                if (!pin.isUserMined && !pin.isPeak) continue;
+                QRectF cand(sx0 - tw * 0.5, sy0 - 20.0 - th, tw, th);
+                if (cand.left() < 8.0) cand.moveLeft(8.0);
+                if (cand.right() > W - 8.0) cand.moveRight(W - 8.0);
+                if (cand.top() < 8.0) cand.moveTop(8.0);
+                if (cand.bottom() > H - 8.0) cand.moveBottom(H - 8.0);
+                bestBox = cand;
+                bestTip = QPointF(std::clamp(double(sx0), cand.left() + 4.0, cand.right() - 4.0), cand.bottom());
+            }
+            placed.push_back(bestBox);
+            placedLabels.insert(lblKey);
+
+            const QColor &accent = pin.isUserMined ? minedAccent : simdAccent;
+            const QColor &bg = pin.isUserMined ? minedBg : simdBg;
+            const QColor &ink = pin.isUserMined ? minedInk : simdInk;
+
+            painter->setPen(QPen(accent, pin.isUserMined ? 1.6 : 1.3));
+            painter->drawLine(basePt, bestTip);
+            painter->setBrush(accent);
+            painter->drawRect(QRectF(basePt.x() - 2.4, basePt.y() - 2.4, 4.8, 4.8));
+            if (pin.isUserMined) {
+                painter->setBrush(Qt::NoBrush);
+                painter->setPen(QPen(accent, 1.0));
+                painter->drawRect(QRectF(basePt.x() - 4.5, basePt.y() - 4.5, 9.0, 9.0));
+            }
+            painter->setBrush(bg);
+            painter->setPen(QPen(accent, pin.isUserMined ? 1.4 : 1.2));
+            painter->drawRect(bestBox);
+            painter->setPen(ink);
+            painter->drawText(bestBox.adjusted(5, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, txt);
+        }
+    }
 }
 
 void AutobraneFlightItem::hoverMoveEvent(QHoverEvent *event) {
@@ -6332,8 +7191,13 @@ void AutobraneFlightItem::mouseReleaseEvent(QMouseEvent *event) {
             }
             return;
         }
+        const bool wasDragged = m_dragging && m_dragMoved;
         const bool wasClick = m_dragging && !m_dragMoved;
         m_dragging = false;
+        if (wasDragged) {
+            m_fbDirty = true;
+            update(); // Restore full 120x60 surface, full ghost stack & pixel-exact pick buffer
+        }
         if (wasClick) {
             // 1. Click on a floating Full Stack layer tag -> jump smoothly to that layer
             for (const auto &lt : m_layerTagHits) {
@@ -6341,6 +7205,11 @@ void AutobraneFlightItem::mouseReleaseEvent(QMouseEvent *event) {
                     setDepthT(double(lt.layerIdx));
                     return;
                 }
+            }
+            // 1b. Interactive Click-to-Mine: click anywhere on the 3D brane to lift & pin a new native concept
+            if (m_hoverSurfaceValid && m_clickToMine) {
+                mineAtLonLat(m_hoverLon, m_hoverLat, m_clickMineMode);
+                return;
             }
             // 2. SelfIE probe drop: active SelfIE mode OR Alt+Click anywhere on the 3D brane
             if (m_hoverSurfaceValid && (probing() || (event->modifiers() & Qt::AltModifier))) {
@@ -6368,7 +7237,12 @@ void AutobraneFlightItem::mouseReleaseEvent(QMouseEvent *event) {
         }
         if (m_hoverActive) updateSurfaceHover();
     } else if (event->button() == Qt::RightButton) {
+        const bool wasDragged = m_rightDragging && m_dragMoved;
         m_rightDragging = false;
+        if (wasDragged) {
+            m_fbDirty = true;
+            update();
+        }
         if (m_hoverActive) updateSurfaceHover();
     }
 }
@@ -6547,4 +7421,1415 @@ void AutobraneFlightItem::captureProbe(int id, QPointF location) {
     }
     p.readings.push_back(std::move(r));
     probes()->add(std::move(p));
+}
+
+// ── Individual Concept Viewer & Whole-Field SIMD Super-SelfIE Helpers ────────────────────────────
+
+ConceptSpaceSnapshot AutobraneFlightItem::buildConceptSnapshot() const {
+    ConceptSpaceSnapshot snap;
+    if (!m_pack || m_pack->numConcepts <= 0 || m_pack->kDim <= 0) return snap;
+    const auto &pk = *m_pack;
+    snap.valid = true;
+    snap.isXenobrane = false;
+    snap.modelKey = m_modelKey;
+    snap.sourceTitle = pk.famTag.isEmpty() ? m_modelKey : pk.famTag;
+    snap.kDim = pk.kDim;
+    snap.conceptCount = pk.numConcepts;
+    snap.numTaps = pk.numTaps;
+    snap.tapLabels = pk.tapLabels;
+    snap.activeTapIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
+
+    if (m_pinnedConceptId >= 0 && m_pinnedConceptId < pk.numConcepts) {
+        snap.defaultFocalId = m_pinnedConceptId;
+    } else if (!m_top10.empty() && m_top10[0] >= 0 && m_top10[0] < pk.numConcepts) {
+        snap.defaultFocalId = m_top10[0];
+    } else {
+        snap.defaultFocalId = 0;
+    }
+
+    snap.concepts.reserve(static_cast<std::size_t>(pk.numConcepts));
+    for (int i = 0; i < pk.numConcepts; ++i) {
+        const auto &cm = pk.concepts[static_cast<std::size_t>(i)];
+        ConceptSpaceSnapshot::ConceptInfo ci;
+        ci.id = i;
+        ci.name = cm.name;
+        ci.fullName = cm.fullName;
+        ci.domainName = cm.domain;
+        if (cm.domainIdx >= 0 && cm.domainIdx < static_cast<int>(pk.domains.size())) {
+            ci.domainColor = pk.domains[static_cast<std::size_t>(cm.domainIdx)].color;
+        } else {
+            ci.domainColor = m_accent;
+        }
+        snap.concepts.push_back(std::move(ci));
+    }
+    snap.uCanonical = pk.uXeno;
+
+    // Also attach current live flight vector so user can inspect the live active thought as a concept!
+    if (!m_steps.empty()) {
+        const int step = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
+        std::vector<float> z;
+        sampleZ(step, snap.activeTapIdx, z);
+        if (static_cast<int>(z.size()) == pk.kDim) {
+            snap.hasLiveFocal = true;
+            snap.liveFocalZ = std::move(z);
+            const QString tok = m_steps[static_cast<std::size_t>(step)].tokText.trimmed();
+            snap.liveFocalLabel = tok.isEmpty()
+                                      ? tr("Live State (%1)").arg(tapLabels().value(snap.activeTapIdx))
+                                      : tr("“%1” @ %2").arg(tok, tapLabels().value(snap.activeTapIdx));
+        }
+    }
+    return snap;
+}
+
+std::vector<LiveMapperToken> AutobraneFlightItem::extractLiveMapperTrajectory(int tapIdx, int maxTokens) const {
+    std::vector<LiveMapperToken> out;
+    if (!m_pack || m_steps.empty() || m_pack->numTaps <= 0 || m_pack->kDim <= 0) return out;
+    const int d = (tapIdx >= 0)
+                      ? std::clamp(tapIdx, 0, m_pack->numTaps - 1)
+                      : std::clamp(int(std::round(m_depthT)), 0, m_pack->numTaps - 1);
+    const int endIdx = std::clamp(int(std::round(m_playT)), 0, static_cast<int>(m_steps.size()) - 1);
+    const int startIdx = std::max(0, endIdx - std::max(1, maxTokens) + 1);
+    out.reserve(static_cast<std::size_t>(endIdx - startIdx + 1));
+
+    for (int i = startIdx; i <= endIdx; ++i) {
+        const auto &st = m_steps[static_cast<std::size_t>(i)];
+        if (d >= static_cast<int>(st.rawZ.size()) || static_cast<int>(st.rawZ[static_cast<std::size_t>(d)].size()) != m_pack->kDim) {
+            continue;
+        }
+        LiveMapperToken tok;
+        tok.z = st.rawZ[static_cast<std::size_t>(d)];
+        tok.oob = (d < static_cast<int>(st.outOfBrane.size()) && st.outOfBrane[static_cast<std::size_t>(d)] >= 0.f)
+                      ? st.outOfBrane[static_cast<std::size_t>(d)]
+                      : 0.f;
+        tok.tokText = st.tokText;
+        tok.pos = st.pos;
+        tok.tapIdx = d;
+        tok.inThinking = st.inThinking;
+        out.push_back(std::move(tok));
+    }
+    return out;
+}
+
+bool AutobraneFlightItem::projectUnitHToBraneLonLat(const float *dirH, int hDim, int tapIdx,
+                                                    float &outLon, float &outLat, float &outOob,
+                                                    QString &outNearestConcept) const {
+    outLon = 0.f;
+    outLat = 0.f;
+    outOob = -1.f;
+    outNearestConcept.clear();
+    if (!m_pack || !dirH || hDim != m_pack->hiddenDim || m_pack->numTaps <= 0 || m_pack->kDim <= 0) {
+        return false;
+    }
+    const auto &pk = *m_pack;
+    const int d = std::clamp(tapIdx >= 0 ? tapIdx : int(std::round(m_depthT)), 0, pk.numTaps - 1);
+    const int H = pk.hiddenDim;
+    const int K = pk.kDim;
+    if (pk.wPk.size() < static_cast<std::size_t>(d + 1) * H * K ||
+        pk.uXeno.size() < static_cast<std::size_t>(pk.numConcepts) * K) {
+        return false;
+    }
+
+    double n2 = 0.0;
+    for (int i = 0; i < H; ++i) {
+        const double v = std::isfinite(dirH[i]) ? double(dirH[i]) : 0.0;
+        n2 += v * v;
+    }
+    if (n2 < 1e-12) return false;
+    const float invN = float(1.0 / std::sqrt(n2));
+
+    const float *wPk = pk.wPk.data() + static_cast<std::size_t>(d) * H * K;
+    std::vector<float> zBuf(static_cast<std::size_t>(K), 0.f);
+    for (int i = 0; i < H; ++i) {
+        const float hu = dirH[i] * invN;
+        const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+        for (int k = 0; k < K; ++k) zBuf[static_cast<std::size_t>(k)] += hu * wRow[k];
+    }
+
+    // Reconstruct x_par = W_PK * zBuf and scale optimally so h_perp is strictly orthogonal to x_par
+    double xParSq = 0.0;
+    double dotXPar = 0.0;
+    for (int i = 0; i < H; ++i) {
+        const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+        double xp = 0.0;
+        for (int k = 0; k < K; ++k) xp += double(wRow[k]) * double(zBuf[static_cast<std::size_t>(k)]);
+        xParSq += xp * xp;
+        dotXPar += double(dirH[i] * invN) * xp;
+    }
+    const double explained = (xParSq > 1e-12) ? std::clamp((dotXPar * dotXPar) / xParSq, 0.0, 1.0) : 0.0;
+    outOob = float(std::sqrt(std::max(0.0, 1.0 - explained)));
+
+    double zSq = 0.0;
+    for (int k = 0; k < K; ++k) zSq += double(zBuf[static_cast<std::size_t>(k)]) * double(zBuf[static_cast<std::size_t>(k)]);
+    if (zSq > 1e-12) {
+        const float invZ = float(1.0 / std::sqrt(zSq));
+        for (int k = 0; k < K; ++k) zBuf[static_cast<std::size_t>(k)] *= invZ;
+        float u3[3] = {1.f, 0.f, 0.f};
+        computeAttractorFromZ(zBuf.data(), K, u3);
+        unitToLonLat(u3[0], u3[1], u3[2], outLon, outLat);
+
+        int bestC = -1;
+        float bestSim = -2.f;
+        const int C = pk.numConcepts;
+        for (int c = 0; c < C; ++c) {
+            const float *uc = pk.uXeno.data() + static_cast<std::size_t>(c) * K;
+            float sim = 0.f;
+            for (int k = 0; k < K; ++k) sim += zBuf[static_cast<std::size_t>(k)] * uc[k];
+            if (sim > bestSim) {
+                bestSim = sim;
+                bestC = c;
+            }
+        }
+        if (bestC >= 0 && bestC < static_cast<int>(pk.concepts.size())) {
+            outNearestConcept = pk.concepts[static_cast<std::size_t>(bestC)].name;
+        }
+    }
+    return true;
+}
+
+ThickBraneSnapshot AutobraneFlightItem::extractThickBraneSnapshot(int tapIdx, int maxTokens) const {
+    ThickBraneSnapshot snap;
+    if (!m_pack || m_pack->numConcepts <= 0 || m_pack->kDim <= 0 || m_pack->numTaps <= 0) return snap;
+    const auto &pk = *m_pack;
+    const int T = pk.numTaps;
+    const int H = pk.hiddenDim;
+    const int K = pk.kDim;
+    const int C = pk.numConcepts;
+    const int d = (tapIdx >= 0) ? std::clamp(tapIdx, 0, T - 1)
+                                : std::clamp(int(std::round(m_depthT)), 0, T - 1);
+    const int dFinal = T - 1;
+
+    snap.valid = true;
+    snap.isPreview = m_isPreviewAtlas || m_hasPreviewSteps;
+    snap.isXenobrane = false;
+    snap.modelKey = m_modelKey;
+    snap.sourceTitle = pk.famTag.isEmpty() ? m_modelKey : pk.famTag;
+    snap.hiddenDim = H;
+    snap.kDim = K;
+    snap.numTaps = T;
+    snap.activeTapIdx = d;
+    snap.tapLabels = pk.tapLabels;
+    snap.hasMatingHonesty = pk.hasMatingHonesty;
+    snap.hasSheafGhosts = pk.hasSheafGhosts;
+
+    // Copy full native 120x60 bicubic crust relief grid verbatim (zero downsampling)
+    constexpr int GX = ThickBraneSnapshot::kGridX;
+    constexpr int GZ = ThickBraneSnapshot::kGridZ;
+    const auto &srcGrid = (!m_curZAct.empty() && static_cast<int>(m_curZAct.size()) == kNGrid)
+                              ? m_curZAct
+                              : m_curZCan;
+    if (static_cast<int>(srcGrid.size()) == GX * GZ) {
+        snap.crustGrid = srcGrid;
+    } else {
+        snap.crustGrid.assign(static_cast<std::size_t>(GX * GZ), 0.f);
+    }
+
+    // Collect representative crust peaks (top active concepts + worst Sheaf-tear Potemkin anchors)
+    std::vector<int> chosenIds;
+    auto pushUniqueId = [&](int cid) {
+        if (cid < 0 || cid >= C) return;
+        for (int existing : chosenIds) {
+            if (existing == cid) return;
+        }
+        chosenIds.push_back(cid);
+    };
+    for (int id : m_top10) pushUniqueId(id);
+    if (pk.hasMatingHonesty && static_cast<int>(pk.matingHonesty.size()) == C) {
+        std::vector<int> byTear(static_cast<std::size_t>(C));
+        std::iota(byTear.begin(), byTear.end(), 0);
+        std::partial_sort(byTear.begin(), byTear.begin() + std::min(C, 8), byTear.end(),
+                          [&](int a, int b) {
+                              return pk.matingHonesty[static_cast<std::size_t>(a)] <
+                                     pk.matingHonesty[static_cast<std::size_t>(b)];
+                          });
+        for (int i = 0; i < std::min(C, 8); ++i) pushUniqueId(byTear[static_cast<std::size_t>(i)]);
+    }
+    if (chosenIds.size() < 12) {
+        const int stride = std::max(1, C / 12);
+        for (int c = 0; c < C && chosenIds.size() < 16; c += stride) pushUniqueId(c);
+    }
+
+    snap.crustPeaks.reserve(chosenIds.size());
+    for (int cid : chosenIds) {
+        ThickConceptPeak cp;
+        cp.conceptId = cid;
+        const auto &c = pk.concepts[static_cast<std::size_t>(cid)];
+        cp.name = c.name;
+        if (c.domainIdx >= 0 && c.domainIdx < static_cast<int>(pk.domains.size())) {
+            cp.domain = pk.domains[static_cast<std::size_t>(c.domainIdx)].name;
+            cp.color = pk.domains[static_cast<std::size_t>(c.domainIdx)].color;
+        } else {
+            cp.color = m_accent;
+        }
+        cp.lon = pk.lon[static_cast<std::size_t>(cid)];
+        cp.lat = pk.lat[static_cast<std::size_t>(cid)];
+        cp.canopyH = (cid < static_cast<int>(pk.canopyH.size())) ? pk.canopyH[static_cast<std::size_t>(cid)] : 0.3f;
+        if (pk.hasMatingHonesty && cid < static_cast<int>(pk.matingHonesty.size())) {
+            cp.matingHonesty = pk.matingHonesty[static_cast<std::size_t>(cid)];
+        }
+        if (pk.hasSheafGhosts && cid < static_cast<int>(pk.sheafGhostLon.size()) &&
+            cid < static_cast<int>(pk.sheafGhostLat.size())) {
+            cp.sheafGhostLon = pk.sheafGhostLon[static_cast<std::size_t>(cid)];
+            cp.sheafGhostLat = pk.sheafGhostLat[static_cast<std::size_t>(cid)];
+            cp.hasSheafGhost = true;
+        }
+        snap.crustPeaks.push_back(std::move(cp));
+    }
+
+    // Helper: compute exact orthogonal residual h_perp = x - beta * (W_PK * (x @ W_PK))
+    auto computeExactHPerp = [&](const std::vector<std::uint16_t> &h16, int tapD,
+                                 std::vector<float> &outHPerp, float &outTotalSq,
+                                 float &outCrustVar, float &outOobAmp) -> bool {
+        if (H <= 0 || static_cast<int>(h16.size()) != H ||
+            pk.muX.size() < static_cast<std::size_t>(tapD + 1) * H ||
+            pk.wPk.size() < static_cast<std::size_t>(tapD + 1) * H * K) {
+            return false;
+        }
+        const float *muX = pk.muX.data() + static_cast<std::size_t>(tapD) * H;
+        const float *wPk = pk.wPk.data() + static_cast<std::size_t>(tapD) * H * K;
+
+        std::vector<float> x(static_cast<std::size_t>(H));
+        double totSq = 0.0;
+        for (int i = 0; i < H; ++i) {
+            const float xv = f16BitsToF32(h16[static_cast<std::size_t>(i)]) - muX[i];
+            x[static_cast<std::size_t>(i)] = xv;
+            totSq += double(xv) * double(xv);
+        }
+        if (totSq < 1e-12) return false;
+
+        std::vector<float> zProj(static_cast<std::size_t>(K), 0.f);
+        for (int i = 0; i < H; ++i) {
+            const float xv = x[static_cast<std::size_t>(i)];
+            const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+            for (int k = 0; k < K; ++k) zProj[static_cast<std::size_t>(k)] += xv * wRow[k];
+        }
+
+        std::vector<float> xPar(static_cast<std::size_t>(H), 0.f);
+        double parSq = 0.0;
+        double dotXP = 0.0;
+        for (int i = 0; i < H; ++i) {
+            const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+            double xp = 0.0;
+            for (int k = 0; k < K; ++k) xp += double(wRow[k]) * double(zProj[static_cast<std::size_t>(k)]);
+            xPar[static_cast<std::size_t>(i)] = float(xp);
+            parSq += xp * xp;
+            dotXP += double(x[static_cast<std::size_t>(i)]) * xp;
+        }
+
+        const float beta = (parSq > 1e-12) ? float(dotXP / parSq) : 0.f;
+        outHPerp.resize(static_cast<std::size_t>(H));
+        double perpSq = 0.0;
+        for (int i = 0; i < H; ++i) {
+            const float hp = x[static_cast<std::size_t>(i)] - beta * xPar[static_cast<std::size_t>(i)];
+            outHPerp[static_cast<std::size_t>(i)] = hp;
+            perpSq += double(hp) * double(hp);
+        }
+        const float perpFrac = clampf(float(perpSq / totSq), 0.f, 1.f);
+        outTotalSq = float(totSq);
+        outCrustVar = clampf(1.f - perpFrac, 0.f, 1.f);
+        outOobAmp = std::sqrt(perpFrac);
+        return true;
+    };
+
+    const int nSteps = static_cast<int>(m_steps.size());
+    if (nSteps <= 0) return snap;
+
+    const int curIdx = std::clamp(int(std::round(m_playT)), 0, nSteps - 1);
+    const int winLen = std::max(1, maxTokens);
+    const int maxStart = std::max(0, nSteps - winLen);
+    // Keep live tail pinned to newest winLen tokens when at/near the end, and smoothly
+    // center around curIdx whenever the user scrubs backward along the bottom token ribbon.
+    int startIdx = (curIdx >= maxStart)
+                       ? maxStart
+                       : std::clamp(curIdx - winLen / 2, 0, maxStart);
+    const int endIdx = std::min(nSteps - 1, startIdx + winLen - 1);
+    snap.activeTokenIdx = std::clamp(curIdx - startIdx, 0, std::max(0, endIdx - startIdx));
+    snap.steps.reserve(static_cast<std::size_t>(endIdx - startIdx + 1));
+
+    for (int i = startIdx; i <= endIdx; ++i) {
+        const auto &st = m_steps[static_cast<std::size_t>(i)];
+        ThickStepRaw row;
+        row.stepIdx = i;
+        row.pos = st.pos;
+        row.tokText = st.tokText;
+        row.inThinking = st.inThinking;
+        row.isPrefill = st.isPrefill;
+
+        if (d < static_cast<int>(st.pos3.size())) {
+            const auto &u3 = st.pos3[static_cast<std::size_t>(d)];
+            unitToLonLat(u3[0], u3[1], u3[2], row.crustLon, row.crustLat);
+        }
+        if (d < static_cast<int>(st.outOfBrane.size()) && st.outOfBrane[static_cast<std::size_t>(d)] >= 0.f) {
+            row.outOfBraneAmp = clampf(st.outOfBrane[static_cast<std::size_t>(d)], 0.f, 1.f);
+            row.crustVarShare = clampf(1.f - row.outOfBraneAmp * row.outOfBraneAmp, 0.f, 1.f);
+        }
+        if (d < static_cast<int>(st.rawZ.size()) && static_cast<int>(st.rawZ[static_cast<std::size_t>(d)].size()) == K) {
+            const float *zv = st.rawZ[static_cast<std::size_t>(d)].data();
+            int bestC = -1;
+            float bestSim = -2.f;
+            for (int c = 0; c < C; ++c) {
+                const float *uc = pk.uXeno.data() + static_cast<std::size_t>(c) * K;
+                float sim = 0.f;
+                for (int k = 0; k < K; ++k) sim += zv[k] * uc[k];
+                if (sim > bestSim) {
+                    bestSim = sim;
+                    bestC = c;
+                }
+            }
+            if (bestC >= 0) {
+                row.topConceptId = bestC;
+                row.topConceptName = pk.concepts[static_cast<std::size_t>(bestC)].name;
+                row.topConceptCos = bestSim;
+                // Anchor on the token's instantaneous raw winning crust peak (not sluggish EMA centroid)
+                // so tokens spread across their actual visited mountains instead of stacking into a single needle.
+                row.crustLon = pk.lon[static_cast<std::size_t>(bestC)];
+                row.crustLat = pk.lat[static_cast<std::size_t>(bestC)];
+            }
+        }
+
+        if (!m_isPreviewAtlas && d < static_cast<int>(st.rawH16.size()) &&
+            static_cast<int>(st.rawH16[static_cast<std::size_t>(d)].size()) == H) {
+            float totSq = 0.f, crustV = 0.f, oobA = 0.f;
+            if (computeExactHPerp(st.rawH16[static_cast<std::size_t>(d)], d,
+                                  row.hPerp, totSq, crustV, oobA)) {
+                row.hasRawH = true;
+                row.totalCenteredSq = totSq;
+                row.crustVarShare = crustV;
+                row.outOfBraneAmp = oobA;
+                if (d < dFinal && dFinal < static_cast<int>(st.rawH16.size()) &&
+                    static_cast<int>(st.rawH16[static_cast<std::size_t>(dFinal)].size()) == H) {
+                    float fTot = 0.f, fCr = 0.f, fOob = 0.f;
+                    computeExactHPerp(st.rawH16[static_cast<std::size_t>(dFinal)], dFinal,
+                                      row.hPerpFinal, fTot, fCr, fOob);
+                }
+            }
+        }
+        snap.steps.push_back(std::move(row));
+    }
+    return snap;
+}
+
+std::vector<float> AutobraneFlightItem::exactSaeDecoderVec(int conceptId) const {
+    if (!m_sae || conceptId < 0 || conceptId >= m_sae->M || m_sae->H <= 0) return {};
+    const int H = m_sae->H;
+    std::vector<float> out(static_cast<std::size_t>(H));
+    const std::uint16_t *row = m_sae->wDecBf16.data() + static_cast<std::size_t>(conceptId) * static_cast<std::size_t>(H);
+    for (int i = 0; i < H; ++i) {
+        const std::uint32_t u = static_cast<std::uint32_t>(row[i]) << 16;
+        float f = 0.f;
+        std::memcpy(&f, &u, sizeof(float));
+        out[static_cast<std::size_t>(i)] = f;
+    }
+    return out;
+}
+
+AttractorFlowData AutobraneFlightItem::extractAttractorFlowData(int tapIdx) {
+    AttractorFlowData out;
+    if (!m_pack) return out;
+    const auto &pk = *m_pack;
+    const int K = pk.kDim;
+    const int H = pk.hiddenDim;
+    const int T = pk.numTaps;
+    if (K <= 0 || T <= 0) return out;
+
+    const int d = (tapIdx >= 0)
+                      ? std::clamp(tapIdx, 0, T - 1)
+                      : std::clamp(int(std::round(m_depthT)), 0, T - 1);
+    out.valid = true;
+    out.kDim = K;
+    out.tapIdx = d;
+    out.numTaps = T;
+    out.tapLabel = (d < pk.tapLabels.size()) ? pk.tapLabels[d] : QString("D%1").arg(d);
+    if (!pk.tapBlocks.empty()) {
+        const int capBlk = pk.tapBlocks.back();
+        int patchBlk = pk.tapBlocks[static_cast<std::size_t>(std::clamp(semanticAnchorTap(), 0, int(pk.tapBlocks.size()) - 1))];
+        if (m_sae && m_sae->apexLayer >= 0 && m_sae->apexLayer < capBlk) {
+            patchBlk = m_sae->apexLayer;
+        }
+        if (patchBlk >= capBlk && pk.tapBlocks.size() >= 2) {
+            patchBlk = pk.tapBlocks[pk.tapBlocks.size() - 2];
+        }
+        out.patchModelLayer = patchBlk;
+        out.captureModelLayer = capBlk;
+    }
+
+    // 1. Exact cross-layer cortical transition operator T_{dSrc -> dDst}:
+    //    h = (z - mu_t[dSrc]) @ Pinv[dSrc] + mu_x[dSrc]
+    //    z_next = (h - mu_x[dDst]) @ W_pk[dDst] + mu_t[dDst]
+    if (!m_isPreviewAtlas && T >= 2 && H > 0 &&
+        pk.wPk.size() >= static_cast<std::size_t>(T) * H * K &&
+        pk.muX.size() >= static_cast<std::size_t>(T) * H &&
+        pk.muT.size() >= static_cast<std::size_t>(T) * K) {
+        const int dSrc = (d < T - 1) ? d : (T - 2);
+        const int dDst = dSrc + 1;
+        out.tapLabel = (dSrc < pk.tapLabels.size()) ? pk.tapLabels[dSrc] : QString("D%1").arg(dSrc);
+        out.nextTapLabel = (dDst < pk.tapLabels.size()) ? pk.tapLabels[dDst] : QString("D%1").arg(dDst);
+
+        if (m_layerFlowCacheTap != dSrc ||
+            static_cast<int>(m_layerFlowCacheM.size()) != K * K ||
+            static_cast<int>(m_layerFlowCacheB.size()) != K) {
+            ensureTapPinv(dSrc);
+            if (dSrc < static_cast<int>(m_tapPinv.size()) &&
+                static_cast<int>(m_tapPinv[static_cast<std::size_t>(dSrc)].size()) == K * H) {
+                const float *Pinv = m_tapPinv[static_cast<std::size_t>(dSrc)].data();  // [K, H]
+                const float *Wdst = pk.wPk.data() + static_cast<std::size_t>(dDst) * H * K;  // [H, K]
+                const float *muXsrc = pk.muX.data() + static_cast<std::size_t>(dSrc) * H;
+                const float *muXdst = pk.muX.data() + static_cast<std::size_t>(dDst) * H;
+                const float *muTsrc = pk.muT.data() + static_cast<std::size_t>(dSrc) * K;
+                const float *muTdst = pk.muT.data() + static_cast<std::size_t>(dDst) * K;
+
+                m_layerFlowCacheM.assign(static_cast<std::size_t>(K) * K, 0.f);
+                m_layerFlowCacheB.assign(static_cast<std::size_t>(K), 0.f);
+
+                // Compute M = Pinv[K, H] @ Wdst[H, K] (cache-friendly i-h-j loop)
+                for (int i = 0; i < K; ++i) {
+                    const float *pRow = Pinv + static_cast<std::size_t>(i) * H;
+                    float *mRow = m_layerFlowCacheM.data() + static_cast<std::size_t>(i) * K;
+                    for (int h = 0; h < H; ++h) {
+                        const float pih = pRow[h];
+                        if (std::abs(pih) < 1e-9f) continue;
+                        const float *wRow = Wdst + static_cast<std::size_t>(h) * K;
+                        for (int j = 0; j < K; ++j) {
+                            mRow[j] += pih * wRow[j];
+                        }
+                    }
+                }
+                // Compute b = muTdst + (muXsrc - muXdst) @ Wdst - muTsrc @ M
+                for (int j = 0; j < K; ++j) m_layerFlowCacheB[static_cast<std::size_t>(j)] = muTdst[j];
+                for (int h = 0; h < H; ++h) {
+                    const float dx = muXsrc[h] - muXdst[h];
+                    const float *wRow = Wdst + static_cast<std::size_t>(h) * K;
+                    for (int j = 0; j < K; ++j) m_layerFlowCacheB[static_cast<std::size_t>(j)] += dx * wRow[j];
+                }
+                for (int i = 0; i < K; ++i) {
+                    const float mt = muTsrc[i];
+                    const float *mRow = m_layerFlowCacheM.data() + static_cast<std::size_t>(i) * K;
+                    for (int j = 0; j < K; ++j) m_layerFlowCacheB[static_cast<std::size_t>(j)] -= mt * mRow[j];
+                }
+                m_layerFlowCacheTap = dSrc;
+            }
+        }
+        if (m_layerFlowCacheTap == dSrc && static_cast<int>(m_layerFlowCacheM.size()) == K * K) {
+            out.hasLayerFlow = true;
+            out.layerFlowM = m_layerFlowCacheM;
+            out.layerFlowB = m_layerFlowCacheB;
+        }
+    }
+
+    // 2. Empirical live token-to-token transitions (z_t -> z_{t+1}) at tap d
+    const int nSteps = static_cast<int>(m_steps.size());
+    if (nSteps >= 1) {
+        const int curStep = std::clamp(int(std::round(m_playT)), 0, nSteps - 1);
+        out.activeStepIdx = curStep;
+        const auto &curSt = m_steps[static_cast<std::size_t>(curStep)];
+        out.activeTokText = curSt.tokText;
+        {
+            const int ctxStart = std::max(0, curStep - 48);
+            QString ctx;
+            for (int ti = ctxStart; ti <= curStep; ++ti) {
+                ctx += m_steps[static_cast<std::size_t>(ti)].tokText;
+            }
+            out.liveContextText = ctx.trimmed();
+        }
+        if (d < static_cast<int>(curSt.rawZ.size()) &&
+            static_cast<int>(curSt.rawZ[static_cast<std::size_t>(d)].size()) == K) {
+            out.activeZ = curSt.rawZ[static_cast<std::size_t>(d)];
+        }
+        if (d < static_cast<int>(curSt.outOfBrane.size())) {
+            out.activeOob = std::max(0.f, curSt.outOfBrane[static_cast<std::size_t>(d)]);
+        }
+        if (!m_top10.empty() && m_top10[0] >= 0 && m_top10[0] < pk.numConcepts) {
+            out.activePeakConceptId = m_top10[0];
+        } else if (!out.activeZ.empty()) {
+            int bestC = -1;
+            float bestSim = -2.f;
+            for (int c = 0; c < pk.numConcepts; ++c) {
+                const float *uc = pk.uXeno.data() + static_cast<std::size_t>(c) * K;
+                float s = 0.f;
+                for (int k = 0; k < K; ++k) s += uc[k] * out.activeZ[static_cast<std::size_t>(k)];
+                if (s > bestSim) { bestSim = s; bestC = c; }
+            }
+            out.activePeakConceptId = bestC;
+        }
+
+        const int maxTrans = 220;
+        const int startIdx = std::max(0, nSteps - 1 - maxTrans);
+        out.transitions.reserve(static_cast<std::size_t>(std::max(0, nSteps - 1 - startIdx)));
+        for (int t = startIdx; t + 1 < nSteps; ++t) {
+            const auto &s0 = m_steps[static_cast<std::size_t>(t)];
+            const auto &s1 = m_steps[static_cast<std::size_t>(t + 1)];
+            if (d >= static_cast<int>(s0.rawZ.size()) || d >= static_cast<int>(s1.rawZ.size())) continue;
+            if (static_cast<int>(s0.rawZ[static_cast<std::size_t>(d)].size()) != K ||
+                static_cast<int>(s1.rawZ[static_cast<std::size_t>(d)].size()) != K) continue;
+            AttractorFlowData::LiveTransition tr;
+            tr.zFrom = s0.rawZ[static_cast<std::size_t>(d)];
+            tr.zTo = s1.rawZ[static_cast<std::size_t>(d)];
+            tr.oob = (d < static_cast<int>(s1.outOfBrane.size()))
+                         ? std::max(0.f, s1.outOfBrane[static_cast<std::size_t>(d)])
+                         : 0.f;
+            tr.tokFrom = s0.tokText;
+            tr.tokTo = s1.tokText;
+            tr.stepIdx = t;
+            out.transitions.push_back(std::move(tr));
+        }
+    }
+    return out;
+}
+
+std::vector<float> AutobraneFlightItem::projectResidualToK(const float *hF32, int hDim, int tapIdx) const {
+    if (!m_pack || !hF32 || hDim != m_pack->hiddenDim || m_pack->numTaps <= 0) return {};
+    const auto &pk = *m_pack;
+    const int d = std::clamp(tapIdx, 0, pk.numTaps - 1);
+    const int H = pk.hiddenDim;
+    const int K = pk.kDim;
+    if (pk.muX.size() < static_cast<std::size_t>(d + 1) * H ||
+        pk.wPk.size() < static_cast<std::size_t>(d + 1) * H * K ||
+        pk.muT.size() < static_cast<std::size_t>(d + 1) * K) {
+        return {};
+    }
+    double sq = 0.0;
+    for (int i = 0; i < H; ++i) sq += double(hF32[i]) * double(hF32[i]);
+    const float invH = 1.f / std::max(1e-8f, float(std::sqrt(sq)));
+
+    const float *muX = pk.muX.data() + static_cast<std::size_t>(d) * H;
+    const float *wPk = pk.wPk.data() + static_cast<std::size_t>(d) * H * K;
+    const float *muT = pk.muT.data() + static_cast<std::size_t>(d) * K;
+
+    std::vector<float> z(static_cast<std::size_t>(K));
+    for (int k = 0; k < K; ++k) z[static_cast<std::size_t>(k)] = muT[k];
+    for (int i = 0; i < H; ++i) {
+        const float xc = hF32[i] * invH - muX[i];
+        const float *wRow = wPk + static_cast<std::size_t>(i) * K;
+        for (int k = 0; k < K; ++k) z[static_cast<std::size_t>(k)] += xc * wRow[k];
+    }
+    double zSq = 0.0;
+    for (int k = 0; k < K; ++k) zSq += double(z[static_cast<std::size_t>(k)]) * double(z[static_cast<std::size_t>(k)]);
+    const float invZ = 1.f / std::max(1e-8f, float(std::sqrt(zSq)));
+    for (int k = 0; k < K; ++k) z[static_cast<std::size_t>(k)] *= invZ;
+    return z;
+}
+
+std::vector<float> AutobraneFlightItem::liftKBatchToResiduals(
+    const std::vector<float> &zBatch, int count, int tapIdx, int *outHiddenDim) {
+    if (outHiddenDim) *outHiddenDim = 0;
+    if (!m_pack || m_isPreviewAtlas || count <= 0) return {};
+    const auto &pk = *m_pack;
+    const int K = pk.kDim;
+    const int H = pk.hiddenDim;
+    if (K <= 0 || H <= 0 || static_cast<int>(zBatch.size()) != count * K) return {};
+
+    int d = (tapIdx >= 0) ? std::clamp(tapIdx, 0, std::max(0, pk.numTaps - 1)) : semanticAnchorTap();
+    if (d < static_cast<int>(pk.tapBlocks.size()) && pk.tapBlocks[static_cast<std::size_t>(d)] > 28) {
+        d = semanticAnchorTap();
+    }
+    ensureTapPinv(d);
+    if (d >= static_cast<int>(m_tapPinv.size()) ||
+        m_tapPinv[static_cast<std::size_t>(d)].size() != static_cast<std::size_t>(K) * static_cast<std::size_t>(H)) {
+        return {};
+    }
+
+    const float *muX = pk.muX.data() + static_cast<std::size_t>(d) * H;
+    const float *muT = pk.muT.data() + static_cast<std::size_t>(d) * K;
+    const float *pinv = m_tapPinv[static_cast<std::size_t>(d)].data();
+
+    std::vector<float> out(static_cast<std::size_t>(count) * static_cast<std::size_t>(H));
+    std::vector<float> zc(static_cast<std::size_t>(K));
+    for (int n = 0; n < count; ++n) {
+        const float *zn = zBatch.data() + static_cast<std::size_t>(n) * K;
+        for (int k = 0; k < K; ++k) zc[static_cast<std::size_t>(k)] = zn[k] - muT[k];
+        float *hn = out.data() + static_cast<std::size_t>(n) * H;
+        std::memcpy(hn, muX, static_cast<std::size_t>(H) * sizeof(float));
+        for (int k = 0; k < K; ++k) {
+            const float zk = zc[static_cast<std::size_t>(k)];
+            const float *pRow = pinv + static_cast<std::size_t>(k) * H;
+            for (int i = 0; i < H; ++i) hn[i] += zk * pRow[i];
+        }
+        double sq = 0.0;
+        for (int i = 0; i < H; ++i) sq += double(hn[i]) * double(hn[i]);
+        const float inv = 1.f / std::max(1e-8f, float(std::sqrt(sq)));
+        for (int i = 0; i < H; ++i) hn[i] *= inv;
+    }
+    if (outHiddenDim) *outHiddenDim = H;
+    return out;
+}
+
+void AutobraneFlightItem::setShowSuperSelfieLabels(bool v) {
+    if (m_showSuperSelfieLabels == v) return;
+    m_showSuperSelfieLabels = v;
+    emit superSelfieChanged();
+    update();
+}
+
+void AutobraneFlightItem::setClickToMine(bool v) {
+    if (m_clickToMine == v) return;
+    m_clickToMine = v;
+    emit superSelfieChanged();
+    if (m_hoverActive) updateSurfaceHover();
+    update();
+}
+
+void AutobraneFlightItem::setClickMineMode(const QString &mode) {
+    const QString m = (mode == QStringLiteral("hybrid")) ? QStringLiteral("hybrid") : QStringLiteral("simd");
+    if (m_clickMineMode == m) return;
+    m_clickMineMode = m;
+    emit superSelfieChanged();
+}
+
+std::vector<float> AutobraneFlightItem::interpolateLonLatToK(float lon, float lat) const {
+    if (!m_pack || m_pack->numConcepts <= 0 || m_pack->kDim <= 0) return {};
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    const int K = pk.kDim;
+    const float th = lon * kPi;
+    const float ph = lat * kLatScale;
+    const float cp = std::cos(ph);
+    // Must match pk.cU3 spherical convention: (cos(lat)*cos(lon), cos(lat)*sin(lon), sin(lat))
+    const float sx = cp * std::cos(th), sy = cp * std::sin(th), sz = std::sin(ph);
+
+    int bestIds[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    float bestDots[8] = {-2.f, -2.f, -2.f, -2.f, -2.f, -2.f, -2.f, -2.f};
+    for (int i = 0; i < C; ++i) {
+        const float *u3 = pk.cU3.data() + static_cast<std::size_t>(i) * 3;
+        const float d = sx * u3[0] + sy * u3[1] + sz * u3[2];
+        if (d > bestDots[7]) {
+            int pos = 7;
+            while (pos > 0 && d > bestDots[pos - 1]) {
+                bestDots[pos] = bestDots[pos - 1];
+                bestIds[pos] = bestIds[pos - 1];
+                --pos;
+            }
+            bestDots[pos] = d;
+            bestIds[pos] = i;
+        }
+    }
+    std::vector<float> z(static_cast<std::size_t>(K), 0.f);
+    const float invTwoSig2 = 1.f / (2.f * 0.12f * 0.12f);
+    for (int j = 0; j < 8; ++j) {
+        if (bestIds[j] < 0) continue;
+        const float w = std::exp((bestDots[j] - 1.f) * invTwoSig2);
+        const float *u = pk.uXeno.data() + static_cast<std::size_t>(bestIds[j]) * K;
+        for (int k = 0; k < K; ++k) z[k] += w * u[k];
+    }
+    double sq = 0.0;
+    for (int k = 0; k < K; ++k) sq += double(z[k]) * double(z[k]);
+    const float inv = 1.f / std::max(1e-8f, float(std::sqrt(sq)));
+    for (int k = 0; k < K; ++k) z[k] *= inv;
+    return z;
+}
+
+void AutobraneFlightItem::rebuildSuperSelfieResults() {
+    m_superSelfieResults.clear();
+    for (int i = 0; i < static_cast<int>(m_superSelfiePins.size()); ++i) {
+        const auto &pin = m_superSelfiePins[static_cast<std::size_t>(i)];
+        QVariantMap row;
+        row["index"] = i;
+        row["lon"] = double(pin.lon);
+        row["lat"] = double(pin.lat);
+        row["label"] = pin.label;
+        row["simdLabel"] = pin.simdLabel;
+        row["patchscopeLabel"] = pin.patchscopeLabel;
+        row["confidence"] = double(pin.confidence);
+        row["basinId"] = pin.basinId;
+        row["isPeak"] = pin.isPeak;
+        row["isUserMined"] = pin.isUserMined;
+        m_superSelfieResults.append(row);
+    }
+}
+
+void AutobraneFlightItem::clearSuperSelfieField() {
+    if (m_superSelfieReply) {
+        m_superSelfieReply->abort();
+        m_superSelfieReply->deleteLater();
+        m_superSelfieReply = nullptr;
+    }
+    m_superSelfiePins.clear();
+    m_superSelfieResults.clear();
+    m_superSelfieStatus.clear();
+    emit superSelfieChanged();
+    update();
+}
+
+void AutobraneFlightItem::mineAtLonLat(float lon, float lat, const QString &mode) {
+    if (!m_pack || m_isPreviewAtlas || m_apiBaseUrl.isEmpty()) {
+        m_superSelfieStatus = tr("Load a fitted Autobrane pack and connect to server");
+        emit superSelfieChanged();
+        return;
+    }
+    const auto &pk = *m_pack;
+    const std::vector<float> z = interpolateLonLatToK(lon, lat);
+    if (z.empty()) return;
+
+    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
+    int hiddenDim = 0;
+    const std::vector<float> liftedH = liftKBatchToResiduals(z, 1, dIdx, &hiddenDim);
+    if (hiddenDim <= 0 || static_cast<int>(liftedH.size()) != hiddenDim) {
+        m_superSelfieStatus = tr("Failed to lift clicked coordinate via W_PK^+");
+        emit superSelfieChanged();
+        return;
+    }
+
+    const float h = m_curZAct.empty() ? 0.25f : sampleGrid(m_curZAct, lon, lat);
+    const QString useMode = mode.isEmpty() ? m_clickMineMode : mode;
+
+    QByteArray rawBytes(reinterpret_cast<const char *>(liftedH.data()),
+                        static_cast<int>(liftedH.size() * sizeof(float)));
+    QJsonObject payload;
+    if (!m_modelKey.isEmpty()) payload["model"] = m_modelKey;
+    payload["count"] = 1;
+    payload["hidden_dim"] = hiddenDim;
+    payload["residuals_b64"] = QString::fromLatin1(rawBytes.toBase64());
+    payload["mode"] = useMode;
+    payload["top_k"] = 5;
+    payload["patchscope_limit"] = 1;
+    payload["contrastive_alpha"] = 0.78;
+    payload["subtract_batch_mean"] = false;
+    payload["wait"] = false;
+
+    m_superSelfieStatus = tr("Mining (%1, %2)…").arg(lon, 0, 'f', 2).arg(lat, 0, 'f', 2);
+    emit superSelfieChanged();
+
+    QNetworkRequest req{QUrl(m_apiBaseUrl + QStringLiteral("/v1/autobrane/super_selfie"))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(20000);
+
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, lon, lat, h]() {
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        if (netErr != QNetworkReply::NoError || body.isEmpty()) {
+            const QString srvErr = obj.value(QStringLiteral("error")).toString();
+            m_superSelfieStatus = tr("Click-to-Mine error: %1").arg(srvErr.isEmpty() ? errStr : srvErr);
+            emit superSelfieChanged();
+            return;
+        }
+        if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+            m_superSelfieStatus = obj.value(QStringLiteral("error")).toString(tr("Click-to-Mine unavailable"));
+            emit superSelfieChanged();
+            return;
+        }
+
+        const QJsonArray posArr = obj.value(QStringLiteral("positions")).toArray();
+        if (posArr.isEmpty()) return;
+        const QJsonObject po = posArr[0].toObject();
+        SuperSelfieFieldPin pin;
+        pin.lon = lon;
+        pin.lat = lat;
+        pin.height = h;
+        pin.label = po.value(QStringLiteral("label")).toString();
+        pin.simdLabel = po.value(QStringLiteral("simd_label")).toString();
+        pin.patchscopeLabel = po.value(QStringLiteral("patchscope_label")).toString();
+        pin.confidence = float(po.value(QStringLiteral("confidence")).toDouble(0.0));
+        pin.basinId = -1;
+        pin.isPeak = true;
+        pin.isUserMined = true;
+        if (pin.label.isEmpty()) pin.label = pin.simdLabel;
+        if (pin.label.isEmpty()) pin.label = QStringLiteral("mined");
+
+        // Replace an existing user-mined pin if clicked on almost the exact same spot
+        bool replaced = false;
+        for (auto &ex : m_superSelfiePins) {
+            if (ex.isUserMined && std::hypot(ex.lon - lon, ex.lat - lat) < 0.035f) {
+                ex = pin;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) m_superSelfiePins.push_back(pin);
+
+        const double latMs = obj.value(QStringLiteral("latency_ms")).toDouble(0.0);
+        m_superSelfieStatus = tr("Mined \"%1\" (%2, %3) · %4 ms")
+                                  .arg(pin.label)
+                                  .arg(lon, 0, 'f', 2)
+                                  .arg(lat, 0, 'f', 2)
+                                  .arg(latMs, 0, 'f', 1);
+        m_showSuperSelfieLabels = true;
+        rebuildSuperSelfieResults();
+        emit superSelfieChanged();
+        update();
+    });
+}
+
+void AutobraneFlightItem::runSuperSelfieFieldScan(const QString &mode, int numPoints, bool activePeakOnly) {
+    if (!m_pack || m_isPreviewAtlas || m_apiBaseUrl.isEmpty()) {
+        m_superSelfieStatus = tr("Load a fitted Autobrane pack and connect to server");
+        emit superSelfieChanged();
+        return;
+    }
+    const auto &pk = *m_pack;
+    const int C = pk.numConcepts;
+    const int K = pk.kDim;
+    if (C <= 0 || K <= 0) return;
+
+    if (m_superSelfieReply) {
+        m_superSelfieReply->abort();
+        m_superSelfieReply->deleteLater();
+        m_superSelfieReply = nullptr;
+    }
+
+    const int N = std::clamp(numPoints, 8, 192);
+    struct SampleLoc { float lon; float lat; float h; bool isPeak; };
+    std::vector<SampleLoc> locs;
+    locs.reserve(static_cast<std::size_t>(N));
+
+    // 1. Guaranteed Every-Peak Detection: true 5x5 periodic local maxima across the terrain grid
+    if (!m_curZAct.empty() && m_curZAct.size() == static_cast<std::size_t>(kNGrid)) {
+        float peakMax = 0.f;
+        for (float v : m_curZAct) peakMax = std::max(peakMax, v);
+        const float peakFloor = std::max(0.07f, peakMax * (activePeakOnly ? 0.14f : 0.16f));
+
+        struct PeakCand { float h; float lon; float lat; bool isLocalMax; };
+        std::vector<PeakCand> maxima;
+        for (int iy = 2; iy < kNLat - 2; ++iy) {
+            for (int ix = 0; ix < kNLon; ++ix) {
+                const float h = m_curZAct[static_cast<std::size_t>(iy) * kNLon + ix];
+                if (h < peakFloor) continue;
+                bool isMax = true;
+                float minNb = h;
+                for (int dy = -2; dy <= 2 && isMax; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        const int nx = (ix + dx + kNLon) % kNLon;
+                        const int ny = iy + dy;
+                        const float nh = m_curZAct[static_cast<std::size_t>(ny) * kNLon + nx];
+                        if (nh > h + 1e-5f || (nh == h && (ny < iy || (ny == iy && nx < ix)))) {
+                            isMax = false;
+                            break;
+                        }
+                        minNb = std::min(minNb, nh);
+                    }
+                }
+                if (isMax && (h - minNb) > 0.015f) {
+                    const float lon = -1.f + 2.f * (float(ix) / float(kNLon - 1));
+                    const float lat = -1.f + 2.f * (float(iy) / float(kNLat - 1));
+                    maxima.push_back({h, lon, lat, true});
+                }
+            }
+        }
+        std::sort(maxima.begin(), maxima.end(), [](const PeakCand &a, const PeakCand &b) { return a.h > b.h; });
+        const float peakMinSep = activePeakOnly ? 0.060f : 0.075f;
+        for (const auto &c : maxima) {
+            if (static_cast<int>(locs.size()) >= N) break;
+            bool tooClose = false;
+            for (const auto &ex : locs) {
+                if (std::hypot(c.lon - ex.lon, c.lat - ex.lat) < peakMinSep) { tooClose = true; break; }
+            }
+            if (!tooClose) locs.push_back({c.lon, c.lat, c.h, true});
+        }
+
+        // 1b. Secondary elevated ridge samples around active peaks
+        std::vector<PeakCand> ridges;
+        const int step = activePeakOnly ? 2 : 3;
+        const float minH = activePeakOnly ? 0.10f : 0.22f;
+        for (int iy = 1; iy < kNLat - 1; iy += step) {
+            for (int ix = 1; ix < kNLon - 1; ix += step) {
+                const float h = m_curZAct[static_cast<std::size_t>(iy) * kNLon + ix];
+                if (h < minH) continue;
+                const float lon = -1.f + 2.f * (float(ix) / float(kNLon - 1));
+                const float lat = -1.f + 2.f * (float(iy) / float(kNLat - 1));
+                ridges.push_back({h, lon, lat, false});
+            }
+        }
+        std::sort(ridges.begin(), ridges.end(), [](const PeakCand &a, const PeakCand &b) { return a.h > b.h; });
+        const int maxRidgeTotal = activePeakOnly ? N : std::max(static_cast<int>(locs.size()), std::min(N * 2 / 3, 72));
+        const float ridgeSep = activePeakOnly ? 0.085f : 0.13f;
+        for (const auto &c : ridges) {
+            if (static_cast<int>(locs.size()) >= maxRidgeTotal) break;
+            bool tooClose = false;
+            for (const auto &ex : locs) {
+                if (std::hypot(c.lon - ex.lon, c.lat - ex.lat) < ridgeSep) { tooClose = true; break; }
+            }
+            if (!tooClose) locs.push_back({c.lon, c.lat, c.h, false});
+        }
+    }
+
+    // 2. Fill remaining slots with an even spatial lattice spanning the brane surface (whole-map or fallback)
+    const int rem = N - static_cast<int>(locs.size());
+    if (rem > 0 && (!activePeakOnly || locs.size() < 8)) {
+        const int cols = std::max(4, int(std::ceil(std::sqrt(double(rem) * 1.6))));
+        const int rows = std::max(3, (rem + cols - 1) / cols);
+        for (int r = 0; r < rows && static_cast<int>(locs.size()) < N; ++r) {
+            for (int c = 0; c < cols && static_cast<int>(locs.size()) < N; ++c) {
+                const float lon = -0.88f + 1.76f * (float(c) + 0.5f) / float(cols);
+                const float lat = -0.80f + 1.60f * (float(r) + 0.5f) / float(rows);
+                bool tooClose = false;
+                for (const auto &ex : locs) {
+                    if (std::hypot(lon - ex.lon, lat - ex.lat) < 0.10f) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+                const float h = m_curZAct.empty() ? 0.2f : sampleGrid(m_curZAct, lon, lat);
+                locs.push_back({lon, lat, h, false});
+            }
+        }
+    }
+
+    const int M = static_cast<int>(locs.size());
+    if (M <= 0) return;
+
+    // 3. Interpolate each continuous (lon, lat) coordinate into K-D via Gaussian RBF on the sphere
+    std::vector<float> zBatch(static_cast<std::size_t>(M) * static_cast<std::size_t>(K), 0.f);
+    for (int m = 0; m < M; ++m) {
+        const std::vector<float> zm = interpolateLonLatToK(locs[m].lon, locs[m].lat);
+        if (static_cast<int>(zm.size()) == K) {
+            std::copy(zm.begin(), zm.end(), zBatch.data() + static_cast<std::size_t>(m) * K);
+        }
+    }
+
+    const int dIdx = std::clamp(int(std::round(m_depthT)), 0, std::max(0, pk.numTaps - 1));
+    int hiddenDim = 0;
+    const std::vector<float> liftedH = liftKBatchToResiduals(zBatch, M, dIdx, &hiddenDim);
+    if (hiddenDim <= 0 || static_cast<int>(liftedH.size()) != M * hiddenDim) {
+        m_superSelfieStatus = tr("Failed to lift brane coordinates via W_PK^+");
+        emit superSelfieChanged();
+        return;
+    }
+
+    QByteArray rawBytes(reinterpret_cast<const char *>(liftedH.data()),
+                        static_cast<int>(liftedH.size() * sizeof(float)));
+    QJsonObject payload;
+    if (!m_modelKey.isEmpty()) payload["model"] = m_modelKey;
+    payload["count"] = M;
+    payload["hidden_dim"] = hiddenDim;
+    payload["residuals_b64"] = QString::fromLatin1(rawBytes.toBase64());
+    payload["mode"] = mode;
+    payload["top_k"] = 5;
+    payload["patchscope_limit"] = (mode == QStringLiteral("hybrid")) ? 16 : 8;
+    payload["contrastive_alpha"] = 0.78;
+    payload["dedup_cos_thresh"] = 0.94;
+    payload["subtract_batch_mean"] = true;
+    payload["mean_peel_weight"] = 0.50;
+    payload["wait"] = false;
+
+    m_superSelfieStatus = tr("Scanning %1 brane positions…").arg(M);
+    emit superSelfieChanged();
+
+    QNetworkRequest req{QUrl(m_apiBaseUrl + QStringLiteral("/v1/autobrane/super_selfie"))};
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(25000);
+
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    m_superSelfieReply = reply;
+    emit superSelfieChanged();
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, locs]() {
+        if (m_superSelfieReply == reply) m_superSelfieReply = nullptr;
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+        if (netErr != QNetworkReply::NoError || body.isEmpty()) {
+            const QString srvErr = obj.value(QStringLiteral("error")).toString();
+            m_superSelfieStatus = tr("Concept Scan error: %1").arg(srvErr.isEmpty() ? errStr : srvErr);
+            emit superSelfieChanged();
+            return;
+        }
+        if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+            m_superSelfieStatus = obj.value(QStringLiteral("error")).toString(tr("Concept Scan unavailable"));
+            emit superSelfieChanged();
+            return;
+        }
+
+        // Preserve any user Click-to-Mine pins across subsequent Concept Scans
+        std::vector<SuperSelfieFieldPin> preservedMined;
+        for (const auto &p : m_superSelfiePins) {
+            if (p.isUserMined) preservedMined.push_back(p);
+        }
+
+        const QJsonArray posArr = obj.value(QStringLiteral("positions")).toArray();
+        m_superSelfiePins.clear();
+        m_superSelfiePins.reserve(preservedMined.size() + static_cast<std::size_t>(posArr.size()));
+        int peakCount = 0;
+        const int n = std::min(static_cast<int>(posArr.size()), static_cast<int>(locs.size()));
+        for (int i = 0; i < n; ++i) {
+            const QJsonObject po = posArr[i].toObject();
+            SuperSelfieFieldPin pin;
+            pin.lon = locs[static_cast<std::size_t>(i)].lon;
+            pin.lat = locs[static_cast<std::size_t>(i)].lat;
+            pin.height = locs[static_cast<std::size_t>(i)].h;
+            pin.isPeak = locs[static_cast<std::size_t>(i)].isPeak;
+            pin.isUserMined = false;
+            pin.label = po.value(QStringLiteral("label")).toString();
+            pin.simdLabel = po.value(QStringLiteral("simd_label")).toString();
+            pin.patchscopeLabel = po.value(QStringLiteral("patchscope_label")).toString();
+            pin.confidence = float(po.value(QStringLiteral("confidence")).toDouble(0.0));
+            pin.basinId = po.value(QStringLiteral("basin_id")).toInt(i);
+            if (pin.isPeak) ++peakCount;
+            m_superSelfiePins.push_back(pin);
+        }
+        for (auto &mp : preservedMined) m_superSelfiePins.push_back(std::move(mp));
+        rebuildSuperSelfieResults();
+
+        const double latMs = obj.value(QStringLiteral("latency_ms")).toDouble(0.0);
+        const double pps = obj.value(QStringLiteral("positions_per_sec")).toDouble(0.0);
+        const int basins = obj.value(QStringLiteral("unique_basins")).toInt(n);
+        m_superSelfieStatus = tr("%1 peaks · %2 pts → %3 basins · %4 ms · %5 pos/s")
+                                  .arg(peakCount)
+                                  .arg(n)
+                                  .arg(basins)
+                                  .arg(latMs, 0, 'f', 1)
+                                  .arg(int(std::round(pps)));
+        m_showSuperSelfieLabels = true;
+        emit superSelfieChanged();
+        update();
+    });
+}
+
+int AutobraneFlightItem::saeTopK() const {
+    return m_sae ? m_sae->topK : 0;
+}
+
+int AutobraneFlightItem::saeApexLayer() const {
+    return m_sae ? m_sae->apexLayer : -1;
+}
+
+void AutobraneFlightItem::setUseLiveSae(bool v) {
+    if (m_useLiveSae == v) return;
+    m_useLiveSae = v;
+    if (m_useLiveSae && m_sae && m_pack) {
+        m_depthT = std::clamp(double(m_sae->apexTapIdx), 0.0,
+                              double(std::max(0, m_pack->numTaps - 1)));
+    }
+    syncFrame(true);
+    emit viewChanged();
+    emit frameChanged();
+    update();
+}
+
+bool AutobraneFlightItem::isNativeSaePack() const {
+    if (!m_pack || m_isPreviewAtlas) return false;
+    if (m_pack->braneKind == QStringLiteral("native_sae")) return true;
+    return QFileInfo(m_packPath).fileName().contains(QStringLiteral("-native-sae-"), Qt::CaseInsensitive);
+}
+
+void AutobraneFlightItem::discoverSiblingPacks() {
+    m_saePackPath.clear();
+    m_wikiPackPath.clear();
+
+    const QString home = QDir::homePath();
+    const QString autobraneDir = home + QStringLiteral("/.local/share/autobrane/autobrane");
+    const QString xenoPacksDir = home + QStringLiteral("/.local/share/autobrane/xenobrane/autobrane_packs");
+
+    QString key = m_modelKey.trimmed().toLower();
+    if (key.isEmpty() && !m_packPath.isEmpty()) {
+        const QString fn = QFileInfo(m_packPath).fileName().toLower();
+        const int dash = fn.indexOf(QLatin1Char('-'));
+        if (dash > 0) key = fn.left(dash);
+    }
+
+    // Preserve currently loaded pack in its matching slot if it exists
+    if (!m_packPath.isEmpty() && QFileInfo::exists(m_packPath)) {
+        const QString fn = QFileInfo(m_packPath).fileName().toLower();
+        if (fn.contains(QStringLiteral("-native-sae-")) ||
+            (m_pack && m_pack->braneKind == QStringLiteral("native_sae"))) {
+            m_saePackPath = m_packPath;
+        } else if (!m_isPreviewAtlas &&
+                   !fn.contains(QStringLiteral("-native-weights-")) &&
+                   !fn.contains(QStringLiteral("operational_potemkin"))) {
+            m_wikiPackPath = m_packPath;
+        }
+    }
+
+    if (key.isEmpty()) return;
+
+    // 1. Discover Native SAE pack (<key>-native-sae-*.bin, prefer largest/newest)
+    if (m_saePackPath.isEmpty()) {
+        QDir dir(autobraneDir);
+        const QFileInfoList saeFiles = dir.entryInfoList(
+            QStringList{key + QStringLiteral("-native-sae-*.bin")},
+            QDir::Files, QDir::Size | QDir::Time);
+        if (!saeFiles.isEmpty()) {
+            m_saePackPath = saeFiles.first().absoluteFilePath();
+        }
+    }
+
+    // 2. Discover 10k Wiki / FHK pack across standard managed and legacy locations
+    if (m_wikiPackPath.isEmpty()) {
+        QStringList candidates{
+            autobraneDir + QLatin1Char('/') + key + QStringLiteral("-fhk-10000-autobrane.bin"),
+            xenoPacksDir + QLatin1Char('/') + key + QStringLiteral("-frontier_xenobrane_10k_256d-autobrane.bin"),
+            xenoPacksDir + QLatin1Char('/') + key + QStringLiteral("-frontier_xenobrane_10k-autobrane.bin"),
+            autobraneDir + QLatin1Char('/') + key + QStringLiteral("-fhk-1000-autobrane.bin"),
+        };
+        if (key == QStringLiteral("inkling")) {
+            candidates << (home + QStringLiteral("/Code/Squidling/results/xenobrane/inkling-2-mini-fhk-1k-xenobrane.bin"));
+        } else if (key == QStringLiteral("choir")) {
+            candidates << (home + QStringLiteral("/Code/Choir/results/xenobrane/choir-1.15b-strand-11sheet-fhk-10k-256d-autobrane.bin"));
+        }
+        for (const QString &cand : candidates) {
+            if (QFileInfo::exists(cand)) {
+                m_wikiPackPath = cand;
+                break;
+            }
+        }
+        if (m_wikiPackPath.isEmpty()) {
+            QDir dir(autobraneDir);
+            const QFileInfoList fhkFiles = dir.entryInfoList(
+                QStringList{key + QStringLiteral("-fhk-*.bin")},
+                QDir::Files, QDir::Size | QDir::Time);
+            if (!fhkFiles.isEmpty()) {
+                m_wikiPackPath = fhkFiles.first().absoluteFilePath();
+            }
+        }
+    }
+}
+
+void AutobraneFlightItem::loadSaeEncoderForPack() {
+    m_sae.reset();
+    m_saeStatus.clear();
+    if (!m_pack || m_isPreviewAtlas || !isNativeSaePack()) return;
+    const auto &pk = *m_pack;
+    if (pk.numConcepts <= 0 || pk.hiddenDim <= 0) return;
+
+    const QString saeDir = QDir::homePath() + QStringLiteral("/.local/share/autobrane/sae");
+    QStringList candidateKeys;
+    if (!m_modelKey.trimmed().isEmpty()) {
+        candidateKeys << m_modelKey.trimmed().toLower();
+    }
+    const QString baseName = QFileInfo(m_packPath).fileName();
+    const int nIdx = baseName.indexOf(QStringLiteral("-native-sae-"));
+    if (nIdx > 0) {
+        const QString prefix = baseName.left(nIdx).toLower();
+        if (!candidateKeys.contains(prefix)) candidateKeys << prefix;
+    }
+
+    QString encPath;
+    for (const QString &key : candidateKeys) {
+        const QString p = saeDir + QLatin1Char('/') + key + QStringLiteral("-sae-enc.bin");
+        if (QFileInfo::exists(p)) {
+            encPath = p;
+            break;
+        }
+    }
+    if (encPath.isEmpty()) return;
+
+    QFile f(encPath);
+    if (!f.open(QIODevice::ReadOnly)) return;
+
+    struct Header {
+        char magic[4];
+        std::uint32_t version;
+        std::uint32_t M;
+        std::uint32_t H;
+        std::uint32_t k;
+        std::uint32_t apexLayer;
+        float rmsScale;
+    };
+    static_assert(sizeof(Header) == 28, "SAEE header must be 28 bytes");
+    Header hdr{};
+    if (f.read(reinterpret_cast<char *>(&hdr), sizeof(hdr)) != sizeof(hdr)) return;
+    if (std::memcmp(hdr.magic, "SAEE", 4) != 0 || hdr.version != 1) return;
+    if (static_cast<int>(hdr.M) != pk.numConcepts || static_cast<int>(hdr.H) != pk.hiddenDim) {
+        qWarning() << "SAE encoder dimension mismatch for" << encPath
+                   << "got" << hdr.M << "x" << hdr.H
+                   << "expected" << pk.numConcepts << "x" << pk.hiddenDim;
+        return;
+    }
+
+    const std::size_t M = hdr.M;
+    const std::size_t H = hdr.H;
+    auto sae = std::make_shared<SaeEncoderData>();
+    sae->M = static_cast<int>(M);
+    sae->H = static_cast<int>(H);
+    sae->topK = std::clamp(static_cast<int>(hdr.k), 1, static_cast<int>(M));
+    sae->apexLayer = static_cast<int>(hdr.apexLayer);
+    sae->rmsScale = (std::isfinite(hdr.rmsScale) && hdr.rmsScale > 1e-6f) ? hdr.rmsScale : 1.f;
+    sae->mean.resize(H);
+    sae->bPre.resize(H);
+    sae->bEnc.resize(M);
+    sae->wEncBf16.resize(M * H);
+    sae->wDecBf16.resize(M * H);
+
+    auto readExact = [&](void *dst, std::size_t bytes) -> bool {
+        const qint64 want = static_cast<qint64>(bytes);
+        return f.read(reinterpret_cast<char *>(dst), want) == want;
+    };
+    if (!readExact(sae->mean.data(), H * sizeof(float)) ||
+        !readExact(sae->bPre.data(), H * sizeof(float)) ||
+        !readExact(sae->bEnc.data(), M * sizeof(float)) ||
+        !readExact(sae->wEncBf16.data(), M * H * sizeof(std::uint16_t)) ||
+        !readExact(sae->wDecBf16.data(), M * H * sizeof(std::uint16_t))) {
+        qWarning() << "Truncated SAE encoder file:" << encPath;
+        return;
+    }
+
+    // Match apexLayer to nearest tap index in the loaded XBRN pack
+    int bestTap = semanticAnchorTap();
+    int bestDist = 1000000;
+    for (int ti = 0; ti < static_cast<int>(pk.tapBlocks.size()); ++ti) {
+        const int dist = std::abs(pk.tapBlocks[static_cast<std::size_t>(ti)] - sae->apexLayer);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestTap = ti;
+        }
+    }
+    sae->apexTapIdx = std::clamp(bestTap, 0, std::max(0, pk.numTaps - 1));
+    m_sae = std::move(sae);
+    m_saeStatus = QStringLiteral("Native Top-K SAE · L%1 · %2 features · k=%3")
+                      .arg(m_sae->apexLayer)
+                      .arg(m_sae->M)
+                      .arg(m_sae->topK);
+}
+
+bool AutobraneFlightItem::evalSaeSparseToCoarse(int t0, int t1, float ut, int tapIdx,
+                                                std::vector<float> &outCoarse) {
+    if (!m_sae || !m_pack) return false;
+    const auto &sae = *m_sae;
+    const auto &pk = *m_pack;
+    const int M = sae.M;
+    const int H = sae.H;
+    const int C = pk.numConcepts;
+    if (M != C || H != pk.hiddenDim || M <= 0 || H <= 0) return false;
+    if (t0 < 0 || t1 < 0 || t0 >= static_cast<int>(m_steps.size()) ||
+        t1 >= static_cast<int>(m_steps.size()) || tapIdx < 0) {
+        return false;
+    }
+
+    const auto &s0 = m_steps[static_cast<std::size_t>(t0)];
+    const auto &s1 = m_steps[static_cast<std::size_t>(t1)];
+    if (tapIdx >= static_cast<int>(s0.rawH16.size()) ||
+        tapIdx >= static_cast<int>(s1.rawH16.size()) ||
+        static_cast<int>(s0.rawH16[static_cast<std::size_t>(tapIdx)].size()) != H ||
+        static_cast<int>(s1.rawH16[static_cast<std::size_t>(tapIdx)].size()) != H) {
+        return false;
+    }
+
+    const float n0 = (tapIdx < static_cast<int>(s0.rawHNorm.size()))
+                         ? s0.rawHNorm[static_cast<std::size_t>(tapIdx)]
+                         : 1.f;
+    const float n1 = (tapIdx < static_cast<int>(s1.rawHNorm.size()))
+                         ? s1.rawHNorm[static_cast<std::size_t>(tapIdx)]
+                         : 1.f;
+    const auto *h0 = s0.rawH16[static_cast<std::size_t>(tapIdx)].data();
+    const auto *h1 = s1.rawH16[static_cast<std::size_t>(tapIdx)].data();
+    const float w0 = (1.f - ut) * n0;
+    const float w1 = ut * n1;
+
+    // Reconstruct raw residual h[H], apply dataset mean + RMS normalization + 6.0 outlier cap, subtract b_pre
+    std::vector<float> xn(static_cast<std::size_t>(H));
+    const float invRms = 1.f / sae.rmsScale;
+    double normSq = 0.0;
+    for (int i = 0; i < H; ++i) {
+        const float hi = f16BitsToF32(h0[i]) * w0 + f16BitsToF32(h1[i]) * w1;
+        const float v = (hi - sae.mean[static_cast<std::size_t>(i)]) * invRms;
+        xn[static_cast<std::size_t>(i)] = v;
+        normSq += double(v) * double(v);
+    }
+    const float xNorm = float(std::sqrt(normSq));
+    if (xNorm > 6.0f) {
+        const float capScale = 6.0f / xNorm;
+        for (int i = 0; i < H; ++i) xn[static_cast<std::size_t>(i)] *= capScale;
+    }
+    for (int i = 0; i < H; ++i) {
+        xn[static_cast<std::size_t>(i)] -= sae.bPre[static_cast<std::size_t>(i)];
+    }
+
+    // Parallel BF16 encoder matvec: pre[j] = dot(W_enc[j], xn) + b_enc[j]
+    std::vector<float> pre(static_cast<std::size_t>(M), 0.f);
+    const unsigned hwThreads = std::max(1u, std::thread::hardware_concurrency());
+    const int nThreads = std::min<int>(6, std::max<int>(1, static_cast<int>(hwThreads / 2)));
+    const int rowsPerThread = (M + nThreads - 1) / nThreads;
+
+    auto bf16ToF32 = [](std::uint16_t bits) noexcept -> float {
+        const std::uint32_t u = static_cast<std::uint32_t>(bits) << 16;
+        float f = 0.f;
+        std::memcpy(&f, &u, sizeof(float));
+        return f;
+    };
+
+    const float *xPtr = xn.data();
+    const std::uint16_t *wBase = sae.wEncBf16.data();
+    const float *bPtr = sae.bEnc.data();
+    const int h4 = H & ~3;
+
+    auto worker = [&](int rStart, int rEnd) {
+        for (int j = rStart; j < rEnd; ++j) {
+            const std::uint16_t *wRow = wBase + static_cast<std::size_t>(j) * static_cast<std::size_t>(H);
+            float s0Acc = 0.f, s1Acc = 0.f, s2Acc = 0.f, s3Acc = 0.f;
+            int i = 0;
+            for (; i < h4; i += 4) {
+                s0Acc += bf16ToF32(wRow[i + 0]) * xPtr[i + 0];
+                s1Acc += bf16ToF32(wRow[i + 1]) * xPtr[i + 1];
+                s2Acc += bf16ToF32(wRow[i + 2]) * xPtr[i + 2];
+                s3Acc += bf16ToF32(wRow[i + 3]) * xPtr[i + 3];
+            }
+            float acc = (s0Acc + s1Acc) + (s2Acc + s3Acc);
+            for (; i < H; ++i) acc += bf16ToF32(wRow[i]) * xPtr[i];
+            pre[static_cast<std::size_t>(j)] = acc + bPtr[j];
+        }
+    };
+
+    if (nThreads <= 1 || M < 1024) {
+        worker(0, M);
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<std::size_t>(nThreads - 1));
+        for (int t = 1; t < nThreads; ++t) {
+            const int r0 = t * rowsPerThread;
+            const int r1 = std::min(M, r0 + rowsPerThread);
+            if (r0 < r1) pool.emplace_back(worker, r0, r1);
+        }
+        worker(0, std::min(M, rowsPerThread));
+        for (auto &th : pool) th.join();
+    }
+
+    // Exact Top-K positive sparse activations (matching TopK + ReLU SAE)
+    const int K = std::min(sae.topK, M);
+    std::vector<std::pair<float, int>> activeTop;
+    activeTop.reserve(static_cast<std::size_t>(K * 2));
+    for (int j = 0; j < M; ++j) {
+        const float v = pre[static_cast<std::size_t>(j)];
+        if (v > 0.f) activeTop.emplace_back(v, j);
+    }
+    if (activeTop.empty()) return false;
+
+    const int keep = std::min(K, static_cast<int>(activeTop.size()));
+    std::partial_sort(activeTop.begin(), activeTop.begin() + keep, activeTop.end(),
+                      [](const auto &a, const auto &b) { return a.first > b.first; });
+    activeTop.resize(static_cast<std::size_t>(keep));
+
+    const float maxAct = std::max(1e-5f, activeTop.front().first);
+    m_rawSims.assign(static_cast<std::size_t>(C), 0.f);
+    m_curRes.assign(static_cast<std::size_t>(C), 0.f);
+    for (const auto &kv : activeTop) {
+        const int idx = kv.second;
+        const float val = kv.first;
+        m_rawSims[static_cast<std::size_t>(idx)] = val;
+        m_curRes[static_cast<std::size_t>(idx)] = std::pow(val / maxAct, 0.85f);
+    }
+
+    const int nTop = std::min(10, keep);
+    m_top10.resize(static_cast<std::size_t>(nTop));
+    for (int r = 0; r < nTop; ++r) {
+        m_top10[static_cast<std::size_t>(r)] = activeTop[static_cast<std::size_t>(r)].second;
+    }
+
+    // Splat ONLY the K sparse firing SAE features onto the coarse field without dense-background dilution
+    outCoarse.assign(kCoarseGrid, 0.f);
+    if (static_cast<int>(m_kernOff.size()) == C + 1) {
+        const int *off = m_kernOff.data();
+        const int *cells = m_kernCell.data();
+        const float *kw = m_kernW.data();
+        float *out = outCoarse.data();
+        for (const auto &kv : activeTop) {
+            const int p = kv.second;
+            const float wp = m_curRes[static_cast<std::size_t>(p)];
+            if (wp <= 1e-4f) continue;
+            const int a = off[p];
+            const int b = off[p + 1];
+            for (int m = a; m < b; ++m) {
+                out[cells[m]] += kw[m] * wp;
+            }
+        }
+        float mx = 1e-5f;
+        for (int g = 0; g < kCoarseGrid; ++g) mx = std::max(mx, out[g]);
+        const float inv = 1.f / std::max(0.25f, mx);
+        for (int g = 0; g < kCoarseGrid; ++g) {
+            out[g] = std::min(1.08f, out[g] * inv);
+        }
+    }
+    return true;
 }

@@ -16,8 +16,18 @@ struct ModelConceptActivations {
   int hidden_dim = 0;
   std::vector<int32_t> tap_blocks;
   std::vector<std::string> tap_labels;
-  // [num_taps, concept_count, hidden_dim] row-major FP32
+  // [num_taps, concept_count, hidden_dim] row-major FP32.
+  // For multi-role operational probe banks, holds the pooled operational centroid (edit+generate);
+  // for legacy static banks, holds the single-prompt anchor activations.
   std::vector<float> h_layers;
+  // Optional 3-role operational fibers [num_taps, concept_count, hidden_dim] row-major FP32
+  std::vector<float> h_define_layers;
+  std::vector<float> h_edit_layers;
+  std::vector<float> h_generate_layers;
+
+  bool has_operational_fibers() const {
+    return !h_define_layers.empty() && (!h_edit_layers.empty() || !h_generate_layers.empty());
+  }
 };
 
 struct PlatosKeyFit {
@@ -79,6 +89,14 @@ class XenobraneMath {
   void compute_layout_fidelity(const float* u_xeno, int C, int K, const float* lon,
                                const float* lat, std::vector<float>& out_fid,
                                std::vector<float>& out_fid_wide, int k_nn = 15) const;
+
+  // Computes label-free per-concept and per-member Operational Sheafbrane Mating Honesty
+  // (Anti-Echo Lift, Within-Domain Relational Triangle Invariance, Sheaf Gluing Consistency,
+  // LOFO Operational Xenobrane Alignment, and Spherical Sheaf-Predicted Ghost coordinates).
+  static void compute_sheaf_mating_honesty(const std::vector<ConceptMeta>& concepts,
+                                           const std::vector<ModelConceptActivations>& models,
+                                           const std::vector<int>& opt_idx,
+                                           XbrnV2Bundle& bundle);
 
   // Full native multi-model Xenobrane consensus builder (2-pass LOFO + Procrustes + W_PK + W_PK^+).
   XbrnV2Bundle build_consensus(const std::string& bundle_id, const std::string& name,

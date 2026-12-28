@@ -65,14 +65,15 @@ QsaGeom make_qsa_geom(const ModelConfig& c, float rope_scale = 1.0f,
 
 void run_gr_read_tail(const ModelConfig& cfg, const GrBlockWeights& gr, std::int32_t T,
                       ForwardWorkspace& ws, cublasHandle_t cublas, cudaStream_t stream) {
-  linear_forward(static_cast<const __nv_bfloat16*>(ws.Xn.p), T, gr.down.view, ws.gr_down_f32.p,
-                 /*out_f32=*/true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
-  gr_silu_quarter(static_cast<const float*>(ws.gr_down_f32.p), T, cfg.gr_lowrank,
-                  static_cast<__nv_bfloat16*>(ws.gr_r.p), stream);
-  linear_forward(static_cast<const __nv_bfloat16*>(ws.gr_r.p), T, gr.up.view, ws.gr_up_f32.p,
-                 /*out_f32=*/true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
-  gr_mix(static_cast<const float*>(ws.gr_up_f32.p), static_cast<const __nv_bfloat16*>(ws.Xn.p), T,
-         cfg.hidden, cfg.streams, static_cast<__nv_bfloat16*>(ws.mix.p), stream);
+  linear_gr_down_silu_quarter(static_cast<const __nv_bfloat16*>(ws.Xn.p), T, gr.down.view,
+                              static_cast<float*>(ws.gr_down_f32.p),
+                              static_cast<__nv_bfloat16*>(ws.gr_r.p), cublas, ws.dequant_ws.p,
+                              ws.dequant_ws.bytes, stream);
+  linear_gr_up_mix(static_cast<const __nv_bfloat16*>(ws.gr_r.p),
+                   static_cast<const __nv_bfloat16*>(ws.Xn.p), T, cfg.hidden, cfg.streams,
+                   gr.up.view, static_cast<float*>(ws.gr_up_f32.p),
+                   static_cast<__nv_bfloat16*>(ws.mix.p), cublas, ws.dequant_ws.p,
+                   ws.dequant_ws.bytes, stream);
 }
 
 void run_gr_read(const ModelConfig& cfg, const GrBlockWeights& gr, const float* X, std::int32_t T,
@@ -126,11 +127,11 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
          ws.aux_dequant_ws.p != nullptr);
     if (overlap_shared) {
       aux_fork(aux, stream);
-      linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate_up.view,
-                     ws.mlp_gate_up.p, false, aux->cublas, ws.aux_dequant_ws.p,
-                     ws.aux_dequant_ws.bytes, aux->stream);
-      swiglu_packed(static_cast<const __nv_bfloat16*>(ws.mlp_gate_up.p), T, cfg.shared_inter,
-                    static_cast<__nv_bfloat16*>(ws.mlp_act.p), aux->stream);
+      linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
+                            lw.moe.shared_gate_up.view,
+                            static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
+                            static_cast<__nv_bfloat16*>(ws.mlp_act.p), aux->cublas,
+                            ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes, aux->stream);
       linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
                      lw.moe.shared_down_proj.view, ws.shared_out.p, false, aux->cublas,
                      ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes, aux->stream);
@@ -145,6 +146,7 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
                       cfg.num_experts, cfg.top_k, cfg.norm_topk_prob,
                       static_cast<std::int32_t*>(ws.moe_idx.p),
                       static_cast<float*>(ws.moe_wts.p), stream);
+    bool shared_fused_in_down = false;
     if (T > 8 && ws.dequant_ws.p != nullptr && ws.dequant_ws.bytes >= (16ull << 20)) {
       moe_forward_prefill(static_cast<const __nv_bfloat16*>(ws.mix.p),
                           static_cast<const std::int32_t*>(ws.moe_idx.p),
@@ -167,24 +169,51 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
       moe_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p),
                     static_cast<const std::int32_t*>(ws.moe_idx.p), lw.moe.view, T, cfg.top_k,
                     static_cast<__nv_bfloat16*>(ws.moe_act.p), stream);
-      moe_down_combine(static_cast<const __nv_bfloat16*>(ws.moe_act.p),
-                       static_cast<const std::int32_t*>(ws.moe_idx.p),
-                       static_cast<const float*>(ws.moe_wts.p), lw.moe.view, T, cfg.top_k,
-                       static_cast<float*>(ws.ffn_y.p), stream);
+      if (lw.moe.has_shared) {
+        if (overlap_shared) {
+          aux_join(aux, stream);
+        } else {
+          linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
+                                lw.moe.shared_gate_up.view,
+                                static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
+                                static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
+                                ws.dequant_ws.bytes, stream);
+          linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
+                         lw.moe.shared_down_proj.view, ws.shared_out.p, false, cublas,
+                         ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+          linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate.view,
+                         ws.shared_gate_l.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
+                         stream);
+        }
+        moe_down_combine(static_cast<const __nv_bfloat16*>(ws.moe_act.p),
+                         static_cast<const std::int32_t*>(ws.moe_idx.p),
+                         static_cast<const float*>(ws.moe_wts.p), lw.moe.view, T, cfg.top_k,
+                         static_cast<float*>(ws.ffn_y.p), stream,
+                         static_cast<const __nv_bfloat16*>(ws.shared_out.p),
+                         static_cast<const float*>(ws.shared_gate_l.p), 1);
+        shared_fused_in_down = true;
+      } else {
+        moe_down_combine(static_cast<const __nv_bfloat16*>(ws.moe_act.p),
+                         static_cast<const std::int32_t*>(ws.moe_idx.p),
+                         static_cast<const float*>(ws.moe_wts.p), lw.moe.view, T, cfg.top_k,
+                         static_cast<float*>(ws.ffn_y.p), stream);
+      }
     }
-    if (lw.moe.has_shared) {
+    if (lw.moe.has_shared && !shared_fused_in_down) {
       if (overlap_shared) {
         aux_join(aux, stream);
       } else {
-        linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate_up.view,
-                       ws.mlp_gate_up.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
-        swiglu_packed(static_cast<const __nv_bfloat16*>(ws.mlp_gate_up.p), T, cfg.shared_inter,
-                      static_cast<__nv_bfloat16*>(ws.mlp_act.p), stream);
+        linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
+                              lw.moe.shared_gate_up.view,
+                              static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
+                              static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
+                              ws.dequant_ws.bytes, stream);
         linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
                        lw.moe.shared_down_proj.view, ws.shared_out.p, false, cublas,
                        ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
         linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate.view,
-                       ws.shared_gate_l.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+                       ws.shared_gate_l.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
+                       stream);
       }
       shared_expert_add(static_cast<float*>(ws.ffn_y.p),
                         static_cast<const __nv_bfloat16*>(ws.shared_out.p),
@@ -194,10 +223,10 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
                    ws.ffn_y.p, /*y_f32=*/true, steer_vec, steer_scale_dev, T, cfg.hidden,
                    cfg.streams, stream);
   } else {
-    linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.dense_mlp.gate_up.view,
-                   ws.mlp_gate_up.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
-    swiglu_packed(static_cast<const __nv_bfloat16*>(ws.mlp_gate_up.p), T, cfg.dense_inter,
-                  static_cast<__nv_bfloat16*>(ws.mlp_act.p), stream);
+    linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.dense_inter,
+                          lw.dense_mlp.gate_up.view, static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
+                          static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
+                          ws.dequant_ws.bytes, stream);
     linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T, lw.dense_mlp.down_proj.view,
                    ws.ffn_y.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
     gr_write_steer(X_dev, cfg.has_gr() ? static_cast<const float*>(ws.gr_inj.p) : nullptr,
@@ -525,13 +554,30 @@ void run_layer_ffn_and_taps(const Weights& w, ModelState& state, ForwardWorkspac
 
   // CUDA-graph-capturable per-token orthogonal directional ablation (negative Xenobrane sculpt
   // pins): instant GPU no-op when ablate_layer_mask_dev[l] == 0.
-  if (is_final_visit && ws.ablate_layer_mask_dev.p != nullptr) {
+  if (is_final_visit && ws.has_ablation_active && ws.ablate_layer_mask_dev.p != nullptr) {
     gr_ablate_dirs(static_cast<float*>(ws.X.p),
                    static_cast<const float*>(ws.ablate_vecs_dev.p),
                    static_cast<const float*>(ws.ablate_betas_dev.p),
                    static_cast<const std::uint32_t*>(ws.ablate_smasks_dev.p),
                    static_cast<const std::uint32_t*>(ws.ablate_layer_mask_dev.p) + l,
                    T, cfg.hidden, cfg.streams, ForwardWorkspace::kMaxAblate, stream);
+  }
+
+  // CUDA-graph-capturable state-dependent Control-Brane dynamical operator in Plato's Key space.
+  if (is_final_visit && !ws.cb_layers.empty() && ws.cb_global_scale_dev.p != nullptr) {
+    for (const auto& cb : ws.cb_layers) {
+      if (cb.layer == l) {
+        gr_apply_control_brane(static_cast<float*>(ws.X.p), T, cfg.hidden, cfg.streams, cb.rank,
+                               cb.nonlinear, static_cast<const float*>(cb.mu.p),
+                               static_cast<const float*>(cb.A.p),
+                               static_cast<const float*>(cb.c.p),
+                               static_cast<const float*>(cb.B_T.p),
+                               static_cast<const float*>(cb.bias.p),
+                               static_cast<const float*>(cb.gate_w.p), cb.gate_b,
+                               static_cast<const float*>(ws.cb_global_scale_dev.p),
+                               cb.layer_scale, cb.max_rms_ratio, stream);
+      }
+    }
   }
 
   // Optional Patchscopes / SelfIE / Swap / Thought-Chain residual patch hook
@@ -729,11 +775,13 @@ void run_forward_tail(const Weights& w, ForwardWorkspace& ws, std::int32_t T,
     }
     run_lm_head(w, ws, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
                 static_cast<float*>(ws.logits.p), cublas, stream);
-    apply_logit_bias_f32(static_cast<float*>(ws.logits.p), T, cfg.vocab,
-                         static_cast<const std::int32_t*>(ws.lex_ids_dev.p),
-                         static_cast<const float*>(ws.lex_biases_dev.p),
-                         static_cast<const std::int32_t*>(ws.lex_count_dev.p),
-                         ForwardWorkspace::kMaxLexRules, stream);
+    if (ws.has_lex_active) {
+      apply_logit_bias_f32(static_cast<float*>(ws.logits.p), T, cfg.vocab,
+                           static_cast<const std::int32_t*>(ws.lex_ids_dev.p),
+                           static_cast<const float*>(ws.lex_biases_dev.p),
+                           static_cast<const std::int32_t*>(ws.lex_count_dev.p),
+                           ForwardWorkspace::kMaxLexRules, stream);
+    }
   } else if (dmtp_final_tap) {
     // DMTP tap 4 is the final-mixer output of ALL `T` tokens; lm_head still only runs on row T-1!
     run_gr_read(cfg, w.final_mixer, static_cast<const float*>(ws.X.p), T, false, ws, cublas, stream);
@@ -743,20 +791,24 @@ void run_forward_tail(const Weights& w, ForwardWorkspace& ws, std::int32_t T,
     const auto* last_mix =
         static_cast<const __nv_bfloat16*>(ws.mix.p) + static_cast<std::int64_t>(T - 1) * cfg.hidden;
     run_lm_head(w, ws, last_mix, 1, static_cast<float*>(ws.logits.p), cublas, stream);
-    apply_logit_bias_f32(static_cast<float*>(ws.logits.p), 1, cfg.vocab,
-                         static_cast<const std::int32_t*>(ws.lex_ids_dev.p),
-                         static_cast<const float*>(ws.lex_biases_dev.p),
-                         static_cast<const std::int32_t*>(ws.lex_count_dev.p),
-                         ForwardWorkspace::kMaxLexRules, stream);
+    if (ws.has_lex_active) {
+      apply_logit_bias_f32(static_cast<float*>(ws.logits.p), 1, cfg.vocab,
+                           static_cast<const std::int32_t*>(ws.lex_ids_dev.p),
+                           static_cast<const float*>(ws.lex_biases_dev.p),
+                           static_cast<const std::int32_t*>(ws.lex_count_dev.p),
+                           ForwardWorkspace::kMaxLexRules, stream);
+    }
   } else {
     run_gr_read(cfg, w.final_mixer, last_X, 1, false, ws, cublas, stream);
     run_lm_head(w, ws, static_cast<const __nv_bfloat16*>(ws.mix.p), 1,
                 static_cast<float*>(ws.logits.p), cublas, stream);
-    apply_logit_bias_f32(static_cast<float*>(ws.logits.p), 1, cfg.vocab,
-                         static_cast<const std::int32_t*>(ws.lex_ids_dev.p),
-                         static_cast<const float*>(ws.lex_biases_dev.p),
-                         static_cast<const std::int32_t*>(ws.lex_count_dev.p),
-                         ForwardWorkspace::kMaxLexRules, stream);
+    if (ws.has_lex_active) {
+      apply_logit_bias_f32(static_cast<float*>(ws.logits.p), 1, cfg.vocab,
+                           static_cast<const std::int32_t*>(ws.lex_ids_dev.p),
+                           static_cast<const float*>(ws.lex_biases_dev.p),
+                           static_cast<const std::int32_t*>(ws.lex_count_dev.p),
+                           ForwardWorkspace::kMaxLexRules, stream);
+    }
   }
 
   if (overlap_df) {
@@ -1287,6 +1339,10 @@ class QwunnerGenerator final : public Generator {
     idx_opts.expand_window = opt_.qsa_expand;
     idx_opts.head_bonus = opt_.qsa_head_bonus;
     idx_opts.shared_idx = opt_.qsa_shared_idx;
+    if (opt_.max_ctx > 0 && weights_.cfg.indexer_block > 0) {
+      idx_opts.max_blocks_cap =
+          (opt_.max_ctx + weights_.cfg.indexer_block - 1) / weights_.cfg.indexer_block;
+    }
     const std::int32_t eff_loop_passes =
         weights_.loop_adapter.loaded() ? weights_.loop_adapter.num_passes() : opt_.loop_passes;
     const std::int32_t eff_loop_start =
@@ -1686,7 +1742,8 @@ class QwunnerGenerator final : public Generator {
 
     const bool suppress_pf_taps = (branch_steer != nullptr && branch_steer->suppress_prefill_taps);
     const bool allow_live_reuse = (branch_steer == nullptr);
-    const bool allow_ring_cache = (branch_steer == nullptr && !has_active_steering_);
+    const bool allow_ring_cache =
+        (branch_steer == nullptr && !has_active_steering_ && !has_active_control_brane_);
 
     state_.flush_gdn_pending(weights_.cfg, stream_);
 
@@ -2306,12 +2363,10 @@ class QwunnerGenerator final : public Generator {
         float row_eff_t[8] = {};
         RowThermalSpec row_specs[8];
         if (fast_greedy) {
-          // Batched GPU argmax across all T_ver slots with ONE host sync!
+          // Single-launch batched GPU argmax across all T_ver slots with ONE host sync!
+          argmax_f32_batch(static_cast<const float*>(ws_.logits.p), T_ver, weights_.cfg.vocab,
+                           static_cast<std::int32_t*>(ws_.argmax_out.p), stream_);
           for (int i = 0; i < T_ver; ++i) {
-            const float* l_dev = static_cast<const float*>(ws_.logits.p) +
-                                 static_cast<std::int64_t>(i) * weights_.cfg.vocab;
-            argmax_f32(l_dev, weights_.cfg.vocab, static_cast<std::int32_t*>(ws_.argmax_out.p) + i,
-                       stream_);
             row_specs[i] = RowThermalSpec{0.f, 0.f, 0.f, 0.f, 0.f, in_thinking ? 1 : 0};
           }
           CUDA_CHECK(cudaMemcpyAsync(target_toks, ws_.argmax_out.p,
@@ -2619,7 +2674,19 @@ class QwunnerGenerator final : public Generator {
                                cudaMemcpyHostToDevice, stream_));
     CUDA_CHECK(cudaStreamSynchronize(stream_));
 
-    bool any_active = (ablate_count > 0);
+    const bool new_ablate = (ablate_count > 0);
+    if (new_ablate != ws_.has_ablation_active) {
+      ws_.has_ablation_active = new_ablate;
+      decode_graph_exec_.reset();
+      decode_graph_def_.reset();
+      slab_decode_graphs_.reset();
+      for (int i = 0; i < 9; ++i) {
+        verify_graph_exec_[i].reset();
+        verify_graph_def_[i].reset();
+        slab_verify_graphs_[i].reset();
+      }
+    }
+    bool any_active = new_ablate;
     for (float a : active) {
       if (a != 0.0f) {
         any_active = true;
@@ -2629,6 +2696,59 @@ class QwunnerGenerator final : public Generator {
     has_active_steering_ = any_active;
     // Invalidate live KV prefix cache so updated steering/ablation locks take effect immediately
     // on prefill even if the caller immediately re-sends the identical prompt!
+    state_.cached_tokens.clear();
+  }
+
+  void set_control_brane(const ControlBraneConfig& cfg) override {
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+    decode_graph_exec_.reset();
+    dflash_graph_exec_.reset();
+    for (auto& g : verify_graph_exec_) g.reset();
+
+    ws_.cb_layers.clear();
+    const int L = weights_.cfg.layers;
+    const int H = weights_.cfg.hidden;
+    auto upload_buf = [&](const std::vector<float>& v) -> DeviceBuffer {
+      if (v.empty()) return {};
+      DeviceBuffer buf(v.size() * sizeof(float));
+      CUDA_CHECK(cudaMemcpyAsync(buf.p, v.data(), v.size() * sizeof(float), cudaMemcpyHostToDevice,
+                                 stream_));
+      return buf;
+    };
+    for (const auto& lspec : cfg.layers) {
+      if (lspec.layer < 0 || lspec.layer >= L) continue;
+      if (std::fabs(lspec.layer_scale) < 1e-6f) continue;
+      const int R = std::clamp<int>(lspec.rank, 0, 64);
+      const bool has_ab = (R > 0 && lspec.A.size() == static_cast<std::size_t>(R) * H &&
+                           lspec.B_T.size() == static_cast<std::size_t>(R) * H);
+      const bool has_bias = (lspec.bias.size() == static_cast<std::size_t>(H));
+      if (!has_ab && !has_bias) continue;
+      ForwardWorkspace::ControlBraneLayerGpu gpu;
+      gpu.layer = lspec.layer;
+      gpu.rank = has_ab ? R : 0;
+      gpu.nonlinear = lspec.nonlinear;
+      gpu.layer_scale = lspec.layer_scale;
+      gpu.max_rms_ratio = lspec.max_rms_ratio;
+      gpu.gate_b = lspec.gate_b;
+      if (lspec.mu.size() == static_cast<std::size_t>(H)) gpu.mu = upload_buf(lspec.mu);
+      if (has_ab) {
+        gpu.A = upload_buf(lspec.A);
+        gpu.B_T = upload_buf(lspec.B_T);
+        if (lspec.c.size() == static_cast<std::size_t>(R)) gpu.c = upload_buf(lspec.c);
+      }
+      if (has_bias) gpu.bias = upload_buf(lspec.bias);
+      if (lspec.has_gate && lspec.gate_w.size() == static_cast<std::size_t>(H)) {
+        gpu.gate_w = upload_buf(lspec.gate_w);
+      }
+      ws_.cb_layers.push_back(std::move(gpu));
+    }
+    const float gscale = ws_.cb_layers.empty() ? 0.0f : cfg.scale;
+    if (ws_.cb_global_scale_dev.p != nullptr) {
+      CUDA_CHECK(cudaMemcpyAsync(ws_.cb_global_scale_dev.p, &gscale, sizeof(float),
+                                 cudaMemcpyHostToDevice, stream_));
+    }
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+    has_active_control_brane_ = (!ws_.cb_layers.empty() && std::fabs(gscale) >= 1e-6f);
     state_.cached_tokens.clear();
   }
 
@@ -2649,6 +2769,18 @@ class QwunnerGenerator final : public Generator {
     }
     CUDA_CHECK(cudaMemcpyAsync(ws_.lex_count_dev.p, &n, 4, cudaMemcpyHostToDevice, stream_));
     CUDA_CHECK(cudaStreamSynchronize(stream_));
+    const bool new_lex = (n > 0);
+    if (new_lex != ws_.has_lex_active) {
+      ws_.has_lex_active = new_lex;
+      decode_graph_exec_.reset();
+      decode_graph_def_.reset();
+      slab_decode_graphs_.reset();
+      for (int i = 0; i < 9; ++i) {
+        verify_graph_exec_[i].reset();
+        verify_graph_def_[i].reset();
+        slab_verify_graphs_[i].reset();
+      }
+    }
   }
 
   void set_neuron_lens_enabled(bool enabled) override {
@@ -3366,6 +3498,7 @@ class QwunnerGenerator final : public Generator {
     cudaStream_t stream;
     std::vector<float> saved_steer_scale;
     std::vector<std::uint32_t> saved_ablate_mask;
+    float saved_cb_scale = 0.0f;
 
     SuspendSteeringGuard(ForwardWorkspace& workspace, int num_layers, cudaStream_t s)
         : ws(workspace),
@@ -3386,6 +3519,11 @@ class QwunnerGenerator final : public Generator {
         CUDA_CHECK(cudaMemsetAsync(ws.ablate_layer_mask_dev.p, 0,
                                    saved_ablate_mask.size() * sizeof(std::uint32_t), stream));
       }
+      if (ws.cb_global_scale_dev.p != nullptr) {
+        CUDA_CHECK(cudaMemcpyAsync(&saved_cb_scale, ws.cb_global_scale_dev.p, sizeof(float),
+                                   cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaMemsetAsync(ws.cb_global_scale_dev.p, 0, sizeof(float), stream));
+      }
       CUDA_CHECK(cudaStreamSynchronize(stream));
     }
 
@@ -3398,6 +3536,10 @@ class QwunnerGenerator final : public Generator {
       if (ws.ablate_layer_mask_dev.p != nullptr && !saved_ablate_mask.empty()) {
         (void)cudaMemcpyAsync(ws.ablate_layer_mask_dev.p, saved_ablate_mask.data(),
                               saved_ablate_mask.size() * sizeof(std::uint32_t),
+                              cudaMemcpyHostToDevice, stream);
+      }
+      if (ws.cb_global_scale_dev.p != nullptr) {
+        (void)cudaMemcpyAsync(ws.cb_global_scale_dev.p, &saved_cb_scale, sizeof(float),
                               cudaMemcpyHostToDevice, stream);
       }
       (void)cudaStreamSynchronize(stream);
@@ -4620,6 +4762,7 @@ class QwunnerGenerator final : public Generator {
   float last_eff_temp_host_ = 0.0f;
   bool suppress_taps_ = false;
   bool has_active_steering_ = false;
+  bool has_active_control_brane_ = false;
   PrefixRingCache prefix_cache_;
   // Cached SelfIE / Patchscopes few-shot prefix state (aligned to 16-tok K4V4/QSA boundary).
   std::vector<std::int32_t> selfie_prefix_tokens_;
@@ -4712,6 +4855,7 @@ class ManageableGenerator final : public Generator {
       std::lock_guard<std::mutex> clk(ctrl_mu_);
       if (fresh->primary_device() >= 0) CUDA_CHECK(cudaSetDevice(fresh->primary_device()));
       if (has_steering_) fresh->set_steering(steering_specs_);
+      if (has_control_brane_) fresh->set_control_brane(control_brane_cfg_);
       if (has_lexotomy_) fresh->set_lexotomy(lexotomy_rules_);
       if (has_loop_beta_) fresh->set_loop_beta(loop_beta_);
       if (loop_gate_cleared_) fresh->clear_loop_gate();
@@ -4786,6 +4930,19 @@ class ManageableGenerator final : public Generator {
     if (inner_) {
       bind_primary_locked();
       inner_->set_steering(specs);
+    }
+  }
+
+  void set_control_brane(const ControlBraneConfig& cfg) override {
+    std::shared_lock<std::shared_mutex> ilk(inner_mu_);
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      control_brane_cfg_ = cfg;
+      has_control_brane_ = true;
+    }
+    if (inner_) {
+      bind_primary_locked();
+      inner_->set_control_brane(cfg);
     }
   }
 
@@ -5093,6 +5250,8 @@ class ManageableGenerator final : public Generator {
   mutable std::mutex ctrl_mu_;
   std::vector<SteeringSpec> steering_specs_;
   bool has_steering_ = false;
+  ControlBraneConfig control_brane_cfg_;
+  bool has_control_brane_ = false;
   std::vector<LexotomyRule> lexotomy_rules_;
   bool has_lexotomy_ = false;
   float loop_beta_ = 0.0f;
@@ -5973,6 +6132,7 @@ ForwardWorkspace ForwardWorkspace::allocate(const ModelConfig& cfg, std::int32_t
   ws.ablate_betas_dev = DeviceBuffer(static_cast<std::size_t>(ForwardWorkspace::kMaxAblate) * 4);
   ws.ablate_smasks_dev = DeviceBuffer(static_cast<std::size_t>(ForwardWorkspace::kMaxAblate) * 4);
   ws.ablate_layer_mask_dev = DeviceBuffer(static_cast<std::size_t>(cfg.layers) * 4);
+  ws.cb_global_scale_dev = DeviceBuffer(sizeof(float));
   ws.lex_ids_dev = DeviceBuffer(static_cast<std::size_t>(ForwardWorkspace::kMaxLexRules) * 4);
   ws.lex_biases_dev = DeviceBuffer(static_cast<std::size_t>(ForwardWorkspace::kMaxLexRules) * 4);
   ws.lex_count_dev = DeviceBuffer(4);
@@ -5983,6 +6143,7 @@ ForwardWorkspace ForwardWorkspace::allocate(const ModelConfig& cfg, std::int32_t
   CUDA_CHECK(cudaMemset(ws.ablate_betas_dev.p, 0, ws.ablate_betas_dev.bytes));
   CUDA_CHECK(cudaMemset(ws.ablate_smasks_dev.p, 0, ws.ablate_smasks_dev.bytes));
   CUDA_CHECK(cudaMemset(ws.ablate_layer_mask_dev.p, 0, ws.ablate_layer_mask_dev.bytes));
+  CUDA_CHECK(cudaMemset(ws.cb_global_scale_dev.p, 0, ws.cb_global_scale_dev.bytes));
   CUDA_CHECK(cudaMemset(ws.lex_count_dev.p, 0, ws.lex_count_dev.bytes));
 
   ws.loop_gate_rank = std::clamp(loop_gate_rank, 4, 64);
@@ -6012,6 +6173,7 @@ ForwardWorkspace ForwardWorkspace::allocate(const ModelConfig& cfg, std::int32_t
       CUDA_CHECK(cudaMemset(ws.loop_moe_idx_p1.p, 0, ws.loop_moe_idx_p1.bytes));
     }
   }
+  ws.ctrl_pinned = MappedHostBuffer((2 * static_cast<std::size_t>(T) + 4) * sizeof(std::int32_t));
   return ws;
 }
 
@@ -6019,18 +6181,36 @@ void prepare_step_inputs(const Weights& w, ModelState& state, ForwardWorkspace& 
                          const std::int32_t* host_tokens, std::int32_t T, std::int32_t pos0,
                          cudaStream_t stream, bool async_ple) {
   state.ensure_capacity(pos0 + T);
+  auto* pinned_i32 = static_cast<std::int32_t*>(ws.ctrl_pinned.data());
   if (ws.rope_delta_dev.p != nullptr && ws.rope_delta_synced != state.rope_delta) {
-    CUDA_CHECK(cudaMemcpyAsync(ws.rope_delta_dev.p, &state.rope_delta, sizeof(std::int32_t),
-                               cudaMemcpyHostToDevice, stream));
+    if (pinned_i32 != nullptr) {
+      pinned_i32[2 * ws.max_T + 1] = state.rope_delta;
+      CUDA_CHECK(cudaMemcpyAsync(ws.rope_delta_dev.p, &pinned_i32[2 * ws.max_T + 1],
+                                 sizeof(std::int32_t), cudaMemcpyHostToDevice, stream));
+    } else {
+      CUDA_CHECK(cudaMemcpyAsync(ws.rope_delta_dev.p, &state.rope_delta, sizeof(std::int32_t),
+                                 cudaMemcpyHostToDevice, stream));
+    }
     ws.rope_delta_synced = state.rope_delta;
   }
   const auto& cfg = w.cfg;
-  std::vector<std::int32_t> pos_h(static_cast<std::size_t>(T));
-  for (int t = 0; t < T; ++t) pos_h[t] = pos0 + t;
-  CUDA_CHECK(cudaMemcpyAsync(ws.tokens_dev.p, host_tokens, static_cast<std::size_t>(T) * 4,
-                             cudaMemcpyHostToDevice, stream));
-  CUDA_CHECK(cudaMemcpyAsync(ws.positions_dev.p, pos_h.data(), static_cast<std::size_t>(T) * 4,
-                             cudaMemcpyHostToDevice, stream));
+  if (pinned_i32 != nullptr && T <= ws.max_T) {
+    std::int32_t* tok_h = pinned_i32;
+    std::int32_t* pos_h = pinned_i32 + ws.max_T;
+    std::memcpy(tok_h, host_tokens, static_cast<std::size_t>(T) * sizeof(std::int32_t));
+    for (int t = 0; t < T; ++t) pos_h[t] = pos0 + t;
+    CUDA_CHECK(cudaMemcpyAsync(ws.tokens_dev.p, tok_h, static_cast<std::size_t>(T) * 4,
+                               cudaMemcpyHostToDevice, stream));
+    CUDA_CHECK(cudaMemcpyAsync(ws.positions_dev.p, pos_h, static_cast<std::size_t>(T) * 4,
+                               cudaMemcpyHostToDevice, stream));
+  } else {
+    std::vector<std::int32_t> pos_h(static_cast<std::size_t>(T));
+    for (int t = 0; t < T; ++t) pos_h[t] = pos0 + t;
+    CUDA_CHECK(cudaMemcpyAsync(ws.tokens_dev.p, host_tokens, static_cast<std::size_t>(T) * 4,
+                               cudaMemcpyHostToDevice, stream));
+    CUDA_CHECK(cudaMemcpyAsync(ws.positions_dev.p, pos_h.data(), static_cast<std::size_t>(T) * 4,
+                               cudaMemcpyHostToDevice, stream));
+  }
 
   // Gather PLE n-gram rows from mmap / resident INT4 directly into device-mapped pinned memory!
   // For decode/verify (`async_ple && T <= 16`), dispatches the persistent 16-thread work-stealing
@@ -6038,8 +6218,15 @@ void prepare_step_inputs(const Weights& w, ModelState& state, ForwardWorkspace& 
   if (!w.ples.empty() && ws.ple_ready_flag.data() != nullptr) {
     ws.ple_seq_counter += 1;
     const std::uint32_t seq = ws.ple_seq_counter;
-    CUDA_CHECK(cudaMemcpyAsync(ws.ple_expected_seq.p, &seq, sizeof(seq), cudaMemcpyHostToDevice,
-                               stream));
+    if (pinned_i32 != nullptr) {
+      auto* seq_h = reinterpret_cast<std::uint32_t*>(&pinned_i32[2 * ws.max_T]);
+      *seq_h = seq;
+      CUDA_CHECK(cudaMemcpyAsync(ws.ple_expected_seq.p, seq_h, sizeof(seq),
+                                 cudaMemcpyHostToDevice, stream));
+    } else {
+      CUDA_CHECK(cudaMemcpyAsync(ws.ple_expected_seq.p, &seq, sizeof(seq), cudaMemcpyHostToDevice,
+                                 stream));
+    }
     auto* ready_h = static_cast<std::uint32_t*>(ws.ple_ready_flag.data());
     const bool use_async = (async_ple && T <= 16 && w.ples.size() == 1 && !w.ples[0].shards.empty());
     for (std::size_t pi = 0; pi < w.ples.size(); ++pi) {
@@ -6169,6 +6356,7 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
           const std::int32_t budget = std::max<std::int32_t>(
               max_tiles_per_tok, std::min<std::int32_t>(slab_slots / 2, 2048));
           const std::int32_t B_sub = std::clamp<std::int32_t>(budget / max_tiles_per_tok, 1, 8);
+          const std::int32_t chunk_end_pos = (pos0_hint >= 0) ? (pos0_hint + T - 1) : -1;
           for (std::int32_t t0 = 0; t0 < T; t0 += B_sub) {
             const std::int32_t bt = std::min<std::int32_t>(B_sub, T - t0);
             const std::int32_t* sel_sub =
@@ -6179,7 +6367,7 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
                 static_cast<const std::int32_t*>(ws.positions_dev.p) + t0;
             state.slab->ensure_selected_resident(qi, sel_sub, cnt_sub, pos_sub, bt,
                                                  cfg.indexer_top_blocks(), cfg.indexer_block,
-                                                 stream);
+                                                 stream, chunk_end_pos);
             qsa_attention(
                 qst.kv,
                 static_cast<const __nv_bfloat16*>(ws.qsa_q.p) +
@@ -6189,7 +6377,8 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
                 pos_sub, sel_sub, cnt_sub, bt, qsa_g,
                 static_cast<__nv_bfloat16*>(ws.qsa_attn_out.p) +
                     static_cast<std::int64_t>(t0) * cfg.qsa_heads * cfg.qsa_head_dim,
-                stream);
+                stream, ws.qsa_attn_ws.p, ws.qsa_attn_ws.bytes,
+                (pos0_hint >= 0) ? (pos0_hint + t0) : -1, chunk_end_pos);
           }
           linear_forward(static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T,
                          lw.qsa.o_proj.view, ws.attn_y.p, false, cublas, ws.dequant_ws.p,

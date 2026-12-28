@@ -18,6 +18,16 @@ target_link_libraries(test_nvfp4_packer PRIVATE
 add_test(NAME test_nvfp4_packer COMMAND test_nvfp4_packer)
 set_tests_properties(test_nvfp4_packer PROPERTIES LABELS "core;kernels")
 
+add_executable(test_selective_attn test_selective_attn.cu)
+autobrane_internal_includes(test_selective_attn)
+autobrane_cuda_target(test_selective_attn)
+target_link_libraries(test_selective_attn PRIVATE
+  autobrane_kernels
+  CUDA::cudart
+)
+add_test(NAME test_selective_attn COMMAND test_selective_attn)
+set_tests_properties(test_selective_attn PROPERTIES LABELS "core;kernels;selective")
+
 add_executable(test_interp_xenobrane test_interp_xenobrane.cu)
 autobrane_internal_includes(test_interp_xenobrane)
 autobrane_cuda_target(test_interp_xenobrane)
@@ -26,6 +36,15 @@ target_link_libraries(test_interp_xenobrane PRIVATE
 )
 add_test(NAME test_interp_xenobrane COMMAND test_interp_xenobrane)
 set_tests_properties(test_interp_xenobrane PROPERTIES LABELS "interp")
+
+add_executable(test_super_selfie test_super_selfie.cu)
+autobrane_internal_includes(test_super_selfie)
+autobrane_cuda_target(test_super_selfie)
+target_link_libraries(test_super_selfie PRIVATE
+  autobrane_interp
+)
+add_test(NAME test_super_selfie COMMAND test_super_selfie)
+set_tests_properties(test_super_selfie PROPERTIES LABELS "interp;kernels")
 
 add_executable(test_concept_library test_concept_library.cpp)
 autobrane_internal_includes(test_concept_library)
@@ -86,4 +105,14 @@ if(ENABLE_INKLING AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/inkling/CMakeLists
   )
   add_test(NAME test_inkling_lora COMMAND test_inkling_lora)
   set_tests_properties(test_inkling_lora PROPERTIES LABELS "inkling;lora;kernels")
+endif()
+
+if(ENABLE_DAUGHTER AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/daughter/CMakeLists.txt)
+  add_executable(test_daughter_oracle test_daughter_oracle.cpp)
+  autobrane_internal_includes(test_daughter_oracle)
+  target_link_libraries(test_daughter_oracle PRIVATE
+    autobrane_models
+  )
+  add_test(NAME test_daughter_oracle COMMAND test_daughter_oracle)
+  set_tests_properties(test_daughter_oracle PROPERTIES LABELS "daughter;interp")
 endif()

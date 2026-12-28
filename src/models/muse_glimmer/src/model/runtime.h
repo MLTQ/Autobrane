@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "kernels/attn/attn.h"
+#include "kernels/attn/selective_attn.h"
 #include "kernels/dflash/dflash.h"
 #include "kernels/head/head.h"
 #include "kernels/quant/quant.h"
@@ -94,6 +95,11 @@ struct RuntimeOptions {
   int device_id = -1;  // -1 = auto-select GPU with largest free VRAM
   std::size_t max_ctx = 131072;
   KvCacheMode kv_mode = KvCacheMode::Q4_GS32_ZPF16;
+  bool selective_cold_on_host = false;  // Auto-set for SELECTIVE_Q3 when max_ctx >= 262144
+  int selective_j = 64;
+  int selective_p = 32;
+  int selective_eta = 1;
+  bool selective_cert = false;
   bool embed_on_cpu = true;
   bool load_vision = true;
   bool load_assistant = true;
@@ -323,14 +329,16 @@ class MaskRuntime {
                            const std::vector<int>* tap_capture_layers = nullptr,
                            std::vector<std::vector<std::uint16_t>>* tap_out_bf16 = nullptr,
                            bool emit_live_taps = false,
-                           const ResidualPatch* patch = nullptr);
+                           const ResidualPatch* patch = nullptr,
+                           bool skip_logit_d2h = false);
   void forward_target_tree_w4a8(const std::int32_t* tokens, const std::uint8_t* parent, int T,
                                 int pos0, std::int32_t* out_argmax_tok, bool emit_live_taps);
   void commit_target_tree_w4a8(const std::uint32_t* keep, int n_keep);
+  void refresh_tree_commit_descs();
 
   // Single-Graph Full Speculative Round (append ctx + joint-KV DFlash2 + GPU tree + target verify + commit!)
-  void record_single_graph_spec_round(int attn_n_slice);
-  void launch_single_graph_spec_round(int ctx_bucket);
+  void record_single_graph_spec_round(int attn_n_slice, bool emit_live_taps);
+  void launch_single_graph_spec_round(int ctx_bucket, bool emit_live_taps);
 
   // Unified target dispatch for prefill / eval_decisions / extract_* / Patchscopes
   void forward_target_tokens(const std::int32_t* tokens, int T, int pos0,
@@ -380,6 +388,12 @@ class MaskRuntime {
   std::size_t global_kv_cap_ = 0;
   std::vector<void*> global_k_;
   std::vector<void*> global_v_;
+  // Selective Attention v2 global KV caches (used when opts_.kv_mode == KvCacheMode::SELECTIVE_Q3)
+  std::vector<autobrane::kernels::SelectiveKvCache> global_selective_kv_;
+  __nv_bfloat16* d_sel_q_ = nullptr;
+  __nv_bfloat16* d_sel_k_ = nullptr;
+  __nv_bfloat16* d_sel_v_ = nullptr;
+  __nv_bfloat16* d_sel_out_ = nullptr;
 
   // Optional lazy BF16 expansion scratch for wide global Q4/FP8 prefill (up to 32K tokens)
   std::size_t kv_expand_cap_ = 0;
@@ -389,6 +403,9 @@ class MaskRuntime {
   // Draft-tree temporary node KV buffers (52 layers x kMaxTreeNodes x layer head format)
   std::vector<void*> node_k_;
   std::vector<void*> node_v_;
+  kernels::TreeCommitLayerDesc* d_tree_commit_descs_ = nullptr;
+  kernels::GpuRowTopK* d_gpu_topk_ = nullptr;
+  kernels::GpuRowTopK* h_gpu_topk_ = nullptr;  // Pinned host staging [max_head_tok_]
 
   // DFlash2 5-layer sliding-window KV cache (2048 x 8 KV heads x 128 BF16) + active block KV
   std::vector<__nv_bfloat16*> df_k_cache_;
@@ -427,6 +444,7 @@ class MaskRuntime {
   kernels::SpecRoundState* h_round_state_ = nullptr;  // Pinned host copy for single-graph D2H!
   float* d_rope_freq_ = nullptr;
   kernels::ActQuantBufs act_{};
+  std::int32_t* d_ffn_gsum_ = nullptr;  // Separate [max_chunk_, FFN/256] gsum for 128-SM 1-sync coop SwiGLU
   float* d_vec_wide_ = nullptr;
   float* d_x_ = nullptr;
   float* d_f_ = nullptr;

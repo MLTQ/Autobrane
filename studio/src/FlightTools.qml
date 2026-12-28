@@ -26,11 +26,20 @@ Row {
                 { id: "layers", title: qsTr("Layers"), head: qsTr("DEPTH PROFILE"),
                   tip: qsTr("Track concept alignment across all sampled layers.") },
                 { id: "models", title: qsTr("Models"), head: qsTr("MODEL MATRIX"),
-                  tip: qsTr("Compare visible Xenobrane models at matched relative token & depth.") }
+                  tip: qsTr("Compare visible Xenobrane models at matched relative token & depth.") },
+                { id: "concept", title: qsTr("Concept"), head: qsTr("SINGLE-CONCEPT AUTOBRANE"),
+                  tip: qsTr("Inspect any single concept's 360° tangent-whitened focal Autobrane (Flat Brane ↔ 3D Globe, Blueprint Fit residuals, Concept Scan, and Click-to-Mine).") },
+                { id: "mapper", title: qsTr("Mapper"), head: qsTr("3D LIVE MAPPER-REEB"),
+                  tip: qsTr("Live 3D topological Mapper-Reeb constellation updating per token (<50 µs/tok) with emergent 3D bridges, hidden non-token ||ξ⊥|| arches, and synchronized 4-panel overlays.") },
+                { id: "attractor", title: qsTr("Attractor"), head: qsTr("ATTRACTOR PHASE + POINCARÉ DISK"),
+                  tip: qsTr("Side-by-side Attractor Phase Portrait (26×26 flow field, Hidden-ξ / FTLE stability, RK4 streamlines) coupled with a Flux-Weighted Poincaré Hyperbolic Disk centered on the active concept.") },
+                { id: "thick", title: qsTr("Thick"), head: qsTr("THICK BRANE (XENO +y / MACHINERY −y)"),
+                  tip: qsTr("Decompose Out-of-Brane energy into signed state-space occupancy ABOVE (+y: xeno ξ atoms, operational lift, dense bulk) and BELOW (−y: syntax/damped, machinery, privileged sinks) the 256D crust.") }
             ]
             StudioButton {
                 required property var modelData
-                visible: modelData.id !== "models" || (tools.multiModel && !tools.distinctAutobrane)
+                visible: (modelData.id !== "models" || (tools.multiModel && !tools.distinctAutobrane)) &&
+                         ((modelData.id !== "concept" && modelData.id !== "mapper" && modelData.id !== "attractor" && modelData.id !== "thick") || !tools.distinctAutobrane)
                 objectName: "view_" + modelData.id
                 text: modelData.title
                 compact: true

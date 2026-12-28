@@ -118,4 +118,11 @@ void gr_loop_bridge(const float* X_entry, float* X_exit_inout, const float* beta
                     std::int32_t T, std::int32_t hidden, std::int32_t streams, std::int32_t rank,
                     cudaStream_t stream);
 
+// CUDA-graph-capturable state-dependent Control-Brane dynamical operator on FP32 [T, streams, hidden].
+void gr_apply_control_brane(float* X, std::int32_t T, std::int32_t hidden, std::int32_t streams,
+                            std::int32_t rank, bool nonlinear, const float* d_mu, const float* d_A,
+                            const float* d_c, const float* d_B_T, const float* d_bias,
+                            const float* d_gate_w, float gate_b, const float* d_global_scale,
+                            float layer_scale, float max_rms_ratio, cudaStream_t stream);
+
 }  // namespace qwunner::kernels

@@ -13,7 +13,10 @@ int main(int argc, char** argv) {
     os << "Usage: autobrane-ctl [--host H] [--port P]\n"
        << "         [status|hardware|models|load <id>|swap <id>|unload|bundles|\n"
        << "          lora [model]|lora-load <model> <path> [--scale X] [--mode runtime|merge] [--dtype auto|fp8|bf16]|\n"
-       << "          lora-scale <model> <scale>|lora-unload <model>|lora-download <hf_repo> [model]]\n";
+       << "          lora-scale <model> <scale>|lora-unload <model>|lora-download <hf_repo> [model]|\n"
+       << "          affects [model]|affects-runners [model]|\n"
+       << "          affects-import <model> (--runner qwunner|lechatonfat | --dir <path> | --file <path>) [--slugs a,b] [--no-overwrite] [--apply-strengths] [--no-state]|\n"
+       << "          affects-export <model> (--runner qwunner|lechatonfat | --dir <path> | --file <path>) [--slugs a,b] [--no-overwrite] [--no-state] [--single]]\n";
   };
 
   for (int i = 1; i < argc; ++i) {
@@ -110,6 +113,60 @@ int main(int argc, char** argv) {
     nlohmann::json body = {{"repo_id", arg}, {"auto_select", true}};
     if (pos.size() >= 3) body["model"] = pos[2];
     return print_res(cli.Post("/v1/lora/download", dump_safe(body), "application/json"));
+  }
+
+  auto split_csv = [](const std::string& csv) {
+    nlohmann::json arr = nlohmann::json::array();
+    std::size_t start = 0;
+    while (start < csv.size()) {
+      const std::size_t comma = csv.find(',', start);
+      const std::string item =
+          comma == std::string::npos ? csv.substr(start) : csv.substr(start, comma - start);
+      if (!item.empty()) arr.push_back(item);
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+    return arr;
+  };
+
+  if (cmd == "affects") {
+    const std::string q = arg.empty() ? "/v1/steering" : ("/v1/steering?model=" + arg);
+    return print_res(cli.Get(q));
+  }
+  if (cmd == "affects-runners") {
+    const std::string q =
+        arg.empty() ? "/v1/steering/runners" : ("/v1/steering/runners?model=" + arg);
+    return print_res(cli.Get(q));
+  }
+  if (cmd == "affects-import" && pos.size() >= 3) {
+    nlohmann::json body = {{"model", pos[1]}};
+    for (std::size_t i = 2; i < pos.size(); ++i) {
+      const std::string& flag = pos[i];
+      if (flag == "--runner" && i + 1 < pos.size()) body["runner"] = pos[++i];
+      else if (flag == "--dir" && i + 1 < pos.size()) body["source_dir"] = pos[++i];
+      else if (flag == "--file" && i + 1 < pos.size()) body["file_path"] = pos[++i];
+      else if (flag == "--state" && i + 1 < pos.size()) body["state_path"] = pos[++i];
+      else if (flag == "--slugs" && i + 1 < pos.size()) body["slugs"] = split_csv(pos[++i]);
+      else if (flag == "--no-overwrite") body["overwrite"] = false;
+      else if (flag == "--apply-strengths") body["apply_strengths"] = true;
+      else if (flag == "--no-state") body["include_state"] = false;
+    }
+    return print_res(cli.Post("/v1/steering/import", dump_safe(body), "application/json"));
+  }
+  if (cmd == "affects-export" && pos.size() >= 2) {
+    nlohmann::json body = {{"model", pos[1]}};
+    for (std::size_t i = 2; i < pos.size(); ++i) {
+      const std::string& flag = pos[i];
+      if (flag == "--runner" && i + 1 < pos.size()) body["runner"] = pos[++i];
+      else if (flag == "--dir" && i + 1 < pos.size()) body["dest_dir"] = pos[++i];
+      else if (flag == "--file" && i + 1 < pos.size()) body["file_path"] = pos[++i];
+      else if (flag == "--state" && i + 1 < pos.size()) body["state_path"] = pos[++i];
+      else if (flag == "--slugs" && i + 1 < pos.size()) body["slugs"] = split_csv(pos[++i]);
+      else if (flag == "--no-overwrite") body["overwrite"] = false;
+      else if (flag == "--no-state") body["write_state"] = false;
+      else if (flag == "--single") body["bundle"] = false;
+    }
+    return print_res(cli.Post("/v1/steering/export", dump_safe(body), "application/json"));
   }
 
   print_usage(std::cerr);

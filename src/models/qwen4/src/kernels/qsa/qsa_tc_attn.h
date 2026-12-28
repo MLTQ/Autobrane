@@ -11,6 +11,6 @@ bool try_launch_qsa_attention_tc(const QsaKvCache& cache, const __nv_bfloat16* q
                                  const std::int32_t* selected, const std::int32_t* counts,
                                  std::int32_t T, const QsaGeom& geom, __nv_bfloat16* out,
                                  cudaStream_t stream, void* workspace, std::size_t workspace_bytes,
-                                 std::int32_t first_pos);
+                                 std::int32_t first_pos, std::int32_t sealed_end_pos = -1);
 
 }  // namespace qwunner::kernels::detail

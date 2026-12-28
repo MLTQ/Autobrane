@@ -26,14 +26,12 @@ struct AttnBucket {
   int global_slices;
 };
 
-// Context-bucketed attention split counts (Strata #8):
-//   bucket 0: end_pos <= 512    -> 2 slices (fits parallel_slab 2x256=512 keys on sm_80+!)
-//   bucket 1: end_pos <= 2048   -> 4 slices
-//   bucket 2: end_pos <= 8192   -> 8 slices
-//   bucket 3: end_pos <= 32768  -> 16 slices
-//   bucket 4: end_pos >  32768  -> 32 slices
-// Wide prefill/lookup caps slices so d_attn_part_ stays ~16.5 MiB while saturating GPU SMs.
+// Context-bucketed attention split counts: keep partial-buffer traffic tiny at short context
+// (and preserve parallel_slab at bucket 0) while scaling splits cleanly at long context.
 AttnBucket select_attn_bucket(int end_pos, int n_tok) {
+  if (n_tok >= 128 && end_pos <= 32768) {
+    return {0, 1};
+  }
   int b = 0;
   int s = 2;
   if (end_pos <= 512) {
@@ -262,6 +260,16 @@ void MaskRuntime::allocate_workspace_and_kv() {
     MASK_CUDA_CHECK(cudaMalloc(&swa_v_[i], swa_bytes));
   }
 
+  // Selective Attention v2 on global layers uses dynamic dyadic tree routing (linear verify intact)
+  if (opts_.kv_mode == KvCacheMode::SELECTIVE_Q3) {
+    opts_.use_cuda_graphs = false;
+    opts_.use_draft_tree = false;
+    MASK_CUDA_CHECK(cudaMalloc(&d_sel_q_, static_cast<std::size_t>(max_chunk_) * q_dim * sizeof(__nv_bfloat16)));
+    MASK_CUDA_CHECK(cudaMalloc(&d_sel_k_, static_cast<std::size_t>(max_chunk_) * kv_dim * sizeof(__nv_bfloat16)));
+    MASK_CUDA_CHECK(cudaMalloc(&d_sel_v_, static_cast<std::size_t>(max_chunk_) * kv_dim * sizeof(__nv_bfloat16)));
+    MASK_CUDA_CHECK(cudaMalloc(&d_sel_out_, static_cast<std::size_t>(max_chunk_) * q_dim * sizeof(__nv_bfloat16)));
+  }
+
   // Elastic Global KV cache: start at min(max_ctx, 32768)
   const std::size_t init_cap = std::min<std::size_t>(opts_.max_ctx, 32768ULL);
   ensure_global_kv_capacity(std::max<std::size_t>(init_cap, 2048ULL));
@@ -299,6 +307,7 @@ void MaskRuntime::allocate_workspace_and_kv() {
     }
     MASK_CUDA_CHECK(cudaMalloc(&act_.scale, static_cast<std::size_t>(max_chunk_) * sizeof(float)));
     MASK_CUDA_CHECK(cudaMalloc(&act_.gsum, static_cast<std::size_t>(max_chunk_) * act_.gsum_stride * sizeof(std::int32_t)));
+    MASK_CUDA_CHECK(cudaMalloc(&d_ffn_gsum_, static_cast<std::size_t>(max_chunk_) * act_.gsum_stride * sizeof(std::int32_t)));
 
     // Wide fallback buffer for mask_vec_kernel only when kmax exceeds device opt-in smem (e.g. sm_75)
     if ((32u + static_cast<std::size_t>(kmax)) * sizeof(float) > kernels::w4a8_device_max_optin_smem()) {
@@ -334,7 +343,8 @@ void MaskRuntime::allocate_workspace_and_kv() {
     MASK_CUDA_CHECK(cudaMalloc(&d_y_head_, static_cast<std::size_t>(max_head_tok_) * tc.vocab_size * sizeof(float)));
 
     const int max_ffn = std::max(FFN, dc.intermediate_size);
-    MASK_CUDA_CHECK(cudaMalloc(&d_swiglu_peaks_, 16ULL * ((max_ffn + 255) / 256) * sizeof(float)));
+    // Sized for per-row-tile SwiGLU peaks (16 row-tiles per 256-col output group!)
+    MASK_CUDA_CHECK(cudaMalloc(&d_swiglu_peaks_, 16ULL * 16ULL * ((max_ffn + 255) / 256) * sizeof(float)));
     const std::size_t head_ctas = static_cast<std::size_t>((tc.vocab_size + 255) / 256);
     MASK_CUDA_CHECK(cudaMalloc(&d_head_pool_, 2ULL * 16ULL * head_ctas * 16ULL * sizeof(kernels::HeadHit)));
 
@@ -344,6 +354,9 @@ void MaskRuntime::allocate_workspace_and_kv() {
     // Host logits buffer (sized for block_size=16 stochastic verify or single-token prefill/decisions)
     const int host_logit_rows = std::max(max_head_tok_, dc.block_size);
     h_logits_.resize(static_cast<std::size_t>(host_logit_rows) * tc.vocab_size);
+    MASK_CUDA_CHECK(cudaMalloc(&d_gpu_topk_, static_cast<std::size_t>(host_logit_rows) * sizeof(kernels::GpuRowTopK)));
+    MASK_CUDA_CHECK(cudaHostAlloc(&h_gpu_topk_, static_cast<std::size_t>(host_logit_rows) * sizeof(kernels::GpuRowTopK),
+                                  cudaHostAllocDefault));
 
     // Per-layer Draft-Tree temporary node KV buffers (exact same byte layout as layer KV!)
     node_k_.assign(tc.num_hidden_layers, nullptr);
@@ -355,6 +368,10 @@ void MaskRuntime::allocate_workspace_and_kv() {
       MASK_CUDA_CHECK(cudaMalloc(&node_k_[l], nb));
       MASK_CUDA_CHECK(cudaMalloc(&node_v_[l], nb));
     }
+    MASK_CUDA_CHECK(cudaMalloc(&d_tree_commit_descs_,
+                               static_cast<std::size_t>(tc.num_hidden_layers) *
+                                   sizeof(kernels::TreeCommitLayerDesc)));
+    refresh_tree_commit_descs();
 
     // DFlash2 W4A8/W4A16 workspace
     if (weights_.dflash2().loaded) {
@@ -544,6 +561,7 @@ void MaskRuntime::free_workspace_and_kv() {
   freep(act_.codes_hi);
   freep(act_.scale);
   freep(act_.gsum);
+  freep(d_ffn_gsum_);
   freep(d_vec_wide_);
   freep(d_x_);
   freep(d_f_);
@@ -610,6 +628,12 @@ void MaskRuntime::free_workspace_and_kv() {
   freep(d_ablate_vecs_);
   freep(d_ablate_betas_);
   freep(d_patch_vec_);
+  freep(d_tree_commit_descs_);
+  freep(d_gpu_topk_);
+  if (h_gpu_topk_) {
+    cudaFreeHost(h_gpu_topk_);
+    h_gpu_topk_ = nullptr;
+  }
 
   for (void* p : swa_k_) cudaFree(p);
   for (void* p : swa_v_) cudaFree(p);
@@ -619,6 +643,11 @@ void MaskRuntime::free_workspace_and_kv() {
   for (void* p : global_v_) cudaFree(p);
   global_k_.clear();
   global_v_.clear();
+  global_selective_kv_.clear();
+  freep(d_sel_q_);
+  freep(d_sel_k_);
+  freep(d_sel_v_);
+  freep(d_sel_out_);
   global_kv_cap_ = 0;
   for (void* p : node_k_) cudaFree(p);
   for (void* p : node_v_) cudaFree(p);
@@ -636,6 +665,38 @@ void MaskRuntime::ensure_global_kv_capacity(std::size_t needed_tokens) {
     throw std::runtime_error("MaskRuntime: sequence length " + std::to_string(needed_tokens) +
                              " exceeds configured max_ctx=" + std::to_string(opts_.max_ctx));
   }
+
+  const auto& tc = manifest_.config.text;
+  const int n_global = tc.num_global_layers();
+  if (opts_.kv_mode == KvCacheMode::SELECTIVE_Q3) {
+    if (global_selective_kv_.empty()) {
+      autobrane::kernels::SelectiveAttnConfig sc;
+      sc.n_q_heads = tc.num_attention_heads;
+      sc.n_kv_heads = tc.num_key_value_heads;
+      sc.head_dim = tc.head_dim;
+      sc.max_ctx = static_cast<int>(opts_.max_ctx);
+      sc.initial_ctx = static_cast<int>(std::min<std::size_t>(opts_.max_ctx, std::max<std::size_t>(needed_tokens, 8192ULL)));
+      sc.rope_theta = 0.0f;  // Muse Glimmer global layers are NoPE
+      sc.attn_scale = tc.qk_scale_factor / std::sqrt(static_cast<float>(tc.head_dim));
+      sc.J = opts_.selective_j;
+      sc.P = opts_.selective_p;
+      sc.eta = opts_.selective_eta;
+      sc.cold_on_host = opts_.selective_cold_on_host;
+      sc.compute_cert = opts_.selective_cert;
+      global_selective_kv_.resize(static_cast<std::size_t>(n_global));
+      for (int i = 0; i < n_global; ++i) {
+        global_selective_kv_[static_cast<std::size_t>(i)].init(sc, device_id_);
+      }
+    }
+    for (auto& skv : global_selective_kv_) {
+      skv.ensure_capacity(static_cast<int>(needed_tokens), stream_);
+    }
+    global_kv_cap_ = global_selective_kv_.empty()
+                         ? needed_tokens
+                         : static_cast<std::size_t>(global_selective_kv_[0].capacity_tokens());
+    return;
+  }
+
   std::size_t new_cap = (global_kv_cap_ == 0) ? needed_tokens : global_kv_cap_;
   while (new_cap < needed_tokens) {
     new_cap = std::min<std::size_t>(opts_.max_ctx, new_cap * 2ULL);
@@ -654,8 +715,6 @@ void MaskRuntime::ensure_global_kv_capacity(std::size_t needed_tokens) {
     round_graphs_.clear();
   }
 
-  const auto& tc = manifest_.config.text;
-  const int n_global = tc.num_global_layers();
   const std::size_t bytes_per_tok_side =
       kernels::kv_bytes_per_token_layer(opts_.kv_mode, tc.num_key_value_heads) / 2ULL;
   const std::size_t old_used_bytes = static_cast<std::size_t>(seq_len_) * bytes_per_tok_side;
@@ -683,6 +742,28 @@ void MaskRuntime::ensure_global_kv_capacity(std::size_t needed_tokens) {
     global_v_[i] = nv;
   }
   global_kv_cap_ = new_cap;
+  refresh_tree_commit_descs();
+}
+
+void MaskRuntime::refresh_tree_commit_descs() {
+  if (!d_tree_commit_descs_ || node_k_.empty()) return;
+  const auto& tc = manifest_.config.text;
+  std::vector<kernels::TreeCommitLayerDesc> h_descs(tc.num_hidden_layers);
+  for (int l = 0; l < tc.num_hidden_layers; ++l) {
+    const auto kv = make_target_kv_view(l);
+    h_descs[l].node_k = static_cast<const std::uint8_t*>(kv.node_k);
+    h_descs[l].node_v = static_cast<const std::uint8_t*>(kv.node_v);
+    h_descs[l].kv_k = static_cast<std::uint8_t*>(kv.k_buf);
+    h_descs[l].kv_v = static_cast<std::uint8_t*>(kv.v_buf);
+    h_descs[l].capacity = static_cast<std::uint32_t>(kv.capacity);
+    h_descs[l].head_bytes = static_cast<std::uint32_t>(kernels::kv_head_bytes(kv.mode, kv.is_sliding));
+    h_descs[l].is_sliding = kv.is_sliding ? 1u : 0u;
+    h_descs[l].pad = 0u;
+  }
+  MASK_CUDA_CHECK(cudaMemcpyAsync(
+      d_tree_commit_descs_, h_descs.data(),
+      h_descs.size() * sizeof(kernels::TreeCommitLayerDesc), cudaMemcpyHostToDevice, stream_));
+  MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
 }
 
 void MaskRuntime::ensure_kv_expand_buffers(std::size_t needed_tokens) {
@@ -922,8 +1003,8 @@ kernels::KvLayerView MaskRuntime::make_target_kv_view(int l) const {
     kv.mode = opts_.kv_mode;
     kv.is_sliding = false;
     kv.capacity = static_cast<int>(global_kv_cap_);
-    kv.k_buf = global_k_[gidx];
-    kv.v_buf = global_v_[gidx];
+    kv.k_buf = (static_cast<std::size_t>(gidx) < global_k_.size()) ? global_k_[gidx] : nullptr;
+    kv.v_buf = (static_cast<std::size_t>(gidx) < global_v_.size()) ? global_v_[gidx] : nullptr;
   } else {
     const int sidx = cfg.sliding_kv_index[l];
     kv.mode = KvCacheMode::BF16;
@@ -945,6 +1026,9 @@ void MaskRuntime::reset_state() {
   cached_tokens_.clear();
   ring_pages_.clear();
   selfie_prefix_cached_ = false;
+  for (auto& skv : global_selective_kv_) {
+    skv.reset(stream_);
+  }
 }
 
 void MaskRuntime::set_steering(const std::vector<SteeringSpec>& specs) {
@@ -1150,14 +1234,14 @@ void MaskRuntime::prepare_w4a8_embeddings(
   const int H = manifest_.config.text.hidden_size;
   const float eps = manifest_.config.text.rms_norm_eps;
   const bool has_patches = (patch_embeds_per_pos != nullptr);
-  embed_in_graph = (!weights_.embed_on_cpu() && !has_patches);
+  embed_in_graph = (weights_.embed_gpu_accessible() && !has_patches);
 
   std::memcpy(h_step.tok, tokens, static_cast<std::size_t>(T) * sizeof(std::int32_t));
   MASK_CUDA_CHECK(cudaMemcpyAsync(d_step, &h_step, offsetof(kernels::StepState, out_tok),
                                   cudaMemcpyHostToDevice, stream_));
 
   if (!embed_in_graph) {
-    if (weights_.embed_on_cpu()) {
+    if (!weights_.embed_gpu_accessible()) {
       for (int t = 0; t < T; ++t) {
         float* dst = h_embed_f32_ + static_cast<std::size_t>(t) * H;
         if (has_patches && patch_embeds_per_pos[t]) {
@@ -1180,8 +1264,8 @@ void MaskRuntime::prepare_w4a8_embeddings(
                                       static_cast<std::size_t>(T) * H * sizeof(float),
                                       cudaMemcpyHostToDevice, stream_));
     } else {
-      // GPU embed + multimodal patch overwrite
-      kernels::embed_gather_f32_from_step(weights_.embed_tokens(), d_step, dst_f32, T,
+      // GPU / UVA-mapped embed + multimodal patch overwrite
+      kernels::embed_gather_f32_from_step(weights_.embed_tokens_gpu(), d_step, dst_f32, T,
                                           apply_embed_norm, eps, stream_);
       for (int t = 0; t < T; ++t) {
         if (patch_embeds_per_pos[t]) {
@@ -1224,7 +1308,7 @@ void MaskRuntime::record_target_w4a8_ops(
   const bool live_taps_active = emit_live_taps && !suppress_taps_ && d_live_taps_ != nullptr;
 
   if (embed_in_graph) {
-    kernels::embed_gather_f32_from_step(weights_.embed_tokens(), d_step_, d_x_, T,
+    kernels::embed_gather_f32_from_step(weights_.embed_tokens_gpu(), d_step_, d_x_, T,
                                         /*apply_weightless_rmsnorm=*/true, tc.rms_norm_eps, stream_);
   }
 
@@ -1426,54 +1510,68 @@ void MaskRuntime::record_target_w4a8_ops(
     const std::size_t qkvg_seg_stride = mt * static_cast<std::size_t>(l.qkvg_mma.rows);
     kernels::w4a8_gemm(l.qkvg_mma, act_, 0, T, d_y_qkvg_, qkvg_seg_stride, a16, stream_);
 
-    // 2. Weightless K-norm + optional NEOX RoPE + KV cache store (or tree node store!)
-    kernels::muse_kv_store_from_y(
-        d_step_, d_y_qkvg_, qkvg_seg_stride, l.qkvg_mma.split, l.qkvg_mma.rows,
-        q_dim, q_dim + kv_dim, /*k_norm_w=*/nullptr, is_full ? nullptr : d_rope_freq_,
-        kv, T, tc.num_key_value_heads, tc.rms_norm_eps,
-        tree ? d_tree_ : nullptr, /*write_to_node_buf=*/false, stream_);
+    if (is_full && opts_.kv_mode == KvCacheMode::SELECTIVE_Q3) {
+      const int gidx = cfg.global_kv_index[il];
+      kernels::muse_extract_qkv_from_y(
+          d_y_qkvg_, qkvg_seg_stride, l.qkvg_mma.split, l.qkvg_mma.rows,
+          0, q_dim, q_dim + kv_dim,
+          T, tc.num_attention_heads, tc.num_key_value_heads, tc.rms_norm_eps,
+          d_sel_q_, d_sel_k_, d_sel_v_, stream_);
+      global_selective_kv_[static_cast<std::size_t>(gidx)].append_and_attend(
+          d_sel_q_, d_sel_k_, d_sel_v_, d_sel_out_, T, static_cast<int>(h_step_.pos0), stream_);
+      kernels::muse_gate_quant_from_bf16(
+          d_sel_out_, d_y_qkvg_, qkvg_seg_stride, l.qkvg_mma.split, l.qkvg_mma.rows,
+          q_dim + 2 * kv_dim, &act_, a16, T, tc.num_attention_heads, stream_);
+    } else {
+      // 2. Weightless K-norm + optional NEOX RoPE + KV cache store (or tree node store!)
+      kernels::muse_kv_store_from_y(
+          d_step_, d_y_qkvg_, qkvg_seg_stride, l.qkvg_mma.split, l.qkvg_mma.rows,
+          q_dim, q_dim + kv_dim, /*k_norm_w=*/nullptr, is_full ? nullptr : d_rope_freq_,
+          kv, T, tc.num_key_value_heads, tc.rms_norm_eps,
+          tree ? d_tree_ : nullptr, /*write_to_node_buf=*/false, stream_);
 
-    // 2b. Optional one-shot Q4/FP8 -> BF16 global KV expansion for wide prefill (Opt #1)
-    const bool expand_here = use_kv_expand && is_full && (kv.mode != KvCacheMode::BF16) &&
-                             d_kv_expand_k_ != nullptr && d_kv_expand_v_ != nullptr;
-    if (expand_here) {
-      kernels::muse_kv_expand_to_bf16(
-          kv, d_step_, kv_expand_total, T, tc.num_key_value_heads,
-          d_kv_expand_k_, d_kv_expand_v_, stream_);
-    }
+      // 2b. Optional one-shot Q4/FP8 -> BF16 global KV expansion for wide prefill (Opt #1)
+      const bool expand_here = use_kv_expand && is_full && (kv.mode != KvCacheMode::BF16) &&
+                               d_kv_expand_k_ != nullptr && d_kv_expand_v_ != nullptr;
+      if (expand_here) {
+        kernels::muse_kv_expand_to_bf16(
+            kv, d_step_, kv_expand_total, T, tc.num_key_value_heads,
+            d_kv_expand_k_, d_kv_expand_v_, stream_);
+      }
 
-    // 3. Multi-Query Shared-KV FlashAttention (M>=8) / 16:1 GQA FlashDecoding (M<=7)
-    //    + Fused Sigmoid Output Gate + Fragment-Order INT8/INT16 Quant directly into `act_` (Opt #1 & #6)!
-    kernels::AttnSplitKvArgs at{};
-    at.step_dev = d_step_;
-    at.y = d_y_qkvg_;
-    at.y_seg_stride = qkvg_seg_stride;
-    at.y_seg = l.qkvg_mma.split;
-    at.y_stride = l.qkvg_mma.rows;
-    at.q_off = 0;
-    at.gate_off = q_dim + 2 * kv_dim;
-    at.q_norm_w = nullptr;
-    at.rope_freq = is_full ? nullptr : d_rope_freq_;
-    at.rms_eps = tc.rms_norm_eps;
-    at.qk_scale_factor = tc.qk_scale_factor;
-    at.kv = kv;
-    if (expand_here) {
-      at.expanded_k_bf16 = d_kv_expand_k_;
-      at.expanded_v_bf16 = d_kv_expand_v_;
+      // 3. Multi-Query Shared-KV FlashAttention (M>=8) / 16:1 GQA FlashDecoding (M<=7)
+      //    + Fused Sigmoid Output Gate + Fragment-Order INT8/INT16 Quant directly into `act_` (Opt #1 & #6)!
+      kernels::AttnSplitKvArgs at{};
+      at.step_dev = d_step_;
+      at.y = d_y_qkvg_;
+      at.y_seg_stride = qkvg_seg_stride;
+      at.y_seg = l.qkvg_mma.split;
+      at.y_stride = l.qkvg_mma.rows;
+      at.q_off = 0;
+      at.gate_off = q_dim + 2 * kv_dim;
+      at.q_norm_w = nullptr;
+      at.rope_freq = is_full ? nullptr : d_rope_freq_;
+      at.rms_eps = tc.rms_norm_eps;
+      at.qk_scale_factor = tc.qk_scale_factor;
+      at.kv = kv;
+      if (expand_here) {
+        at.expanded_k_bf16 = d_kv_expand_k_;
+        at.expanded_v_bf16 = d_kv_expand_v_;
+      }
+      at.part_buf = d_attn_part_;
+      at.out_f32 = nullptr;
+      at.quant_out = &act_;
+      at.quant_act16 = a16;
+      at.n_tok = T;
+      at.n_q_heads = tc.num_attention_heads;
+      at.n_kv_heads = tc.num_key_value_heads;
+      at.sliding_window = is_full ? 0 : tc.sliding_window;
+      at.causal = 1;
+      at.tpc = 1;
+      at.n_slice = is_full ? attn_n_slice : std::min(attn_n_slice, kTargetSwaAttnSlices);
+      at.tree_dev = tree ? d_tree_ : nullptr;
+      kernels::muse_attn_gqa16_splitkv(at, stream_);
     }
-    at.part_buf = d_attn_part_;
-    at.out_f32 = nullptr;
-    at.quant_out = &act_;
-    at.quant_act16 = a16;
-    at.n_tok = T;
-    at.n_q_heads = tc.num_attention_heads;
-    at.n_kv_heads = tc.num_key_value_heads;
-    at.sliding_window = is_full ? 0 : tc.sliding_window;
-    at.causal = 1;
-    at.tpc = 1;
-    at.n_slice = is_full ? attn_n_slice : std::min(attn_n_slice, kTargetSwaAttnSlices);
-    at.tree_dev = tree ? d_tree_ : nullptr;
-    kernels::muse_attn_gqa16_splitkv(at, stream_);
 
     // 4. O projection (input already quantized in `act_`!)
     kernels::w4a8_gemm(l.o_mma, act_, 0, T, d_y_o_, mt * static_cast<std::size_t>(l.o_mma.rows),
@@ -1491,12 +1589,21 @@ void MaskRuntime::record_target_w4a8_ops(
     vf.x_out = d_f_;
     vf.gamma = l.pre_feedforward_layernorm;
     vf.pre_centered = 1u;
+    if (!a16 && T <= 16 && d_ffn_gsum_ != nullptr) {
+      vf.zero_gsum = d_ffn_gsum_;
+      vf.zero_gsum_count = static_cast<std::uint32_t>(l.gu_mma.rows / 512);
+      vf.zero_gsum_stride = static_cast<std::uint32_t>(act_.gsum_stride);
+    }
     kernels::mask_vec_launch(vf, T, stream_);
 
-    // 6. Fused Gate+Up -> SwiGLU -> INT8/INT16 Quant (Opt #2: zero-DRAM cooperative for M<=16!) -> Down
-    kernels::w4a8_gu_swiglu_quant(l.gu_mma, act_, 0, T, act_,
+    // 6. Fused Gate+Up -> SwiGLU -> INT8/INT16 Quant (128-SM 1-sync zero-DRAM coop!) -> Down
+    kernels::ActQuantBufs ffn_act = act_;
+    if (!a16 && T <= 16 && d_ffn_gsum_ != nullptr) {
+      ffn_act.gsum = d_ffn_gsum_;
+    }
+    kernels::w4a8_gu_swiglu_quant(l.gu_mma, act_, 0, T, ffn_act,
                                   d_swiglu_peaks_, d_y_gu_, d_vec_wide_, a16, stream_);
-    kernels::w4a8_gemm(l.down_mma, act_, 0, T, d_y_dn_,
+    kernels::w4a8_gemm(l.down_mma, ffn_act, 0, T, d_y_dn_,
                        mt * static_cast<std::size_t>(l.down_mma.rows), a16, stream_);
   }
 
@@ -1532,12 +1639,15 @@ void MaskRuntime::forward_target_w4a8(
     const std::vector<int>* tap_capture_layers,
     std::vector<std::vector<std::uint16_t>>* tap_out_bf16,
     bool emit_live_taps,
-    const ResidualPatch* patch) {
+    const ResidualPatch* patch,
+    bool skip_logit_d2h) {
   const auto& tc = manifest_.config.text;
   const int end_pos = pos0 + T;
   ensure_global_kv_capacity(static_cast<std::size_t>(end_pos));
 
-  const bool use_kv_expand = (opts_.kv_mode != KvCacheMode::BF16) && (T >= 64) && (end_pos <= 32768);
+  const bool use_kv_expand = (opts_.kv_mode != KvCacheMode::BF16) &&
+                             (opts_.kv_mode != KvCacheMode::SELECTIVE_Q3) &&
+                             (T >= 64) && (end_pos <= 32768);
   if (use_kv_expand) {
     ensure_kv_expand_buffers(static_cast<std::size_t>(end_pos));
   }
@@ -1551,9 +1661,11 @@ void MaskRuntime::forward_target_w4a8(
 
   const bool live_taps = emit_live_taps && !suppress_taps_;
   const bool steering_live = !suspend_steering_ && (!steering_specs_.empty() || active_ablate_count_ > 0);
-  const bool can_graph = opts_.use_cuda_graphs && stop_after_layer < 0 &&
-                         tap_capture_layers == nullptr && !steering_live &&
-                         !live_taps && patch == nullptr;
+  const bool canonical_graph_shape =
+      (T == 1 || T == manifest_.config.dflash2.block_size || T == max_chunk_);
+  const bool can_graph = opts_.use_cuda_graphs && canonical_graph_shape &&
+                         stop_after_layer < 0 && tap_capture_layers == nullptr &&
+                         !steering_live && patch == nullptr;
   const std::uint64_t gkey =
       static_cast<std::uint64_t>(T) |
       (static_cast<std::uint64_t>(head_mode) << 16) |
@@ -1561,7 +1673,8 @@ void MaskRuntime::forward_target_w4a8(
       (static_cast<std::uint64_t>(want_argmax ? 1 : 0) << 25) |
       (static_cast<std::uint64_t>(capture_dflash_ctx ? 1 : 0) << 26) |
       (static_cast<std::uint64_t>(embed_in_graph ? 1 : 0) << 27) |
-      (static_cast<std::uint64_t>(use_kv_expand ? 1 : 0) << 28);
+      (static_cast<std::uint64_t>(use_kv_expand ? 1 : 0) << 28) |
+      (static_cast<std::uint64_t>(live_taps ? 1 : 0) << 29);
 
   const int kv_expand_bound = use_kv_expand ? static_cast<int>(kv_expand_cap_) : 0;
   run_or_replay_graph(stream_, can_graph, target_graphs_, gkey, [&] {
@@ -1583,11 +1696,13 @@ void MaskRuntime::forward_target_w4a8(
         std::memcpy(out_argmax_tok, h_step_.out_tok, static_cast<std::size_t>(hn) * sizeof(std::int32_t));
       }
       return;
-    } else {
+    } else if (!skip_logit_d2h) {
       const std::size_t need = static_cast<std::size_t>(hn) * tc.vocab_size;
       if (h_logits_.size() < need) h_logits_.resize(need);
       MASK_CUDA_CHECK(cudaMemcpyAsync(h_logits_.data(), d_y_head_, need * sizeof(float),
                                       cudaMemcpyDeviceToHost, stream_));
+    } else {
+      return;
     }
   }
   MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
@@ -1623,7 +1738,7 @@ void MaskRuntime::forward_target_tree_w4a8(
                                   cudaMemcpyHostToDevice, stream_));
 
   const bool steering_live = !suspend_steering_ && (!steering_specs_.empty() || active_ablate_count_ > 0);
-  const bool can_graph = opts_.use_cuda_graphs && !steering_live && !emit_live_taps;
+  const bool can_graph = opts_.use_cuda_graphs && !steering_live;
   const std::uint64_t gkey =
       static_cast<std::uint64_t>(T) |
       (static_cast<std::uint64_t>(HeadMode::All) << 16) |
@@ -1631,7 +1746,8 @@ void MaskRuntime::forward_target_tree_w4a8(
       (1ULL << 24) |  // tree bit
       (1ULL << 25) |  // want_argmax
       (1ULL << 26) |  // capture_dflash_ctx
-      (static_cast<std::uint64_t>(embed_in_graph ? 1 : 0) << 27);
+      (static_cast<std::uint64_t>(embed_in_graph ? 1 : 0) << 27) |
+      (static_cast<std::uint64_t>(emit_live_taps ? 1 : 0) << 29);
 
   run_or_replay_graph(stream_, can_graph, target_graphs_, gkey, [&] {
     record_target_w4a8_ops(T, HeadMode::All, /*tree=*/true, /*want_argmax=*/true,
@@ -1657,9 +1773,14 @@ void MaskRuntime::commit_target_tree_w4a8(const std::uint32_t* keep, int n_keep)
 
   const std::uint64_t gkey = 1ULL << 40;
   run_or_replay_graph(stream_, opts_.use_cuda_graphs, target_graphs_, gkey, [&] {
-    for (int l = 0; l < tc.num_hidden_layers; ++l) {
-      kernels::muse_tree_commit_kv(d_step_, d_tree_, make_target_kv_view(l),
-                                   tc.num_key_value_heads, stream_);
+    if (d_tree_commit_descs_ != nullptr) {
+      kernels::muse_tree_commit_kv_batch(d_step_, d_tree_, d_tree_commit_descs_,
+                                         tc.num_hidden_layers, tc.num_key_value_heads, stream_);
+    } else {
+      for (int l = 0; l < tc.num_hidden_layers; ++l) {
+        kernels::muse_tree_commit_kv(d_step_, d_tree_, make_target_kv_view(l),
+                                     tc.num_key_value_heads, stream_);
+      }
     }
     if (d_taps_f32_ != nullptr) {
       const int n_cap = static_cast<int>(cfg.dflash2.target_layer_ids.size());
@@ -1677,10 +1798,10 @@ void MaskRuntime::commit_target_tree_w4a8(const std::uint32_t* keep, int n_keep)
 //      merge+quant, cooperative/paired SwiGLU, fused LM-head Top-16, selector lattice
 //   4. dflash2_build_tree_gpu -> best-first 16-node Draft-Lattice Tree on GPU (< 5 us!)
 //   5. 52-layer Target Tree Verify + Fused LM-Head Argmax
-//   6. spec_round_verify_tree_gpu + 52-layer KV commit + tap compact + 160-byte D2H!
+//   6. spec_round_verify_tree_gpu + 1-launch batched KV commit + tap compact + 160-byte D2H!
 // ---------------------------------------------------------------------------------------------
 
-void MaskRuntime::record_single_graph_spec_round(int attn_n_slice) {
+void MaskRuntime::record_single_graph_spec_round(int attn_n_slice, bool emit_live_taps) {
   const auto& tc = manifest_.config.text;
   const auto& dc = manifest_.config.dflash2;
   const auto& dw = weights_.dflash2();
@@ -1747,8 +1868,8 @@ void MaskRuntime::record_single_graph_spec_round(int attn_n_slice) {
     kernels::mask_vec_launch(g, B, stream_);
   }
 
-  // 3. DFlash2 active block embedding gather (GPU) + initial input_layernorm
-  kernels::embed_gather_f32_from_step(weights_.embed_tokens(), d_df_step_, d_df_x_, B,
+  // 3. DFlash2 active block embedding gather (GPU or UVA-mapped) + initial input_layernorm
+  kernels::embed_gather_f32_from_step(weights_.embed_tokens_gpu(), d_df_step_, d_df_x_, B,
                                       /*apply_weightless_rmsnorm=*/false, dc.rms_norm_eps, stream_);
   {
     kernels::VecKernelArgs h0 = make_df_vec(H, df_act_);
@@ -1826,7 +1947,7 @@ void MaskRuntime::record_single_graph_spec_round(int attn_n_slice) {
     at.sliding_window = dc.sliding_window;
     at.causal = 0;
     at.tpc = df_tpc;
-    at.n_slice = kDFlashAttnSlices;
+    at.n_slice = std::min(attn_n_slice, kDFlashAttnSlices);
     at.use_node_block_kv = true;
     kernels::muse_attn_gqa16_splitkv(at, stream_);
 
@@ -1853,11 +1974,18 @@ void MaskRuntime::record_single_graph_spec_round(int attn_n_slice) {
     fi.raw = d_df_hbuf_b_;
     fi.raw_stride = static_cast<std::uint32_t>(H);
     set_conv(fi, d_df_dyn_f_, dl.mlp_conv_base, 0);
+    if (!a16 && d_ffn_gsum_ != nullptr) {
+      fi.zero_gsum = d_ffn_gsum_;
+      fi.zero_gsum_count = static_cast<std::uint32_t>(dl.gu_mma.rows / 512);
+      fi.zero_gsum_stride = static_cast<std::uint32_t>(df_act_.gsum_stride);
+    }
     kernels::mask_vec_launch(fi, B, stream_);
 
-    kernels::w4a8_gu_swiglu_quant(dl.gu_mma, df_act_, 0, B, df_act_,
+    kernels::ActQuantBufs df_ffn_act = df_act_;
+    if (!a16 && d_ffn_gsum_ != nullptr) df_ffn_act.gsum = d_ffn_gsum_;
+    kernels::w4a8_gu_swiglu_quant(dl.gu_mma, df_act_, 0, B, df_ffn_act,
                                   d_swiglu_peaks_, d_df_y_gu_, d_df_wide_, a16, stream_);
-    kernels::w4a8_gemm(dl.down_mma, df_act_, 0, B, d_df_y_dn_, bsz * dl.down_mma.rows, a16, stream_);
+    kernels::w4a8_gemm(dl.down_mma, df_ffn_act, 0, B, d_df_y_dn_, bsz * dl.down_mma.rows, a16, stream_);
 
     const bool is_last = (l + 1 == dc.num_hidden_layers);
     kernels::VecKernelArgs fo = make_df_vec(H, df_act_);
@@ -1898,20 +2026,25 @@ void MaskRuntime::record_single_graph_spec_round(int attn_n_slice) {
   record_target_w4a8_ops(T_target, HeadMode::All, /*tree=*/true, /*want_argmax=*/true,
                          /*capture_dflash_ctx=*/true, /*embed_in_graph=*/true,
                          attn_n_slice, /*use_kv_expand=*/false, /*kv_expand_total=*/0,
-                         -1, nullptr, nullptr, /*emit_live_taps=*/false);
+                         -1, nullptr, nullptr, emit_live_taps);
 
-  // 7. GPU Tree Verify + 52-layer KV Commit + Tap Compaction + 160-byte D2H!
+  // 7. GPU Tree Verify + 1-launch Batched 52-layer KV Commit + Tap Compaction + 160-byte D2H!
   kernels::spec_round_verify_tree_gpu(d_round_state_, d_step_, d_tree_, stream_);
-  for (int l = 0; l < tc.num_hidden_layers; ++l) {
-    kernels::muse_tree_commit_kv(d_step_, d_tree_, make_target_kv_view(l),
-                                 tc.num_key_value_heads, stream_);
+  if (d_tree_commit_descs_ != nullptr) {
+    kernels::muse_tree_commit_kv_batch(d_step_, d_tree_, d_tree_commit_descs_,
+                                       tc.num_hidden_layers, tc.num_key_value_heads, stream_);
+  } else {
+    for (int l = 0; l < tc.num_hidden_layers; ++l) {
+      kernels::muse_tree_commit_kv(d_step_, d_tree_, make_target_kv_view(l),
+                                   tc.num_key_value_heads, stream_);
+    }
   }
   kernels::tree_compact_f32_rows(d_tree_, d_taps_f32_, n_cap * tc.hidden_size, stream_);
   MASK_CUDA_CHECK(cudaMemcpyAsync(h_round_state_, d_round_state_, sizeof(kernels::SpecRoundState),
                                   cudaMemcpyDeviceToHost, stream_));
 }
 
-void MaskRuntime::launch_single_graph_spec_round(int ctx_bucket) {
+void MaskRuntime::launch_single_graph_spec_round(int ctx_bucket, bool emit_live_taps) {
   const int num_slots = manifest_.config.dflash2.block_size - 1;
   const int tree_budget = (opts_.use_draft_tree && opts_.tree_nodes > 0)
                               ? std::min(opts_.tree_nodes, num_slots)
@@ -1922,9 +2055,10 @@ void MaskRuntime::launch_single_graph_spec_round(int ctx_bucket) {
   const int attn_n_slice = kBucketSlices[b];
 
   const std::uint64_t gkey =
-      static_cast<std::uint64_t>(b) | (static_cast<std::uint64_t>(T_target) << 8);
+      static_cast<std::uint64_t>(b) | (static_cast<std::uint64_t>(T_target) << 8) |
+      (static_cast<std::uint64_t>(emit_live_taps ? 1 : 0) << 16);
   run_or_replay_graph(stream_, opts_.use_cuda_graphs, round_graphs_, gkey, [&] {
-    record_single_graph_spec_round(attn_n_slice);
+    record_single_graph_spec_round(attn_n_slice, emit_live_taps);
   });
   MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
 }
@@ -2014,13 +2148,21 @@ void MaskRuntime::forward_target_legacy(
     kernels::linear_forward(cublas_, lw.v_proj, d_norm_, d_v_, T, &qws_, stream_);
     kernels::linear_forward(cublas_, lw.gate_proj, d_norm_, d_attn_gate_, T, &qws_, stream_);
 
-    const auto kv = make_target_kv_view(l);
-    kernels::muse_qk_norm_rope_store_kv(
-        d_q_, d_k_, d_v_, kv, T, pos0, tc.num_attention_heads, tc.num_key_value_heads,
-        tc.head_dim, tc.rms_norm_eps, tc.qk_scale_factor, tc.layer_rope_theta[l], stream_);
-    kernels::muse_attention_forward(
-        d_q_, kv, d_attn_out_, T, pos0, tc.num_attention_heads, tc.num_key_value_heads,
-        tc.head_dim, tc.sliding_window, stream_);
+    if (tc.layer_is_full[l] && opts_.kv_mode == KvCacheMode::SELECTIVE_Q3) {
+      const int gidx = cfg.global_kv_index[l];
+      kernels::muse_qk_norm_inplace_bf16(
+          d_q_, d_k_, T, tc.num_attention_heads, tc.num_key_value_heads, tc.rms_norm_eps, stream_);
+      global_selective_kv_[static_cast<std::size_t>(gidx)].append_and_attend(
+          d_q_, d_k_, d_v_, d_attn_out_, T, pos0, stream_);
+    } else {
+      const auto kv = make_target_kv_view(l);
+      kernels::muse_qk_norm_rope_store_kv(
+          d_q_, d_k_, d_v_, kv, T, pos0, tc.num_attention_heads, tc.num_key_value_heads,
+          tc.head_dim, tc.rms_norm_eps, tc.qk_scale_factor, tc.layer_rope_theta[l], stream_);
+      kernels::muse_attention_forward(
+          d_q_, kv, d_attn_out_, T, pos0, tc.num_attention_heads, tc.num_key_value_heads,
+          tc.head_dim, tc.sliding_window, stream_);
+    }
 
     kernels::sigmoid_gate_mul_inplace(d_attn_out_, d_attn_gate_, static_cast<std::size_t>(T) * q_dim, stream_);
     if (opts_.int8_act_sim) kernels::quant_dequant_int8_per_token(d_attn_out_, T, q_dim, stream_);
@@ -2186,8 +2328,10 @@ void MaskRuntime::dflash2_inject_context(int T, int pos0) {
       return a;
     };
 
+    const bool can_df_graph =
+        opts_.use_cuda_graphs && (T == 1 || T == dc.block_size || T == max_chunk_);
     const std::uint64_t gkey = static_cast<std::uint64_t>(T);
-    run_or_replay_graph(stream_, opts_.use_cuda_graphs, dflash_graphs_, gkey, [&] {
+    run_or_replay_graph(stream_, can_df_graph, dflash_graphs_, gkey, [&] {
       kernels::VecKernelArgs v = make_df_vec(n_cap * H);
       v.res = d_taps_f32_;
       kernels::mask_vec_launch(v, T, stream_);
@@ -2292,7 +2436,7 @@ kernels::DFlash2WalkResult MaskRuntime::dflash2_draft_block(
                                (static_cast<std::uint64_t>(embed_in_graph ? 1 : 0) << 40);
     run_or_replay_graph(stream_, opts_.use_cuda_graphs, dflash_graphs_, gkey, [&] {
       if (embed_in_graph) {
-        kernels::embed_gather_f32_from_step(weights_.embed_tokens(), d_df_step_, d_df_x_, B,
+        kernels::embed_gather_f32_from_step(weights_.embed_tokens_gpu(), d_df_step_, d_df_x_, B,
                                             /*apply_weightless_rmsnorm=*/false, dc.rms_norm_eps, stream_);
       }
 
@@ -2390,11 +2534,18 @@ kernels::DFlash2WalkResult MaskRuntime::dflash2_draft_block(
         fi.raw = d_df_hbuf_b_;
         fi.raw_stride = static_cast<std::uint32_t>(H);
         set_conv(fi, d_df_dyn_f_, dl.mlp_conv_base, 0);
+        if (!a16 && d_ffn_gsum_ != nullptr) {
+          fi.zero_gsum = d_ffn_gsum_;
+          fi.zero_gsum_count = static_cast<std::uint32_t>(dl.gu_mma.rows / 512);
+          fi.zero_gsum_stride = static_cast<std::uint32_t>(df_act_.gsum_stride);
+        }
         kernels::mask_vec_launch(fi, B, stream_);
 
-        kernels::w4a8_gu_swiglu_quant(dl.gu_mma, df_act_, 0, B, df_act_,
+        kernels::ActQuantBufs df_ffn_act = df_act_;
+        if (!a16 && d_ffn_gsum_ != nullptr) df_ffn_act.gsum = d_ffn_gsum_;
+        kernels::w4a8_gu_swiglu_quant(dl.gu_mma, df_act_, 0, B, df_ffn_act,
                                       d_swiglu_peaks_, d_df_y_gu_, d_df_wide_, a16, stream_);
-        kernels::w4a8_gemm(dl.down_mma, df_act_, 0, B, d_df_y_dn_, bsz * dl.down_mma.rows, a16, stream_);
+        kernels::w4a8_gemm(dl.down_mma, df_ffn_act, 0, B, d_df_y_dn_, bsz * dl.down_mma.rows, a16, stream_);
 
         // Fused mlp_conv finish + residual + next layer norm (or final norm + quant for LM head!)
         const bool is_last = (l + 1 == dc.num_hidden_layers);
@@ -2841,10 +2992,10 @@ GenerateStats MaskRuntime::generate_stream(
   std::vector<std::int32_t> verify_toks;
   std::vector<std::int32_t> argmax_out(max_chunk_);
 
-  // Opt #4: Zero-sync Single-Graph Full Speculative Rounds when embed_tokens is on GPU & pure greedy!
+  // Opt #4: Zero-sync Single-Graph Full Speculative Rounds (works even with embed_cpu=true via UVA & live taps!)
   const bool steering_live = !suspend_steering_ && (!steering_specs_.empty() || active_ablate_count_ > 0);
   const bool can_single_graph_base =
-      use_df && pure_greedy && weights_.w4a8_packed() && !weights_.embed_on_cpu() &&
+      use_df && pure_greedy && weights_.w4a8_packed() && weights_.embed_gpu_accessible() &&
       opts_.use_cuda_graphs && !steering_live &&
       opts_.tree_nodes <= df_n_draft;
   const int gen_start_pos = seq_len_;
@@ -2863,7 +3014,7 @@ GenerateStats MaskRuntime::generate_stream(
 
     const bool want_taps = !suppress_taps_ && taps_have_listener();
 
-    if (can_single_graph_base && !want_taps && (max_new_tokens - stats.generated_tokens) >= 2 &&
+    if (can_single_graph_base && (max_new_tokens - stats.generated_tokens) >= 2 &&
         (lookup_max == 0 || lookup_level == 0)) {
       ensure_global_kv_capacity(static_cast<std::size_t>(seq_len_ + df_block));
       const int tree_budget = (opts_.use_draft_tree && opts_.tree_nodes > 0)
@@ -2888,8 +3039,9 @@ GenerateStats MaskRuntime::generate_stream(
         round_state_seeded = true;
       }
 
+      const int round_pos0 = seq_len_;
       const int ctx_bucket = select_attn_bucket(seq_len_ + df_block, df_block).bucket_id;
-      launch_single_graph_spec_round(ctx_bucket);
+      launch_single_graph_spec_round(ctx_bucket, want_taps);
 
       const int emitted = static_cast<int>(h_round_state_->emitted_count);
       const int accepted = static_cast<int>(h_round_state_->accepted_count);
@@ -2906,6 +3058,7 @@ GenerateStats MaskRuntime::generate_stream(
       if (h_round_state_->was_tree != 0u) stats.tree_steps++;
 
       bool stopped = false;
+      int actual_emitted = 0;
       for (int j = 0; j < emitted; ++j) {
         const std::int32_t g = h_round_state_->emitted_ids[j];
         stats.generated_tokens++;
@@ -2913,10 +3066,21 @@ GenerateStats MaskRuntime::generate_stream(
         recent.push_back(g);
         if (recent.size() > 512) recent.erase(recent.begin());
         cur_tok = g;
+        actual_emitted++;
         if (!on_token(g, in_thinking) || is_stop(g) || stats.generated_tokens >= max_new_tokens) {
           stopped = true;
           break;
         }
+      }
+      if (want_taps && actual_emitted > 0) {
+        const float acc_pct = 100.0f * static_cast<float>(stats.dflash_accepted) /
+                              static_cast<float>(std::max(1, stats.dflash_drafted));
+        taps_emit_tokens(TapPhase::Decode, round_pos0 + 1,
+                         std::span<const std::int32_t>(h_round_state_->emitted_ids, actual_emitted));
+        taps_emit_device(d_live_taps_, stream_, TapPhase::Decode, cur_tok, seq_len_,
+                         static_cast<std::uint16_t>(accepted),
+                         static_cast<std::uint16_t>((tree_budget > 0) ? tree_budget : df_n_draft),
+                         pack_tap_meta(0.0f, in_thinking, acc_pct));
       }
       if (h_round_state_->stopped != 0u || stopped) break;
       if (lookup_max > 0 && accepted >= df_n_draft) {
@@ -3112,20 +3276,66 @@ GenerateStats MaskRuntime::generate_stream(
         verify_toks.clear();
         verify_toks.push_back(cur_tok);
         verify_toks.insert(verify_toks.end(), draft.begin(), draft.end());
+        const int n_ver = static_cast<int>(verify_toks.size());
 
-        forward_target_tokens(verify_toks.data(), static_cast<int>(verify_toks.size()), pos0,
-                              nullptr, /*compute_logits=*/true, /*logit_offset=*/0,
-                              /*capture_dflash_ctx=*/true, -1, nullptr, nullptr, want_taps);
+        const bool use_gpu_topk =
+            weights_.w4a8_packed() && lexotomy_biases_.empty() &&
+            d_gpu_topk_ != nullptr && h_gpu_topk_ != nullptr &&
+            sampling.temperature > 1e-6f &&
+            sampling.top_k > 0 && sampling.top_k <= kernels::kMaxGpuTopK &&
+            sampling.repetition_penalty == 1.0f &&
+            sampling.presence_penalty == 0.0f &&
+            sampling.frequency_penalty == 0.0f;
 
-        if (!lexotomy_biases_.empty()) {
-          for (int row_i = 0; row_i < static_cast<int>(verify_toks.size()); ++row_i) {
-            apply_lexotomy_host(h_logits_.data() + static_cast<std::size_t>(row_i) * V, V);
+        kernels::SpecVerifyResult ver;
+        bool gpu_ok = false;
+        if (use_gpu_topk) {
+          forward_target_w4a8(verify_toks.data(), n_ver, pos0, nullptr,
+                              HeadMode::All, /*want_argmax=*/false, /*capture_dflash_ctx=*/true,
+                              nullptr, -1, nullptr, nullptr, want_taps, nullptr,
+                              /*skip_logit_d2h=*/true);
+          kernels::gpu_extract_topk_stats_batch(
+              d_y_head_, n_ver, V, 1.0f / sampling.temperature, sampling.top_k,
+              d_gpu_topk_, stream_);
+          MASK_CUDA_CHECK(cudaMemcpyAsync(
+              h_gpu_topk_, d_gpu_topk_,
+              static_cast<std::size_t>(n_ver) * sizeof(kernels::GpuRowTopK),
+              cudaMemcpyDeviceToHost, stream_));
+          MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
+          gpu_ok = true;
+          for (int r = 0; r < n_ver; ++r) {
+            if (h_gpu_topk_[r].overflow != 0) {
+              gpu_ok = false;
+              break;
+            }
           }
+          if (gpu_ok) {
+            ver = kernels::verify_dflash2_from_topk_host(
+                h_gpu_topk_, n_block, draft.data(),
+                walk.cand_ids.data(), walk.q_probs.data(), df_top_k, sampling, rng);
+          } else {
+            const std::size_t need = static_cast<std::size_t>(n_ver) * V;
+            if (h_logits_.size() < need) h_logits_.resize(need);
+            MASK_CUDA_CHECK(cudaMemcpyAsync(h_logits_.data(), d_y_head_, need * sizeof(float),
+                                            cudaMemcpyDeviceToHost, stream_));
+            MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
+          }
+        } else {
+          forward_target_tokens(verify_toks.data(), n_ver, pos0,
+                                nullptr, /*compute_logits=*/true, /*logit_offset=*/0,
+                                /*capture_dflash_ctx=*/true, -1, nullptr, nullptr, want_taps);
         }
 
-        auto ver = kernels::verify_dflash2_host(
-            h_logits_.data(), n_block, V, draft.data(),
-            walk.cand_ids.data(), walk.q_probs.data(), df_top_k, sampling, recent, rng);
+        if (!gpu_ok) {
+          if (!lexotomy_biases_.empty()) {
+            for (int row_i = 0; row_i < n_ver; ++row_i) {
+              apply_lexotomy_host(h_logits_.data() + static_cast<std::size_t>(row_i) * V, V);
+            }
+          }
+          ver = kernels::verify_dflash2_host(
+              h_logits_.data(), n_block, V, draft.data(),
+              walk.cand_ids.data(), walk.q_probs.data(), df_top_k, sampling, recent, rng);
+        }
 
         const int committed_inputs = 1 + ver.accepted_count;
         seq_len_ = pos0 + committed_inputs;
@@ -3205,11 +3415,11 @@ GenerateStats MaskRuntime::generate_stream(
     }
   }
 
+  stats.decode_ms = elapsed_ms(t_dec0);
   flush_pending_df_ctx();
   if (seq_len_ > gen_start_pos) {
     snapshot_ring_window(gen_start_pos, seq_len_, use_df);
   }
-  stats.decode_ms = elapsed_ms(t_dec0);
   taps_emit_idle(seq_len_);
   return stats;
 }

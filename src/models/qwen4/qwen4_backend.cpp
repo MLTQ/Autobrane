@@ -57,6 +57,14 @@ qwunner::model::KvFormat parse_kv_format(const std::string& raw) {
   return qwunner::model::KvFormat::K8V4;  // "auto" or "k8v4"
 }
 
+qwunner::model::IdxFormat parse_idx_format(const std::string& raw) {
+  const auto s = to_lower_copy(raw);
+  if (s == "bf16") return qwunner::model::IdxFormat::BF16;
+  if (s == "fp8") return qwunner::model::IdxFormat::FP8;
+  if (s == "q4" || s == "q4_0") return qwunner::model::IdxFormat::Q4_0;
+  return qwunner::model::IdxFormat::Auto;
+}
+
 std::vector<int> compute_tap_layers(int num_layers) {
   if (num_layers <= 0) return {};
   if (num_layers < 4) {
@@ -220,9 +228,18 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     opt.max_ctx = cfg.max_ctx > 0 ? cfg.max_ctx : 65536;
     opt.dense_fp8 = true;
     opt.embed_cpu = cfg.embed_cpu;
+    opt.enable_mtp = false;  // matches RuntimeOptions::mtp default (false) in load()
     opt.enable_vision = cfg.enable_vision && mc.vision.present;
     opt.kv_sidecar = use_sidecar;
     opt.kv_format = parse_kv_format(cfg.kv_format);
+    if (auto it = cfg.extra.find("idx_format"); it != cfg.extra.end() && !it->second.empty()) {
+      opt.idx_format = parse_idx_format(it->second);
+    }
+    if (!use_sidecar) {
+      if (auto it = cfg.extra.find("kv_slab_tokens"); it != cfg.extra.end() && !it->second.empty()) {
+        opt.kv_slab_tokens = std::stoi(it->second);
+      }
+    }
     if (!cfg.expert_pack_path.empty() && std::filesystem::exists(cfg.expert_pack_path)) {
       const auto q = to_lower_copy(cfg.experts_quant);
       if (q == "vq2") opt.expert_bpw_override = 2.8f;
@@ -332,6 +349,13 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
       if (auto v = get_extra("ple_int4")) opt.ple_int4 = (*v == "1" || *v == "true");
       if (auto v = get_extra("prefix_cache_gb")) opt.prefix_cache_gb = std::stod(*v);
       if (auto v = get_extra("kv_slab_tokens")) opt.kv_slab_tokens = std::stoi(*v);
+      if (auto v = get_extra("idx_format")) opt.idx_format = parse_idx_format(*v);
+      if (auto v = get_extra("kv_vmm")) opt.kv_vmm = (*v == "1" || *v == "true");
+      if (auto v = get_extra("qsa_expand")) opt.qsa_expand = std::stoi(*v);
+      if (auto v = get_extra("qsa_head_bonus")) opt.qsa_head_bonus = std::stof(*v);
+      if (auto v = get_extra("qsa_shared_idx")) opt.qsa_shared_idx = (*v == "1" || *v == "true");
+      if (auto v = get_extra("index_weights_path")) opt.index_weights_path = *v;
+      if (auto v = get_extra("mflash_lookahead")) opt.mflash_lookahead = (*v == "1" || *v == "true");
 
       const auto* pri_info = hw.primary();
       const auto* sc_info = hw.sidecar();
@@ -510,7 +534,17 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     std::vector<std::int32_t> gen_ids;
     std::string full_text;
     std::string full_reasoning;
+    std::vector<ToolCall> tool_calls;
     bool hit_stop = false;
+
+    auto convert_tcs = [](const std::vector<qwunner::text::ToolCall>& src) {
+      std::vector<ToolCall> dst;
+      dst.reserve(src.size());
+      for (const auto& tc : src) {
+        dst.push_back(ToolCall{tc.index, tc.id, tc.name, tc.arguments});
+      }
+      return dst;
+    };
 
     auto cb = [&](std::span<const std::int32_t> toks) -> bool {
       if (cancel.load(std::memory_order_acquire)) return false;
@@ -520,11 +554,14 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
         const auto d = parser.feed(tid);
         full_reasoning += d.reasoning_content;
         full_text += d.content;
-        if (on_tokens && (!d.content.empty() || !d.reasoning_content.empty())) {
+        auto d_tcs = convert_tcs(d.tool_calls);
+        for (const auto& tc : d_tcs) tool_calls.push_back(tc);
+        if (on_tokens && (!d.content.empty() || !d.reasoning_content.empty() || !d_tcs.empty())) {
           TokenDelta td;
           td.token_id = tid;
           td.text = d.content;
           td.reasoning_text = d.reasoning_content;
+          td.tool_calls = std::move(d_tcs);
           td.is_thinking = !d.reasoning_content.empty() && d.content.empty();
           if (!on_tokens(td)) return false;
         }
@@ -557,13 +594,16 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     }
 
     const auto tail = parser.finish();
-    if (!tail.reasoning_content.empty() || !tail.content.empty()) {
+    auto tail_tcs = convert_tcs(tail.tool_calls);
+    for (const auto& tc : tail_tcs) tool_calls.push_back(tc);
+    if (!tail.reasoning_content.empty() || !tail.content.empty() || !tail_tcs.empty()) {
       full_reasoning += tail.reasoning_content;
       full_text += tail.content;
       if (on_tokens) {
         TokenDelta td;
         td.text = tail.content;
         td.reasoning_text = tail.reasoning_content;
+        td.tool_calls = std::move(tail_tcs);
         td.is_thinking = !tail.reasoning_content.empty() && tail.content.empty();
         on_tokens(td);
       }
@@ -583,9 +623,12 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     out.decode_seconds = qst.decode_seconds;
     out.spec_rounds = qst.spec_rounds + qst.lookup_rounds;
     out.spec_accepted = qst.spec_accepted + qst.lookup_accepted;
+    out.tool_calls = std::move(tool_calls);
     out.finish_reason = cancel.load(std::memory_order_acquire)
                             ? "cancelled"
-                            : (hit_stop || parser.finished() ? "stop" : "length");
+                            : (!out.tool_calls.empty()
+                                   ? "tool_calls"
+                                   : (hit_stop || parser.finished() ? "stop" : "length"));
     out.full_text = std::move(full_text);
     out.full_reasoning = std::move(full_reasoning);
 
@@ -608,6 +651,10 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     if (prefix_ids.empty()) prefix_ids.push_back(model_cfg_.bos_token_id);
 
     qwunner::model::DecisionQuestionTokens q;
+    // Always keep at least one token in suffix_tokens so score_decision_batch never
+    // encounters an empty tail when prefix_ids aligns with a prefix-cache boundary.
+    q.suffix_tokens.push_back(prefix_ids.back());
+    prefix_ids.pop_back();
     q.option_token_ids.reserve(req.choices.size());
     for (const auto& ch : req.choices) {
       if (!ch.token_ids.empty()) {
@@ -756,10 +803,14 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
   }
 
   double eval_nll(std::span<const int32_t> tokens) override {
+    return eval_nll_from(tokens, 1);
+  }
+
+  double eval_nll_from(std::span<const int32_t> tokens, int start_pos) override {
     std::lock_guard<std::mutex> lk(mu_);
     ensure_loaded_locked();
     ActiveReqGuard req_guard(active_reqs_);
-    return gen_->score_sequence_nll(tokens, /*start_pos=*/1);
+    return gen_->score_sequence_nll(tokens, std::max(1, start_pos));
   }
 
   ResidualBatch extract_residuals(const ResidualExtractReq& req) override {
@@ -910,6 +961,39 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
       push_combined_steering_locked();
     }
   }
+
+  void set_control_brane(const ControlBraneSpec& spec) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      control_brane_ = spec;
+    }
+    if (loaded_.load(std::memory_order_acquire) && gen_) {
+      qwunner::model::ControlBraneConfig cfg;
+      cfg.scale = spec.scale;
+      cfg.layers.reserve(spec.layers.size());
+      for (const auto& ls : spec.layers) {
+        qwunner::model::ControlBraneLayer ql;
+        ql.layer = ls.layer;
+        ql.rank = ls.rank;
+        ql.nonlinear = ls.nonlinear;
+        ql.has_gate = ls.has_gate;
+        ql.layer_scale = ls.layer_scale;
+        ql.max_rms_ratio = ls.max_rms_ratio;
+        ql.gate_b = ls.gate_b;
+        ql.mu = ls.mu;
+        ql.A = ls.A;
+        ql.c = ls.c;
+        ql.B_T = ls.B_T;
+        ql.bias = ls.bias;
+        ql.gate_w = ls.gate_w;
+        cfg.layers.push_back(std::move(ql));
+      }
+      gen_->set_control_brane(cfg);
+    }
+  }
+
+  bool supports_control_brane() const override { return true; }
 
   BranchSteerResult branch_steer(const BranchSteerReq& req) override {
     std::lock_guard<std::mutex> lk(mu_);
@@ -1309,6 +1393,10 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     return res;
   }
 
+  const RSLensPack* rs_lens_pack() const override {
+    return rs_lens_pack_.loaded() ? &rs_lens_pack_ : nullptr;
+  }
+
   std::string decode_token_text(int32_t token_id) const override {
     std::shared_lock<std::shared_mutex> llk(life_mu_);
     if (!chat_) return {};
@@ -1527,6 +1615,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
 
   std::vector<SteeringSpec> steering_specs_;
   std::vector<SculptLockSpec> sculpt_locks_;
+  ControlBraneSpec control_brane_;
   LexotomySpec lexotomy_;
 
   std::vector<std::int32_t> last_prompt_ids_;

@@ -3211,15 +3211,19 @@ void launch_indexer_batch(const __nv_bfloat16* q_sub, const void* block_keys,
                           std::int32_t* cnt_sub, cudaStream_t stream) {
   // Pass 1: Direct score if nb_hi <= 32768, else 32K strided seed sample.
   dispatch_idx_scan<Fmt, 0>(q_sub, block_keys, pos_sub, n_eff, geom, opts, ws, stream);
-  // Pass 1b: Exact K-th seed threshold (exits in <1 us when nb_hi <= 32768).
-  indexer_thresh_kernel<false><<<n_eff, 256, 0, stream>>>(
-      pos_sub, n_eff, geom.indexer_block, geom.indexer_top_blocks, ws);
-  // Pass 2: Full fused filter scan (exits in <1 us when nb_hi <= 32768).
-  dispatch_idx_scan<Fmt, 1>(q_sub, block_keys, pos_sub, n_eff, geom, opts, ws, stream);
-  // Pass 2b: Exact overflow rescue (exits in <1 us unless >131K candidates beat seed threshold).
-  indexer_thresh_kernel<true><<<n_eff, 256, 0, stream>>>(
-      pos_sub, n_eff, geom.indexer_block, geom.indexer_top_blocks, ws);
-  dispatch_idx_scan<Fmt, 2>(q_sub, block_keys, pos_sub, n_eff, geom, opts, ws, stream);
+  const bool short_ctx =
+      (opts.max_blocks_cap > 0 && opts.max_blocks_cap <= kQsaIndexerSeedBlocks);
+  if (!short_ctx) {
+    // Pass 1b: Exact K-th seed threshold (only reachable when max_ctx > 131,072).
+    indexer_thresh_kernel<false><<<n_eff, 256, 0, stream>>>(
+        pos_sub, n_eff, geom.indexer_block, geom.indexer_top_blocks, ws);
+    // Pass 2: Full fused filter scan.
+    dispatch_idx_scan<Fmt, 1>(q_sub, block_keys, pos_sub, n_eff, geom, opts, ws, stream);
+    // Pass 2b: Exact overflow rescue (only if >131K candidates beat seed threshold).
+    indexer_thresh_kernel<true><<<n_eff, 256, 0, stream>>>(
+        pos_sub, n_eff, geom.indexer_block, geom.indexer_top_blocks, ws);
+    dispatch_idx_scan<Fmt, 2>(q_sub, block_keys, pos_sub, n_eff, geom, opts, ws, stream);
+  }
   // Pass 3: Exact parallel 8-bit radix top-K + 12-bit SMEM fast path + optional EXPAND / shared_idx.
   indexer_finalize_topk_kernel<<<n_eff, 256, 0, stream>>>(
       pos_sub, n, n_eff, geom.indexer_block, geom.indexer_top_blocks, opts.expand_window, ws,
@@ -3261,10 +3265,12 @@ void qsa_attention(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv_b
                    const std::int32_t* positions, const std::int32_t* selected,
                    const std::int32_t* counts, std::int32_t T, const QsaGeom& geom,
                    __nv_bfloat16* out, cudaStream_t stream, void* workspace,
-                   std::size_t workspace_bytes, std::int32_t first_pos) {
+                   std::size_t workspace_bytes, std::int32_t first_pos,
+                   std::int32_t sealed_end_pos) {
   if (T <= 0) return;
   if (detail::try_launch_qsa_attention_tc(cache, q, qkv, positions, selected, counts, T, geom, out,
-                                          stream, workspace, workspace_bytes, first_pos)) {
+                                          stream, workspace, workspace_bytes, first_pos,
+                                          sealed_end_pos)) {
     return;
   }
   if (geom.head_dim == 256) {

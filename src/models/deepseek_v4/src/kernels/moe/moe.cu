@@ -308,19 +308,38 @@ __global__ void clamped_swiglu_f32_kernel(
     int N,
     float swiglu_limit,
     float weight_scale) {
+  auto eval = [&](float g, float u) -> float {
+    if (swiglu_limit > 0.0f) {
+      g = fminf(g, swiglu_limit);
+      u = fminf(fmaxf(u, -swiglu_limit), swiglu_limit);
+    }
+    return (g / (1.0f + __expf(-g))) * u * weight_scale;
+  };
+  if ((N & 3) == 0) {
+    const int i4 = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+    if (i4 >= (N >> 2)) return;
+    const float4 gv = reinterpret_cast<const float4*>(gate)[i4];
+    const float4 uv = reinterpret_cast<const float4*>(up)[i4];
+    reinterpret_cast<float4*>(out)[i4] = make_float4(
+        eval(gv.x, uv.x), eval(gv.y, uv.y), eval(gv.z, uv.z), eval(gv.w, uv.w));
+    return;
+  }
   const int i = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
   if (i >= N) return;
-  float g = gate[i];
-  float u = up[i];
-  if (swiglu_limit > 0.0f) {
-    if (g > swiglu_limit) g = swiglu_limit;
-    if (u > swiglu_limit) u = swiglu_limit;
-    if (u < -swiglu_limit) u = -swiglu_limit;
-  }
-  out[i] = (g / (1.0f + expf(-g))) * u * weight_scale;
+  out[i] = eval(gate[i], up[i]);
 }
 
 __global__ void vec_add_f32_kernel(float* __restrict__ dst, const float* __restrict__ src, int N) {
+  if ((N & 3) == 0) {
+    const int i4 = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
+    if (i4 >= (N >> 2)) return;
+    float4* d4 = reinterpret_cast<float4*>(dst);
+    const float4 s = reinterpret_cast<const float4*>(src)[i4];
+    float4 d = d4[i4];
+    d.x += s.x; d.y += s.y; d.z += s.z; d.w += s.w;
+    d4[i4] = d;
+    return;
+  }
   const int i = static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
   if (i < N) dst[i] += src[i];
 }
@@ -425,12 +444,14 @@ void launch_clamped_swiglu_f32(
     float swiglu_limit,
     float weight_scale,
     cudaStream_t stream) {
-  clamped_swiglu_f32_kernel<<<(N + 255) / 256, 256, 0, stream>>>(
+  const int n = ((N & 3) == 0) ? (N >> 2) : N;
+  clamped_swiglu_f32_kernel<<<(n + 255) / 256, 256, 0, stream>>>(
       gate, up, out, N, swiglu_limit, weight_scale);
 }
 
 void launch_vec_add_f32(float* y_dst, const float* y_src, int N, cudaStream_t stream) {
-  vec_add_f32_kernel<<<(N + 255) / 256, 256, 0, stream>>>(y_dst, y_src, N);
+  const int n = ((N & 3) == 0) ? (N >> 2) : N;
+  vec_add_f32_kernel<<<(n + 255) / 256, 256, 0, stream>>>(y_dst, y_src, N);
 }
 
 void launch_hybrid_expert_ffn_decode(

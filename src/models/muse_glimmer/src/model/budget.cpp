@@ -1,6 +1,7 @@
 #include "model/budget.h"
 
 #include "kernels/attn/attn.h"
+#include "kernels/attn/selective_attn.h"
 
 #include <iomanip>
 #include <sstream>
@@ -63,8 +64,23 @@ MemoryBudget estimate_memory_budget(const CheckpointManifest& manifest, const Bu
                    kernels::kv_bytes_per_token_layer(KvCacheMode::BF16, tc.num_key_value_heads);
 
   // 13 global layers scale with max_ctx according to kv_mode.
-  b.global_kv_bytes = static_cast<std::size_t>(n_global) * opts.max_ctx *
-                      kernels::kv_bytes_per_token_layer(opts.kv_mode, tc.num_key_value_heads);
+  std::size_t selective_host_bytes = 0;
+  if (opts.kv_mode == KvCacheMode::SELECTIVE_Q3) {
+    autobrane::kernels::SelectiveAttnConfig sc;
+    sc.n_q_heads = tc.num_attention_heads;
+    sc.n_kv_heads = tc.num_key_value_heads;
+    sc.head_dim = tc.head_dim;
+    sc.max_ctx = static_cast<int>(opts.max_ctx);
+    sc.cold_on_host = (opts.max_ctx >= 262144ULL);
+    std::size_t per_vram = 0, per_host = 0;
+    autobrane::kernels::SelectiveKvCache::estimate_bytes(
+        sc, static_cast<int>(opts.max_ctx), &per_vram, &per_host);
+    b.global_kv_bytes = static_cast<std::size_t>(n_global) * per_vram;
+    selective_host_bytes = static_cast<std::size_t>(n_global) * per_host;
+  } else {
+    b.global_kv_bytes = static_cast<std::size_t>(n_global) * opts.max_ctx *
+                        kernels::kv_bytes_per_token_layer(opts.kv_mode, tc.num_key_value_heads);
+  }
 
   // DFlash2 5 sliding layers (2048 x 8 KV heads x 128 x 2 bytes x 2 K/V = 40 MiB).
   if (b.assistant_on_gpu) {
@@ -78,7 +94,7 @@ MemoryBudget estimate_memory_budget(const CheckpointManifest& manifest, const Bu
 
   b.total_gpu_bytes = b.text_weights_gpu_bytes + b.vision_weights_bytes + b.assistant_weights_bytes +
                       b.swa_kv_bytes + b.global_kv_bytes + b.dflash_kv_bytes + b.scratch_workspace_bytes;
-  b.total_host_bytes = opts.embed_on_cpu ? b.embed_bytes : 0;
+  b.total_host_bytes = (opts.embed_on_cpu ? b.embed_bytes : 0) + selective_host_bytes;
   return b;
 }
 

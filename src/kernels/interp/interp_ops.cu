@@ -173,4 +173,175 @@ void apply_lexotomy_f32(float* d_logits, const int32_t* d_tok_ids, const float* 
   lexotomy_kernel<<<blocks, 256, 0, stream>>>(d_logits, d_tok_ids, d_biases, count, V);
 }
 
+namespace {
+
+constexpr int kCbThreads = 256;
+constexpr int kCbWarps = kCbThreads / 32;
+constexpr int kCbMaxRank = 64;
+constexpr int kCbMaxRegs = 32;  // Up to 32 * 256 = 8192 hidden dim in registers
+
+__device__ __forceinline__ float cb_block_sum(float val, float* smem) {
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  for (int off = 16; off > 0; off >>= 1) {
+    val += __shfl_down_sync(0xffffffffu, val, off);
+  }
+  if (lane == 0) smem[warp] = val;
+  __syncthreads();
+  float out = 0.0f;
+  if (warp == 0) {
+    out = (lane < kCbWarps) ? smem[lane] : 0.0f;
+    for (int off = kCbWarps >> 1; off > 0; off >>= 1) {
+      out += __shfl_down_sync(0xffffffffu, out, off);
+    }
+    if (lane == 0) smem[0] = out;
+  }
+  __syncthreads();
+  return smem[0];
+}
+
+template <typename ElemT>
+__device__ __forceinline__ float cb_load(const ElemT* p);
+
+template <>
+__device__ __forceinline__ float cb_load<__nv_bfloat16>(const __nv_bfloat16* p) {
+  return __bfloat162float(*p);
+}
+
+template <>
+__device__ __forceinline__ float cb_load<float>(const float* p) {
+  return *p;
+}
+
+template <typename ElemT>
+__device__ __forceinline__ void cb_store(ElemT* p, float v);
+
+template <>
+__device__ __forceinline__ void cb_store<__nv_bfloat16>(__nv_bfloat16* p, float v) {
+  *p = __float2bfloat16(v);
+}
+
+template <>
+__device__ __forceinline__ void cb_store<float>(float* p, float v) {
+  *p = v;
+}
+
+template <typename ElemT>
+__global__ void __launch_bounds__(kCbThreads) control_brane_kernel(
+    ElemT* __restrict__ X, int H, int rank, bool nonlinear,
+    const float* __restrict__ d_mu, const float* __restrict__ d_A,
+    const float* __restrict__ d_c, const float* __restrict__ d_B_T,
+    const float* __restrict__ d_bias, const float* __restrict__ d_gate_w,
+    float gate_b, const float* __restrict__ d_global_scale, float layer_scale,
+    float max_rms_ratio) {
+  const float g_scale = d_global_scale ? (*d_global_scale) : 1.0f;
+  const float total_scale = g_scale * layer_scale;
+  if (fabsf(total_scale) < 1e-7f) return;
+
+  const int row_idx = static_cast<int>(blockIdx.x);
+  ElemT* row = X + static_cast<int64_t>(row_idx) * H;
+
+  __shared__ float s_red[kCbWarps];
+  __shared__ float s_u[kCbMaxRank];
+
+  const int eff_rank = (rank < 0) ? 0 : (rank > kCbMaxRank ? kCbMaxRank : rank);
+  float h_reg[kCbMaxRegs];
+  float h_hat[kCbMaxRegs];
+  float d_reg[kCbMaxRegs];
+
+  // 1. Load row once into registers and compute pre-control RMS r_h
+  float ss_h = 0.0f;
+  int n_regs = 0;
+  for (int d = threadIdx.x; d < H && n_regs < kCbMaxRegs; d += kCbThreads, ++n_regs) {
+    const float v = cb_load(row + d);
+    h_reg[n_regs] = v;
+    ss_h = fmaf(v, v, ss_h);
+  }
+  const float r_h = sqrtf(cb_block_sum(ss_h, s_red) / static_cast<float>(H) + 1e-8f);
+  const float inv_rh = 1.0f / r_h;
+
+  for (int k = 0; k < n_regs; ++k) {
+    const int d = threadIdx.x + k * kCbThreads;
+    const float centered = d_mu ? (h_reg[k] - d_mu[d]) : h_reg[k];
+    h_hat[k] = centered * inv_rh;
+  }
+
+  // 2. Project h_hat into rank-R Control-Brane subspace u = phi(c + A @ h_hat)
+  for (int r = 0; r < eff_rank; ++r) {
+    const float* ar = d_A + static_cast<int64_t>(r) * H;
+    float acc = 0.0f;
+    for (int k = 0; k < n_regs; ++k) {
+      const int d = threadIdx.x + k * kCbThreads;
+      acc = fmaf(ar[d], h_hat[k], acc);
+    }
+    const float dot = cb_block_sum(acc, s_red);
+    if (threadIdx.x == 0) {
+      float u = (d_c ? d_c[r] : 0.0f) + dot;
+      if (nonlinear) {
+        u = u / (1.0f + expf(-u));
+      }
+      s_u[r] = u;
+    }
+    __syncthreads();
+  }
+
+  // 3. Optional state-dependent failure-basin gate g = sigmoid(dot(gate_w, h_hat) + gate_b)
+  float gate = 1.0f;
+  if (d_gate_w != nullptr) {
+    float g_acc = 0.0f;
+    for (int k = 0; k < n_regs; ++k) {
+      const int d = threadIdx.x + k * kCbThreads;
+      g_acc = fmaf(d_gate_w[d], h_hat[k], g_acc);
+    }
+    const float g_logit = cb_block_sum(g_acc, s_red) + gate_b;
+    gate = 1.0f / (1.0f + expf(-g_logit));
+  }
+
+  // 4. Lift back to residual space: delta = bias + sum_r u[r] * B_T[r, :]
+  float ss_d = 0.0f;
+  for (int k = 0; k < n_regs; ++k) {
+    const int d = threadIdx.x + k * kCbThreads;
+    float dv = d_bias ? d_bias[d] : 0.0f;
+    for (int r = 0; r < eff_rank; ++r) {
+      dv = fmaf(s_u[r], d_B_T[static_cast<int64_t>(r) * H + d], dv);
+    }
+    d_reg[k] = dv;
+    ss_d = fmaf(dv, dv, ss_d);
+  }
+  const float rms_d = sqrtf(cb_block_sum(ss_d, s_red) / static_cast<float>(H) + 1e-12f);
+  const float clamp =
+      (max_rms_ratio > 0.0f && rms_d > max_rms_ratio) ? (max_rms_ratio / rms_d) : 1.0f;
+  const float eff = total_scale * gate * r_h * clamp;
+
+  for (int k = 0; k < n_regs; ++k) {
+    const int d = threadIdx.x + k * kCbThreads;
+    cb_store(row + d, fmaf(eff, d_reg[k], h_reg[k]));
+  }
+}
+
+}  // namespace
+
+void control_brane_apply_bf16(__nv_bfloat16* h, int T, int H, int rank, bool nonlinear,
+                              const float* d_mu, const float* d_A, const float* d_c,
+                              const float* d_B_T, const float* d_bias, const float* d_gate_w,
+                              float gate_b, float scale, float max_rms_ratio,
+                              cudaStream_t stream) {
+  if (T <= 0 || H <= 0 || fabsf(scale) < 1e-7f) return;
+  control_brane_kernel<__nv_bfloat16><<<T, kCbThreads, 0, stream>>>(
+      h, H, rank, nonlinear, d_mu, d_A, d_c, d_B_T, d_bias, d_gate_w, gate_b, nullptr, scale,
+      max_rms_ratio);
+}
+
+void control_brane_apply_f32(float* X, int T, int streams, int H, int rank, bool nonlinear,
+                             const float* d_mu, const float* d_A, const float* d_c,
+                             const float* d_B_T, const float* d_bias, const float* d_gate_w,
+                             float gate_b, const float* d_global_scale, float layer_scale,
+                             float max_rms_ratio, cudaStream_t stream) {
+  const int rows = T * (streams > 0 ? streams : 1);
+  if (rows <= 0 || H <= 0 || fabsf(layer_scale) < 1e-7f) return;
+  control_brane_kernel<float><<<rows, kCbThreads, 0, stream>>>(
+      X, H, rank, nonlinear, d_mu, d_A, d_c, d_B_T, d_bias, d_gate_w, gate_b, d_global_scale,
+      layer_scale, max_rms_ratio);
+}
+
 }  // namespace autobrane::kernels

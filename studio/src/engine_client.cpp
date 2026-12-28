@@ -41,6 +41,16 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
 
     m_flightPollTimer.setInterval(320);
     connect(&m_flightPollTimer, &QTimer::timeout, this, &EngineClient::pollActiveFlightJob);
+
+    // Coalesce high-speed SSE chat token updates to ~30 Hz so QML TextEdit never re-layouts at 180+ Hz!
+    m_chatFlushTimer.setSingleShot(true);
+    m_chatFlushTimer.setInterval(33);
+    connect(&m_chatFlushTimer, &QTimer::timeout, this, [this] {
+        if (m_chatDirty) {
+            m_chatDirty = false;
+            emit chatChanged();
+        }
+    });
 }
 
 EngineClient::~EngineClient() {
@@ -68,6 +78,8 @@ void EngineClient::initDefaultModelStubs() {
         {"cascade", "nemotron_cascade", "NVIDIA Nemotron Cascade 3",
          "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
          "nvidia/Nemotron-Labs-Cascade-3-30B-A3B", 8019, 52, 2688},
+        {"daughter", "daughter", "Daughter (EIM-1)",
+         "Sauers/daughter-eim1", "Sauers/daughter-eim1", 8020, 2, 128},
     };
     for (const auto &s : kStubs) {
         QVariantMap m;
@@ -361,6 +373,17 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
             cfgChanged = true;
         }
     }
+    if (m_dynTempInFlight == 0 && obj.contains(QStringLiteral("dyn_temp")) &&
+        obj.value(QStringLiteral("dyn_temp")).isObject()) {
+        const QJsonObject dt = obj.value(QStringLiteral("dyn_temp")).toObject();
+        const bool en = dt.value(QStringLiteral("enabled")).toBool(m_dynTemp);
+        const QVariantMap vm = dt.toVariantMap();
+        if (en != m_dynTemp || vm != m_dynTempConfig) {
+            m_dynTemp = en;
+            m_dynTempConfig = vm;
+            cfgChanged = true;
+        }
+    }
     if (cfgChanged)
         emit serverConfigChanged();
     emit statusChanged();
@@ -541,7 +564,7 @@ QVariantList EngineClient::legacyPortTable() const {
     static const QStringList kOrder = {QStringLiteral("qwen4"),     QStringLiteral("nemochonk"),
                                        QStringLiteral("deepseek"),  QStringLiteral("muse"),
                                        QStringLiteral("inkling"),   QStringLiteral("choir"),
-                                       QStringLiteral("cascade")};
+                                       QStringLiteral("cascade"),   QStringLiteral("daughter")};
     QVariantList rows;
     for (const QString &id : kOrder) {
         const QVariantMap info = m_backends.value(id).toMap();
@@ -677,6 +700,38 @@ void EngineClient::setAutoThink(bool v) {
             emit toast(m_autoThink
                            ? tr("Decision Auto-Think ON (0-token budget router active)")
                            : tr("Decision Auto-Think OFF"),
+                       false);
+        }
+    });
+}
+
+void EngineClient::setDynTemp(bool v) {
+    if (m_dynTemp == v)
+        return;
+    m_dynTemp = v;
+    m_dynTempConfig.insert(QStringLiteral("enabled"), m_dynTemp);
+    emit serverConfigChanged();
+    if (!m_connected)
+        return;
+    const quint64 seq = ++m_dynTempReqSeq;
+    ++m_dynTempInFlight;
+    QJsonObject body{{QStringLiteral("enabled"), m_dynTemp}};
+    QNetworkReply *reply = m_net.post(makeJsonRequest(QStringLiteral("/v1/dyn_temp")),
+                                      QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, seq] {
+        reply->deleteLater();
+        m_dynTempInFlight = std::max(0, m_dynTempInFlight - 1);
+        if (seq != m_dynTempReqSeq)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (reply->error() == QNetworkReply::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            m_dynTemp = obj.value(QStringLiteral("enabled")).toBool(m_dynTemp);
+            m_dynTempConfig = obj.toVariantMap();
+            emit serverConfigChanged();
+            emit toast(m_dynTemp
+                           ? tr("Dynamic Temperature ON (overriding API temperature settings)")
+                           : tr("Dynamic Temperature OFF (API requests control temperature)"),
                        false);
         }
     });
@@ -1055,6 +1110,50 @@ void EngineClient::updateAutoThinkConfig(const QVariantMap &patch) {
     });
 }
 
+void EngineClient::updateDynTempConfig(const QVariantMap &patch, bool silent) {
+    // Optimistically update local map so UI sliders stay responsive without waiting for HTTP round-trip
+    for (auto it = patch.cbegin(); it != patch.cend(); ++it) {
+        if (it.key() == QStringLiteral("enabled"))
+            m_dynTemp = it.value().toBool();
+        if (it.key() != QStringLiteral("reset"))
+            m_dynTempConfig.insert(it.key(), it.value());
+    }
+    emit serverConfigChanged();
+    if (!m_connected)
+        return;
+    const quint64 seq = ++m_dynTempReqSeq;
+    ++m_dynTempInFlight;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/dyn_temp"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(QJsonObject::fromVariantMap(patch)).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, seq, silent] {
+        reply->deleteLater();
+        m_dynTempInFlight = std::max(0, m_dynTempInFlight - 1);
+        if (seq != m_dynTempReqSeq)
+            return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            QString err = reply->errorString();
+            if (obj.value(QStringLiteral("error")).isObject())
+                err = obj.value(QStringLiteral("error")).toObject().value(QStringLiteral("message")).toString(err);
+            emit toast(tr("Dynamic Temp update failed: %1").arg(err), true);
+            return;
+        }
+        m_dynTemp = obj.value(QStringLiteral("enabled")).toBool(m_dynTemp);
+        m_dynTempConfig = obj.toVariantMap();
+        emit serverConfigChanged();
+        if (!silent) {
+            emit toast(tr("Dynamic Temp %1 (%2–%3 · think %4)")
+                           .arg(m_dynTemp ? tr("ON") : tr("OFF"))
+                           .arg(obj.value(QStringLiteral("dyn_temp_min")).toDouble(0.15), 0, 'f', 2)
+                           .arg(obj.value(QStringLiteral("temperature")).toDouble(0.70), 0, 'f', 2)
+                           .arg(obj.value(QStringLiteral("thinking_temperature")).toDouble(0.90), 0, 'f', 2),
+                       false);
+        }
+    });
+}
+
 void EngineClient::probeAutoThink(const QString &modelId, const QString &prompt,
                                   const QVariantMap &overrides) {
     if (m_autoThinkProbeBusy || prompt.trimmed().isEmpty())
@@ -1227,11 +1326,16 @@ void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
                 emit chatTokenEmitted(m_chatModelId, c, tokPpl, tokLogp, isThink);
             }
             m_chatStats = tr("%1 · %2 tok").arg(m_chatModelId).arg(m_chatTokenChunks);
-            emit chatChanged();
+            m_chatDirty = true;
+        }
+        if (m_chatDirty && !m_chatFlushTimer.isActive()) {
+            m_chatFlushTimer.start();
         }
     });
 
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        m_chatFlushTimer.stop();
+        m_chatDirty = false;
         const bool current = (m_chatReply == reply);
         if (current)
             m_chatReply = nullptr;
@@ -1249,6 +1353,8 @@ void EngineClient::sendChat(const QString &modelId, const QString &systemPrompt,
 }
 
 void EngineClient::abortChat() {
+    m_chatFlushTimer.stop();
+    m_chatDirty = false;
     if (m_chatReply) {
         QNetworkReply *old = m_chatReply.data();
         m_chatReply = nullptr;
@@ -1261,6 +1367,8 @@ void EngineClient::abortChat() {
 
 void EngineClient::clearChat() {
     abortChat();
+    m_chatFlushTimer.stop();
+    m_chatDirty = false;
     m_chatReasoning.clear();
     m_chatContent.clear();
     m_chatStats.clear();
@@ -1292,6 +1400,10 @@ void EngineClient::applySteering(const QString &modelId, const QVariantList &vec
 
 QVariantList EngineClient::steeringVectorsFor(const QString &modelId) const {
     return m_steeringByModel.value(modelId).toList();
+}
+
+QVariantList EngineClient::steeringRunnersFor(const QString &modelId) const {
+    return m_steeringRunnersByModel.value(modelId).toList();
 }
 
 int EngineClient::steeringActiveCountFor(const QString &modelId) const {
@@ -1350,6 +1462,205 @@ void EngineClient::fetchSteering(const QString &modelId) {
     });
 }
 
+void EngineClient::fetchSteeringRunners(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/runners?model=") +
+                                          QString::fromUtf8(QUrl::toPercentEncoding(modelId)));
+    req.setTransferTimeout(6000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject() || !doc.object().value(QStringLiteral("ok")).toBool(false)) return;
+        QVariantList runners;
+        for (const auto &v : doc.object().value(QStringLiteral("runners")).toArray()) {
+            runners.append(v.toObject().toVariantMap());
+        }
+        m_steeringRunnersByModel.insert(modelId, runners);
+        emit steeringChanged();
+    });
+}
+
+void EngineClient::importAffectsFromRunner(const QString &modelId, const QString &runnerId,
+                                           bool overwrite, bool applyStrengths) {
+    if (modelId.isEmpty() || runnerId.isEmpty() || m_steeringBusy) return;
+    m_steeringBusy = true;
+    m_steeringStatus = tr("Importing affects from %1 into %2…").arg(runnerId, modelId);
+    emit steeringChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("runner"), runnerId);
+    body.insert(QStringLiteral("overwrite"), overwrite);
+    body.insert(QStringLiteral("include_state"), true);
+    body.insert(QStringLiteral("apply_strengths"), applyStrengths);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/import"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, runnerId] {
+        reply->deleteLater();
+        m_steeringBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_steeringStatus = tr("Import from %1 failed: %2").arg(runnerId, err);
+            emit steeringChanged();
+            emit toast(m_steeringStatus, true);
+            return;
+        }
+        ingestSteeringJson(modelId, obj);
+        const int imp = obj.value(QStringLiteral("imported_count")).toInt();
+        const int skip = obj.value(QStringLiteral("skipped_count")).toInt();
+        m_steeringStatus = skip > 0
+                               ? tr("Imported %1 affect(s) from %2 (%3 skipped)").arg(imp).arg(runnerId).arg(skip)
+                               : tr("Imported %1 affect(s) from %2 into %3").arg(imp).arg(runnerId, modelId);
+        emit steeringChanged();
+        emit toast(m_steeringStatus, false);
+        fetchSteeringRunners(modelId);
+        pollStatus();
+    });
+}
+
+void EngineClient::exportAffectsToRunner(const QString &modelId, const QString &runnerId,
+                                         bool overwrite, bool writeState) {
+    if (modelId.isEmpty() || runnerId.isEmpty() || m_steeringBusy) return;
+    m_steeringBusy = true;
+    m_steeringStatus = tr("Exporting %1 affects to %2…").arg(modelId, runnerId);
+    emit steeringChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("runner"), runnerId);
+    body.insert(QStringLiteral("overwrite"), overwrite);
+    body.insert(QStringLiteral("write_state"), writeState);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/export"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, runnerId] {
+        reply->deleteLater();
+        m_steeringBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_steeringStatus = tr("Export to %1 failed: %2").arg(runnerId, err);
+            emit steeringChanged();
+            emit toast(m_steeringStatus, true);
+            return;
+        }
+        const int exp = obj.value(QStringLiteral("exported_count")).toInt();
+        const int skip = obj.value(QStringLiteral("skipped_count")).toInt();
+        m_steeringStatus = skip > 0
+                               ? tr("Exported %1 affect(s) to %2 (%3 skipped)").arg(exp).arg(runnerId).arg(skip)
+                               : tr("Exported %1 affect(s) from %2 to %3").arg(exp).arg(modelId, runnerId);
+        emit steeringChanged();
+        emit toast(m_steeringStatus, false);
+        fetchSteeringRunners(modelId);
+    });
+}
+
+void EngineClient::importAffectsFromPath(const QString &modelId, const QString &pathRaw,
+                                         bool overwrite) {
+    QString path = pathRaw.trimmed();
+    if (path.startsWith(QStringLiteral("~"))) {
+        path = QDir::homePath() + path.mid(1);
+    }
+    if (modelId.isEmpty() || path.isEmpty() || m_steeringBusy) return;
+    m_steeringBusy = true;
+    m_steeringStatus = tr("Importing affects from %1…").arg(path);
+    emit steeringChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("overwrite"), overwrite);
+    const QFileInfo fi(path);
+    if (fi.isDir()) {
+        body.insert(QStringLiteral("source_dir"), path);
+    } else {
+        body.insert(QStringLiteral("file_path"), path);
+    }
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/import"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, path] {
+        reply->deleteLater();
+        m_steeringBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_steeringStatus = tr("Import failed: %1").arg(err);
+            emit steeringChanged();
+            emit toast(m_steeringStatus, true);
+            return;
+        }
+        ingestSteeringJson(modelId, obj);
+        const int imp = obj.value(QStringLiteral("imported_count")).toInt();
+        const int skip = obj.value(QStringLiteral("skipped_count")).toInt();
+        m_steeringStatus = skip > 0
+                               ? tr("Imported %1 affect(s) from %2 (%3 skipped)").arg(imp).arg(path).arg(skip)
+                               : tr("Imported %1 affect(s) from %2").arg(imp).arg(path);
+        emit steeringChanged();
+        emit toast(m_steeringStatus, false);
+        fetchSteeringRunners(modelId);
+        pollStatus();
+    });
+}
+
+void EngineClient::exportAffectsToPath(const QString &modelId, const QString &pathRaw,
+                                       bool asFolder, bool overwrite) {
+    QString path = pathRaw.trimmed();
+    if (path.startsWith(QStringLiteral("~"))) {
+        path = QDir::homePath() + path.mid(1);
+    }
+    if (modelId.isEmpty() || path.isEmpty() || m_steeringBusy) return;
+    m_steeringBusy = true;
+    m_steeringStatus = tr("Exporting %1 affects to %2…").arg(modelId, path);
+    emit steeringChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("overwrite"), overwrite);
+    const QFileInfo fi(path);
+    const bool useDir = asFolder || fi.isDir() || !path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive);
+    if (useDir) {
+        body.insert(QStringLiteral("dest_dir"), path);
+    } else {
+        body.insert(QStringLiteral("file_path"), path);
+        body.insert(QStringLiteral("bundle"), true);
+    }
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering/export"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, path] {
+        reply->deleteLater();
+        m_steeringBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_steeringStatus = tr("Export failed: %1").arg(err);
+            emit steeringChanged();
+            emit toast(m_steeringStatus, true);
+            return;
+        }
+        const int exp = obj.value(QStringLiteral("exported_count")).toInt();
+        const int skip = obj.value(QStringLiteral("skipped_count")).toInt();
+        m_steeringStatus = skip > 0
+                               ? tr("Exported %1 affect(s) to %2 (%3 skipped)").arg(exp).arg(path).arg(skip)
+                               : tr("Exported %1 affect(s) to %2").arg(exp).arg(path);
+        emit steeringChanged();
+        emit toast(m_steeringStatus, false);
+        fetchSteeringRunners(modelId);
+    });
+}
+
 void EngineClient::updateSteeringSlug(const QString &modelId, const QString &slug,
                                       double strength, int layerStart, int layerEnd,
                                       int streamMask, bool rmsDistributed) {
@@ -1380,11 +1691,16 @@ void EngineClient::updateSteeringSlug(const QString &modelId, const QString &slu
     body.insert(QStringLiteral("stream_mask"), streamMask);
     body.insert(QStringLiteral("rms_distributed"), rmsDistributed);
 
+    const QString seqKey = modelId + QStringLiteral(":") + slug;
+    const quint64 mySeq = ++m_steeringReqSeq[seqKey];
+
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/steering"));
     req.setTransferTimeout(15000);
     QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, seqKey, mySeq] {
         reply->deleteLater();
+        // Drop stale out-of-order responses from rapid slider drags so the slider never snaps backward!
+        if (m_steeringReqSeq.value(seqKey) != mySeq) return;
         const auto doc = QJsonDocument::fromJson(reply->readAll());
         if (reply->error() == QNetworkReply::NoError && doc.isObject() &&
             doc.object().value(QStringLiteral("ok")).toBool(false)) {
@@ -1805,6 +2121,41 @@ void EngineClient::startAutobraneBuild(const QString &modelId, int maxConcepts, 
     });
 }
 
+void EngineClient::mineNativeWeights(const QString &modelId, int targetConcepts, int kDim) {
+    if (modelId.isEmpty() || m_weightMineBusy) return;
+    m_weightMineBusy = true;
+    emit autobraneJobsChanged();
+    emit toast(tr("Mining %1 model-native weight concepts for %2 (zero Wikipedia atlas)…")
+                   .arg(targetConcepts).arg(modelId), false);
+
+    QJsonObject body{{QStringLiteral("model"), modelId},
+                     {QStringLiteral("target_concepts"), std::clamp(targetConcepts, 512, 24576)},
+                     {QStringLiteral("k_dim"), std::clamp(kDim, 32, 512)},
+                     {QStringLiteral("activate_pack"), true},
+                     {QStringLiteral("wait"), true}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/mine_weights"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_weightMineBusy = false;
+        emit autobraneJobsChanged();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Native weight mining failed: %1").arg(err), true);
+            return;
+        }
+        const int uniqueC = obj.value(QStringLiteral("unique_concepts")).toInt();
+        const int xiC = obj.value(QStringLiteral("hidden_xi_count")).toInt();
+        const double sec = obj.value(QStringLiteral("total_ms")).toDouble() / 1000.0;
+        emit toast(tr("Mined %1 native weight concepts (%2 Native ξ) for %3 in %4 s — atlas activated!")
+                       .arg(uniqueC).arg(xiC).arg(modelId).arg(sec, 0, 'f', 1), false);
+        pollStatus();
+    });
+}
+
 void EngineClient::pollAutobraneJobs() {
     QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/autobrane/jobs"));
     req.setTransferTimeout(4000);
@@ -2110,6 +2461,118 @@ void EngineClient::runJacobianLens(const QString &modelId, const QString &prompt
             return;
         }
         emit jacobianLensReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::runJacobianGrid(const QString &modelId, const QString &prompt,
+                                   const QString &lens, int topK, int generateTokens,
+                                   bool hubStrip, int layerStride) {
+    m_jacobianLensBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt"), prompt);
+    body.insert(QStringLiteral("lens"), lens);
+    body.insert(QStringLiteral("top_k"), topK);
+    body.insert(QStringLiteral("generate"), generateTokens);
+    body.insert(QStringLiteral("hub_strip"), hubStrip);
+    body.insert(QStringLiteral("layer_stride"), layerStride);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/jacobian/grid"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_jacobianLensBusy = false;
+        emit lensBusyChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Jacobian Grid failed: %1").arg(err), true);
+            return;
+        }
+        emit jacobianGridReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::fetchJacobianRanks(const QString &modelId, int tokenId) {
+    m_jacobianRanksBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("token_id"), tokenId);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/jacobian/ranks"));
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_jacobianRanksBusy = false;
+        emit lensBusyChanged();
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Rank heatmap failed: %1").arg(err), true);
+            return;
+        }
+        emit jacobianRanksReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::fetchJacobianCellReads(const QString &modelId, int layer, int pos,
+                                          const QString &scope) {
+    const quint64 seq = ++m_jacCellReadsSeq;
+    m_jacobianCellReadsBusy = true;
+    emit lensBusyChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("layer"), layer);
+    body.insert(QStringLiteral("pos"), pos);
+    body.insert(QStringLiteral("scope"), scope);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/jacobian/cell_reads"));
+    req.setTransferTimeout(90000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, seq] {
+        reply->deleteLater();
+        if (seq == m_jacCellReadsSeq) {
+            m_jacobianCellReadsBusy = false;
+            emit lensBusyChanged();
+        }
+        if (seq != m_jacCellReadsSeq)
+            return;
+
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            return;
+        }
+        emit jacobianCellReadsReady(modelId, obj.toVariantMap());
+    });
+}
+
+void EngineClient::tokenizeJacobianPin(const QString &modelId, const QString &text) {
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("text"), text);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/lens/jacobian/tokenize"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false))
+            return;
+        emit jacobianPinTokenized(modelId, obj.toVariantMap());
     });
 }
 
@@ -3599,5 +4062,143 @@ void EngineClient::downloadLora(const QString &modelId, const QString &repoId, c
         }
         emit toast(tr("Downloading LoRA %1 for %2").arg(repoId.trimmed(), modelId), false);
         pollSetupJobs();
+    });
+}
+
+QVariantMap EngineClient::controlBraneStateFor(const QString &modelId) const {
+    return m_controlBraneByModel.value(modelId).toMap();
+}
+
+QVariantList EngineClient::discoverControlBranes() const {
+    QVariantList out;
+    const QString root = QDir::homePath() + QStringLiteral("/.local/share/autobrane/control_branes");
+    QDir rootDir(root);
+    if (!rootDir.exists()) return out;
+
+    QStringList stack{root};
+    while (!stack.isEmpty()) {
+        const QString cur = stack.takeLast();
+        QDir d(cur);
+        for (const QFileInfo &sub : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            if (sub.fileName() == QLatin1String("cache")) continue;
+            stack.append(sub.absoluteFilePath());
+        }
+        for (const QFileInfo &fi :
+             d.entryInfoList(QStringList{QStringLiteral("*.cbrane.json")}, QDir::Files, QDir::Time)) {
+            QVariantMap m;
+            m.insert(QStringLiteral("name"), fi.completeBaseName().replace(QStringLiteral(".cbrane"), QString()));
+            m.insert(QStringLiteral("folder"), fi.dir().dirName());
+            m.insert(QStringLiteral("path"), fi.absoluteFilePath());
+            m.insert(QStringLiteral("size_kb"), double(fi.size()) / 1024.0);
+            out.append(m);
+        }
+    }
+    return out;
+}
+
+void EngineClient::fetchControlBrane(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    QNetworkRequest req(QUrl(m_apiBaseUrl + QStringLiteral("/v1/control_brane?model=") + modelId));
+    req.setTransferTimeout(5000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+        if (!obj.value(QStringLiteral("ok")).toBool(false)) return;
+        QVariantMap st = obj.toVariantMap();
+        const QVariantMap prev = m_controlBraneByModel.value(modelId).toMap();
+        if (prev.contains(QStringLiteral("path")) && st.value(QStringLiteral("active")).toBool()) {
+            st.insert(QStringLiteral("path"), prev.value(QStringLiteral("path")));
+        }
+        m_controlBraneByModel.insert(modelId, st);
+        emit controlBraneChanged();
+    });
+}
+
+void EngineClient::loadControlBraneFile(const QString &modelId, const QString &path, double scale) {
+    if (modelId.isEmpty() || path.trimmed().isEmpty()) return;
+    QFile f(path.trimmed());
+    if (!f.open(QIODevice::ReadOnly)) {
+        emit toast(tr("Cannot read Control-Brane file: %1").arg(path), true);
+        return;
+    }
+    QJsonParseError err{};
+    const auto doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        emit toast(tr("Invalid Control-Brane JSON: %1").arg(err.errorString()), true);
+        return;
+    }
+    QJsonObject body = doc.object();
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("scale"), scale);
+
+    m_controlBraneBusy = true;
+    emit controlBraneChanged();
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/control_brane"));
+    req.setTransferTimeout(30000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, path] {
+        reply->deleteLater();
+        m_controlBraneBusy = false;
+        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString msg = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Control-Brane mount failed on %1: %2").arg(modelId, msg), true);
+            emit controlBraneChanged();
+            return;
+        }
+        QVariantMap st = obj.toVariantMap();
+        st.insert(QStringLiteral("path"), path);
+        m_controlBraneByModel.insert(modelId, st);
+        emit controlBraneChanged();
+        emit toast(tr("Mounted Control-Brane %1 on %2 (α=%3)")
+                       .arg(st.value(QStringLiteral("name")).toString(), modelId)
+                       .arg(st.value(QStringLiteral("scale")).toDouble(), 0, 'f', 2),
+                   false);
+    });
+}
+
+void EngineClient::setControlBraneScale(const QString &modelId, double scale) {
+    if (modelId.isEmpty()) return;
+    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("scale"), scale}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/control_brane"));
+    req.setTransferTimeout(10000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+        if (!obj.value(QStringLiteral("ok")).toBool(false)) return;
+        QVariantMap st = obj.toVariantMap();
+        const QVariantMap prev = m_controlBraneByModel.value(modelId).toMap();
+        if (prev.contains(QStringLiteral("path"))) {
+            st.insert(QStringLiteral("path"), prev.value(QStringLiteral("path")));
+        }
+        m_controlBraneByModel.insert(modelId, st);
+        emit controlBraneChanged();
+    });
+}
+
+void EngineClient::clearControlBrane(const QString &modelId) {
+    if (modelId.isEmpty()) return;
+    m_controlBraneBusy = true;
+    emit controlBraneChanged();
+    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("clear"), true}};
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/control_brane"));
+    req.setTransferTimeout(10000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_controlBraneBusy = false;
+        const auto obj = QJsonDocument::fromJson(reply->readAll()).object();
+        if (reply->error() == QNetworkReply::NoError && obj.value(QStringLiteral("ok")).toBool(false)) {
+            m_controlBraneByModel.insert(modelId, obj.toVariantMap());
+        } else {
+            m_controlBraneByModel.remove(modelId);
+        }
+        emit controlBraneChanged();
+        emit toast(tr("Unmounted Control-Brane on %1").arg(modelId), false);
     });
 }

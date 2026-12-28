@@ -1,4 +1,7 @@
 #include "serve/server.h"
+#include "interp/sae_pack_builder.h"
+#include "interp/super_selfie.h"
+#include "interp/weight_concept_miner.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -235,6 +238,7 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
       start_unloaded_(cfg_.start_unloaded),
       auto_load_(cfg_.auto_load) {
   auto_think_cfg_.enabled = cfg_.auto_think;
+  load_dyn_temp_state();
   coord_.set_tap_streamer(&tap_streamer_);
 
   // Pre-scan saved Affect/steering directories for every configured model (non-loading)
@@ -347,8 +351,155 @@ decision_api::AutoThinkConfig AutobraneServer::auto_think_config_snapshot() cons
   return auto_think_cfg_;
 }
 
+AutobraneServer::DynTempConfig AutobraneServer::dyn_temp_config_snapshot() const {
+  std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+  return dyn_temp_cfg_;
+}
+
+nlohmann::json AutobraneServer::dyn_temp_config_to_json(const DynTempConfig& c) {
+  return {
+      {"enabled", c.enabled},
+      {"temperature", c.temperature},
+      {"thinking_temperature", c.thinking_temperature},
+      {"dyn_temp_min", c.dyn_temp_min},
+      {"dyn_temp_h_lo", c.dyn_temp_h_lo},
+      {"dyn_temp_h_hi", c.dyn_temp_h_hi},
+      {"dyn_temp_v_damp", c.dyn_temp_v_damp},
+      {"dyn_temp_answer_only", c.dyn_temp_answer_only},
+      {"thermal_kick", c.thermal_kick},
+      {"supported_models", json::array({"qwen4", "inkling", "deepseek"})},
+  };
+}
+
+void AutobraneServer::apply_dyn_temp_config_patch(DynTempConfig& c, const json& j) {
+  if (!j.is_object()) return;
+  if (j.contains("reset") && j["reset"].is_boolean() && j["reset"].get<bool>()) {
+    const bool keep_en = c.enabled;
+    c = DynTempConfig{};
+    c.enabled = keep_en;
+  }
+  if (j.contains("enabled") && j["enabled"].is_boolean()) c.enabled = j["enabled"].get<bool>();
+  if (j.contains("temperature") && j["temperature"].is_number()) {
+    c.temperature = std::clamp(j["temperature"].get<float>(), 0.05f, 2.0f);
+  }
+  if (j.contains("thinking_temperature") && j["thinking_temperature"].is_number()) {
+    c.thinking_temperature = std::clamp(j["thinking_temperature"].get<float>(), 0.05f, 2.0f);
+  }
+  if (j.contains("dyn_temp_min") && j["dyn_temp_min"].is_number()) {
+    c.dyn_temp_min = std::clamp(j["dyn_temp_min"].get<float>(), 0.01f, 2.0f);
+  }
+  if (j.contains("dyn_temp_h_lo") && j["dyn_temp_h_lo"].is_number()) {
+    c.dyn_temp_h_lo = std::clamp(j["dyn_temp_h_lo"].get<float>(), 0.0f, 5.0f);
+  }
+  if (j.contains("dyn_temp_h_hi") && j["dyn_temp_h_hi"].is_number()) {
+    c.dyn_temp_h_hi = std::clamp(j["dyn_temp_h_hi"].get<float>(), 0.05f, 8.0f);
+  }
+  if (c.dyn_temp_h_hi < c.dyn_temp_h_lo + 0.05f) {
+    c.dyn_temp_h_hi = c.dyn_temp_h_lo + 0.05f;
+  }
+  if (j.contains("dyn_temp_v_damp") && j["dyn_temp_v_damp"].is_number()) {
+    c.dyn_temp_v_damp = std::clamp(j["dyn_temp_v_damp"].get<float>(), 0.0f, 2.0f);
+  }
+  if (j.contains("dyn_temp_answer_only") && j["dyn_temp_answer_only"].is_boolean()) {
+    c.dyn_temp_answer_only = j["dyn_temp_answer_only"].get<bool>();
+  }
+  if (j.contains("thermal_kick") && j["thermal_kick"].is_boolean()) {
+    c.thermal_kick = j["thermal_kick"].get<bool>();
+  }
+}
+
+void AutobraneServer::load_dyn_temp_state() {
+  if (cfg_.state_dir.empty()) return;
+  const auto path = cfg_.state_dir / "dyn_temp.json";
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) return;
+  try {
+    std::ifstream ifs(path);
+    const auto j = json::parse(ifs);
+    std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+    apply_dyn_temp_config_patch(dyn_temp_cfg_, j);
+  } catch (...) {
+  }
+}
+
+void AutobraneServer::save_dyn_temp_state_locked() const {
+  if (cfg_.state_dir.empty()) return;
+  std::error_code ec;
+  std::filesystem::create_directories(cfg_.state_dir, ec);
+  const auto path = cfg_.state_dir / "dyn_temp.json";
+  const auto tmp = cfg_.state_dir / "dyn_temp.json.tmp";
+  try {
+    std::ofstream ofs(tmp, std::ios::trunc);
+    ofs << dyn_temp_config_to_json(dyn_temp_cfg_).dump(2) << '\n';
+    ofs.close();
+    if (ofs.good()) std::filesystem::rename(tmp, path, ec);
+  } catch (...) {
+  }
+}
+
+void AutobraneServer::apply_sampling_from_request(const json& body, SamplingParams& sp) const {
+  sp.temperature = json_or<float>(body, "temperature", 0.7f);
+  if (body.contains("thinking_temperature") && body["thinking_temperature"].is_number()) {
+    sp.thinking_temperature = body["thinking_temperature"].get<float>();
+  }
+  sp.top_p = json_or<float>(body, "top_p", 0.95f);
+  sp.top_k = json_or<int>(body, "top_k", 64);
+  if (body.contains("min_p") && body["min_p"].is_number()) {
+    sp.min_p = body["min_p"].get<float>();
+  }
+  if (body.contains("repetition_penalty") && body["repetition_penalty"].is_number()) {
+    sp.repetition_penalty = body["repetition_penalty"].get<float>();
+  }
+  if (body.contains("presence_penalty") && body["presence_penalty"].is_number()) {
+    sp.presence_penalty = body["presence_penalty"].get<float>();
+  }
+  if (body.contains("frequency_penalty") && body["frequency_penalty"].is_number()) {
+    sp.frequency_penalty = body["frequency_penalty"].get<float>();
+  }
+  if (body.contains("seed") && body["seed"].is_number_integer()) {
+    sp.seed = body["seed"].get<uint64_t>();
+  }
+  if (body.contains("dyn_temp") && body["dyn_temp"].is_boolean()) {
+    sp.dyn_temp = body["dyn_temp"].get<bool>();
+  }
+  if (body.contains("dyn_temp_answer_only") && body["dyn_temp_answer_only"].is_boolean()) {
+    sp.dyn_temp_answer_only = body["dyn_temp_answer_only"].get<bool>();
+  }
+  if (body.contains("dyn_temp_min") && body["dyn_temp_min"].is_number()) {
+    sp.dyn_temp_min = body["dyn_temp_min"].get<float>();
+  }
+  if (body.contains("dyn_temp_h_lo") && body["dyn_temp_h_lo"].is_number()) {
+    sp.dyn_temp_h_lo = body["dyn_temp_h_lo"].get<float>();
+  }
+  if (body.contains("dyn_temp_h_hi") && body["dyn_temp_h_hi"].is_number()) {
+    sp.dyn_temp_h_hi = body["dyn_temp_h_hi"].get<float>();
+  }
+  if (body.contains("dyn_temp_v_damp") && body["dyn_temp_v_damp"].is_number()) {
+    sp.dyn_temp_v_damp = body["dyn_temp_v_damp"].get<float>();
+  }
+  if (body.contains("thermal_kick") && body["thermal_kick"].is_boolean()) {
+    sp.thermal_kick = body["thermal_kick"].get<bool>();
+  }
+
+  // Server-wide Dynamic Temperature override: when enabled in Studio/API, takes precedence over
+  // any temperature / dynamic-temperature settings supplied by incoming API requests.
+  const auto dt = dyn_temp_config_snapshot();
+  if (dt.enabled) {
+    sp.dyn_temp = true;
+    sp.temperature = dt.temperature;
+    sp.thinking_temperature = dt.thinking_temperature;
+    sp.dyn_temp_min = std::min(dt.dyn_temp_min, dt.temperature);
+    sp.dyn_temp_h_lo = dt.dyn_temp_h_lo;
+    sp.dyn_temp_h_hi = std::max(dt.dyn_temp_h_hi, dt.dyn_temp_h_lo + 0.05f);
+    sp.dyn_temp_v_damp = dt.dyn_temp_v_damp;
+    sp.dyn_temp_answer_only = dt.dyn_temp_answer_only;
+    sp.thermal_kick = dt.thermal_kick;
+  }
+}
+
 nlohmann::json AutobraneServer::server_config_json() const {
   const auto at_cfg = auto_think_config_snapshot();
+  const auto dt_cfg = dyn_temp_config_snapshot();
   json legacy_ports = json::object();
   for (const auto& mc : cfg_.models) {
     if (mc.legacy_port > 0) {
@@ -368,12 +519,15 @@ nlohmann::json AutobraneServer::server_config_json() const {
       {"auto_load", auto_load_.load(std::memory_order_acquire)},
       {"hermes_enabled", cfg_.hermes.enabled},
       {"auto_think", decision_api::auto_think_config_to_json(at_cfg)},
+      {"dyn_temp", dyn_temp_config_to_json(dt_cfg)},
       {"legacy_ports", std::move(legacy_ports)},
       {"routes",
        json::array({"/v1/chat/completions", "/v1/messages", "/v1/decisions", "/v1/auto_think",
+                    "/v1/dyn_temp",
                     "/v1/models", "/v1/models/<id>/config", "/v1/load", "/v1/unload", "/unload-all",
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
-                    "/v1/steering", "/v1/steering/extract", "/v1/lexotomy", "/v1/loop",
+                    "/v1/steering", "/v1/steering/extract", "/v1/steering/runners",
+                    "/v1/steering/import", "/v1/steering/export", "/v1/lexotomy", "/v1/loop",
                     "/v1/lora", "/v1/lora/load", "/v1/lora/scale", "/v1/lora/unload", "/v1/lora/download",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
                     "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*",
@@ -540,6 +694,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         {"tap_recorded_packets", tap_streamer_.recorded_packet_count()},
         {"server_config", server_config_json()},
         {"auto_think", decision_api::auto_think_config_to_json(auto_think_config_snapshot())},
+        {"dyn_temp", dyn_temp_config_to_json(dyn_temp_config_snapshot())},
         {"hardware", hw_to_json(st.hardware)},
         {"backends", std::move(backends)},
     };
@@ -806,12 +961,54 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           decision_api::apply_auto_think_config_patch(auto_think_cfg_, body["auto_think"]);
         }
       }
+      if (body.contains("dyn_temp")) {
+        std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+        if (body["dyn_temp"].is_boolean()) {
+          dyn_temp_cfg_.enabled = body["dyn_temp"].get<bool>();
+        } else if (body["dyn_temp"].is_object()) {
+          apply_dyn_temp_config_patch(dyn_temp_cfg_, body["dyn_temp"]);
+        }
+        save_dyn_temp_state_locked();
+      }
       push_log("Server config updated: auto_load=" +
                std::string(auto_load_.load() ? "true" : "false") +
                " start_unloaded=" + std::string(start_unloaded_.load() ? "true" : "false") +
                " auto_think=" +
-               std::string(auto_think_config_snapshot().enabled ? "true" : "false"));
+               std::string(auto_think_config_snapshot().enabled ? "true" : "false") +
+               " dyn_temp=" +
+               std::string(dyn_temp_config_snapshot().enabled ? "true" : "false"));
       json out = server_config_json();
+      out["ok"] = true;
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", {{"message", ex.what()}}}}).dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Get("/v1/dyn_temp", [this](const httplib::Request&, httplib::Response& res) {
+    json out = dyn_temp_config_to_json(dyn_temp_config_snapshot());
+    out["ok"] = true;
+    res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+  });
+
+  svr.Post("/v1/dyn_temp", [this](const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      DynTempConfig snap;
+      {
+        std::lock_guard<std::mutex> lk(srv_cfg_mu_);
+        apply_dyn_temp_config_patch(dyn_temp_cfg_, body);
+        save_dyn_temp_state_locked();
+        snap = dyn_temp_cfg_;
+      }
+      push_log("Dynamic Temp updated: enabled=" + std::string(snap.enabled ? "true" : "false") +
+               " T=" + std::to_string(snap.dyn_temp_min) + ".." + std::to_string(snap.temperature) +
+               " think=" + std::to_string(snap.thinking_temperature) +
+               " H=" + std::to_string(snap.dyn_temp_h_lo) + ".." + std::to_string(snap.dyn_temp_h_hi) +
+               " v_damp=" + std::to_string(snap.dyn_temp_v_damp));
+      json out = dyn_temp_config_to_json(snap);
       out["ok"] = true;
       res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
@@ -1076,7 +1273,20 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       Prompt prompt;
       prompt.raw_text = build_prompt_text_from_messages(body);
       if (body.contains("messages")) prompt.messages_json = body["messages"].dump(-1, ' ', false, json::error_handler_t::replace);
-      if (body.contains("tools")) prompt.tools_json = body["tools"].dump(-1, ' ', false, json::error_handler_t::replace);
+      if (body.contains("tools") && body["tools"].is_array()) {
+        json norm_tools = json::array();
+        for (const auto& t : body["tools"]) {
+          if (t.is_object() && !t.contains("type") && t.contains("name")) {
+            json fn = {{"name", t["name"]}};
+            if (t.contains("description")) fn["description"] = t["description"];
+            if (t.contains("input_schema")) fn["parameters"] = t["input_schema"];
+            norm_tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+          } else {
+            norm_tools.push_back(t);
+          }
+        }
+        prompt.tools_json = norm_tools.dump(-1, ' ', false, json::error_handler_t::replace);
+      }
       if (body.contains("enable_thinking") && body["enable_thinking"].is_boolean()) {
         prompt.enable_thinking = body["enable_thinking"].get<bool>();
       }
@@ -1088,12 +1298,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       GenerateParams gp;
       gp.max_new_tokens = json_or<int>(body, "max_tokens",
                                        json_or<int>(body, "max_completion_tokens", 1024));
-      gp.sampling.temperature = json_or<float>(body, "temperature", 0.7f);
-      gp.sampling.top_p = json_or<float>(body, "top_p", 0.95f);
-      gp.sampling.top_k = json_or<int>(body, "top_k", 64);
-      if (body.contains("seed") && body["seed"].is_number_integer()) {
-        gp.sampling.seed = body["seed"].get<uint64_t>();
-      }
+      apply_sampling_from_request(body, gp.sampling);
 
       const auto* prof = cfg_.find_model(target);
       const std::string model_id_str = prof ? prof->model_id : target;
@@ -1146,13 +1351,34 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         final_tps = stats.decode_tps();
         live_hub_.finish_run(run_id, final_tps);
         finished_run = true;
-        json msg = {{"role", "assistant"}, {"content", stats.full_text}};
+        json msg = {{"role", "assistant"}};
+        if (stats.full_text.empty() && !stats.tool_calls.empty()) {
+          msg["content"] = nullptr;
+        } else {
+          msg["content"] = stats.full_text;
+        }
         if (!stats.full_reasoning.empty()) msg["reasoning_content"] = stats.full_reasoning;
+        if (!stats.tool_calls.empty()) {
+          json tc_arr = json::array();
+          for (std::size_t i = 0; i < stats.tool_calls.size(); ++i) {
+            const auto& tc = stats.tool_calls[i];
+            tc_arr.push_back({
+                {"id", tc.id.empty() ? ("call_" + std::to_string(run_id) + "_" + std::to_string(i)) : tc.id},
+                {"type", "function"},
+                {"function", {{"name", tc.name}, {"arguments", tc.arguments.empty() ? "{}" : tc.arguments}}},
+            });
+          }
+          msg["tool_calls"] = std::move(tc_arr);
+        }
+        const std::string finish_reason =
+            (!stats.tool_calls.empty() && stats.finish_reason != "cancelled")
+                ? std::string("tool_calls")
+                : stats.finish_reason;
         json resp = {
             {"id", "chatcmpl-" + std::to_string(run_id)},
             {"object", "chat.completion"},
             {"model", model_id_str},
-            {"choices", json::array({{{"index", 0}, {"message", std::move(msg)}, {"finish_reason", stats.finish_reason}}})},
+            {"choices", json::array({{{"index", 0}, {"message", std::move(msg)}, {"finish_reason", finish_reason}}})},
             {"usage", {{"prompt_tokens", stats.prompt_tokens},
                        {"completion_tokens", stats.generated_tokens},
                        {"total_tokens", stats.prompt_tokens + stats.generated_tokens}}},
@@ -1168,6 +1394,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             [this, target, model_id_str, body, prompt, gp, run_id, unload_after,
              maybe_run_auto_think](std::size_t, httplib::DataSink& sink) mutable {
               try {
+                bool streamed_tool_calls = false;
                 auto stats = coord_.with_model(
                     target, "chat_completions_stream",
                     [&](ModelBackend& b, std::atomic<bool>& cancel) {
@@ -1199,6 +1426,25 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             json delta = json::object();
                             if (!d.reasoning_text.empty()) delta["reasoning_content"] = d.reasoning_text;
                             if (!d.text.empty()) delta["content"] = d.text;
+                            if (!d.tool_calls.empty()) {
+                              streamed_tool_calls = true;
+                              json tc_arr = json::array();
+                              for (const auto& tc : d.tool_calls) {
+                                json fn = json::object();
+                                if (!tc.name.empty()) fn["name"] = tc.name;
+                                fn["arguments"] = tc.arguments;
+                                json jtc = {{"index", tc.index}, {"function", std::move(fn)}};
+                                if (!tc.id.empty()) {
+                                  jtc["id"] = tc.id;
+                                  jtc["type"] = "function";
+                                } else if (!tc.name.empty()) {
+                                  jtc["id"] = "call_" + std::to_string(run_id) + "_" + std::to_string(tc.index);
+                                  jtc["type"] = "function";
+                                }
+                                tc_arr.push_back(std::move(jtc));
+                              }
+                              delta["tool_calls"] = std::move(tc_arr);
+                            }
                             const float tok_ppl =
                                 LiveOutputHub::logprob_to_ppl(d.logprob, d.has_logprob);
                             json chunk = {
@@ -1219,6 +1465,38 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                     });
                 if (unload_after) coord_.unload_all("post-request");
                 live_hub_.finish_run(run_id, stats.decode_tps());
+                if (!stats.tool_calls.empty() && !streamed_tool_calls) {
+                  json tc_arr = json::array();
+                  for (std::size_t i = 0; i < stats.tool_calls.size(); ++i) {
+                    const auto& tc = stats.tool_calls[i];
+                    tc_arr.push_back({
+                        {"index", static_cast<int>(i)},
+                        {"id", tc.id.empty() ? ("call_" + std::to_string(run_id) + "_" + std::to_string(i)) : tc.id},
+                        {"type", "function"},
+                        {"function", {{"name", tc.name}, {"arguments", tc.arguments.empty() ? "{}" : tc.arguments}}},
+                    });
+                  }
+                  json tc_chunk = {
+                      {"id", "chatcmpl-" + std::to_string(run_id)},
+                      {"object", "chat.completion.chunk"},
+                      {"model", model_id_str},
+                      {"choices", json::array({{{"index", 0}, {"delta", {{"tool_calls", std::move(tc_arr)}}}, {"finish_reason", nullptr}}})},
+                  };
+                  const std::string line = "data: " + tc_chunk.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
+                  sink.write(line.data(), line.size());
+                }
+                const std::string finish_reason =
+                    (!stats.tool_calls.empty() && stats.finish_reason != "cancelled")
+                        ? std::string("tool_calls")
+                        : stats.finish_reason;
+                json fin_chunk = {
+                    {"id", "chatcmpl-" + std::to_string(run_id)},
+                    {"object", "chat.completion.chunk"},
+                    {"model", model_id_str},
+                    {"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", finish_reason}}})},
+                };
+                const std::string fin_line = "data: " + fin_chunk.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
+                sink.write(fin_line.data(), fin_line.size());
                 const std::string done = "data: [DONE]\n\n";
                 sink.write(done.data(), done.size());
               } catch (const std::exception& ex) {
@@ -1265,9 +1543,23 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       Prompt prompt;
       prompt.raw_text = build_prompt_text_from_messages(body);
       if (body.contains("messages")) prompt.messages_json = body["messages"].dump(-1, ' ', false, json::error_handler_t::replace);
+      if (body.contains("tools") && body["tools"].is_array()) {
+        json norm_tools = json::array();
+        for (const auto& t : body["tools"]) {
+          if (t.is_object() && !t.contains("type") && t.contains("name")) {
+            json fn = {{"name", t["name"]}};
+            if (t.contains("description")) fn["description"] = t["description"];
+            if (t.contains("input_schema")) fn["parameters"] = t["input_schema"];
+            norm_tools.push_back({{"type", "function"}, {"function", std::move(fn)}});
+          } else {
+            norm_tools.push_back(t);
+          }
+        }
+        prompt.tools_json = norm_tools.dump(-1, ' ', false, json::error_handler_t::replace);
+      }
       GenerateParams gp;
       gp.max_new_tokens = json_or<int>(body, "max_tokens", 1024);
-      gp.sampling.temperature = json_or<float>(body, "temperature", 0.7f);
+      apply_sampling_from_request(body, gp.sampling);
 
       const auto* prof = cfg_.find_model(target);
       const std::string model_id_str = prof ? prof->model_id : target;
@@ -1319,14 +1611,36 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (!stats.full_reasoning.empty()) {
         content.push_back({{"type", "thinking"}, {"thinking", stats.full_reasoning}});
       }
-      content.push_back({{"type", "text"}, {"text", stats.full_text}});
+      if (!stats.full_text.empty() || stats.tool_calls.empty()) {
+        content.push_back({{"type", "text"}, {"text", stats.full_text}});
+      }
+      for (std::size_t i = 0; i < stats.tool_calls.size(); ++i) {
+        const auto& tc = stats.tool_calls[i];
+        json input = json::object();
+        if (!tc.arguments.empty()) {
+          try {
+            input = json::parse(tc.arguments);
+          } catch (...) {
+            input = json::object();
+          }
+        }
+        content.push_back({
+            {"type", "tool_use"},
+            {"id", tc.id.empty() ? ("toolu_" + std::to_string(run_id) + "_" + std::to_string(i)) : tc.id},
+            {"name", tc.name},
+            {"input", std::move(input)},
+        });
+      }
+      const std::string stop_reason =
+          !stats.tool_calls.empty() ? "tool_use"
+                                    : (stats.finish_reason == "length" ? "max_tokens" : "end_turn");
       json out = {
           {"id", "msg_autobrane"},
           {"type", "message"},
           {"role", "assistant"},
           {"model", target},
           {"content", std::move(content)},
-          {"stop_reason", stats.finish_reason == "length" ? "max_tokens" : "end_turn"},
+          {"stop_reason", stop_reason},
           {"usage", {{"input_tokens", stats.prompt_tokens}, {"output_tokens", stats.generated_tokens}}},
       };
       if (at_dec.has_value()) {
@@ -1557,18 +1871,29 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const std::string target = resolve_target_model(req, body, pinned_model_key);
       double nll = 0.0;
       std::size_t n_toks = 0;
+      int start_pos = 1;
       const auto t0 = std::chrono::steady_clock::now();
       coord_.with_model(target, "eval_nll", [&](ModelBackend& b, std::atomic<bool>&) {
         std::vector<int32_t> toks;
         if (body.contains("tokens") && body["tokens"].is_array()) {
           toks = body["tokens"].get<std::vector<int32_t>>();
+          start_pos = body.value("start_pos", 1);
+        } else if (body.contains("prefix") && body["prefix"].is_string() &&
+                   body.contains("completion") && body["completion"].is_string()) {
+          const auto ptoks = b.encode_plain_text(body["prefix"].get<std::string>());
+          const auto ctoks = b.encode_plain_text(body["completion"].get<std::string>());
+          toks = ptoks;
+          toks.insert(toks.end(), ctoks.begin(), ctoks.end());
+          start_pos = std::max(1, static_cast<int>(ptoks.size()));
         } else {
           const std::string text = body.value("text", body.value("prompt", ""));
           toks = b.encode_plain_text(text);
+          start_pos = body.value("start_pos", 1);
         }
         n_toks = toks.size();
         if (toks.size() >= 2) {
-          nll = b.eval_nll(toks);
+          start_pos = std::clamp(start_pos, 1, static_cast<int>(toks.size()) - 1);
+          nll = b.eval_nll_from(toks, start_pos);
         }
         return 0;
       });
@@ -1578,6 +1903,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.set_content(json({{"ok", true},
                             {"model", target},
                             {"num_tokens", n_toks},
+                            {"start_pos", start_pos},
+                            {"scored_tokens", n_toks > static_cast<std::size_t>(start_pos)
+                                                  ? (n_toks - static_cast<std::size_t>(start_pos))
+                                                  : 0},
                             {"nll", nll},
                             {"perplexity", ppl},
                             {"elapsed_ms", ms}})
@@ -2016,6 +2345,42 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                    [&](ModelBackend& b, std::atomic<bool>&) {
                                      return b.run_jacobian_lens(jr);
                                    });
+      // Populate aggregate metrics for TokenCausal mode when backends leave them unset.
+      if (out.causal_dim > 0 &&
+          out.causal_matrix.size() >= static_cast<std::size_t>(out.causal_dim) * out.causal_dim &&
+          out.frobenius_est <= 0.0f && out.max_contraction <= 0.0f) {
+        const int n = out.causal_dim;
+        double frob2 = 0.0;
+        double max_v = 0.0;
+        double sum_v = 0.0;
+        for (int r = 0; r < n; ++r) {
+          for (int c = 0; c <= r; ++c) {
+            const double v = std::max(
+                0.0, static_cast<double>(out.causal_matrix[static_cast<std::size_t>(r) * n + c]));
+            frob2 += v * v;
+            if (v > max_v) max_v = v;
+            sum_v += v;
+          }
+        }
+        out.frobenius_est = static_cast<float>(std::sqrt(frob2));
+        out.max_contraction = static_cast<float>(max_v);
+        if (frob2 > 1e-18) {
+          double ent = 0.0;
+          for (int r = 0; r < n; ++r) {
+            double row_e = 0.0;
+            for (int c = 0; c <= r; ++c) {
+              const double v = std::max(
+                  0.0, static_cast<double>(out.causal_matrix[static_cast<std::size_t>(r) * n + c]));
+              row_e += v * v;
+            }
+            const double p = row_e / frob2;
+            if (p > 1e-12) ent -= p * std::log(p);
+          }
+          out.rank_me = static_cast<float>(std::exp(ent));
+        } else if (sum_v <= 0.0) {
+          out.rank_me = 0.0f;
+        }
+      }
       auto ser_toks = [](const std::vector<LogitLensTokenProb>& v) {
         json arr = json::array();
         for (const auto& t : v) {
@@ -2060,6 +2425,110 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   });
 
   // ── Per-Model Autobrane Endpoints (Sculpt Locks, SelfIE, Extract, Steering, Lexotomy) ────────
+  // Control-Brane dynamical operator (/v1/control_brane)
+  auto control_brane_summary = [](const std::string& target, bool supported,
+                                  const ControlBraneSpec& spec) -> json {
+    json layers = json::array();
+    for (const auto& ls : spec.layers) {
+      layers.push_back({{"layer", ls.layer},
+                        {"hidden_dim", ls.hidden_dim},
+                        {"rank", ls.rank},
+                        {"nonlinear", ls.nonlinear},
+                        {"has_gate", ls.has_gate},
+                        {"layer_scale", ls.layer_scale},
+                        {"max_rms_ratio", ls.max_rms_ratio}});
+    }
+    const bool active = supported && !spec.layers.empty() && std::fabs(spec.scale) >= 1e-6f;
+    return {{"ok", true},
+            {"model", target},
+            {"supported", supported},
+            {"active", active},
+            {"name", spec.name},
+            {"source", spec.source},
+            {"mode", spec.mode},
+            {"scale", spec.scale},
+            {"num_layers", spec.layers.size()},
+            {"layers", std::move(layers)}};
+  };
+
+  svr.Get("/v1/control_brane", [this, pinned_model_key, control_brane_summary](
+                                   const httplib::Request& req, httplib::Response& res) {
+    const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+    auto* b = coord_.find_backend(target);
+    const bool supported = (b != nullptr && b->supports_control_brane());
+    res.set_content(control_brane_summary(target, supported, coord_.armed_control_brane(target))
+                        .dump(-1, ' ', false, json::error_handler_t::replace),
+                    "application/json");
+  });
+
+  svr.Post("/v1/control_brane", [this, pinned_model_key, control_brane_summary](
+                                    const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      auto* b = coord_.find_backend(target);
+      const bool supported = (b != nullptr && b->supports_control_brane());
+      if (!supported) {
+        res.status = 400;
+        res.set_content(
+            json({{"ok", false}, {"error", "Control-Brane is not supported on model " + target}})
+                .dump(-1, ' ', false, json::error_handler_t::replace),
+            "application/json");
+        return;
+      }
+      auto decode_f32 = [](const json& obj, const char* key) -> std::vector<float> {
+        if (!obj.contains(key) || !obj[key].is_string()) return {};
+        const auto bytes = b64_decode(obj[key].get<std::string>());
+        if (bytes.empty() || (bytes.size() % sizeof(float)) != 0) return {};
+        std::vector<float> out(bytes.size() / sizeof(float));
+        std::memcpy(out.data(), bytes.data(), bytes.size());
+        return out;
+      };
+      ControlBraneSpec spec;
+      if (body.value("clear", false)) {
+        spec = ControlBraneSpec{};
+      } else if (!body.contains("layers") && body.contains("scale")) {
+        // Hot-adjust global gain on the currently armed Control-Brane
+        spec = coord_.armed_control_brane(target);
+        spec.scale = body.value("scale", spec.scale);
+      } else {
+        spec.name = body.value("name", "control-brane");
+        spec.source = body.value("source", "");
+        spec.mode = body.value("mode", "linear");
+        spec.scale = body.value("scale", 1.0f);
+        if (body.contains("layers") && body["layers"].is_array()) {
+          for (const auto& item : body["layers"]) {
+            ControlBraneLayerSpec ls;
+            ls.layer = item.value("layer", 0);
+            ls.hidden_dim = item.value("hidden_dim", 0);
+            ls.rank = item.value("rank", 0);
+            ls.nonlinear = item.value("nonlinear", false);
+            ls.has_gate = item.value("has_gate", false);
+            ls.layer_scale = item.value("layer_scale", 1.0f);
+            ls.max_rms_ratio = item.value("max_rms_ratio", 0.25f);
+            ls.gate_b = item.value("gate_b", 0.0f);
+            ls.mu = decode_f32(item, "mu_b64");
+            ls.A = decode_f32(item, "A_b64");
+            ls.c = decode_f32(item, "c_b64");
+            ls.B_T = decode_f32(item, "B_T_b64");
+            ls.bias = decode_f32(item, "bias_b64");
+            ls.gate_w = decode_f32(item, "gate_w_b64");
+            spec.layers.push_back(std::move(ls));
+          }
+        }
+      }
+      coord_.set_armed_control_brane(target, spec, true);
+      res.set_content(control_brane_summary(target, true, spec)
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
   svr.Get("/v1/autobrane/sculpt_locks", [this, pinned_model_key](const httplib::Request& req,
                                                                  httplib::Response& res) {
     try {
@@ -2154,6 +2623,64 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  // High-throughput binary BF16 residual extraction for Stage 2 Native Top-K SAE harvesting.
+  // Wire format: [uint32_t header_len][UTF-8 JSON header][raw uint16_t BF16 data (num_items * num_layers * hidden_dim)]
+  svr.Post("/v1/autobrane/extract_bf16", [this, pinned_model_key](const httplib::Request& req,
+                                                                  httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      ResidualExtractReq er;
+      er.prompts = body.at("prompts").get<std::vector<std::string>>();
+      if (body.contains("layers") && body["layers"].is_array()) {
+        er.layers = body["layers"].get<std::vector<int>>();
+      }
+      er.pool = body.value("pool", "all_tokens");
+      er.readout = body.value("readout", "final");
+      const bool include_tokens = body.value("include_tokens", false);
+
+      auto batch = coord_.with_model(target, "autobrane_extract_bf16",
+                                     [&](ModelBackend& b, std::atomic<bool>&) {
+                                       return b.extract_residuals(er);
+                                     });
+
+      json hdr = {{"ok", true},
+                  {"num_items", batch.num_items},
+                  {"num_layers", batch.num_layers},
+                  {"hidden_dim", batch.hidden_dim},
+                  {"layers", batch.layer_indices},
+                  {"layer_labels", batch.layer_labels},
+                  {"item_token_counts", batch.item_token_counts}};
+      if (include_tokens) {
+        hdr["token_texts"] = batch.token_texts;
+      }
+      const std::string hdr_str = hdr.dump(-1, ' ', false, json::error_handler_t::replace);
+      const uint32_t hdr_len = static_cast<uint32_t>(hdr_str.size());
+      const std::size_t n_elems = batch.data.size();
+
+      std::string out_bin;
+      out_bin.resize(4 + hdr_len + n_elems * sizeof(uint16_t));
+      std::memcpy(out_bin.data(), &hdr_len, 4);
+      std::memcpy(out_bin.data() + 4, hdr_str.data(), hdr_len);
+      uint16_t* dst = reinterpret_cast<uint16_t*>(out_bin.data() + 4 + hdr_len);
+      const float* src = batch.data.data();
+      for (std::size_t i = 0; i < n_elems; ++i) {
+        uint32_t u = 0;
+        std::memcpy(&u, src + i, sizeof(uint32_t));
+        // Round-to-nearest-even FP32 -> BF16
+        const uint32_t lsb = (u >> 16) & 1u;
+        const uint32_t rounded = u + 0x7FFFu + lsb;
+        dst[i] = static_cast<uint16_t>(rounded >> 16);
+      }
+      res.set_content(std::move(out_bin), "application/octet-stream");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
   svr.Post("/v1/autobrane/decode_peak", [this, pinned_model_key](const httplib::Request& req,
                                                                  httplib::Response& res) {
     try {
@@ -2215,6 +2742,621 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             msg.find("Busy") != std::string::npos);
       res.status = is_busy ? 200 : 400;
       res.set_content(json({{"ok", false}, {"busy", is_busy}, {"error", msg}}).dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/autobrane/super_selfie", [this, pinned_model_key](const httplib::Request& req,
+                                                                  httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+
+      SuperSelfIEReq sr;
+      sr.count = body.value("count", 0);
+      sr.hidden_dim = body.value("hidden_dim", 0);
+      sr.top_k = std::clamp(body.value("top_k", 6), 1, 16);
+      sr.max_tokens = std::clamp(body.value("max_tokens", 8), 2, 24);
+      sr.inject_layer = body.value("inject_block", body.value("inject_layer", -1));
+      sr.patchscope_limit = std::clamp(body.value("patchscope_limit", 8), 1, 64);
+      sr.contrastive_alpha = std::clamp(body.value("contrastive_alpha", 0.70f), 0.0f, 1.0f);
+      sr.dedup_cos_thresh = std::clamp(body.value("dedup_cos_thresh", 0.94f), 0.50f, 1.0f);
+      sr.subtract_batch_mean = body.value("subtract_batch_mean", false);
+      sr.mean_peel_weight = std::clamp(body.value("mean_peel_weight", 0.65f), 0.0f, 0.98f);
+      sr.wait_lock = body.value("wait", false);
+
+      const std::string mode_str = body.value("mode", "simd");
+      if (mode_str == "hybrid") {
+        sr.mode = SuperSelfIEMode::Hybrid;
+      } else if (mode_str == "patchscope") {
+        sr.mode = SuperSelfIEMode::Patchscope;
+      } else {
+        sr.mode = SuperSelfIEMode::SimdVocab;
+      }
+
+      if (body.contains("residuals_b64") && body["residuals_b64"].is_string()) {
+        const auto bytes = b64_decode(body["residuals_b64"].get<std::string>());
+        sr.residuals.resize(bytes.size() / sizeof(float));
+        if (!sr.residuals.empty()) {
+          std::memcpy(sr.residuals.data(), bytes.data(), sr.residuals.size() * sizeof(float));
+        }
+      } else if (body.contains("residuals") && body["residuals"].is_array()) {
+        const auto& arr = body["residuals"];
+        if (!arr.empty() && arr[0].is_array()) {
+          sr.count = static_cast<int>(arr.size());
+          sr.hidden_dim = static_cast<int>(arr[0].size());
+          sr.residuals.reserve(static_cast<std::size_t>(sr.count) * static_cast<std::size_t>(sr.hidden_dim));
+          for (const auto& row : arr) {
+            for (const auto& v : row) sr.residuals.push_back(v.get<float>());
+          }
+        } else {
+          sr.residuals = arr.get<std::vector<float>>();
+        }
+      }
+
+      if (sr.residuals.empty()) {
+        throw std::invalid_argument("super_selfie requires non-empty residuals_b64 or residuals");
+      }
+
+      SuperSelfIEResult out;
+      const auto st = coord_.try_with_loaded_model(
+          target, sr.wait_lock, [&](ModelBackend& b) {
+            const int model_h = b.info().hidden_dim;
+            if (sr.hidden_dim <= 0) sr.hidden_dim = model_h;
+            if (sr.count <= 0 && sr.hidden_dim > 0) {
+              sr.count = static_cast<int>(sr.residuals.size()) / sr.hidden_dim;
+            }
+            if (sr.count > 256) {
+              throw std::invalid_argument("super_selfie supports at most 256 positions per batch");
+            }
+            const int dev_id = coord_.hardware().has_primary_gpu()
+                                   ? coord_.hardware().primary_device
+                                   : -1;
+            out = SuperSelfIEEngine::run(b, sr, dev_id);
+          });
+      if (st == VRAMCoordinator::TryLoadedStatus::NotLoaded) {
+        res.set_content(json({{"ok", false},
+                              {"unloaded", true},
+                              {"model", target},
+                              {"error", "Model not loaded in VRAM"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+      if (st == VRAMCoordinator::TryLoadedStatus::Busy) {
+        res.set_content(json({{"ok", false},
+                              {"busy", true},
+                              {"model", target},
+                              {"error", "GPU busy"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+
+      json j_pos = json::array();
+      for (const auto& p : out.positions) {
+        json j_toks = json::array();
+        for (const auto& tk : p.top_tokens) {
+          j_toks.push_back({{"id", tk.token_id},
+                            {"text", tk.text},
+                            {"prob", tk.prob},
+                            {"logit", tk.logit},
+                            {"contrastive_logit", tk.contrastive_logit}});
+        }
+        j_pos.push_back({{"index", p.index},
+                         {"basin_id", p.basin_id},
+                         {"label", p.label},
+                         {"simd_label", p.simd_label},
+                         {"patchscope_label", p.patchscope_label},
+                         {"confidence", p.confidence},
+                         {"entropy", p.entropy},
+                         {"peak_logit", p.peak_logit},
+                         {"saliency", p.saliency},
+                         {"top_tokens", std::move(j_toks)}});
+      }
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"method", out.method},
+                            {"count", static_cast<int>(out.positions.size())},
+                            {"unique_basins", out.unique_basins},
+                            {"patchscope_decoded", out.patchscope_decoded},
+                            {"prep_ms", out.prep_ms},
+                            {"gemm_ms", out.gemm_ms},
+                            {"simd_ms", out.simd_ms},
+                            {"patchscope_ms", out.patchscope_ms},
+                            {"latency_ms", out.total_ms},
+                            {"positions_per_sec", out.positions_per_sec},
+                            {"positions", std::move(j_pos)}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      const std::string msg = ex.what();
+      const bool is_busy = (msg.find("busy") != std::string::npos ||
+                            msg.find("Busy") != std::string::npos);
+      res.status = is_busy ? 200 : 400;
+      res.set_content(json({{"ok", false}, {"busy", is_busy}, {"error", msg}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  // Real GPU Nonlinear Transformer Flow Field Probe (/v1/autobrane/flow_field):
+  //   Evaluates a true G x G grid of residual perturbations through the ACTUAL nonlinear
+  //   transformer blocks (RMSNorm + Attention + MoE Router + SwiGLU MLPs) via eval_patched_forward,
+  //   returning exact per-cell displacements (vx, vy, vz), exact Cauchy-Green flow-map images
+  //   (phi1, phi2, phi3) for true FTLE separatrix detection, and compact BF16 output residuals
+  //   for exact SAE/Xenobrane basin attribution — zero synthetic gravity wells, zero linear LARP.
+  svr.Post("/v1/autobrane/flow_field", [this, pinned_model_key](const httplib::Request& req,
+                                                                httplib::Response& res) {
+    try {
+      const auto t0 = std::chrono::steady_clock::now();
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+
+      const int grid_n = std::clamp(body.value("grid_size", 7), 5, 11);
+      const float span = std::clamp(body.value("span", 1.8f), 0.15f, 6.0f);
+      const float center_blend = std::clamp(body.value("center_blend", 0.70f), 0.0f, 1.0f);
+      const int req_patch_layer = body.value("patch_layer", -1);
+      const int req_capture_layer = body.value("capture_layer", -1);
+      const bool wait_lock = body.value("wait", false);
+      const std::string prompt_text = body.value("prompt", std::string());
+
+      auto decode_f32 = [&](const char* key) -> std::vector<float> {
+        if (!body.contains(key) || !body[key].is_string()) return {};
+        const auto bytes = b64_decode(body[key].get<std::string>());
+        std::vector<float> out(bytes.size() / sizeof(float));
+        if (!out.empty()) std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float));
+        return out;
+      };
+      std::vector<float> origin_h = decode_f32("origin_h_b64");
+      std::vector<float> e1_h = decode_f32("e1_h_b64");
+      std::vector<float> e2_h = decode_f32("e2_h_b64");
+      std::vector<float> e3_h = decode_f32("e3_h_b64");
+
+      auto dot_f = [](const std::vector<float>& a, const std::vector<float>& b) -> float {
+        double s = 0.0;
+        const std::size_t n = std::min(a.size(), b.size());
+        for (std::size_t i = 0; i < n; ++i) s += double(a[i]) * double(b[i]);
+        return static_cast<float>(s);
+      };
+      auto norm_f = [](std::vector<float>& v) -> float {
+        double s = 0.0;
+        for (float x : v) s += double(x) * double(x);
+        const float n = static_cast<float>(std::sqrt(s));
+        if (n > 1e-8f) {
+          const float inv = 1.0f / n;
+          for (float& x : v) x *= inv;
+        }
+        return n;
+      };
+      auto f32_to_bf16 = [](float v) noexcept -> std::uint16_t {
+        std::uint32_t u = 0;
+        std::memcpy(&u, &v, 4);
+        const std::uint32_t lsb = (u >> 16) & 1u;
+        return static_cast<std::uint16_t>((u + 0x7FFFu + lsb) >> 16);
+      };
+
+      int H = 0, L = 0, patch_l = 0, cap_l = 0, num_toks = 0;
+      float base_norm = 0.0f;
+      std::vector<float> vx_grid, vy_grid, vz_grid;
+      std::vector<float> phi1_grid, phi2_grid, phi3_grid;
+      std::vector<std::uint16_t> out_bf16;
+      bool supported = false;
+
+      const auto st = coord_.try_with_loaded_model(
+          target, wait_lock, [&](ModelBackend& b) {
+            const auto info = b.info();
+            H = info.hidden_dim;
+            L = info.num_layers;
+            if (H <= 0 || L < 2) {
+              throw std::runtime_error("Model metadata unavailable for flow_field");
+            }
+            // Choose nonlinear block window [patch_l .. cap_l] spanning ~20-25% of model depth
+            patch_l = (req_patch_layer >= 0) ? std::clamp(req_patch_layer, 0, L - 2)
+                                             : std::clamp(int(std::lround(L * 0.50)), 0, L - 2);
+            const int default_step = std::max(3, std::min(10, L / 4));
+            cap_l = (req_capture_layer > patch_l)
+                        ? std::clamp(req_capture_layer, patch_l + 1, L - 1)
+                        : std::min(L - 1, patch_l + default_step);
+            if (cap_l <= patch_l) {
+              patch_l = std::max(0, L - 1 - default_step);
+              cap_l = L - 1;
+            }
+
+            if (static_cast<int>(e1_h.size()) != H || static_cast<int>(e2_h.size()) != H) {
+              throw std::invalid_argument("flow_field requires e1_h_b64 and e2_h_b64 of length H");
+            }
+            const bool has_origin = (static_cast<int>(origin_h.size()) == H);
+            if (has_origin) norm_f(origin_h);
+
+            // Orthonormalize (e1, e2, e3) in R^H via Gram-Schmidt
+            if (has_origin) {
+              const float d1 = dot_f(e1_h, origin_h);
+              for (int i = 0; i < H; ++i) e1_h[i] -= d1 * origin_h[i];
+            }
+            norm_f(e1_h);
+
+            if (has_origin) {
+              const float d20 = dot_f(e2_h, origin_h);
+              for (int i = 0; i < H; ++i) e2_h[i] -= d20 * origin_h[i];
+            }
+            const float d21 = dot_f(e2_h, e1_h);
+            for (int i = 0; i < H; ++i) e2_h[i] -= d21 * e1_h[i];
+            norm_f(e2_h);
+
+            const bool has_e3 = (static_cast<int>(e3_h.size()) == H);
+            if (has_e3) {
+              if (has_origin) {
+                const float d30 = dot_f(e3_h, origin_h);
+                for (int i = 0; i < H; ++i) e3_h[i] -= d30 * origin_h[i];
+              }
+              const float d31 = dot_f(e3_h, e1_h);
+              const float d32 = dot_f(e3_h, e2_h);
+              for (int i = 0; i < H; ++i) e3_h[i] -= d31 * e1_h[i] + d32 * e2_h[i];
+              norm_f(e3_h);
+            }
+
+            // Tokenize prompt context (or clean neutral anchor when context-ablated / idle)
+            std::string eff_prompt = prompt_text;
+            if (eff_prompt.empty()) eff_prompt = "The concept of";
+            std::vector<int32_t> tok_ids = b.encode_plain_text(eff_prompt);
+            if (tok_ids.empty()) tok_ids.push_back(1);
+            if (tok_ids.size() > 64) {
+              tok_ids.erase(tok_ids.begin(), tok_ids.end() - 64);
+            }
+            num_toks = static_cast<int>(tok_ids.size());
+            const int slot = num_toks - 1;
+
+            // 1. Clean baseline forward pass to measure natural layer RMS at patch_l
+            PatchedForwardReq base_req;
+            base_req.token_ids = tok_ids;
+            base_req.patch_layer = -1;
+            base_req.patch_pos = slot;
+            base_req.capture_layers = {patch_l, cap_l};
+            base_req.return_logits = false;
+            const auto base_res = b.eval_patched_forward(base_req);
+            if (!base_res.supported ||
+                base_res.captured_residuals.size() < static_cast<std::size_t>(2 * num_toks) * H) {
+              supported = false;
+              return;
+            }
+            supported = true;
+
+            const float* h_base_ptr =
+                base_res.captured_residuals.data() + static_cast<std::size_t>(slot) * H;
+            std::vector<float> h_base(h_base_ptr, h_base_ptr + H);
+            std::vector<float> h_base_u = h_base;
+            base_norm = std::max(1.0f, norm_f(h_base_u));
+
+            // 2. Sweep G x G real nonlinear transformer forward passes
+            const int total_pts = grid_n * grid_n;
+            vx_grid.assign(static_cast<std::size_t>(total_pts), 0.0f);
+            vy_grid.assign(static_cast<std::size_t>(total_pts), 0.0f);
+            vz_grid.assign(static_cast<std::size_t>(total_pts), 0.0f);
+            phi1_grid.assign(static_cast<std::size_t>(total_pts), 0.0f);
+            phi2_grid.assign(static_cast<std::size_t>(total_pts), 0.0f);
+            phi3_grid.assign(static_cast<std::size_t>(total_pts), 0.0f);
+            out_bf16.resize(static_cast<std::size_t>(total_pts) * static_cast<std::size_t>(H));
+
+            PatchedForwardReq grid_req;
+            grid_req.token_ids = tok_ids;
+            grid_req.patch_layer = patch_l;
+            grid_req.patch_layer_end = patch_l;
+            grid_req.patch_pos = slot;
+            grid_req.scale = 1.0f;
+            grid_req.directional_ablate = false;
+            grid_req.capture_layers = {cap_l};
+            grid_req.return_logits = false;
+            grid_req.delta_vec.resize(static_cast<std::size_t>(H));
+
+            std::vector<float> h_in(static_cast<std::size_t>(H));
+            std::vector<float> h_out(static_cast<std::size_t>(H));
+            std::vector<float> dh(static_cast<std::size_t>(H));
+
+            const float step = (grid_n > 1) ? (2.0f / float(grid_n - 1)) : 0.0f;
+            const float eff_blend = has_origin ? center_blend : 0.0f;
+
+            for (int gy = 0; gy < grid_n; ++gy) {
+              const float y = -1.0f + float(gy) * step;
+              for (int gx = 0; gx < grid_n; ++gx) {
+                const float x = -1.0f + float(gx) * step;
+                const float sx = x * span * base_norm;
+                const float sy = y * span * base_norm;
+
+                for (int i = 0; i < H; ++i) {
+                  const float anchor_shift =
+                      has_origin ? (eff_blend * (origin_h[i] * base_norm - h_base[i])) : 0.0f;
+                  const float delta = anchor_shift + sx * e1_h[i] + sy * e2_h[i];
+                  grid_req.delta_vec[i] = delta;
+                  h_in[i] = h_base[i] + delta;
+                }
+                norm_f(h_in);
+
+                const auto pr = b.eval_patched_forward(grid_req);
+                if (!pr.supported ||
+                    pr.captured_residuals.size() < static_cast<std::size_t>(num_toks) * H) {
+                  continue;
+                }
+                const float* hout_ptr =
+                    pr.captured_residuals.data() + static_cast<std::size_t>(slot) * H;
+                std::memcpy(h_out.data(), hout_ptr, static_cast<std::size_t>(H) * sizeof(float));
+                norm_f(h_out);
+
+                const std::size_t idx = static_cast<std::size_t>(gy * grid_n + gx);
+                std::uint16_t* dst16 = out_bf16.data() + idx * static_cast<std::size_t>(H);
+                for (int i = 0; i < H; ++i) {
+                  dh[i] = h_out[i] - h_in[i];
+                  dst16[i] = f32_to_bf16(h_out[i]);
+                }
+
+                // Exact real nonlinear transformer displacement & flow-map image in (e1, e2, e3)
+                vx_grid[idx] = dot_f(dh, e1_h);
+                vy_grid[idx] = dot_f(dh, e2_h);
+                vz_grid[idx] = has_e3 ? dot_f(dh, e3_h) : 0.0f;
+                phi1_grid[idx] = dot_f(h_out, e1_h);
+                phi2_grid[idx] = dot_f(h_out, e2_h);
+                phi3_grid[idx] = has_e3 ? dot_f(h_out, e3_h) : 0.0f;
+              }
+            }
+          });
+
+      if (st == VRAMCoordinator::TryLoadedStatus::NotLoaded) {
+        res.set_content(json({{"ok", false},
+                              {"unloaded", true},
+                              {"model", target},
+                              {"error", "Model is not loaded"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+      if (st == VRAMCoordinator::TryLoadedStatus::Busy) {
+        res.set_content(json({{"ok", false},
+                              {"busy", true},
+                              {"model", target},
+                              {"error", "Model is busy generating"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+      if (!supported) {
+        res.set_content(json({{"ok", false},
+                              {"model", target},
+                              {"error", "Backend does not support eval_patched_forward"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+
+      const double elapsed_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      const std::string out_b64 = b64_encode(
+          reinterpret_cast<const uint8_t*>(out_bf16.data()),
+          out_bf16.size() * sizeof(std::uint16_t));
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"grid_size", grid_n},
+                            {"hidden_dim", H},
+                            {"patch_layer", patch_l},
+                            {"capture_layer", cap_l},
+                            {"num_tokens", num_toks},
+                            {"base_norm", base_norm},
+                            {"span", span},
+                            {"latency_ms", elapsed_ms},
+                            {"vx", std::move(vx_grid)},
+                            {"vy", std::move(vy_grid)},
+                            {"vz", std::move(vz_grid)},
+                            {"phi1", std::move(phi1_grid)},
+                            {"phi2", std::move(phi2_grid)},
+                            {"phi3", std::move(phi3_grid)},
+                            {"out_bf16_b64", std::move(out_b64)}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      const std::string msg = ex.what();
+      const bool is_busy = (msg.find("busy") != std::string::npos ||
+                            msg.find("Busy") != std::string::npos);
+      res.status = is_busy ? 200 : 400;
+      res.set_content(json({{"ok", false}, {"busy", is_busy}, {"error", msg}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/autobrane/mine_weights", [this, pinned_model_key](const httplib::Request& req,
+                                                                  httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+      if (!prof || prof->model_dir.empty()) {
+        throw std::invalid_argument("Model profile has no checkpoint directory configured for weight mining");
+      }
+
+      WeightMineConfig wcfg;
+      wcfg.model_dir = prof->model_dir;
+      wcfg.model_id = target;
+      wcfg.display_name = prof->display_name.empty() ? target : prof->display_name;
+      wcfg.target_concepts = std::clamp(body.value("target_concepts", 8192), 256, 24576);
+      wcfg.k_dim = std::clamp(body.value("k_dim", 256), 32, 512);
+      wcfg.num_domains = std::clamp(body.value("num_domains", 16), 4, 24);
+      wcfg.dedup_cos_thresh = std::clamp(body.value("dedup_cos_thresh", 0.78f), 0.50f, 0.96f);
+      wcfg.include_shared_mlp = body.value("include_shared_mlp", true);
+      wcfg.include_moe_routers = body.value("include_moe_routers", true);
+      wcfg.include_moe_experts = body.value("include_moe_experts", true);
+      wcfg.max_raw_candidates = std::clamp(body.value("max_raw_candidates", 60000), 2048, 120000);
+      wcfg.contrastive_alpha = std::clamp(body.value("contrastive_alpha", 0.72f), 0.0f, 1.0f);
+      wcfg.xi_confidence_thresh = std::clamp(body.value("xi_confidence_thresh", 0.16f), 0.02f, 0.60f);
+      wcfg.device_id = coord_.hardware().has_primary_gpu() ? coord_.hardware().primary_device : 0;
+
+      const bool activate_pack = body.value("activate_pack", true);
+      const bool wait_lock = body.value("wait", false);
+
+      if (body.contains("output_path") && body["output_path"].is_string() && !body["output_path"].get<std::string>().empty()) {
+        wcfg.output_path = body["output_path"].get<std::string>();
+      } else {
+        const auto managed_dir = cfg_.data_dir / "autobrane";
+        wcfg.output_path = managed_dir / (target + "-native-weights-" + std::to_string(wcfg.target_concepts) + ".bin");
+      }
+
+      WeightMineResult out;
+      const auto st = coord_.try_with_loaded_model(
+          target, wait_lock, [&](ModelBackend& b) {
+            out = WeightConceptMiner::mine_and_build_pack(b, wcfg);
+          });
+      if (st == VRAMCoordinator::TryLoadedStatus::NotLoaded) {
+        res.set_content(json({{"ok", false}, {"unloaded", true}, {"model", target},
+                              {"error", "Load model in VRAM first to auto-label mined weight concepts"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+      if (st == VRAMCoordinator::TryLoadedStatus::Busy) {
+        res.set_content(json({{"ok", false}, {"busy", true}, {"model", target},
+                              {"error", "GPU busy"}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+      if (!out.ok) {
+        res.status = 400;
+        res.set_content(json({{"ok", false}, {"model", target}, {"error", out.error}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+
+      if (activate_pack && !out.output_path.empty() && std::filesystem::exists(out.output_path)) {
+        coord_.update_model_profile(
+            target, [&](ProfileConfig& p) { p.autobrane_pack_path = out.output_path; }, true, false);
+      }
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"activated", activate_pack},
+                            {"output_path", out.output_path.string()},
+                            {"raw_candidates", out.raw_candidates},
+                            {"unique_concepts", out.unique_concepts},
+                            {"verbal_count", out.verbal_count},
+                            {"hidden_xi_count", out.hidden_xi_count},
+                            {"num_domains", out.num_domains},
+                            {"k_dim", out.k_dim},
+                            {"hidden_dim", out.hidden_dim},
+                            {"mean_layout_fidelity", out.mean_layout_fidelity},
+                            {"variance_captured", out.variance_captured},
+                            {"effective_rank", out.effective_rank},
+                            {"mine_ms", out.mine_ms},
+                            {"dedup_ms", out.dedup_ms},
+                            {"label_ms", out.label_ms},
+                            {"pack_ms", out.pack_ms},
+                            {"total_ms", out.total_ms},
+                            {"domain_names", out.domain_names},
+                            {"sample_labels", out.sample_labels}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  // Stage 2 Native Top-K SAE Pack Builder: takes a trained SAE decoder dictionary W_dec [M, H]
+  // on disk, auto-labels all M concepts via GPU SuperSelfIE + empirical top-activating tokens,
+  // fits multi-layer Plato's Keys across all cortical taps, and writes a drop-in XBRN v1 pack.
+  svr.Post("/v1/autobrane/build_sae_pack", [this, pinned_model_key](const httplib::Request& req,
+                                                                    httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+
+      SaePackBuildConfig scfg;
+      scfg.model_id = target;
+      scfg.display_name = (prof && !prof->display_name.empty()) ? prof->display_name : target;
+      scfg.decoder_f32_path = body.at("decoder_f32_path").get<std::string>();
+      scfg.feature_meta_json_path = body.value("feature_meta_json_path", std::string());
+      scfg.calib_layers_bf16_path = body.value("calib_layers_bf16_path", std::string());
+      scfg.num_features = body.at("num_features").get<int>();
+      scfg.hidden_dim = body.value("hidden_dim", 0);
+      scfg.sae_layer = body.value("sae_layer", -1);
+      scfg.sae_topk = body.value("sae_topk", 32);
+      scfg.sae_fvu = body.value("sae_fvu", 0.0f);
+      scfg.sae_dead_frac = body.value("sae_dead_frac", 0.0f);
+      scfg.calib_count = body.value("calib_count", 0);
+      scfg.calib_num_taps = body.value("calib_num_taps", 0);
+      scfg.apex_tap_index = body.value("apex_tap_index", -1);
+      if (body.contains("tap_blocks") && body["tap_blocks"].is_array()) {
+        scfg.tap_blocks = body["tap_blocks"].get<std::vector<int>>();
+      }
+      scfg.k_dim = std::clamp(body.value("k_dim", 256), 32, 512);
+      scfg.num_domains = std::clamp(body.value("num_domains", 16), 4, 24);
+      scfg.contrastive_alpha = std::clamp(body.value("contrastive_alpha", 0.72f), 0.0f, 1.0f);
+      scfg.xi_confidence_thresh = std::clamp(body.value("xi_confidence_thresh", 0.14f), 0.02f, 0.60f);
+      scfg.device_id = coord_.hardware().has_primary_gpu() ? coord_.hardware().primary_device : 0;
+
+      const bool activate_pack = body.value("activate_pack", true);
+      if (body.contains("output_path") && body["output_path"].is_string() &&
+          !body["output_path"].get<std::string>().empty()) {
+        scfg.output_path = body["output_path"].get<std::string>();
+      } else {
+        const auto managed_dir = cfg_.data_dir / "autobrane";
+        scfg.output_path = managed_dir / (target + "-native-sae-" + std::to_string(scfg.num_features) + ".bin");
+      }
+
+      SaePackBuildResult out;
+      bool unloaded_during_build = false;
+      coord_.with_model(target, "autobrane_build_sae_pack",
+                        [&](ModelBackend& b, std::atomic<bool>&) {
+                          out = SaePackBuilder::build_pack(b, scfg);
+                          unloaded_during_build = !b.is_loaded();
+                          return 0;
+                        });
+      if (unloaded_during_build) {
+        coord_.unload_all("sae_pack_vram_sync");
+      }
+      if (!out.ok) {
+        res.status = 400;
+        res.set_content(json({{"ok", false}, {"model", target}, {"error", out.error}})
+                            .dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+
+      if (activate_pack && !out.output_path.empty() && std::filesystem::exists(out.output_path)) {
+        coord_.update_model_profile(
+            target, [&](ProfileConfig& p) { p.autobrane_pack_path = out.output_path; }, true, false);
+      }
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"activated", activate_pack},
+                            {"output_path", out.output_path.string()},
+                            {"num_features", out.num_features},
+                            {"verbal_count", out.verbal_count},
+                            {"hidden_xi_count", out.hidden_xi_count},
+                            {"num_domains", out.num_domains},
+                            {"k_dim", out.k_dim},
+                            {"hidden_dim", out.hidden_dim},
+                            {"num_taps", out.num_taps},
+                            {"multi_layer_aligned", out.multi_layer_aligned},
+                            {"probe_cos", out.probe_cos},
+                            {"mean_layout_fidelity", out.mean_layout_fidelity},
+                            {"variance_captured", out.variance_captured},
+                            {"effective_rank", out.effective_rank},
+                            {"label_ms", out.label_ms},
+                            {"pack_ms", out.pack_ms},
+                            {"total_ms", out.total_ms},
+                            {"domain_names", out.domain_names},
+                            {"sample_labels", out.sample_labels}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     }
   });
@@ -2636,6 +3778,319 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  // ── Affect Import / Export across Legacy Model Runners (Qwunner, LeChatonFat, ...) & Files ──
+  auto collect_model_dirs = [this]() {
+    std::map<std::string, std::filesystem::path> dirs;
+    for (const auto& m : cfg_.models) {
+      if (!m.id.empty() && !m.model_dir.empty()) dirs[m.id] = m.model_dir;
+    }
+    return dirs;
+  };
+
+  svr.Get("/v1/steering/runners", [this, pinned_model_key, collect_model_dirs](
+                                      const httplib::Request& req, httplib::Response& res) {
+    try {
+      const std::string target = req.has_param("model") || !pinned_model_key.empty()
+                                     ? resolve_target_model(req, json::object(), pinned_model_key)
+                                     : std::string{};
+      std::set<std::string> bank_slugs;
+      std::filesystem::path target_steer_dir;
+      int target_layers = 0;
+      if (!target.empty()) {
+        const auto prof = coord_.model_profile(target);
+        const auto* b = coord_.find_backend(target);
+        const auto mi = b ? b->info() : ModelInfo{};
+        target_layers = mi.num_layers;
+        target_steer_dir = (prof && !prof->steering_dir.empty())
+                               ? prof->steering_dir
+                               : (cfg_.data_dir / "steering" / target);
+        if (steering_store_.count(target) == 0 && !target_steer_dir.empty()) {
+          steering_store_.load_model_dir(target, target_steer_dir, target_layers);
+        }
+        for (const auto& v : steering_store_.list_json(target, false)) {
+          if (v.is_object() && v.contains("slug") && v["slug"].is_string()) {
+            bank_slugs.insert(v["slug"].get<std::string>());
+          }
+        }
+      }
+
+      const auto runners = SteeringStore::discover_legacy_runners(collect_model_dirs());
+      json arr = json::array();
+      for (const auto& r : runners) {
+        const bool dir_exists =
+            !r.vectors_dir.empty() && std::filesystem::exists(r.vectors_dir) &&
+            std::filesystem::is_directory(r.vectors_dir);
+        const bool state_exists =
+            !r.state_path.empty() && std::filesystem::exists(r.state_path);
+        const auto recs = dir_exists
+                              ? SteeringStore::scan_records_from_path(
+                                    r.vectors_dir, target_layers, r.state_path, true, false)
+                              : std::vector<SteeringRecord>{};
+
+        bool same_as_autobrane = false;
+        if (dir_exists && !target_steer_dir.empty() && std::filesystem::exists(target_steer_dir)) {
+          std::error_code ec;
+          same_as_autobrane = std::filesystem::equivalent(r.vectors_dir, target_steer_dir, ec) && !ec;
+        }
+
+        json affects = json::array();
+        int new_count = 0;
+        for (const auto& rec : recs) {
+          const bool in_bank = bank_slugs.count(rec.slug) > 0;
+          if (!in_bank) ++new_count;
+          affects.push_back({
+              {"slug", rec.slug},
+              {"label", rec.label},
+              {"opposite", rec.opposite},
+              {"description", rec.description},
+              {"snr", rec.snr},
+              {"layer_start", rec.layer_start},
+              {"layer_end", rec.layer_end},
+              {"stream_mask", rec.stream_mask},
+              {"hidden_dim", rec.direction.size()},
+              {"in_autobrane", in_bank},
+          });
+        }
+
+        arr.push_back({
+            {"id", r.id},
+            {"display_name", r.display_name},
+            {"default_model", r.default_model},
+            {"matches_model", !target.empty() && r.default_model == target},
+            {"vectors_dir", r.vectors_dir.string()},
+            {"state_path", r.state_path.string()},
+            {"exists", dir_exists},
+            {"state_exists", state_exists},
+            {"same_as_autobrane", same_as_autobrane},
+            {"vector_count", recs.size()},
+            {"new_count", new_count},
+            {"affects", std::move(affects)},
+        });
+      }
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"steering_dir", target_steer_dir.string()},
+                            {"runners", std::move(arr)}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/steering/import", [this, pinned_model_key, collect_model_dirs](
+                                      const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+      const auto* b = coord_.find_backend(target);
+      const auto mi = b ? b->info() : ModelInfo{};
+      const auto steer_dir =
+          (prof && !prof->steering_dir.empty()) ? prof->steering_dir
+                                                : (cfg_.data_dir / "steering" / target);
+      if (steering_store_.count(target) == 0 && !steer_dir.empty()) {
+        steering_store_.load_model_dir(target, steer_dir, mi.num_layers);
+      }
+
+      AffectImportOptions opts;
+      opts.overwrite = body.value("overwrite", true);
+      opts.include_state = body.value("include_state", true);
+      opts.apply_strengths = body.value("apply_strengths", false);
+      opts.default_num_layers = mi.num_layers;
+      if (body.contains("slugs") && body["slugs"].is_array()) {
+        for (const auto& s : body["slugs"]) {
+          if (s.is_string() && !s.get<std::string>().empty()) {
+            opts.slugs.insert(s.get<std::string>());
+          }
+        }
+      }
+
+      std::string source_label;
+      AffectImportResult imp;
+
+      if (body.contains("vectors") && body["vectors"].is_array()) {
+        source_label = "inline payload";
+        auto recs = SteeringStore::parse_records_from_json(body["vectors"], mi.num_layers);
+        imp = steering_store_.import_records(target, steer_dir, std::move(recs), opts);
+      } else {
+        std::filesystem::path src_path;
+        if (body.contains("runner") && body["runner"].is_string() &&
+            !body["runner"].get<std::string>().empty()) {
+          LegacyRunnerInfo runner;
+          const std::string rid = body["runner"].get<std::string>();
+          if (!SteeringStore::find_legacy_runner(rid, runner, collect_model_dirs())) {
+            throw std::runtime_error("Unknown legacy runner '" + rid +
+                                     "' (supported: qwunner, lechatonfat)");
+          }
+          src_path = body.contains("source_dir") && body["source_dir"].is_string() &&
+                             !body["source_dir"].get<std::string>().empty()
+                         ? std::filesystem::path(body["source_dir"].get<std::string>())
+                         : runner.vectors_dir;
+          if (opts.include_state) {
+            opts.state_path = body.contains("state_path") && body["state_path"].is_string() &&
+                                      !body["state_path"].get<std::string>().empty()
+                                  ? std::filesystem::path(body["state_path"].get<std::string>())
+                                  : runner.state_path;
+          }
+          source_label = runner.display_name + " (" + src_path.string() + ")";
+        } else if (body.contains("source_dir") && body["source_dir"].is_string() &&
+                   !body["source_dir"].get<std::string>().empty()) {
+          src_path = body["source_dir"].get<std::string>();
+          if (body.contains("state_path") && body["state_path"].is_string()) {
+            opts.state_path = body["state_path"].get<std::string>();
+          }
+          source_label = src_path.string();
+        } else if (body.contains("file_path") && body["file_path"].is_string() &&
+                   !body["file_path"].get<std::string>().empty()) {
+          src_path = body["file_path"].get<std::string>();
+          source_label = src_path.string();
+        } else {
+          throw std::runtime_error(
+              "Specify one of 'runner', 'source_dir', 'file_path', or 'vectors'");
+        }
+
+        if (!std::filesystem::exists(src_path)) {
+          throw std::runtime_error("Import source does not exist: " + src_path.string());
+        }
+        imp = steering_store_.import_from_path(target, steer_dir, src_path, opts);
+      }
+
+      const double apply_ms = apply_steering_if_loaded(target);
+      push_log("Imported " + std::to_string(imp.imported_slugs.size()) + " affect(s) into " +
+               target + " from " + source_label +
+               (imp.skipped_slugs.empty()
+                    ? ""
+                    : (" (" + std::to_string(imp.skipped_slugs.size()) + " skipped)")));
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"source", source_label},
+                            {"steering_dir", steer_dir.string()},
+                            {"imported_count", imp.imported_slugs.size()},
+                            {"skipped_count", imp.skipped_slugs.size()},
+                            {"failed_count", imp.failed_items.size()},
+                            {"imported_slugs", imp.imported_slugs},
+                            {"skipped_slugs", imp.skipped_slugs},
+                            {"failed_items", imp.failed_items},
+                            {"active_count", steering_store_.active_count(target)},
+                            {"apply_ms", apply_ms},
+                            {"vectors", steering_store_.list_json(target, false)}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/steering/export", [this, pinned_model_key, collect_model_dirs](
+                                      const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const auto prof = coord_.model_profile(target);
+      const auto* b = coord_.find_backend(target);
+      const auto mi = b ? b->info() : ModelInfo{};
+      const auto steer_dir =
+          (prof && !prof->steering_dir.empty()) ? prof->steering_dir
+                                                : (cfg_.data_dir / "steering" / target);
+      if (steering_store_.count(target) == 0 && !steer_dir.empty()) {
+        steering_store_.load_model_dir(target, steer_dir, mi.num_layers);
+      }
+
+      AffectExportOptions opts;
+      opts.overwrite = body.value("overwrite", true);
+      opts.write_state = body.value("write_state", true);
+      opts.single_file_bundle = body.value("bundle", true);
+      if (body.contains("slugs") && body["slugs"].is_array()) {
+        for (const auto& s : body["slugs"]) {
+          if (s.is_string() && !s.get<std::string>().empty()) {
+            opts.slugs.insert(s.get<std::string>());
+          }
+        }
+      }
+
+      const bool has_runner =
+          body.contains("runner") && body["runner"].is_string() &&
+          !body["runner"].get<std::string>().empty();
+      const bool has_dest_dir =
+          body.contains("dest_dir") && body["dest_dir"].is_string() &&
+          !body["dest_dir"].get<std::string>().empty();
+      const bool has_file_path =
+          body.contains("file_path") && body["file_path"].is_string() &&
+          !body["file_path"].get<std::string>().empty();
+
+      if (!has_runner && !has_dest_dir && !has_file_path) {
+        // Inline portable bundle export
+        json bundle = steering_store_.export_bundle_json(target, opts.slugs);
+        bundle["ok"] = true;
+        res.set_content(bundle.dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
+        return;
+      }
+
+      AffectExportResult exp;
+      std::string dest_label;
+      if (has_runner) {
+        LegacyRunnerInfo runner;
+        const std::string rid = body["runner"].get<std::string>();
+        if (!SteeringStore::find_legacy_runner(rid, runner, collect_model_dirs())) {
+          throw std::runtime_error("Unknown legacy runner '" + rid +
+                                   "' (supported: qwunner, lechatonfat)");
+        }
+        const std::filesystem::path dest_dir =
+            has_dest_dir ? std::filesystem::path(body["dest_dir"].get<std::string>())
+                         : runner.vectors_dir;
+        if (opts.write_state) {
+          opts.state_path = body.contains("state_path") && body["state_path"].is_string() &&
+                                    !body["state_path"].get<std::string>().empty()
+                                ? std::filesystem::path(body["state_path"].get<std::string>())
+                                : runner.state_path;
+        }
+        exp = steering_store_.export_to_dir(target, dest_dir, opts);
+        dest_label = runner.display_name + " (" + dest_dir.string() + ")";
+      } else if (has_dest_dir) {
+        const std::filesystem::path dest_dir = body["dest_dir"].get<std::string>();
+        if (body.contains("state_path") && body["state_path"].is_string()) {
+          opts.state_path = body["state_path"].get<std::string>();
+        }
+        exp = steering_store_.export_to_dir(target, dest_dir, opts);
+        dest_label = dest_dir.string();
+      } else {
+        const std::filesystem::path file_path = body["file_path"].get<std::string>();
+        exp = steering_store_.export_to_file(target, file_path, opts);
+        dest_label = file_path.string();
+      }
+
+      push_log("Exported " + std::to_string(exp.exported_slugs.size()) + " affect(s) from " +
+               target + " to " + dest_label);
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"destination", dest_label},
+                            {"target_path", exp.target_path.string()},
+                            {"state_path", opts.write_state ? opts.state_path.string() : ""},
+                            {"exported_count", exp.exported_slugs.size()},
+                            {"skipped_count", exp.skipped_slugs.size()},
+                            {"exported_slugs", exp.exported_slugs},
+                            {"skipped_slugs", exp.skipped_slugs}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
   svr.Get("/v1/lexotomy", [this, pinned_model_key](const httplib::Request& req,
                                                    httplib::Response& res) {
     try {
@@ -2806,8 +4261,14 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"cka_matrix", b.cka_matrix},
           {"mean_layout_fidelity", b.mean_layout_fidelity},
           {"mean_layout_fidelity_wide", b.mean_layout_fidelity_wide},
+          {"brane_kind", b.brane_kind},
+          {"mean_mating_honesty", b.mean_mating_honesty},
+          {"mean_anti_echo_lift", b.mean_anti_echo_lift},
+          {"mean_sheaf_gluing", b.mean_sheaf_gluing},
+          {"mean_op_xeno_alignment", b.mean_op_xeno_alignment},
           {"member_variance_captured", b.member_variance_captured},
           {"member_effective_rank", b.member_effective_rank},
+          {"member_mating_honesty", b.member_mating_honesty},
       });
     }
     res.set_content(json({{"ok", true}, {"bundles", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
@@ -3253,8 +4714,13 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                                                            httplib::Response& res) {
     try {
       const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      bool include_dirs = false;
+      if (req.has_param("include_directions")) {
+        const std::string v = req.get_param_value("include_directions");
+        include_dirs = (v == "1" || v == "true" || v == "yes");
+      }
       const auto sum = concepts_.summary(target);
-      const auto atoms = concepts_.list_atoms(target, std::nullopt, false);
+      const auto atoms = concepts_.list_atoms(target, std::nullopt, include_dirs);
       json out = ConceptLibraryService::summary_to_json(sum);
       out["ok"] = true;
       out["counts"] = {
@@ -3264,7 +4730,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"machinery", sum.machinery_count},
       };
       json arr = json::array();
-      for (const auto& a : atoms) arr.push_back(ConceptLibraryService::atom_to_json(a, false));
+      for (const auto& a : atoms) arr.push_back(ConceptLibraryService::atom_to_json(a, include_dirs));
       out["atoms"] = std::move(arr);
       res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
@@ -3773,6 +5239,83 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
     }
   });
+
+  svr.Post("/v1/lens/jacobian/grid", [this, pinned_model_key, dump_safe](
+                                         const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      JacobianGridReq gr;
+      gr.model_id = resolve_target_model(req, body, pinned_model_key);
+      gr.prompt = body.value("prompt", "");
+      gr.lens = body.value("lens", "jacobian");
+      gr.top_k = std::clamp(body.value("top_k", 10), 1, 32);
+      gr.generate_tokens = std::clamp(body.value("generate", body.value("generate_tokens", 0)), 0, 32);
+      gr.hub_strip = body.value("hub_strip", true);
+      gr.max_positions = std::clamp(body.value("max_positions", 48), 1, 96);
+      gr.layer_stride = std::clamp(body.value("layer_stride", 1), 1, 8);
+      const auto r = causal_lens_.run_jacobian_grid(gr);
+      push_log("Jacobian Grid (" + r.lens_used + ") on " + gr.model_id + ": " +
+               (r.ok ? (std::to_string(r.token_ids.size()) + " tok x " +
+                        std::to_string(r.layers.size()) + " layers in " +
+                        std::to_string(static_cast<int>(r.elapsed_ms)) + " ms")
+                     : ("error: " + r.error)));
+      res.set_content(dump_safe(CausalLensService::jacobian_grid_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lens/jacobian/ranks", [this, pinned_model_key, dump_safe](
+                                          const httplib::Request& req, httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      JacobianRankReq rr;
+      rr.model_id = resolve_target_model(req, body, pinned_model_key);
+      rr.token_id = body.value("token_id", int32_t{-1});
+      const auto r = causal_lens_.compute_jacobian_ranks(rr);
+      res.set_content(dump_safe(CausalLensService::jacobian_rank_to_json(r)), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})), "application/json");
+    }
+  });
+
+  svr.Post("/v1/lens/jacobian/cell_reads",
+           [this, pinned_model_key, dump_safe](const httplib::Request& req, httplib::Response& res) {
+             try {
+               const json body = req.body.empty() ? json::object() : json::parse(req.body);
+               JacobianCellReadsReq cr;
+               cr.model_id = resolve_target_model(req, body, pinned_model_key);
+               cr.layer = body.value("layer", 0);
+               cr.pos = body.value("pos", 0);
+               cr.scope = body.value("scope", "layer");
+               cr.max_sources = std::clamp(body.value("max_sources", 20), 1, 24);
+               const auto r = causal_lens_.compute_jacobian_cell_reads(cr);
+               res.set_content(dump_safe(CausalLensService::jacobian_cell_reads_to_json(r)),
+                               "application/json");
+             } catch (const std::exception& ex) {
+               res.status = 400;
+               res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})),
+                               "application/json");
+             }
+           });
+
+  svr.Post("/v1/lens/jacobian/tokenize",
+           [this, pinned_model_key, dump_safe](const httplib::Request& req, httplib::Response& res) {
+             try {
+               const json body = req.body.empty() ? json::object() : json::parse(req.body);
+               const std::string target = resolve_target_model(req, body, pinned_model_key);
+               const std::string text = body.value("text", "");
+               const auto r = causal_lens_.tokenize_pin_text(target, text);
+               res.set_content(dump_safe(CausalLensService::jacobian_tokenize_to_json(r)),
+                               "application/json");
+             } catch (const std::exception& ex) {
+               res.status = 400;
+               res.set_content(dump_safe(json({{"ok", false}, {"error", ex.what()}})),
+                               "application/json");
+             }
+           });
 }
 
 void AutobraneServer::start() {

@@ -412,4 +412,28 @@ FacadePerturbedEval DeepSeekRuntimeFacade::eval_perturbed(
   return FacadePerturbedEval{r.dst_residuals, r.logits};
 }
 
+struct FacadeDsmlSplitter::Impl {
+  DsmlStreamSplitter splitter;
+  explicit Impl(bool enabled) : splitter(enabled) {}
+};
+
+FacadeDsmlSplitter::FacadeDsmlSplitter(bool enabled) : impl_(std::make_unique<Impl>(enabled)) {}
+FacadeDsmlSplitter::~FacadeDsmlSplitter() = default;
+
+void FacadeDsmlSplitter::feed(const std::string& piece, std::string& safe_content_out) {
+  impl_->splitter.feed(piece, safe_content_out);
+}
+
+FacadeParsedCompletion FacadeDsmlSplitter::finish(const std::string& id_prefix,
+                                                  std::string& trailing_content_out) {
+  const auto p = impl_->splitter.finish(id_prefix, trailing_content_out);
+  FacadeParsedCompletion out;
+  out.content = p.content;
+  out.tool_calls.reserve(p.tool_calls.size());
+  for (const auto& tc : p.tool_calls) {
+    out.tool_calls.push_back(FacadeParsedToolCall{tc.id, tc.name, tc.arguments});
+  }
+  return out;
+}
+
 }  // namespace whalord

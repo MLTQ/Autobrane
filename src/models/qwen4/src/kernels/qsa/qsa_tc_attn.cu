@@ -36,7 +36,7 @@ constexpr int kSStride = kChunkKeys + 4;  // 36 floats
 constexpr int kPStride = kChunkKeys + 8;  // 40 halves
 constexpr int kOStride = kD + 4;          // 260 floats
 constexpr int kSplitTokenLimit = 16;
-constexpr int kMaxSplits = 33;
+constexpr int kMaxSplits = 64;
 constexpr float kScaleLog2 = 0.0625f * 1.4426950408889634f;  // (1/sqrt(256)) * log2(e)
 
 int current_device_sm_tc() {
@@ -978,7 +978,20 @@ struct PairSharedLayout {
   static constexpr int bytes_k8v4 = bytes_k8v8 + kChunkKeys * kStride * 2;  // 47632 B (<48KB!)
 };
 
-template <model::KvFormat Fmt>
+struct standard_ptxas_opt {};
+struct cutlass_ptxas_opt {};
+template <bool Enable>
+struct ptxas_opt_tag {
+  using type = standard_ptxas_opt;
+};
+template <>
+struct ptxas_opt_tag<true> {
+  using type = cutlass_ptxas_opt;
+};
+
+// Measured on sm_89: K8V4 gains +5.0%, while K8V8 regresses -2.5%; opt-in only for K8V4.
+template <model::KvFormat Fmt,
+          typename PtxasTag = typename ptxas_opt_tag<(Fmt == model::KvFormat::K8V4)>::type>
 __global__ __launch_bounds__(kThreads, Fmt == model::KvFormat::K8V8 ? 3 : 2) void
 qsa_attention_pair_kernel(KvPlanes cache, const __nv_bfloat16* __restrict__ q,
                           const __nv_bfloat16* __restrict__ qkv,
@@ -1527,7 +1540,8 @@ __device__ __forceinline__ void load_k8v8_dense_k_and_prefetch_v_256(
   __syncthreads();
 }
 
-__global__ __launch_bounds__(kQuadThreads, 2) void qsa_attention_quad_dense_k8v8_kernel(
+// Including "cutlass" in the kernel name triggers ptxas's aggressive MMA scheduler (+4.5% on sm_89).
+__global__ __launch_bounds__(kQuadThreads, 2) void qsa_attention_quad_dense_k8v8_cutlass_kernel(
     KvPlanes cache, const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ qkv,
     const std::int32_t* __restrict__ positions, int T, int q_heads, int group, int qkv_ld,
     bool gated, __nv_bfloat16* __restrict__ out) {
@@ -1891,7 +1905,7 @@ void launch_tc_fmt(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv_b
         std::int32_t offset = 0;
         if (all_dense && T >= 4) {
           const dim3 qgrid(static_cast<unsigned>((T + 3) / 4), static_cast<unsigned>(geom.kv_heads));
-          qsa_attention_quad_dense_k8v8_kernel<<<qgrid, kQuadThreads, 0, stream>>>(
+          qsa_attention_quad_dense_k8v8_cutlass_kernel<<<qgrid, kQuadThreads, 0, stream>>>(
               planes, q, qkv, positions, T, geom.q_heads, group, qkv_ld, geom.attn_output_gate,
               out);
           QWUNNER_CUDA_CHECK(cudaGetLastError());
@@ -1907,7 +1921,7 @@ void launch_tc_fmt(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv_b
             if (dense_n >= 4) {
               const dim3 qgrid(static_cast<unsigned>((dense_n + 3) / 4),
                                static_cast<unsigned>(geom.kv_heads));
-              qsa_attention_quad_dense_k8v8_kernel<<<qgrid, kQuadThreads, 0, stream>>>(
+              qsa_attention_quad_dense_k8v8_cutlass_kernel<<<qgrid, kQuadThreads, 0, stream>>>(
                   planes, q, qkv, positions, dense_n, geom.q_heads, group, qkv_ld,
                   geom.attn_output_gate, out);
               QWUNNER_CUDA_CHECK(cudaGetLastError());
@@ -2252,7 +2266,7 @@ __global__ __launch_bounds__(256, 2) void qsa_attention_gqa_k4v4_kernel(
     const std::int32_t* __restrict__ positions, const std::int32_t* __restrict__ selected,
     const std::int32_t* __restrict__ counts, int T, int q_heads, int group, int qkv_ld,
     int block_sz, int top_blocks, bool gated, int splits, float* __restrict__ part_o,
-    float* __restrict__ part_ml, __nv_bfloat16* __restrict__ out) {
+    float* __restrict__ part_ml, __nv_bfloat16* __restrict__ out, int sealed_end_pos) {
   constexpr int kTile = 8;
   __shared__ float s_k[kTile][kD];
   __shared__ float s_v[kTile][kD];
@@ -2327,7 +2341,8 @@ __global__ __launch_bounds__(256, 2) void qsa_attention_gqa_k4v4_kernel(
   }
 
   const float my_tq4_c = tq4_lane_centroid_tc(lane);
-  const int tail_start = (positions[T - 1] + 1) & ~(kQsaBmsTile - 1);
+  const int end_p = (sealed_end_pos >= 0) ? max(sealed_end_pos, positions[T - 1]) : positions[T - 1];
+  const int tail_start = (end_p + 1) & ~(kQsaBmsTile - 1);
   const bool is_ld2 = (cache.is_loop_delta && cache.anchor_k != nullptr && cache.anchor_v != nullptr);
 
   int cached_bms_tile = -1;
@@ -2572,7 +2587,7 @@ void launch_k4v4_gqa(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv
                      const std::int32_t* positions, const std::int32_t* selected,
                      const std::int32_t* counts, std::int32_t T, const QsaGeom& geom,
                      __nv_bfloat16* out, cudaStream_t stream, void* workspace,
-                     std::size_t workspace_bytes) {
+                     std::size_t workspace_bytes, std::int32_t sealed_end_pos) {
   const int group = geom.q_heads / geom.kv_heads;
   const int qkv_ld = geom.qkv_rows();
   const bool paged = (cache.tile_to_slot != nullptr);
@@ -2593,12 +2608,12 @@ void launch_k4v4_gqa(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv
       qsa_attention_gqa_k4v4_kernel<true, true><<<grid, 256, 0, stream>>>(
           cache, q, qkv, positions, selected, counts, T, geom.q_heads, group, qkv_ld,
           geom.indexer_block, geom.indexer_top_blocks, geom.attn_output_gate, splits, part_o,
-          part_ml, out);
+          part_ml, out, sealed_end_pos);
     } else {
       qsa_attention_gqa_k4v4_kernel<true, false><<<grid, 256, 0, stream>>>(
           cache, q, qkv, positions, selected, counts, T, geom.q_heads, group, qkv_ld,
           geom.indexer_block, geom.indexer_top_blocks, geom.attn_output_gate, splits, part_o,
-          part_ml, out);
+          part_ml, out, sealed_end_pos);
     }
     qsa_attention_merge_kernel<model::KvFormat::K4V4>
         <<<static_cast<unsigned>(T * geom.q_heads), kD, 0, stream>>>(
@@ -2610,12 +2625,12 @@ void launch_k4v4_gqa(const QsaKvCache& cache, const __nv_bfloat16* q, const __nv
       qsa_attention_gqa_k4v4_kernel<false, true><<<grid, 256, 0, stream>>>(
           cache, q, qkv, positions, selected, counts, T, geom.q_heads, group, qkv_ld,
           geom.indexer_block, geom.indexer_top_blocks, geom.attn_output_gate, 1, nullptr, nullptr,
-          out);
+          out, sealed_end_pos);
     } else {
       qsa_attention_gqa_k4v4_kernel<false, false><<<grid, 256, 0, stream>>>(
           cache, q, qkv, positions, selected, counts, T, geom.q_heads, group, qkv_ld,
           geom.indexer_block, geom.indexer_top_blocks, geom.attn_output_gate, 1, nullptr, nullptr,
-          out);
+          out, sealed_end_pos);
     }
   }
   QWUNNER_CUDA_CHECK(cudaGetLastError());
@@ -2652,7 +2667,7 @@ bool try_launch_qsa_attention_tc(const QsaKvCache& cache, const __nv_bfloat16* q
                                  const std::int32_t* selected, const std::int32_t* counts,
                                  std::int32_t T, const QsaGeom& geom, __nv_bfloat16* out,
                                  cudaStream_t stream, void* workspace, std::size_t workspace_bytes,
-                                 std::int32_t first_pos) {
+                                 std::int32_t first_pos, std::int32_t sealed_end_pos) {
   if (geom.head_dim != kD || geom.kv_heads <= 0 || geom.q_heads <= 0 ||
       (geom.q_heads % geom.kv_heads) != 0) {
     return false;
@@ -2662,7 +2677,7 @@ bool try_launch_qsa_attention_tc(const QsaKvCache& cache, const __nv_bfloat16* q
   if (cache.format == model::KvFormat::K4V4) {
     if (group > 8) return false;
     launch_k4v4_gqa(cache, q, qkv, positions, selected, counts, T, geom, out, stream, workspace,
-                    workspace_bytes);
+                    workspace_bytes, sealed_end_pos);
     return true;
   }
   if (current_device_sm_tc() < 80) {

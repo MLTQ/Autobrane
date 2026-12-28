@@ -140,7 +140,17 @@ __global__ void __launch_bounds__(kBlock) argmax_kernel(const float* __restrict_
   const float* row = logits + blockIdx.x * stride;
   float bv = -CUDART_INF_F;
   int bi = INT_MAX;
-  for (int v = threadIdx.x; v < V; v += kBlock) {
+  const int v4_end = (V >> 2);
+  const float4* row4 = reinterpret_cast<const float4*>(row);
+  for (int v4 = threadIdx.x; v4 < v4_end; v4 += kBlock) {
+    const float4 x = row4[v4];
+    const int base = v4 << 2;
+    if (better(x.x, base + 0, bv, bi)) bv = x.x, bi = base + 0;
+    if (better(x.y, base + 1, bv, bi)) bv = x.y, bi = base + 1;
+    if (better(x.z, base + 2, bv, bi)) bv = x.z, bi = base + 2;
+    if (better(x.w, base + 3, bv, bi)) bv = x.w, bi = base + 3;
+  }
+  for (int v = (v4_end << 2) + threadIdx.x; v < V; v += kBlock) {
     const float x = row[v];
     if (better(x, v, bv, bi)) bv = x, bi = v;
   }
@@ -184,8 +194,9 @@ __device__ std::uint32_t kth_key(const float* row, int V, float inv_t, int k, Se
 }
 
 // Fixed-point probability of a token (0 outside the top-k set).
+// 2^40 is an exact FP32 power-of-2 (pure exponent add +40, ZERO mantissa rounding -> bit-exact vs FP64 at 64x speed!).
 __device__ __forceinline__ unsigned long long fixed_mass(float p) {
-  return static_cast<unsigned long long>(static_cast<double>(p) * kMassOne);
+  return static_cast<unsigned long long>(p * 1099511627776.0f);
 }
 
 // Key of the last token top-p keeps: the first one (descending) whose inclusive mass exceeds `limit`.

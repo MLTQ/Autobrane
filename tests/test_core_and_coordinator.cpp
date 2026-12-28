@@ -309,6 +309,20 @@ void test_vram_coordinator_and_hermes(const std::filesystem::path& tmp) {
   auto ev2 = watcher.poll_once();
   assert(ev2.has_value() && !ev2->target.has_value());
 
+  // Master-port /v1 URLs fall through to provider/model lookup (including provider: autobrane).
+  assert(coord.resolve_backend("http://127.0.0.1:8010/v1", "autobrane",
+                               "Qwen4-35B-A3B-NVFP4-Abliterated") == "qwen4");
+  assert(coord.resolve_backend("http://127.0.0.1:8010", "custom:autobrane",
+                               "deepseek-v4.1-flash") == "deepseek");
+  assert(!coord.resolve_backend("http://127.0.0.1:8010/v1", "autobrane", "nonexistent")
+              .has_value());
+  assert(!coord.resolve_backend("http://127.0.0.1:1234/v1", "local",
+                                "Qwen4-35B-A3B-NVFP4-Abliterated")
+              .has_value());
+  assert(!coord.resolve_backend("https://inference-api.nousresearch.com/v1", "nous",
+                                "nvidia/nemotron-3-super-120b-a12b")
+              .has_value());
+
   coord.unload_all("done");
   assert(coord.active_model_id().empty());
   std::cout << "[PASS] vram_coordinator_and_hermes\n";
@@ -591,8 +605,8 @@ void test_lora_http_api(const std::filesystem::path& tmp) {
   for (auto& m : cfg.models) m.legacy_port = 0;
 
   const auto hw = probe_hardware();
-  AutobraneServer srv(cfg, hw);
   std::vector<std::string> log;
+  AutobraneServer srv(cfg, hw);
   auto ink = std::make_unique<MockLoraBackend>("inkling", 64, &log);
   auto* ink_ptr = ink.get();
   auto muse = std::make_unique<MockBackend>("muse", 64, &log);
@@ -720,6 +734,411 @@ void test_lora_http_api(const std::filesystem::path& tmp) {
 
 }  // namespace
 
+void test_steering_import_export(const std::filesystem::path& tmp) {
+  const auto qw_dir = tmp / "qwunner_vectors";
+  const auto qw_state = tmp / "qwunner_state.json";
+  const auto lc_dir = tmp / "lechaton_repo" / "results" / "steering";
+  const auto lc_model_dir = tmp / "lechaton_repo" / "models" / "NemoChonk";
+  const auto lc_state = tmp / "lechaton_state.json";
+  const auto ab_qwen_dir = tmp / "autobrane_qwen4";
+  const auto ab_nemo_dir = tmp / "autobrane_nemochonk";
+  std::filesystem::create_directories(qw_dir);
+  std::filesystem::create_directories(lc_dir);
+  std::filesystem::create_directories(lc_model_dir);
+
+  // 1. Legacy runner discovery + repo-local LeChatonFat inference
+  {
+    const auto runners = SteeringStore::discover_legacy_runners({{"nemochonk", lc_model_dir}});
+    bool saw_qw = false, saw_lc = false;
+    for (const auto& r : runners) {
+      if (r.id == "qwunner") {
+        saw_qw = true;
+        assert(r.default_model == "qwen4");
+      } else if (r.id == "lechatonfat") {
+        saw_lc = true;
+        assert(r.default_model == "nemochonk");
+        assert(r.vectors_dir == lc_dir);
+      }
+    }
+    assert(saw_qw && saw_lc);
+    LegacyRunnerInfo found;
+    assert(SteeringStore::find_legacy_runner("LeChaton", found, {{"nemochonk", lc_model_dir}}));
+    assert(found.id == "lechatonfat");
+    assert(SteeringStore::find_legacy_runner("QWUNNER", found));
+    assert(found.id == "qwunner");
+  }
+
+  // 2. Seed Qwunner-style vectors (single-layer + multi-layer) and affect_state.json
+  {
+    nlohmann::json v1 = {
+        {"slug", "wistful"},
+        {"label", "Wistful"},
+        {"opposite", "Present"},
+        {"description", "Nostalgic tone"},
+        {"snr", 2.4},
+        {"strength", 0.0},
+        {"layer_start", 14},
+        {"layer_end", 28},
+        {"stream_mask", 15},
+        {"rms_distributed", false},
+        {"vector", {0.5f, -0.5f, 1.0f, -1.0f}},
+    };
+    std::ofstream(qw_dir / "wistful.json") << v1.dump();
+
+    nlohmann::json v2 = {
+        {"slug", "k_vector_gdn"},
+        {"label", "K Vector"},
+        {"opposite", "Baseline"},
+        {"snr", 0.5},
+        {"strength", 0.0},
+        {"layer_start", 22},
+        {"layer_end", 38},
+        {"stream_mask", 15},
+        {"rms_distributed", true},
+        {"vector", std::vector<float>(16, 0.25f)},
+    };
+    std::ofstream(qw_dir / "k_vector_gdn.json") << v2.dump();
+
+    nlohmann::json st = {
+        {"wistful", {{"layer_start", 18}, {"layer_end", 27}, {"stream_mask", 15}, {"strength", 0.35}}},
+    };
+    std::ofstream(qw_state) << st.dump();
+  }
+
+  SteeringStore store;
+  AffectImportOptions imp_opts;
+  imp_opts.state_path = qw_state;
+  imp_opts.include_state = true;
+  imp_opts.apply_strengths = false;
+  imp_opts.default_num_layers = 40;
+
+  const auto imp = store.import_from_path("qwen4", ab_qwen_dir, qw_dir, imp_opts);
+  assert(imp.imported_slugs.size() == 2);
+  assert(imp.skipped_slugs.empty());
+  assert(store.count("qwen4") == 2);
+  assert(std::filesystem::exists(ab_qwen_dir / "wistful.json"));
+  assert(std::filesystem::exists(ab_qwen_dir / "k_vector_gdn.json"));
+
+  // Verify affect_state.json layer bounds overlaid, while strength stayed neutral (apply_strengths=false)
+  const auto qlist = store.list_json("qwen4", true);
+  bool checked_wistful = false, checked_kv = false;
+  for (const auto& item : qlist) {
+    if (item["slug"] == "wistful") {
+      assert(item["layer_start"] == 18);
+      assert(item["layer_end"] == 27);
+      assert(item["stream_mask"] == 15);
+      assert(std::abs(item["strength"].get<double>()) < 1e-6);
+      assert(item["vector"].size() == 4);
+      checked_wistful = true;
+    } else if (item["slug"] == "k_vector_gdn") {
+      assert(item["vector"].size() == 16);
+      checked_kv = true;
+    }
+  }
+  assert(checked_wistful && checked_kv);
+
+  // 3. Re-import with overwrite=false skips existing slugs
+  imp_opts.overwrite = false;
+  const auto imp2 = store.import_from_path("qwen4", ab_qwen_dir, qw_dir, imp_opts);
+  assert(imp2.imported_slugs.empty());
+  assert(imp2.skipped_slugs.size() == 2);
+
+  // 4. Export from Autobrane to LeChatonFat dir + merge affect_state.json without clobbering unrelated keys
+  {
+    nlohmann::json existing_state = {
+        {"unrelated_affect", {{"layer_start", 10}, {"layer_end", 20}, {"stream_mask", 7}, {"strength", 0.2}}},
+    };
+    std::ofstream(lc_state) << existing_state.dump();
+  }
+  AffectExportOptions exp_opts;
+  exp_opts.slugs = {"wistful"};
+  exp_opts.state_path = lc_state;
+  exp_opts.write_state = true;
+  const auto exp = store.export_to_dir("qwen4", lc_dir, exp_opts);
+  assert(exp.exported_slugs.size() == 1);
+  assert(exp.exported_slugs[0] == "wistful");
+  assert(std::filesystem::exists(lc_dir / "wistful.json"));
+  {
+    std::ifstream ifs(lc_state);
+    const auto merged = nlohmann::json::parse(ifs);
+    assert(merged.contains("unrelated_affect"));
+    assert(merged.contains("wistful"));
+    assert(merged["wistful"]["layer_start"] == 18);
+  }
+
+  // 5. Portable bundle export + re-import roundtrip into another model bank
+  const auto bundle_path = tmp / "qwen4_bundle.json";
+  AffectExportOptions b_opts;
+  b_opts.single_file_bundle = true;
+  const auto bexp = store.export_to_file("qwen4", bundle_path, b_opts);
+  assert(bexp.exported_slugs.size() == 2);
+  assert(std::filesystem::exists(bundle_path));
+
+  AffectImportOptions b_imp;
+  const auto roundtrip = store.import_from_path("nemochonk", ab_nemo_dir, bundle_path, b_imp);
+  assert(roundtrip.imported_slugs.size() == 2);
+  assert(store.count("nemochonk") == 2);
+}
+
+void test_tool_calls_http_api(const std::filesystem::path& tmp) {
+  class MockToolBackend : public MockBackend {
+   public:
+    MockToolBackend(std::string id, int H, std::vector<std::string>* log)
+        : MockBackend(std::move(id), H, log) {}
+
+    bool stream_deltas = true;
+    std::string last_tools_json;
+    SamplingParams last_sampling;
+
+    GenerateStats generate(const Prompt& prompt, const GenerateParams& gp,
+                           const TokenCallback& on_tokens,
+                           std::atomic<bool>&) override {
+      last_tools_json = prompt.tools_json;
+      last_sampling = gp.sampling;
+      ToolCall tc;
+      tc.index = 0;
+      tc.id = "call_mock_0";
+      tc.name = "queue_clip";
+      tc.arguments = R"({"title":"Arrival","duration":12})";
+
+      if (on_tokens) {
+        TokenDelta r;
+        r.token_id = 1;
+        r.reasoning_text = "Calling queue_clip.";
+        r.is_thinking = true;
+        on_tokens(r);
+        if (stream_deltas) {
+          TokenDelta td;
+          td.token_id = 2;
+          td.tool_calls.push_back(tc);
+          on_tokens(td);
+        }
+      }
+
+      GenerateStats st;
+      st.prompt_tokens = 12;
+      st.generated_tokens = 8;
+      st.full_reasoning = "Calling queue_clip.";
+      st.full_text = "";
+      st.tool_calls.push_back(tc);
+      st.finish_reason = "tool_calls";
+      return st;
+    }
+  };
+
+  auto cfg = build_default_config();
+  cfg.host = "127.0.0.1";
+  cfg.port = 18418;
+  cfg.data_dir = tmp / "tc_data";
+  cfg.state_dir = tmp / "tc_state";
+  cfg.start_unloaded = false;
+  cfg.unload_settle_seconds = 0.0;
+  cfg.hermes.enabled = false;
+  cfg.hermes.home = tmp / "tc_hermes";
+  cfg.tap_socket = (tmp / "tc_taps.sock").string();
+  std::filesystem::create_directories(cfg.hermes.home);
+  for (auto& m : cfg.models) m.legacy_port = 0;
+
+  const auto hw = probe_hardware();
+  std::vector<std::string> log;
+  AutobraneServer srv(cfg, hw);
+  auto q4 = std::make_unique<MockToolBackend>("qwen4", 64, &log);
+  auto* q4_ptr = q4.get();
+  srv.coordinator().register_backend("qwen4", std::move(q4));
+  srv.start();
+
+  httplib::Client cli("127.0.0.1", cfg.port);
+  cli.set_connection_timeout(2, 0);
+  cli.set_read_timeout(5, 0);
+
+  // 1. Non-streaming OpenAI /v1/chat/completions
+  {
+    const nlohmann::json req = {
+        {"model", "qwen4"},
+        {"load", true},
+        {"stream", false},
+        {"messages", {{{"role", "user"}, {"content", "Queue Arrival"}}}},
+        {"tools",
+         {{{"type", "function"},
+           {"function",
+            {{"name", "queue_clip"},
+             {"description", "Queue a clip"},
+             {"parameters",
+              {{"type", "object"},
+               {"properties", {{"title", {{"type", "string"}}}}}}}}}}}},
+    };
+    auto r = cli.Post("/v1/chat/completions", req.dump(), "application/json");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["choices"].size() == 1);
+    assert(j["choices"][0]["finish_reason"] == "tool_calls");
+    assert(j["choices"][0]["message"]["content"].is_null());
+    assert(j["choices"][0]["message"]["reasoning_content"] == "Calling queue_clip.");
+    assert(j["choices"][0]["message"]["tool_calls"].is_array());
+    assert(j["choices"][0]["message"]["tool_calls"].size() == 1);
+    const auto& tc = j["choices"][0]["message"]["tool_calls"][0];
+    assert(tc["id"] == "call_mock_0");
+    assert(tc["type"] == "function");
+    assert(tc["function"]["name"] == "queue_clip");
+    assert(nlohmann::json::parse(tc["function"]["arguments"].get<std::string>())["title"] == "Arrival");
+    assert(!q4_ptr->last_tools_json.empty());
+  }
+
+  // 2. Streaming OpenAI /v1/chat/completions (both streamed-delta and fallback modes)
+  for (bool stream_deltas : {true, false}) {
+    q4_ptr->stream_deltas = stream_deltas;
+    const nlohmann::json req = {
+        {"model", "qwen4"},
+        {"load", true},
+        {"stream", true},
+        {"messages", {{{"role", "user"}, {"content", "Queue Arrival"}}}},
+        {"tools", {{{"type", "function"}, {"function", {{"name", "queue_clip"}}}}}},
+    };
+    auto r = cli.Post("/v1/chat/completions", req.dump(), "application/json");
+    assert(r && r->status == 200);
+    bool saw_tc_delta = false;
+    bool saw_finish_tool_calls = false;
+    bool saw_done = false;
+    std::istringstream iss(r->body);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.rfind("data: ", 0) != 0) continue;
+      const std::string payload = line.substr(6);
+      if (payload == "[DONE]") {
+        saw_done = true;
+        continue;
+      }
+      const auto chunk = nlohmann::json::parse(payload);
+      if (chunk.contains("choices") && !chunk["choices"].empty()) {
+        const auto& c0 = chunk["choices"][0];
+        if (c0.contains("delta") && c0["delta"].contains("tool_calls")) {
+          const auto& tc0 = c0["delta"]["tool_calls"][0];
+          assert(tc0["index"] == 0);
+          assert(tc0["id"] == "call_mock_0");
+          assert(tc0["type"] == "function");
+          assert(tc0["function"]["name"] == "queue_clip");
+          assert(nlohmann::json::parse(tc0["function"]["arguments"].get<std::string>())["duration"] == 12);
+          saw_tc_delta = true;
+        }
+        if (c0.contains("finish_reason") && c0["finish_reason"] == "tool_calls") {
+          saw_finish_tool_calls = true;
+        }
+      }
+    }
+    assert(saw_tc_delta);
+    assert(saw_finish_tool_calls);
+    assert(saw_done);
+  }
+
+  // 3. Anthropic /v1/messages with Anthropic input_schema tools -> tool_use response
+  {
+    q4_ptr->last_tools_json.clear();
+    const nlohmann::json req = {
+        {"model", "qwen4"},
+        {"load", true},
+        {"messages", {{{"role", "user"}, {"content", "Queue Arrival"}}}},
+        {"tools",
+         {{{"name", "queue_clip"},
+           {"description", "Queue a clip"},
+           {"input_schema",
+            {{"type", "object"},
+             {"properties", {{"title", {{"type", "string"}}}}}}}}}},
+    };
+    auto r = cli.Post("/v1/messages", req.dump(), "application/json");
+    assert(r && r->status == 200);
+    const auto j = nlohmann::json::parse(r->body);
+    assert(j["stop_reason"] == "tool_use");
+    bool saw_tool_use = false;
+    for (const auto& blk : j["content"]) {
+      if (blk["type"] == "tool_use") {
+        assert(blk["id"] == "call_mock_0");
+        assert(blk["name"] == "queue_clip");
+        assert(blk["input"]["title"] == "Arrival");
+        saw_tool_use = true;
+      }
+    }
+    assert(saw_tool_use);
+    const auto norm_tools = nlohmann::json::parse(q4_ptr->last_tools_json);
+    assert(norm_tools.is_array() && norm_tools[0]["type"] == "function");
+    assert(norm_tools[0]["function"]["name"] == "queue_clip");
+    assert(norm_tools[0]["function"]["parameters"]["type"] == "object");
+  }
+
+  // 4. Server-wide Dynamic Temperature override (/v1/dyn_temp) overrides API request temperatures
+  {
+    // Off by default -> respects caller temperature
+    const nlohmann::json req_off = {
+        {"model", "qwen4"},
+        {"temperature", 0.33},
+        {"messages", {{{"role", "user"}, {"content", "hi"}}}},
+    };
+    auto r0 = cli.Post("/v1/chat/completions", req_off.dump(), "application/json");
+    assert(r0 && r0->status == 200);
+    assert(!q4_ptr->last_sampling.dyn_temp);
+    assert(std::abs(q4_ptr->last_sampling.temperature - 0.33f) < 1e-4f);
+
+    // Enable server-wide Dyn Temp override via POST /v1/dyn_temp
+    const nlohmann::json dt_patch = {
+        {"enabled", true},
+        {"temperature", 0.85},
+        {"thinking_temperature", 1.05},
+        {"dyn_temp_min", 0.12},
+        {"dyn_temp_h_lo", 0.20},
+        {"dyn_temp_h_hi", 2.10},
+        {"dyn_temp_v_damp", 0.35},
+        {"dyn_temp_answer_only", true},
+        {"thermal_kick", true},
+    };
+    auto r_set = cli.Post("/v1/dyn_temp", dt_patch.dump(), "application/json");
+    assert(r_set && r_set->status == 200);
+    const auto j_set = nlohmann::json::parse(r_set->body);
+    assert(j_set["ok"] == true && j_set["enabled"] == true);
+    assert(std::filesystem::exists(cfg.state_dir / "dyn_temp.json"));
+
+    // Incoming OpenAI request tries to force temperature=0.0 and dyn_temp=false -> OVERRIDDEN!
+    const nlohmann::json req_override = {
+        {"model", "qwen4"},
+        {"temperature", 0.0},
+        {"dyn_temp", false},
+        {"messages", {{{"role", "user"}, {"content", "hi"}}}},
+    };
+    auto r1 = cli.Post("/v1/chat/completions", req_override.dump(), "application/json");
+    assert(r1 && r1->status == 200);
+    assert(q4_ptr->last_sampling.dyn_temp == true);
+    assert(std::abs(q4_ptr->last_sampling.temperature - 0.85f) < 1e-4f);
+    assert(std::abs(q4_ptr->last_sampling.thinking_temperature - 1.05f) < 1e-4f);
+    assert(std::abs(q4_ptr->last_sampling.dyn_temp_min - 0.12f) < 1e-4f);
+    assert(std::abs(q4_ptr->last_sampling.dyn_temp_h_lo - 0.20f) < 1e-4f);
+    assert(std::abs(q4_ptr->last_sampling.dyn_temp_h_hi - 2.10f) < 1e-4f);
+    assert(std::abs(q4_ptr->last_sampling.dyn_temp_v_damp - 0.35f) < 1e-4f);
+    assert(q4_ptr->last_sampling.dyn_temp_answer_only == true);
+    assert(q4_ptr->last_sampling.thermal_kick == true);
+
+    // Incoming Anthropic /v1/messages with temperature=1.4 -> ALSO OVERRIDDEN!
+    const nlohmann::json msg_override = {
+        {"model", "qwen4"},
+        {"temperature", 1.4},
+        {"messages", {{{"role", "user"}, {"content", "hi"}}}},
+    };
+    auto r2 = cli.Post("/v1/messages", msg_override.dump(), "application/json");
+    assert(r2 && r2->status == 200);
+    assert(q4_ptr->last_sampling.dyn_temp == true);
+    assert(std::abs(q4_ptr->last_sampling.temperature - 0.85f) < 1e-4f);
+
+    // Disable -> returns control to incoming request
+    auto r_off = cli.Post("/v1/dyn_temp", R"({"enabled":false})", "application/json");
+    assert(r_off && r_off->status == 200);
+    auto r3 = cli.Post("/v1/chat/completions", req_off.dump(), "application/json");
+    assert(r3 && r3->status == 200);
+    assert(!q4_ptr->last_sampling.dyn_temp);
+    assert(std::abs(q4_ptr->last_sampling.temperature - 0.33f) < 1e-4f);
+  }
+
+  srv.stop();
+  std::cout << "[PASS] tool_calls_http_api + dyn_temp_override\n";
+}
+
 int main() {
   const auto tmp = std::filesystem::temp_directory_path() / "autobrane_test_core";
   std::filesystem::remove_all(tmp);
@@ -730,7 +1149,9 @@ int main() {
   test_tiered_expert_cache(tmp);
   test_decision_api_and_auto_think();
   test_steering_store_and_space_builder(tmp);
+  test_steering_import_export(tmp);
   test_lora_http_api(tmp);
+  test_tool_calls_http_api(tmp);
   std::filesystem::remove_all(tmp);
   std::cout << "ALL CORE & COORDINATOR TESTS PASSED\n";
   return 0;

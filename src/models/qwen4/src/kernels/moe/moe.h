@@ -53,11 +53,15 @@ void moe_route_softmax(const float* logits, std::int32_t logits_stride, std::int
 void moe_up_swiglu(const __nv_bfloat16* x, const std::int32_t* idx, const MoeExpertsView& experts,
                    std::int32_t T, std::int32_t top_k, __nv_bfloat16* act_out, cudaStream_t stream);
 
-// Routed expert down-projection + weighted sum:
+// Routed expert down-projection + weighted sum (optionally fuses gated shared_expert_add when
+// `shared_out != nullptr && shared_gate_l != nullptr`):
 //   act: BF16 [T, top_k, inter], idx: int32 [T, top_k], wts: float32 [T, top_k] -> out: FP32 [T, hidden].
 void moe_down_combine(const __nv_bfloat16* act, const std::int32_t* idx, const float* wts,
                       const MoeExpertsView& experts, std::int32_t T, std::int32_t top_k,
-                      float* out, cudaStream_t stream);
+                      float* out, cudaStream_t stream,
+                      const __nv_bfloat16* shared_out = nullptr,
+                      const float* shared_gate_l = nullptr,
+                      std::int32_t shared_gate_stride = 1);
 
 // Pre-allocated workspace for CUDA-graph-capturable T=2..8 MoE expert deduplication.
 // Each unique expert activated across tokens 0..T-1 is loaded from VRAM ONCE instead of up to T times!

@@ -37,6 +37,27 @@ void linear_forward(const __nv_bfloat16* x, std::int32_t T, const LinearWeight& 
                     bool out_f32, cublasHandle_t cublas, void* dequant_ws,
                     std::size_t dequant_ws_bytes, cudaStream_t stream);
 
+// Fused GR down-projection + silu(0.25 * y) -> BF16 [T, lowrank] (eliminates gr_silu_quarter launch
+// + gr_down_f32 round-trip and fills all SMs via 4-warp K-split for T <= 8).
+void linear_gr_down_silu_quarter(const __nv_bfloat16* Xn, std::int32_t T, const LinearWeight& w_down,
+                                 float* down_f32_ws, __nv_bfloat16* r_out, cublasHandle_t cublas,
+                                 void* dequant_ws, std::size_t dequant_ws_bytes,
+                                 cudaStream_t stream);
+
+// Fused GR up-projection + sigmoid-weighted stream mix -> BF16 [T, hidden] (eliminates gr_mix launch
+// + gr_up_f32 round-trip and uses 8B uint2 loads so all 32 warp lanes stay active when K=256).
+void linear_gr_up_mix(const __nv_bfloat16* r, const __nv_bfloat16* Xn, std::int32_t T,
+                      std::int32_t hidden, std::int32_t streams, const LinearWeight& w_up,
+                      float* up_f32_ws, __nv_bfloat16* mix_out, cublasHandle_t cublas,
+                      void* dequant_ws, std::size_t dequant_ws_bytes, cudaStream_t stream);
+
+// Fused gate_up projection [2*inter, K] + SwiGLU -> BF16 [T, inter] (eliminates swiglu_packed launch
+// + mlp_gate_up round-trip and halves activation reads for T <= 8).
+void linear_gate_up_swiglu(const __nv_bfloat16* x, std::int32_t T, std::int32_t inter,
+                           const LinearWeight& w_gate_up, __nv_bfloat16* gate_up_ws,
+                           __nv_bfloat16* act_out, cublasHandle_t cublas, void* dequant_ws,
+                           std::size_t dequant_ws_bytes, cudaStream_t stream);
+
 // Load-time GPU row-wise FP8-E4M3 quantization: W_bf16 [N, K] -> (codes uint8 [N, K], scales f32 [N]).
 void quantize_bf16_to_fp8_row(const __nv_bfloat16* src, std::int32_t n, std::int32_t k,
                               std::uint8_t* codes_out, float* scales_out, cudaStream_t stream);

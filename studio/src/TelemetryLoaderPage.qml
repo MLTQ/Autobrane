@@ -27,6 +27,7 @@ Item {
     readonly property bool isLoopModel: root.modelId === "inkling" || root.modelId === "choir"
     readonly property bool supportsSpec: root.modelId === "qwen4" || root.modelId === "deepseek"
     readonly property bool supportsVision: root.modelId === "qwen4" || root.modelId === "muse"
+    readonly property bool supportsDynTemp: root.modelId === "qwen4" || root.modelId === "inkling" || root.modelId === "deepseek"
     readonly property bool configDirty: Boolean(info && info.config_dirty)
 
     // True when the server's latest live run belongs to this model tab (or when no model filter applies)
@@ -39,6 +40,7 @@ Item {
     readonly property bool liveIsStreaming: engine.liveRunId > 0 && !engine.liveFinished
 
     property bool settingsOpen: false
+    property bool dynTempOpen: false
     property bool loraOpen: false
     property string loraSelectedMode: String((info && info.lora_mode) || "runtime")
     property string loraSelectedDtype: String((info && info.lora_dtype) || "auto")
@@ -85,7 +87,9 @@ Item {
             { lbl: "32K",  val: 32768 },
             { lbl: "64K",  val: 65536 },
             { lbl: "128K", val: 131072 },
-            { lbl: "256K", val: 262144 }
+            { lbl: "256K", val: 262144 },
+            { lbl: "512K", val: 524288 },
+            { lbl: "1M",   val: 1048576 }
         ]
     }
 
@@ -94,6 +98,8 @@ Item {
         if (root.modelId === "deepseek")  return ["auto", "bf16", "fp8", "q4"]
         if (root.modelId === "inkling")   return ["auto", "bf16", "loopdelta"]
         if (root.modelId === "choir")     return ["auto", "bf16", "tq4"]
+        if (root.modelId === "cascade")   return ["auto", "bf16", "fp8", "selective"]
+        if (root.modelId === "muse")      return ["auto", "bf16", "fp8", "q4", "selective"]
         return ["auto", "bf16", "fp8", "q4"]
     }
 
@@ -432,7 +438,7 @@ Item {
                             }
                         }
 
-                        // Server API & Decision-Mode Toggle Chips (Start Unloaded / Auto-Load / Auto-Think)
+                        // Server API & Decision-Mode Toggle Chips (Start Unloaded / Auto-Load / Auto-Think / Dyn Temp)
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
@@ -454,6 +460,12 @@ Item {
                                         label: qsTr("Auto-think"),
                                         checked: engine.autoThink,
                                         tip: qsTr("0-output-token Decision probe before every turn sets continuous thinking budget (OFF / 128–4096 / ∞) via POST /v1/auto_think")
+                                    },
+                                    {
+                                        key: "dynTemp",
+                                        label: qsTr("Dyn temp"),
+                                        checked: engine.dynTemp,
+                                        tip: qsTr("Entropy-Varentropy Dynamic Temperature — when ON, overrides temperature settings from all incoming API requests (Qwen 4, Inkling, DeepSeek)")
                                     }
                                 ]
                                 delegate: StudioButton {
@@ -468,6 +480,180 @@ Item {
                                         if (modelData.key === "startUnloaded") engine.startUnloaded = !engine.startUnloaded
                                         else if (modelData.key === "autoLoad") engine.autoLoad = !engine.autoLoad
                                         else if (modelData.key === "autoThink") engine.autoThink = !engine.autoThink
+                                        else if (modelData.key === "dynTemp") engine.dynTemp = !engine.dynTemp
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Dynamic Temperature Override Strip & Collapsible Tuner
+                        Rectangle {
+                            id: dynTempStrip
+                            visible: engine.dynTemp || root.dynTempOpen
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: dtStripCol.implicitHeight + 12
+                            radius: 0
+                            color: Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.08)
+                            border.width: 1
+                            border.color: engine.dynTemp ? root.accentCol : root.borderCol
+
+                            function dtVal(key, fallback) {
+                                var cfg = engine.dynTempConfig
+                                return (cfg && cfg[key] !== undefined) ? Number(cfg[key]) : fallback
+                            }
+                            function dtBool(key, fallback) {
+                                var cfg = engine.dynTempConfig
+                                return (cfg && cfg[key] !== undefined) ? Boolean(cfg[key]) : fallback
+                            }
+                            property var pendingPatch: ({})
+                            Timer {
+                                id: dtSendTimer
+                                interval: 75; repeat: false
+                                onTriggered: {
+                                    var p = dynTempStrip.pendingPatch
+                                    dynTempStrip.pendingPatch = ({})
+                                    if (Object.keys(p).length > 0) engine.updateDynTempConfig(p, true)
+                                }
+                            }
+                            function queuePatch(key, val, immediate) {
+                                var p = Object.assign({}, pendingPatch)
+                                p[key] = val
+                                pendingPatch = p
+                                if (immediate) {
+                                    dtSendTimer.stop()
+                                    var out = pendingPatch
+                                    pendingPatch = ({})
+                                    engine.updateDynTempConfig(out, true)
+                                } else {
+                                    dtSendTimer.restart()
+                                }
+                            }
+
+                            ColumnLayout {
+                                id: dtStripCol
+                                anchors.fill: parent; anchors.margins: 6; spacing: 6
+
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    Text {
+                                        text: qsTr("DYN TEMP OVERRIDE")
+                                        font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                                        color: root.accentCol
+                                    }
+                                    Text {
+                                        text: qsTr("T %1–%2 · think %3 · H %4–%5 · V %6")
+                                                .arg(dynTempStrip.dtVal("dyn_temp_min", 0.15).toFixed(2))
+                                                .arg(dynTempStrip.dtVal("temperature", 0.70).toFixed(2))
+                                                .arg(dynTempStrip.dtVal("thinking_temperature", 0.90).toFixed(2))
+                                                .arg(dynTempStrip.dtVal("dyn_temp_h_lo", 0.15).toFixed(2))
+                                                .arg(dynTempStrip.dtVal("dyn_temp_h_hi", 1.80).toFixed(2))
+                                                .arg(dynTempStrip.dtVal("dyn_temp_v_damp", 0.20).toFixed(2))
+                                        font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                        elide: Text.ElideRight; Layout.fillWidth: true
+                                    }
+                                    Rectangle {
+                                        Layout.preferredHeight: 18; Layout.preferredWidth: dtTuneLbl.implicitWidth + 10
+                                        radius: 0; color: root.panelCol; border.width: 1
+                                        border.color: root.dynTempOpen ? root.accentCol : root.borderCol
+                                        Text {
+                                            id: dtTuneLbl; anchors.centerIn: parent
+                                            text: root.dynTempOpen ? qsTr("Hide ▴") : qsTr("Tune ▾")
+                                            font.family: "monospace"; font.pixelSize: 10; color: theme.textPrimary
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.dynTempOpen = !root.dynTempOpen
+                                        }
+                                    }
+                                }
+
+                                // Expanded Entropy-Varentropy Tuner
+                                ColumnLayout {
+                                    visible: root.dynTempOpen
+                                    Layout.fillWidth: true; spacing: 6
+
+                                    GridLayout {
+                                        Layout.fillWidth: true
+                                        columns: 3; columnSpacing: 10; rowSpacing: 5
+
+                                        Repeater {
+                                            model: [
+                                                { key: "dyn_temp_min", label: "T min", lo: 0.05, hi: 1.00, step: 0.01, def: 0.15, tip: "Low-entropy floor temperature (confident tokens cool down toward T min)" },
+                                                { key: "temperature", label: "T max", lo: 0.15, hi: 1.50, step: 0.01, def: 0.70, tip: "High-entropy answer ceiling temperature (overrides API request temperature)" },
+                                                { key: "thinking_temperature", label: "T think", lo: 0.15, hi: 1.50, step: 0.01, def: 0.90, tip: "High-entropy ceiling temperature inside <think> reasoning blocks" },
+                                                { key: "dyn_temp_h_lo", label: "H lo", lo: 0.00, hi: 1.50, step: 0.05, def: 0.15, tip: "Lower Shannon entropy threshold (nats) below which T stays at T min" },
+                                                { key: "dyn_temp_h_hi", label: "H hi", lo: 0.50, hi: 4.00, step: 0.05, def: 1.80, tip: "Upper Shannon entropy saturation (nats) where T reaches T max" },
+                                                { key: "dyn_temp_v_damp", label: "V damp", lo: 0.00, hi: 1.00, step: 0.02, def: 0.20, tip: "Varentropy heavy-tail damping (cools ambiguous heavy-tailed logit distributions)" }
+                                            ]
+                                            delegate: ColumnLayout {
+                                                id: dtCell
+                                                required property var modelData
+                                                Layout.fillWidth: true; spacing: 1
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Text { text: dtCell.modelData.label; font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                                    Item { Layout.fillWidth: true }
+                                                    Text { text: dtSl.value.toFixed(2); font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textPrimary }
+                                                }
+                                                StudioSlider {
+                                                    id: dtSl
+                                                    Layout.fillWidth: true
+                                                    from: dtCell.modelData.lo
+                                                    to: dtCell.modelData.hi
+                                                    stepSize: dtCell.modelData.step
+                                                    activeColor: root.accentCol
+                                                    needleColor: root.secondaryCol
+                                                    tipHeading: dtCell.modelData.label
+                                                    tip: dtCell.modelData.tip
+                                                    Component.onCompleted: value = dynTempStrip.dtVal(dtCell.modelData.key, dtCell.modelData.def)
+                                                    onMoved: dynTempStrip.queuePatch(dtCell.modelData.key, Number(value.toFixed(3)), false)
+                                                    onPressedChanged: if (!pressed) dynTempStrip.queuePatch(dtCell.modelData.key, Number(value.toFixed(3)), true)
+                                                    Connections {
+                                                        target: engine
+                                                        function onServerConfigChanged() {
+                                                            if (!dtSl.pressed) {
+                                                                var srvVal = dynTempStrip.dtVal(dtCell.modelData.key, dtCell.modelData.def)
+                                                                if (Math.abs(dtSl.value - srvVal) > 0.002) dtSl.value = srvVal
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 6
+                                        OptionChip {
+                                            label: qsTr("Answer only")
+                                            active: dynTempStrip.dtBool("dyn_temp_answer_only", false)
+                                            activeColor: root.secondaryCol
+                                            tip: qsTr("Keep <think> uniformly warm at T think; apply entropy-varentropy cooling only during final answer")
+                                            onClicked: engine.updateDynTempConfig({ dyn_temp_answer_only: !dynTempStrip.dtBool("dyn_temp_answer_only", false) }, false)
+                                        }
+                                        OptionChip {
+                                            label: qsTr("Thermal kick")
+                                            active: dynTempStrip.dtBool("thermal_kick", false)
+                                            activeColor: root.accentCol
+                                            tip: qsTr("Smooth repetition-pressure temperature ramp inside <think> to break reasoning loops")
+                                            onClicked: engine.updateDynTempConfig({ thermal_kick: !dynTempStrip.dtBool("thermal_kick", false) }, false)
+                                        }
+                                        Text {
+                                            visible: !root.supportsDynTemp
+                                            text: qsTr("Entropy scaling: Qwen 4 / Inkling / DeepSeek (this model uses T max)")
+                                            font.family: "monospace"; font.pixelSize: 10; color: "#f59e0b"
+                                            elide: Text.ElideRight; Layout.fillWidth: true
+                                        }
+                                        Item { visible: root.supportsDynTemp; Layout.fillWidth: true }
+                                        Rectangle {
+                                            Layout.preferredHeight: 20; Layout.preferredWidth: dtRstLbl.implicitWidth + 10
+                                            radius: 0; color: root.panelCol; border.width: 1; border.color: root.borderCol
+                                            Text { id: dtRstLbl; anchors.centerIn: parent; text: qsTr("Reset"); font.family: "monospace"; font.pixelSize: 10; color: theme.textMuted }
+                                            MouseArea {
+                                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                onClicked: engine.updateDynTempConfig({ reset: true }, false)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -892,7 +1078,7 @@ Item {
                             id: liveLoraSlider
                             objectName: "loraScaleSlider_" + root.modelId
                             Layout.fillWidth: true
-                            from: -2.0; to: 2.0; stepSize: 0.05
+                            from: -2.0; to: 2.0; stepSize: 0.01
                             value: root.loraScaleDraft
                             onMoved: {
                                 root.loraScaleDraft = value
@@ -1251,8 +1437,34 @@ Item {
                                 activeColor: root.secondaryCol
                                 onClicked: root.chatThinkEnabled = !root.chatThinkEnabled
                             }
-                            Text { visible: root.probeTab === 0; text: qsTr("T %1").arg(tempSlider.value.toFixed(2)); font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted }
-                            StudioSlider { visible: root.probeTab === 0; id: tempSlider; Layout.preferredWidth: 68; from: 0.0; to: 1.5; value: 0.7 }
+                            OptionChip {
+                                visible: root.probeTab === 0
+                                label: qsTr("Dyn T")
+                                active: engine.dynTemp
+                                activeColor: root.accentCol
+                                tip: qsTr("Entropy-Varentropy Dynamic Temperature — overrides API temperature when enabled")
+                                onClicked: engine.dynTemp = !engine.dynTemp
+                            }
+                            Text {
+                                visible: root.probeTab === 0 && !engine.dynTemp
+                                text: qsTr("T %1").arg(tempSlider.value.toFixed(2))
+                                font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
+                            }
+                            StudioSlider {
+                                visible: root.probeTab === 0 && !engine.dynTemp
+                                id: tempSlider; Layout.preferredWidth: 68; from: 0.0; to: 1.5; value: 0.7
+                            }
+                            Text {
+                                visible: root.probeTab === 0 && engine.dynTemp
+                                text: qsTr("DYN %1–%2")
+                                        .arg(dynTempStrip.dtVal("dyn_temp_min", 0.15).toFixed(2))
+                                        .arg(dynTempStrip.dtVal("temperature", 0.70).toFixed(2))
+                                font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.accentCol
+                                MouseArea {
+                                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.dynTempOpen = !root.dynTempOpen
+                                }
+                            }
 
                             // Decision type & PMI toggles (when Decision mode selected)
                             Row {
@@ -1288,7 +1500,7 @@ Item {
                                 visible: root.probeTab === 0
                                 text: engine.chatStats
                                 font.family: "monospace"; font.pixelSize: 11; color: root.secondaryCol
-                                elide: Text.ElideRight; Layout.maximumWidth: 165
+                                elide: Text.ElideRight; Layout.maximumWidth: 280
                             }
                             Text {
                                 visible: root.probeTab === 1 && engine.decisionResult.timings !== undefined
@@ -1310,15 +1522,16 @@ Item {
                                 Layout.fillWidth: true; spacing: 6
                                 Rectangle {
                                     Layout.fillWidth: true; Layout.preferredHeight: 32
-                                    radius: 0
+                                    radius: 0; clip: true
                                     color: root.cellCol; border.width: 1; border.color: promptInput.activeFocus ? root.accentCol : root.borderCol
                                     TextInput {
                                         id: promptInput
                                         anchors.fill: parent; anchors.margins: 6
+                                        clip: true
                                         text: "Briefly explain how orthogonal Procrustes aligns concept manifolds across models."
                                         font.pixelSize: 13; color: theme.textPrimary
                                         verticalAlignment: Text.AlignVCenter; selectByMouse: true
-                                        onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, root.chatThinkEnabled)
+                                        onAccepted: if (!engine.chatBusy) engine.sendChat(root.modelId, "", promptInput.text, root.chatThinkEnabled ? 4096 : 2048, tempSlider.value, root.chatThinkEnabled)
                                     }
                                 }
                                 Rectangle {
@@ -1335,7 +1548,7 @@ Item {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             if (engine.chatBusy) engine.abortChat()
-                                            else engine.sendChat(root.modelId, "", promptInput.text, 512, tempSlider.value, root.chatThinkEnabled)
+                                            else engine.sendChat(root.modelId, "", promptInput.text, root.chatThinkEnabled ? 4096 : 2048, tempSlider.value, root.chatThinkEnabled)
                                         }
                                     }
                                 }
@@ -1348,33 +1561,40 @@ Item {
                                 }
                             }
 
-                            // Merged single reasoning + response output block
+                            // Merged single reasoning + response output block (explicit Flickable contentHeight so long outputs always scroll to the very bottom)
                             Rectangle {
                                 Layout.fillWidth: true; Layout.fillHeight: true
-                                radius: 0
+                                radius: 0; clip: true
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
 
-                                ScrollView {
+                                Flickable {
+                                    id: chatOutScroll
                                     anchors.fill: parent; anchors.margins: 8
                                     clip: true
-                                    contentWidth: availableWidth
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    flickableDirection: Flickable.VerticalFlick
+                                    contentWidth: width
+                                    contentHeight: chatOutCol.implicitHeight + 16
+                                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                                    ColumnLayout {
-                                        width: parent.width
+                                    Column {
+                                        id: chatOutCol
+                                        width: Math.max(0, chatOutScroll.width - 14)
                                         spacing: 8
 
                                         Rectangle {
                                             visible: engine.chatReasoning.length > 0
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: chatReasoningColumn.implicitHeight + 14
-                                            radius: 0
+                                            width: parent.width
+                                            height: chatReasoningColumn.implicitHeight + 14
+                                            radius: 0; clip: true
                                             color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
                                             border.width: 1
                                             border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
 
-                                            ColumnLayout {
+                                            Column {
                                                 id: chatReasoningColumn
-                                                anchors.fill: parent; anchors.margins: 7; spacing: 3
+                                                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                                anchors.margins: 7; spacing: 3
                                                 Text {
                                                     text: qsTr("Reasoning")
                                                     font.family: "monospace"; font.pixelSize: 10; font.bold: true
@@ -1382,7 +1602,7 @@ Item {
                                                 }
                                                 TextEdit {
                                                     objectName: "chatReasoning_" + root.modelId
-                                                    Layout.fillWidth: true
+                                                    width: parent.width
                                                     readOnly: true; selectByMouse: true
                                                     wrapMode: TextEdit.Wrap
                                                     text: engine.chatReasoning
@@ -1393,13 +1613,15 @@ Item {
                                         }
 
                                         TextEdit {
-                                            Layout.fillWidth: true
+                                            width: parent.width
                                             readOnly: true; selectByMouse: true
                                             wrapMode: TextEdit.Wrap
                                             text: engine.chatContent.length > 0
                                                   ? engine.chatContent
                                                   : (engine.chatReasoning.length > 0
-                                                     ? qsTr("Generating the response…")
+                                                     ? (engine.chatBusy
+                                                        ? qsTr("Generating the response…")
+                                                        : qsTr("Stopped during reasoning (token limit reached — retry or disable Think)."))
                                                      : qsTr("Send a prompt to see the response and track perplexity by token."))
                                             font.pixelSize: 14
                                             color: engine.chatContent.length > 0 ? theme.textPrimary : theme.textMuted
@@ -1620,22 +1842,26 @@ Item {
                             }
                         }
 
-                        // Compact Prompt & Endpoint Banner
+                        // Compact Prompt & Endpoint Banner (single-line collapsed + clipped so multi-line prompts never overflow)
                         Rectangle {
                             Layout.fillWidth: true; Layout.preferredHeight: 32
-                            radius: 0
+                            radius: 0; clip: true
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
                             RowLayout {
                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 8
                                 Text {
                                     text: engine.liveEndpoint.length > 0 ? engine.liveEndpoint : "/v1/live/snapshot"
                                     font.family: "monospace"; font.pixelSize: 11; font.bold: true; color: root.secondaryCol
+                                    maximumLineCount: 1
                                 }
                                 Rectangle { width: 1; height: 14; color: root.borderCol }
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    verticalAlignment: Text.AlignVCenter
+                                    maximumLineCount: 1
                                     text: engine.livePromptPreview.length > 0
-                                          ? engine.livePromptPreview
+                                          ? engine.livePromptPreview.replace(/\s+/g, " ").trim()
                                           : qsTr("Listening for live completions across Studio, Hermes, and local API clients…")
                                     font.family: "monospace"; font.pixelSize: 11
                                     color: engine.livePromptPreview.length > 0 ? theme.textPrimary : theme.textMuted
@@ -1644,34 +1870,41 @@ Item {
                             }
                         }
 
-                        // Merged Live Server Reasoning + Output Stream
+                        // Merged Live Server Reasoning + Output Stream (explicit Flickable contentHeight)
                         Rectangle {
                             Layout.fillWidth: true; Layout.fillHeight: true
-                            radius: 0
+                            radius: 0; clip: true
                             color: root.cellCol; border.width: 1; border.color: root.borderCol
 
-                            ScrollView {
+                            Flickable {
+                                id: liveOutScroll
                                 anchors.fill: parent; anchors.margins: 8
                                 clip: true
-                                contentWidth: availableWidth
+                                boundsBehavior: Flickable.StopAtBounds
+                                flickableDirection: Flickable.VerticalFlick
+                                contentWidth: width
+                                contentHeight: liveOutCol.implicitHeight + 16
+                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                                ColumnLayout {
-                                    width: parent.width
+                                Column {
+                                    id: liveOutCol
+                                    width: Math.max(0, liveOutScroll.width - 14)
                                     spacing: 8
 
                                     Rectangle {
                                         visible: engine.liveReasoning.length > 0
-                                        Layout.fillWidth: true
+                                        width: parent.width
                                         objectName: "liveReasoningBox_" + root.modelId
-                                        Layout.preferredHeight: liveReasoningColumn.implicitHeight + 14
-                                        radius: 0
+                                        height: liveReasoningColumn.implicitHeight + 14
+                                        radius: 0; clip: true
                                         color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.08)
                                         border.width: 1
                                         border.color: Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.25)
 
-                                        ColumnLayout {
+                                        Column {
                                             id: liveReasoningColumn
-                                            anchors.fill: parent; anchors.margins: 7; spacing: 3
+                                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                                            anchors.margins: 7; spacing: 3
                                             Text {
                                                 text: qsTr("Reasoning")
                                                 font.family: "monospace"; font.pixelSize: 10; font.bold: true
@@ -1679,7 +1912,7 @@ Item {
                                             }
                                             TextEdit {
                                                 objectName: "liveReasoning_" + root.modelId
-                                                Layout.fillWidth: true
+                                                width: parent.width
                                                 readOnly: true; selectByMouse: true
                                                 wrapMode: TextEdit.Wrap
                                                 text: engine.liveReasoning
@@ -1690,14 +1923,16 @@ Item {
                                     }
 
                                     TextEdit {
-                                        Layout.fillWidth: true
+                                        width: parent.width
                                         readOnly: true; selectByMouse: true
                                         wrapMode: TextEdit.Wrap
                                         objectName: "liveAnswer_" + root.modelId
                                         text: engine.liveContent.length > 0
                                               ? engine.liveContent
                                               : (engine.liveReasoning.length > 0
-                                                 ? qsTr("Generating the response…")
+                                                 ? (root.liveIsStreaming
+                                                    ? qsTr("Generating the response…")
+                                                    : qsTr("Reasoning ended without final answer (token limit reached)."))
                                                  : qsTr("Waiting for a response from any connected client."))
                                         font.pixelSize: 14
                                         color: engine.liveContent.length > 0 ? theme.textPrimary : theme.textMuted

@@ -47,13 +47,21 @@ __device__ __forceinline__ double warp_sum_d(double v) {
   return v;
 }
 
+__device__ __forceinline__ float warp_sum_f(float v) {
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+  return v;
+}
+
 __global__ void __launch_bounds__(1024)
     argmax_f32_kernel(const float* __restrict__ logits, int vocab,
                       std::int32_t* __restrict__ out_id) {
+  const int r = static_cast<int>(blockIdx.x);
+  const float* row = logits + static_cast<std::int64_t>(r) * vocab;
   float best_v = -1e30f;
   int best_i = 0;
   const int vec_n = vocab >> 2;
-  const float4* vptr = reinterpret_cast<const float4*>(logits);
+  const float4* vptr = reinterpret_cast<const float4*>(row);
   for (int vi = threadIdx.x; vi < vec_n; vi += blockDim.x) {
     const float4 v = vptr[vi];
     const int base = vi << 2;
@@ -63,7 +71,7 @@ __global__ void __launch_bounds__(1024)
     if (v.w > best_v) { best_v = v.w; best_i = base + 3; }
   }
   for (int i = (vec_n << 2) + threadIdx.x; i < vocab; i += blockDim.x) {
-    const float v = logits[i];
+    const float v = row[i];
     if (v > best_v) {
       best_v = v;
       best_i = i;
@@ -95,7 +103,7 @@ __global__ void __launch_bounds__(1024)
         bi = oi;
       }
     }
-    if (threadIdx.x == 0) *out_id = bi;
+    if (threadIdx.x == 0) out_id[r] = bi;
   }
 }
 
@@ -196,24 +204,24 @@ __global__ void __launch_bounds__(256)
     if (threadIdx.x == 0) smx[0] = v;
   }
   __syncthreads();
-  const double m = static_cast<double>(smx[0]);
-
-  double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+  const float mf = smx[0];
+  float s0 = 0.f, s1 = 0.f, s2 = 0.f;
   for (int i = lo + threadIdx.x; i < hi; i += blockDim.x) {
-    const double d = static_cast<double>(row[i]) - m;
-    const double w = exp(d);
+    const float d = row[i] - mf;
+    const float w = __expf(d);
+    const float wd = w * d;
     s0 += w;
-    s1 += w * d;
-    s2 += w * d * d;
+    s1 += wd;
+    s2 = fmaf(wd, d, s2);
   }
-  s0 = warp_sum_d(s0);
-  s1 = warp_sum_d(s1);
-  s2 = warp_sum_d(s2);
+  s0 = warp_sum_f(s0);
+  s1 = warp_sum_f(s1);
+  s2 = warp_sum_f(s2);
   __shared__ double ss0[8], ss1[8], ss2[8];
   if ((threadIdx.x & 31) == 0) {
-    ss0[threadIdx.x >> 5] = s0;
-    ss1[threadIdx.x >> 5] = s1;
-    ss2[threadIdx.x >> 5] = s2;
+    ss0[threadIdx.x >> 5] = static_cast<double>(s0);
+    ss1[threadIdx.x >> 5] = static_cast<double>(s1);
+    ss2[threadIdx.x >> 5] = static_cast<double>(s2);
   }
   __syncthreads();
   if (threadIdx.x == 0) {
@@ -224,8 +232,18 @@ __global__ void __launch_bounds__(256)
       t1 += ss1[w];
       t2 += ss2[w];
     }
-    parts[r * kStatParts + part] = StatPart{m, t0, t1, t2};
+    parts[r * kStatParts + part] = StatPart{static_cast<double>(mf), t0, t1, t2};
   }
+}
+
+__global__ void fill_flat_eff_temp_kernel(const RowThermalSpec* __restrict__ specs, int T,
+                                          float* __restrict__ eff_temp_out,
+                                          float* __restrict__ ent_out) {
+  const int r = static_cast<int>(threadIdx.x);
+  if (r >= T) return;
+  const RowThermalSpec spec = specs[r];
+  eff_temp_out[r] = (spec.t_base > 0.f) ? fmaxf(0.05f, spec.t_base + fmaxf(0.f, spec.rep_boost)) : 0.f;
+  if (ent_out) ent_out[r] = 0.f;
 }
 
 __global__ void __launch_bounds__(128)
@@ -846,6 +864,13 @@ void argmax_f32(const float* logits, std::int32_t vocab, std::int32_t* out_id, c
   QWUNNER_CUDA_CHECK(cudaGetLastError());
 }
 
+void argmax_f32_batch(const float* logits, std::int32_t T, std::int32_t vocab,
+                      std::int32_t* out_ids, cudaStream_t stream) {
+  if (T <= 0) return;
+  argmax_f32_kernel<<<static_cast<unsigned int>(T), 1024, 0, stream>>>(logits, vocab, out_ids);
+  QWUNNER_CUDA_CHECK(cudaGetLastError());
+}
+
 void apply_logit_bias_f32(float* logits, std::int32_t T, std::int32_t vocab,
                           const std::int32_t* ids, const float* biases,
                           const std::int32_t* count_dev, std::int32_t max_rules,
@@ -907,8 +932,15 @@ void gpu_sample_or_verify_f32(float* logits, std::int32_t T, std::int32_t vocab,
       out_eff_temp_dev ? out_eff_temp_dev : reinterpret_cast<float*>(base_u8 + parts_b);
   float* ent_buf = reinterpret_cast<float*>(base_u8 + parts_b + eff_b);
 
-  dyn_temp_stats_f32(logits, T, vocab, specs_dev, dyn_cfg, parts, eff_t, nullptr, ent_buf, nullptr,
-                     nullptr, stream);
+  const bool need_dyn_stats =
+      dyn_cfg.enabled || (dyn_cfg.think_anneal > 0.f && dyn_cfg.close_think_id >= 0) ||
+      (spec_relaxed_tau > 0.f);
+  if (need_dyn_stats) {
+    dyn_temp_stats_f32(logits, T, vocab, specs_dev, dyn_cfg, parts, eff_t, nullptr, ent_buf, nullptr,
+                       nullptr, stream);
+  } else {
+    fill_flat_eff_temp_kernel<<<1, 32, 0, stream>>>(specs_dev, T, eff_t, ent_buf);
+  }
   gpu_topk_topp_sample_or_verify_kernel<<<static_cast<unsigned int>(T), 1024, 0, stream>>>(
       logits, T, vocab, eff_t, ent_buf, top_p, top_k, draft_ids_dev, rng_seed, spec_relaxed_tau,
       spec_relaxed_entropy, out_tokens_dev, out_accepted_dev);

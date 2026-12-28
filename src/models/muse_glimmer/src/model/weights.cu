@@ -96,7 +96,9 @@ void* ModelWeights::alloc_gpu(std::size_t bytes) {
 void* ModelWeights::alloc_host(std::size_t bytes) {
   if (bytes == 0) return nullptr;
   void* ptr = nullptr;
-  MASK_CUDA_CHECK(cudaHostAlloc(&ptr, bytes, cudaHostAllocDefault));
+  // Allocate as UVA device-mapped pinned memory so GPU embed gather kernels can read rows
+  // zero-copy over PCIe (~2 us for 16 rows, 0 B VRAM!), unlocking single-graph spec rounds!
+  MASK_CUDA_CHECK(cudaHostAlloc(&ptr, bytes, cudaHostAllocMapped));
   host_allocs_.push_back(ptr);
   host_bytes_ += bytes;
   return ptr;
@@ -112,12 +114,14 @@ void ModelWeights::release() {
   host_allocs_.clear();
   gpu_bytes_ = 0;
   host_bytes_ = 0;
+  embed_dev_mapped_ = false;
   w4a8_packed_ = false;
   layers_.clear();
   vision_ = VisionWeights{};
   dflash2_ = DFlash2Weights{};
   final_norm_ = nullptr;
   embed_tokens_ = {};
+  embed_tokens_dev_ = {};
   lm_head_ = {};
   lm_head_mma_ = {};
 }
@@ -362,16 +366,35 @@ void ModelWeights::load(const CheckpointManifest& manifest, bool embed_on_cpu, b
     m.n_rt = total_rows / 16;
     m.n_groups = K / 256;
     m.split = std::clamp(split, 1, std::min(m.n_groups, kernels::kMaxSplitK));
-    m.local_k_warps = (m.split == 1) ? local_k_warps : 1;
+    m.local_k_warps = local_k_warps;
     return m;
   };
 
   embed_tokens_ = load_quant_matrix(main_pool, "model.language_model.embed_tokens", embed_on_cpu_);
+  embed_dev_mapped_ = false;
+  embed_tokens_dev_ = embed_tokens_;
+  if (embed_on_cpu_ && embed_tokens_.format == kernels::WeightFormat::FRAC_Q4_256 &&
+      embed_tokens_.weight != nullptr && embed_tokens_.scale != nullptr &&
+      embed_tokens_.offset != nullptr) {
+    int can_map = 0;
+    if (cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, device_id_) == cudaSuccess &&
+        can_map != 0) {
+      void *dw = nullptr, *ds = nullptr, *dof = nullptr;
+      if (cudaHostGetDevicePointer(&dw, const_cast<void*>(embed_tokens_.weight), 0) == cudaSuccess &&
+          cudaHostGetDevicePointer(&ds, const_cast<void*>(embed_tokens_.scale), 0) == cudaSuccess &&
+          cudaHostGetDevicePointer(&dof, const_cast<void*>(embed_tokens_.offset), 0) == cudaSuccess) {
+        embed_tokens_dev_.weight = dw;
+        embed_tokens_dev_.scale = ds;
+        embed_tokens_dev_.offset = dof;
+        embed_dev_mapped_ = true;
+      }
+    }
+  }
   final_norm_ = load_bf16(main_pool, "model.language_model.norm.weight");
 
   if (pack_w4a8) {
     w4a8_packed_ = true;
-    // Default split=1 everywhere with CTA-local K-parallelism (local_k_warps=4..8) -> ZERO split-K DRAM scratch!
+    // CTA-local K-parallelism (split=1, local_k_warps=4..8) avoids 176 MB/round split-K partial traffic!
     const int sp_qkvg = env_split_or("MASK_SPLIT_QKVG", 1);
     const int sp_o = env_split_or("MASK_SPLIT_O", 1);
     const int sp_gu = env_split_or("MASK_SPLIT_GU", 1);
@@ -392,11 +415,13 @@ void ModelWeights::load(const CheckpointManifest& manifest, bool embed_on_cpu, b
           main_pool,
           {pfx + ".self_attn.q_proj", pfx + ".self_attn.k_proj",
            pfx + ".self_attn.v_proj", pfx + ".self_attn.gate_proj"},
-          sp_qkvg, /*local_k_warps=*/4);
-      lw.o_mma = pack_stacked_mma(main_pool, {pfx + ".self_attn.o_proj"}, sp_o, /*local_k_warps=*/4);
+          sp_qkvg, /*local_k_warps=*/(sp_qkvg >= 4 ? 2 : 4));
+      lw.o_mma = pack_stacked_mma(
+          main_pool, {pfx + ".self_attn.o_proj"}, sp_o, /*local_k_warps=*/(sp_o >= 4 ? 2 : 4));
       lw.gu_mma = pack_stacked_mma(
           main_pool, {pfx + ".mlp.gate_proj", pfx + ".mlp.up_proj"}, sp_gu, /*local_k_warps=*/1);
-      lw.down_mma = pack_stacked_mma(main_pool, {pfx + ".mlp.down_proj"}, sp_dn, /*local_k_warps=*/8);
+      lw.down_mma = pack_stacked_mma(
+          main_pool, {pfx + ".mlp.down_proj"}, sp_dn, /*local_k_warps=*/(sp_dn >= 4 ? 2 : 8));
     }
   } else {
     w4a8_packed_ = false;

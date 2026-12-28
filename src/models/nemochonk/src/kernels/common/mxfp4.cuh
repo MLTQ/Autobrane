@@ -136,6 +136,16 @@ static constexpr std::size_t kMxfp4ActSlotBytes = 4096ULL * sizeof(float);  // 1
 static constexpr std::size_t kMxfp4ActLoOff = 4096ULL;
 static constexpr std::size_t kMxfp4ActScaleOff = 8192ULL;
 
+__device__ __forceinline__ std::uint32_t mx4_ldg_stream_u32(const std::uint32_t* ptr) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+  std::uint32_t v;
+  asm volatile("ld.global.nc.L1::no_allocate.L2::256B.u32 %0, [%1];" : "=r"(v) : "l"(ptr));
+  return v;
+#else
+  return __ldg(ptr);
+#endif
+}
+
 __device__ __forceinline__ void mxfp4_w1_load4_768(
     const std::uint8_t* __restrict__ wb, const std::uint8_t* __restrict__ sb,
     int r0, int lane, std::uint32_t (&wv)[4][3], std::uint32_t (&ev)[4][3]) {
@@ -145,8 +155,8 @@ __device__ __forceinline__ void mxfp4_w1_load4_768(
     const std::size_t rs = static_cast<std::size_t>(r0 + j) * 24ULL;
 #pragma unroll
     for (int it = 0; it < 3; ++it) {
-      wv[j][it] = *reinterpret_cast<const std::uint32_t*>(wb + rw + it * 128 + lane * 4);
-      ev[j][it] = sb[rs + it * 8 + (lane >> 2)];
+      wv[j][it] = mx4_ldg_stream_u32(reinterpret_cast<const std::uint32_t*>(wb + rw + it * 128 + lane * 4));
+      ev[j][it] = __ldg(sb + rs + it * 8 + (lane >> 2));
     }
   }
 }
@@ -162,8 +172,8 @@ __device__ __forceinline__ void mxfp4_w2_load_half_4096(
 #pragma unroll
     for (int u = 0; u < 8; ++u) {
       const int it = i0 + u;
-      wv[j][u] = *reinterpret_cast<const std::uint32_t*>(wb + rw + it * 128 + lane * 4);
-      ev[j][u] = sb[rs + it * 8 + (lane >> 2)];
+      wv[j][u] = mx4_ldg_stream_u32(reinterpret_cast<const std::uint32_t*>(wb + rw + it * 128 + lane * 4));
+      ev[j][u] = __ldg(sb + rs + it * 8 + (lane >> 2));
     }
   }
 }

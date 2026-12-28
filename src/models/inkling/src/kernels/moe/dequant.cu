@@ -22,6 +22,38 @@ __constant__ float kE2M1[16] = {0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, -0.f, -
 __constant__ float4 kVQ2_f4[256];
 __constant__ float kOQ3_f[8] = {-1.0f, -0.618f, -0.353f, -0.114f, 0.114f, 0.353f, 0.618f, 1.0f};
 
+__device__ __forceinline__ float2 e2m1_byte_to_f2(uint8_t byte) {
+  constexpr uint32_t kLutLo = 0x3E3C3800u;  // 0.0, 0.5, 1.0, 1.5 high bytes in FP16
+  constexpr uint32_t kLutHi = 0x46444240u;  // 2.0, 3.0, 4.0, 6.0 high bytes in FP16
+  const uint32_t n0 = byte & 0xFu;
+  const uint32_t n1 = (byte >> 4) & 0xFu;
+  const uint32_t m0 = n0 & 7u;
+  const uint32_t m1 = n1 & 7u;
+  const uint32_t hb0 = __byte_perm((m0 < 4u) ? kLutLo : kLutHi, 0u, m0 & 3u);
+  const uint32_t hb1 = __byte_perm((m1 < 4u) ? kLutLo : kLutHi, 0u, m1 & 3u);
+  const uint32_t h0 = ((hb0 & 0xFFu) << 8) | ((n0 & 8u) << 12);
+  const uint32_t h1 = ((hb1 & 0xFFu) << 8) | ((n1 & 8u) << 12);
+  const uint32_t packed = h0 | (h1 << 16);
+  return __half22float2(*reinterpret_cast<const __half2*>(&packed));
+}
+
+__device__ __forceinline__ float2 fp8x2_e4m3_to_f2(uint16_t raw2) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+  uint32_t h2;
+  asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h2) : "h"(raw2));
+  return __half22float2(*reinterpret_cast<const __half2*>(&h2));
+#else
+  __nv_fp8x2_storage_t st = raw2;
+  return static_cast<float2>(*reinterpret_cast<const __nv_fp8x2_e4m3*>(&st));
+#endif
+}
+
+__device__ __forceinline__ float ue8m0_to_f32_exact(uint8_t e) {
+  if (e == 255u) return 0.0f;
+  if (e == 0u) return __uint_as_float(0x00400000u);  // 2^-127 exact subnormal
+  return __uint_as_float(static_cast<uint32_t>(e) << 23);
+}
+
 __global__ void dequant_nvfp4(const uint8_t* __restrict__ codes, const __nv_fp8_e4m3* __restrict__ scales,
                               const float* __restrict__ factor, const int32_t* __restrict__ experts,
                               __nv_bfloat16* __restrict__ out, int64_t blocks_per_expert, int64_t total) {
@@ -30,20 +62,21 @@ __global__ void dequant_nvfp4(const uint8_t* __restrict__ codes, const __nv_fp8_
     int64_t slot = b / blocks_per_expert, within = b % blocks_per_expert;
     int64_t e = experts[slot];
     int64_t src = e * blocks_per_expert + within;
-    // the reference forms e2m1 * block_scale, then multiplies by the expert factor (both FP32)
+    // Register-only PRMT E2M1 unpack (eliminates 16-way __constant__ bank serialization),
+    // exact reference order: (e2m1 * block_scale) * factor -> BF16.
     const float scale = float(scales[src]), f = factor[e];
     uint2 c = *reinterpret_cast<const uint2*>(codes + src * 8);
     uint32_t w[2] = {c.x, c.y};
-    __align__(16) __nv_bfloat16 v[16];
+    __align__(16) __nv_bfloat162 v2[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
-        uint32_t byte = (w[i / 4] >> (8 * (i % 4))) & 0xFF;
-        v[2 * i] = __float2bfloat16((kE2M1[byte & 0xF] * scale) * f);
-        v[2 * i + 1] = __float2bfloat16((kE2M1[byte >> 4] * scale) * f);
+        uint8_t byte = static_cast<uint8_t>((w[i >> 2] >> (8 * (i & 3))) & 0xFFu);
+        float2 q = e2m1_byte_to_f2(byte);
+        v2[i] = __floats2bfloat162_rn((q.x * scale) * f, (q.y * scale) * f);
     }
     uint4* dst = reinterpret_cast<uint4*>(out + (slot * blocks_per_expert + within) * 16);
-    dst[0] = reinterpret_cast<uint4*>(v)[0];
-    dst[1] = reinterpret_cast<uint4*>(v)[1];
+    dst[0] = reinterpret_cast<uint4*>(v2)[0];
+    dst[1] = reinterpret_cast<uint4*>(v2)[1];
 }
 
 __global__ void dequant_mxfp8(const __nv_fp8_e4m3* __restrict__ codes, const uint8_t* __restrict__ scales,
@@ -53,24 +86,34 @@ __global__ void dequant_mxfp8(const __nv_fp8_e4m3* __restrict__ codes, const uin
     if (b >= total) return;
     int64_t slot = b / blocks_per_expert, within = b % blocks_per_expert;
     int64_t src = experts[slot] * blocks_per_expert + within;
-    float s = exp2f(float(scales[src]) - 127.f);
+    const float s = ue8m0_to_f32_exact(scales[src]);
     const uint4* c = reinterpret_cast<const uint4*>(codes + src * 32);
     uint4* dst = reinterpret_cast<uint4*>(out + (slot * blocks_per_expert + within) * 32);
 #pragma unroll
     for (int q = 0; q < 2; ++q) {
         uint4 raw = c[q];
-        const __nv_fp8_e4m3* f = reinterpret_cast<const __nv_fp8_e4m3*>(&raw);
-        __align__(16) __nv_bfloat16 v[16];
+        const uint32_t ws[4] = {raw.x, raw.y, raw.z, raw.w};
+        __align__(16) __nv_bfloat162 v2[8];
 #pragma unroll
-        for (int i = 0; i < 16; ++i) v[i] = __float2bfloat16(float(f[i]) * s);
-        dst[2 * q] = reinterpret_cast<uint4*>(v)[0];
-        dst[2 * q + 1] = reinterpret_cast<uint4*>(v)[1];
+        for (int i = 0; i < 4; ++i) {
+            const float2 lo = fp8x2_e4m3_to_f2(static_cast<uint16_t>(ws[i] & 0xFFFFu));
+            const float2 hi = fp8x2_e4m3_to_f2(static_cast<uint16_t>(ws[i] >> 16));
+            v2[2 * i + 0] = __floats2bfloat162_rn(lo.x * s, lo.y * s);
+            v2[2 * i + 1] = __floats2bfloat162_rn(hi.x * s, hi.y * s);
+        }
+        dst[2 * q] = reinterpret_cast<uint4*>(v2)[0];
+        dst[2 * q + 1] = reinterpret_cast<uint4*>(v2)[1];
     }
 }
 
 __global__ void dequant_vq2(const uint8_t* __restrict__ codes, const __nv_fp8_e4m3* __restrict__ scales,
                             const float* __restrict__ factor, const int32_t* __restrict__ experts,
                             __nv_bfloat16* __restrict__ out, int64_t blocks_per_expert, int64_t total) {
+    // Stage 4 KiB VQ2 codebook into SMEM once per block (eliminates 32-way __constant__ bank serialization!).
+    __shared__ float4 s_vq2[256];
+    if (threadIdx.x < 256) s_vq2[threadIdx.x] = kVQ2_f4[threadIdx.x];
+    __syncthreads();
+
     int64_t b = blockIdx.x * (int64_t)blockDim.x + threadIdx.x;
     if (b >= total) return;
     int64_t slot = b / blocks_per_expert, within = b % blocks_per_expert;
@@ -78,23 +121,26 @@ __global__ void dequant_vq2(const uint8_t* __restrict__ codes, const __nv_fp8_e4
     int64_t src = e * blocks_per_expert + within;
     const float sf = float(scales[src]) * factor[e];
     const uint32_t w4 = *reinterpret_cast<const uint32_t*>(codes + src * 4);
-    __align__(16) __nv_bfloat16 v[16];
+    __align__(16) __nv_bfloat162 v2[8];
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
-        const float4 q = kVQ2_f4[(w4 >> (8 * i)) & 0xFFu];
-        v[4 * i + 0] = __float2bfloat16(q.x * sf);
-        v[4 * i + 1] = __float2bfloat16(q.y * sf);
-        v[4 * i + 2] = __float2bfloat16(q.z * sf);
-        v[4 * i + 3] = __float2bfloat16(q.w * sf);
+        const float4 q = s_vq2[(w4 >> (8 * i)) & 0xFFu];
+        v2[2 * i + 0] = __floats2bfloat162_rn(q.x * sf, q.y * sf);
+        v2[2 * i + 1] = __floats2bfloat162_rn(q.z * sf, q.w * sf);
     }
     uint4* dst = reinterpret_cast<uint4*>(out + (slot * blocks_per_expert + within) * 16);
-    dst[0] = reinterpret_cast<uint4*>(v)[0];
-    dst[1] = reinterpret_cast<uint4*>(v)[1];
+    dst[0] = reinterpret_cast<uint4*>(v2)[0];
+    dst[1] = reinterpret_cast<uint4*>(v2)[1];
 }
 
 __global__ void dequant_oq3(const uint8_t* __restrict__ codes, const __nv_fp8_e4m3* __restrict__ scales,
                             const float* __restrict__ factor, const int32_t* __restrict__ experts,
                             __nv_bfloat16* __restrict__ out, int64_t blocks_per_expert, int64_t total) {
+    // Load 8-entry OQ3 codebook into SMEM once per block (eliminates 8-way __constant__ serialization!).
+    __shared__ float s_oq3[8];
+    if (threadIdx.x < 8) s_oq3[threadIdx.x] = kOQ3_f[threadIdx.x];
+    __syncthreads();
+
     int64_t b = blockIdx.x * (int64_t)blockDim.x + threadIdx.x;
     if (b >= total) return;
     int64_t slot = b / blocks_per_expert, within = b % blocks_per_expert;
@@ -110,7 +156,7 @@ __global__ void dequant_oq3(const uint8_t* __restrict__ codes, const __nv_fp8_e4
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const uint32_t q = ((lo0 >> (2 * i)) & 3u) | (((hi >> i) & 1u) << 2);
-        v0[i] = __float2bfloat16(kOQ3_f[q] * sf0);
+        v0[i] = __float2bfloat16(s_oq3[q] * sf0);
     }
     dst[0] = reinterpret_cast<uint4*>(v0)[0];
     dst[1] = reinterpret_cast<uint4*>(v0)[1];
@@ -118,7 +164,7 @@ __global__ void dequant_oq3(const uint8_t* __restrict__ codes, const __nv_fp8_e4
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const uint32_t q = ((lo1 >> (2 * i)) & 3u) | (((hi >> (16 + i)) & 1u) << 2);
-        v1[i] = __float2bfloat16(kOQ3_f[q] * sf1);
+        v1[i] = __float2bfloat16(s_oq3[q] * sf1);
     }
     dst[2] = reinterpret_cast<uint4*>(v1)[0];
     dst[3] = reinterpret_cast<uint4*>(v1)[1];

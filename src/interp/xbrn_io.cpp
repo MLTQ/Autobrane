@@ -59,23 +59,61 @@ std::vector<uint8_t> b64_decode(const std::string& in) {
   return out;
 }
 
-std::string encode_u8_fidelity_b64(const std::vector<float>& fid) {
-  std::vector<uint8_t> bytes(fid.size(), 0);
-  for (std::size_t i = 0; i < fid.size(); ++i) {
-    const float clamped = std::isfinite(fid[i]) ? std::clamp(fid[i], 0.0f, 1.0f) : 0.0f;
-    bytes[i] = static_cast<uint8_t>(std::clamp<long>(std::lround(clamped * 255.0f), 0L, 255L));
+std::string encode_u8_range_b64(const std::vector<float>& vals, float lo, float hi) {
+  std::vector<uint8_t> bytes(vals.size(), 0);
+  const float inv = 1.0f / std::max(hi - lo, 1e-6f);
+  for (std::size_t i = 0; i < vals.size(); ++i) {
+    const float clamped = std::isfinite(vals[i]) ? std::clamp(vals[i], lo, hi) : lo;
+    const float u = (clamped - lo) * inv;
+    bytes[i] = static_cast<uint8_t>(std::clamp<long>(std::lround(u * 255.0f), 0L, 255L));
   }
   return b64_encode(bytes.data(), bytes.size());
 }
 
-std::vector<float> decode_u8_fidelity_b64(const std::string& b64, std::size_t expected_len) {
+std::vector<float> decode_u8_range_b64(const std::string& b64, std::size_t expected_len,
+                                       float lo, float hi) {
   const auto bytes = b64_decode(b64);
   if (expected_len > 0 && bytes.size() != expected_len) return {};
   std::vector<float> out(bytes.size());
+  const float span = hi - lo;
   for (std::size_t i = 0; i < bytes.size(); ++i) {
-    out[i] = static_cast<float>(bytes[i]) / 255.0f;
+    out[i] = lo + (static_cast<float>(bytes[i]) / 255.0f) * span;
   }
   return out;
+}
+
+std::string encode_i16_unit_b64(const std::vector<float>& vals) {
+  std::vector<uint8_t> bytes(vals.size() * 2, 0);
+  for (std::size_t i = 0; i < vals.size(); ++i) {
+    const float clamped = std::isfinite(vals[i]) ? std::clamp(vals[i], -1.0f, 1.0f) : 0.0f;
+    const int16_t q = static_cast<int16_t>(std::clamp<long>(std::lround(clamped * 32767.0f), -32767L, 32767L));
+    bytes[2 * i] = static_cast<uint8_t>(q & 0xFF);
+    bytes[2 * i + 1] = static_cast<uint8_t>((static_cast<uint16_t>(q) >> 8) & 0xFF);
+  }
+  return b64_encode(bytes.data(), bytes.size());
+}
+
+std::vector<float> decode_i16_unit_b64(const std::string& b64, std::size_t expected_len) {
+  const auto bytes = b64_decode(b64);
+  if (bytes.size() % 2 != 0) return {};
+  const std::size_t n = bytes.size() / 2;
+  if (expected_len > 0 && n != expected_len) return {};
+  std::vector<float> out(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const uint16_t raw = static_cast<uint16_t>(bytes[2 * i]) |
+                         (static_cast<uint16_t>(bytes[2 * i + 1]) << 8);
+    const int16_t q = static_cast<int16_t>(raw);
+    out[i] = std::clamp(static_cast<float>(q) / 32767.0f, -1.0f, 1.0f);
+  }
+  return out;
+}
+
+std::string encode_u8_fidelity_b64(const std::vector<float>& fid) {
+  return encode_u8_range_b64(fid, 0.0f, 1.0f);
+}
+
+std::vector<float> decode_u8_fidelity_b64(const std::string& b64, std::size_t expected_len) {
+  return decode_u8_range_b64(b64, expected_len, 0.0f, 1.0f);
 }
 
 template <typename T>
@@ -219,6 +257,39 @@ XbrnV1Pack load_xbrn_v1(const std::filesystem::path& path) {
       p.layout_fidelity_wide =
           decode_u8_fidelity_b64(meta["layout_fidelity_wide_u8_b64"].get<std::string>(), C);
     }
+    p.brane_kind = meta.value("brane_kind", "static_anchor");
+    p.mean_mating_honesty = meta.value("mean_mating_honesty", -1.0f);
+    p.mean_anti_echo_lift = meta.value("mean_anti_echo_lift", 0.0f);
+    p.mean_sheaf_gluing = meta.value("mean_sheaf_gluing", 0.0f);
+    p.mean_op_xeno_alignment = meta.value("mean_op_xeno_alignment", 0.0f);
+    if (meta.contains("mating_honesty_u8_b64") && meta["mating_honesty_u8_b64"].is_string()) {
+      p.mating_honesty =
+          decode_u8_range_b64(meta["mating_honesty_u8_b64"].get<std::string>(), C, 0.0f, 1.0f);
+    }
+    if (meta.contains("anti_echo_u8_b64") && meta["anti_echo_u8_b64"].is_string()) {
+      p.anti_echo_lift =
+          decode_u8_range_b64(meta["anti_echo_u8_b64"].get<std::string>(), C, 0.0f, 2.0f);
+    }
+    if (meta.contains("sheaf_gluing_u8_b64") && meta["sheaf_gluing_u8_b64"].is_string()) {
+      p.sheaf_gluing =
+          decode_u8_range_b64(meta["sheaf_gluing_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+    }
+    if (meta.contains("op_xeno_u8_b64") && meta["op_xeno_u8_b64"].is_string()) {
+      p.op_xeno_alignment =
+          decode_u8_range_b64(meta["op_xeno_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+    }
+    if (meta.contains("rel_tri_u8_b64") && meta["rel_tri_u8_b64"].is_string()) {
+      p.rel_tri_invariance =
+          decode_u8_range_b64(meta["rel_tri_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+    }
+    if (meta.contains("sheaf_ghost_lon_i16_b64") && meta["sheaf_ghost_lon_i16_b64"].is_string()) {
+      p.sheaf_ghost_lon =
+          decode_i16_unit_b64(meta["sheaf_ghost_lon_i16_b64"].get<std::string>(), C);
+    }
+    if (meta.contains("sheaf_ghost_lat_i16_b64") && meta["sheaf_ghost_lat_i16_b64"].is_string()) {
+      p.sheaf_ghost_lat =
+          decode_i16_unit_b64(meta["sheaf_ghost_lat_i16_b64"].get<std::string>(), C);
+    }
   }
   if (p.tap_labels.size() != T) {
     p.tap_labels.clear();
@@ -261,7 +332,32 @@ void save_xbrn_v1(const XbrnV1Pack& p, const std::filesystem::path& path) {
   meta["mean_layout_fidelity_wide"] = p.mean_layout_fidelity_wide;
   meta["variance_captured"] = p.variance_captured;
   meta["effective_rank"] = p.effective_rank;
-  const std::string meta_str = meta.dump();
+  if (!p.brane_kind.empty()) meta["brane_kind"] = p.brane_kind;
+  if (p.mating_honesty.size() == static_cast<std::size_t>(p.concept_count) && p.concept_count > 0) {
+    meta["mating_honesty_u8_b64"] = encode_u8_range_b64(p.mating_honesty, 0.0f, 1.0f);
+    meta["mean_mating_honesty"] = p.mean_mating_honesty;
+    meta["mean_anti_echo_lift"] = p.mean_anti_echo_lift;
+    meta["mean_sheaf_gluing"] = p.mean_sheaf_gluing;
+    meta["mean_op_xeno_alignment"] = p.mean_op_xeno_alignment;
+  }
+  if (p.anti_echo_lift.size() == static_cast<std::size_t>(p.concept_count) && p.concept_count > 0) {
+    meta["anti_echo_u8_b64"] = encode_u8_range_b64(p.anti_echo_lift, 0.0f, 2.0f);
+  }
+  if (p.sheaf_gluing.size() == static_cast<std::size_t>(p.concept_count) && p.concept_count > 0) {
+    meta["sheaf_gluing_u8_b64"] = encode_u8_range_b64(p.sheaf_gluing, -1.0f, 1.0f);
+  }
+  if (p.op_xeno_alignment.size() == static_cast<std::size_t>(p.concept_count) && p.concept_count > 0) {
+    meta["op_xeno_u8_b64"] = encode_u8_range_b64(p.op_xeno_alignment, -1.0f, 1.0f);
+  }
+  if (p.rel_tri_invariance.size() == static_cast<std::size_t>(p.concept_count) && p.concept_count > 0) {
+    meta["rel_tri_u8_b64"] = encode_u8_range_b64(p.rel_tri_invariance, -1.0f, 1.0f);
+  }
+  if (p.sheaf_ghost_lon.size() == static_cast<std::size_t>(p.concept_count) &&
+      p.sheaf_ghost_lat.size() == static_cast<std::size_t>(p.concept_count) && p.concept_count > 0) {
+    meta["sheaf_ghost_lon_i16_b64"] = encode_i16_unit_b64(p.sheaf_ghost_lon);
+    meta["sheaf_ghost_lat_i16_b64"] = encode_i16_unit_b64(p.sheaf_ghost_lat);
+  }
+  const std::string meta_str = meta.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
   const auto tmp = path.string() + ".tmp";
   {
@@ -350,6 +446,39 @@ XbrnV2Bundle load_xbrn_v2(const std::filesystem::path& path) {
     b.layout_fidelity_wide =
         decode_u8_fidelity_b64(meta["layout_fidelity_wide_u8_b64"].get<std::string>(), C);
   }
+  b.brane_kind = meta.value("brane_kind", "static_anchor");
+  b.mean_mating_honesty = meta.value("mean_mating_honesty", -1.0f);
+  b.mean_anti_echo_lift = meta.value("mean_anti_echo_lift", 0.0f);
+  b.mean_sheaf_gluing = meta.value("mean_sheaf_gluing", 0.0f);
+  b.mean_op_xeno_alignment = meta.value("mean_op_xeno_alignment", 0.0f);
+  if (meta.contains("mating_honesty_u8_b64") && meta["mating_honesty_u8_b64"].is_string()) {
+    b.mating_honesty =
+        decode_u8_range_b64(meta["mating_honesty_u8_b64"].get<std::string>(), C, 0.0f, 1.0f);
+  }
+  if (meta.contains("anti_echo_u8_b64") && meta["anti_echo_u8_b64"].is_string()) {
+    b.anti_echo_lift =
+        decode_u8_range_b64(meta["anti_echo_u8_b64"].get<std::string>(), C, 0.0f, 2.0f);
+  }
+  if (meta.contains("sheaf_gluing_u8_b64") && meta["sheaf_gluing_u8_b64"].is_string()) {
+    b.sheaf_gluing =
+        decode_u8_range_b64(meta["sheaf_gluing_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+  }
+  if (meta.contains("op_xeno_u8_b64") && meta["op_xeno_u8_b64"].is_string()) {
+    b.op_xeno_alignment =
+        decode_u8_range_b64(meta["op_xeno_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+  }
+  if (meta.contains("rel_tri_u8_b64") && meta["rel_tri_u8_b64"].is_string()) {
+    b.rel_tri_invariance =
+        decode_u8_range_b64(meta["rel_tri_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+  }
+  if (meta.contains("sheaf_ghost_lon_i16_b64") && meta["sheaf_ghost_lon_i16_b64"].is_string()) {
+    b.sheaf_ghost_lon =
+        decode_i16_unit_b64(meta["sheaf_ghost_lon_i16_b64"].get<std::string>(), C);
+  }
+  if (meta.contains("sheaf_ghost_lat_i16_b64") && meta["sheaf_ghost_lat_i16_b64"].is_string()) {
+    b.sheaf_ghost_lat =
+        decode_i16_unit_b64(meta["sheaf_ghost_lat_i16_b64"].get<std::string>(), C);
+  }
 
   read_vec(ifs, b.lon, C);
   read_vec(ifs, b.lat, C);
@@ -373,6 +502,38 @@ XbrnV2Bundle load_xbrn_v2(const std::filesystem::path& path) {
     mm.consensus_cka = jm.value("consensus_cka", 0.0f);
     mm.variance_captured = jm.value("variance_captured", 0.0f);
     mm.effective_rank = jm.value("effective_rank", 0.0f);
+    mm.mean_mating_honesty = jm.value("mean_mating_honesty", -1.0f);
+    mm.mean_anti_echo_lift = jm.value("mean_anti_echo_lift", 0.0f);
+    mm.mean_sheaf_gluing = jm.value("mean_sheaf_gluing", 0.0f);
+    mm.mean_op_xeno_alignment = jm.value("mean_op_xeno_alignment", 0.0f);
+    if (jm.contains("mating_honesty_u8_b64") && jm["mating_honesty_u8_b64"].is_string()) {
+      mm.mating_honesty =
+          decode_u8_range_b64(jm["mating_honesty_u8_b64"].get<std::string>(), C, 0.0f, 1.0f);
+    }
+    if (jm.contains("anti_echo_u8_b64") && jm["anti_echo_u8_b64"].is_string()) {
+      mm.anti_echo_lift =
+          decode_u8_range_b64(jm["anti_echo_u8_b64"].get<std::string>(), C, 0.0f, 2.0f);
+    }
+    if (jm.contains("sheaf_gluing_u8_b64") && jm["sheaf_gluing_u8_b64"].is_string()) {
+      mm.sheaf_gluing =
+          decode_u8_range_b64(jm["sheaf_gluing_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+    }
+    if (jm.contains("op_xeno_u8_b64") && jm["op_xeno_u8_b64"].is_string()) {
+      mm.op_xeno_alignment =
+          decode_u8_range_b64(jm["op_xeno_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+    }
+    if (jm.contains("rel_tri_u8_b64") && jm["rel_tri_u8_b64"].is_string()) {
+      mm.rel_tri_invariance =
+          decode_u8_range_b64(jm["rel_tri_u8_b64"].get<std::string>(), C, -1.0f, 1.0f);
+    }
+    if (jm.contains("sheaf_ghost_lon_i16_b64") && jm["sheaf_ghost_lon_i16_b64"].is_string()) {
+      mm.sheaf_ghost_lon =
+          decode_i16_unit_b64(jm["sheaf_ghost_lon_i16_b64"].get<std::string>(), C);
+    }
+    if (jm.contains("sheaf_ghost_lat_i16_b64") && jm["sheaf_ghost_lat_i16_b64"].is_string()) {
+      mm.sheaf_ghost_lat =
+          decode_i16_unit_b64(jm["sheaf_ghost_lat_i16_b64"].get<std::string>(), C);
+    }
     if (jm.contains("tap_labels")) {
       for (const auto& tl : jm["tap_labels"]) mm.tap_labels.push_back(tl.get<std::string>());
     }
@@ -415,9 +576,34 @@ void save_xbrn_v2(const XbrnV2Bundle& b, const std::filesystem::path& path) {
   }
   meta["mean_layout_fidelity"] = b.mean_layout_fidelity;
   meta["mean_layout_fidelity_wide"] = b.mean_layout_fidelity_wide;
+  if (!b.brane_kind.empty()) meta["brane_kind"] = b.brane_kind;
+  if (b.mating_honesty.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+    meta["mating_honesty_u8_b64"] = encode_u8_range_b64(b.mating_honesty, 0.0f, 1.0f);
+    meta["mean_mating_honesty"] = b.mean_mating_honesty;
+    meta["mean_anti_echo_lift"] = b.mean_anti_echo_lift;
+    meta["mean_sheaf_gluing"] = b.mean_sheaf_gluing;
+    meta["mean_op_xeno_alignment"] = b.mean_op_xeno_alignment;
+  }
+  if (b.anti_echo_lift.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+    meta["anti_echo_u8_b64"] = encode_u8_range_b64(b.anti_echo_lift, 0.0f, 2.0f);
+  }
+  if (b.sheaf_gluing.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+    meta["sheaf_gluing_u8_b64"] = encode_u8_range_b64(b.sheaf_gluing, -1.0f, 1.0f);
+  }
+  if (b.op_xeno_alignment.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+    meta["op_xeno_u8_b64"] = encode_u8_range_b64(b.op_xeno_alignment, -1.0f, 1.0f);
+  }
+  if (b.rel_tri_invariance.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+    meta["rel_tri_u8_b64"] = encode_u8_range_b64(b.rel_tri_invariance, -1.0f, 1.0f);
+  }
+  if (b.sheaf_ghost_lon.size() == static_cast<std::size_t>(b.concept_count) &&
+      b.sheaf_ghost_lat.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+    meta["sheaf_ghost_lon_i16_b64"] = encode_i16_unit_b64(b.sheaf_ghost_lon);
+    meta["sheaf_ghost_lat_i16_b64"] = encode_i16_unit_b64(b.sheaf_ghost_lat);
+  }
   meta["members"] = nlohmann::json::array();
   for (const auto& mm : b.members) {
-    meta["members"].push_back({
+    nlohmann::json jm = {
         {"model_id", mm.model_id},
         {"display_name", mm.display_name},
         {"theme_hex", mm.theme_hex},
@@ -429,9 +615,34 @@ void save_xbrn_v2(const XbrnV2Bundle& b, const std::filesystem::path& path) {
         {"variance_captured", mm.variance_captured},
         {"effective_rank", mm.effective_rank},
         {"tap_labels", mm.tap_labels},
-    });
+    };
+    if (mm.mating_honesty.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+      jm["mating_honesty_u8_b64"] = encode_u8_range_b64(mm.mating_honesty, 0.0f, 1.0f);
+      jm["mean_mating_honesty"] = mm.mean_mating_honesty;
+      jm["mean_anti_echo_lift"] = mm.mean_anti_echo_lift;
+      jm["mean_sheaf_gluing"] = mm.mean_sheaf_gluing;
+      jm["mean_op_xeno_alignment"] = mm.mean_op_xeno_alignment;
+    }
+    if (mm.anti_echo_lift.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+      jm["anti_echo_u8_b64"] = encode_u8_range_b64(mm.anti_echo_lift, 0.0f, 2.0f);
+    }
+    if (mm.sheaf_gluing.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+      jm["sheaf_gluing_u8_b64"] = encode_u8_range_b64(mm.sheaf_gluing, -1.0f, 1.0f);
+    }
+    if (mm.op_xeno_alignment.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+      jm["op_xeno_u8_b64"] = encode_u8_range_b64(mm.op_xeno_alignment, -1.0f, 1.0f);
+    }
+    if (mm.rel_tri_invariance.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+      jm["rel_tri_u8_b64"] = encode_u8_range_b64(mm.rel_tri_invariance, -1.0f, 1.0f);
+    }
+    if (mm.sheaf_ghost_lon.size() == static_cast<std::size_t>(b.concept_count) &&
+        mm.sheaf_ghost_lat.size() == static_cast<std::size_t>(b.concept_count) && b.concept_count > 0) {
+      jm["sheaf_ghost_lon_i16_b64"] = encode_i16_unit_b64(mm.sheaf_ghost_lon);
+      jm["sheaf_ghost_lat_i16_b64"] = encode_i16_unit_b64(mm.sheaf_ghost_lat);
+    }
+    meta["members"].push_back(std::move(jm));
   }
-  const std::string meta_str = meta.dump();
+  const std::string meta_str = meta.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 
   const auto tmp = path.string() + ".tmp";
   {

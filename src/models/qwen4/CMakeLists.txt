@@ -21,6 +21,7 @@ endif()
 add_library(autobrane_qwen4_sidecar_kernels STATIC
   src/kernels/qsa/qsa.cu
   src/kernels/qsa/qsa_slab.cu
+  src/kernels/qsa/qsa_mflash.cu
   src/kernels/qsa/qsa_tc_attn.cu
   src/kernels/sidecar/sidecar.cu
 )
@@ -30,7 +31,8 @@ set_target_properties(autobrane_qwen4_sidecar_kernels PROPERTIES
   CUDA_ARCHITECTURES "${_qwen4_sidecar_archs}"
 )
 target_compile_options(autobrane_qwen4_sidecar_kernels PRIVATE
-  $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr>
+  $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr --extra-device-vectorization>
+  $<$<COMPILE_LANGUAGE:CXX>:-march=native>
 )
 target_compile_definitions(autobrane_qwen4_sidecar_kernels PRIVATE ${_qwen4_sm_defs})
 target_include_directories(autobrane_qwen4_sidecar_kernels PRIVATE
@@ -88,7 +90,8 @@ set_target_properties(autobrane_qwen4_runtime PROPERTIES
   CUDA_RESOLVE_DEVICE_SYMBOLS OFF
 )
 target_compile_options(autobrane_qwen4_runtime PRIVATE
-  $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr>
+  $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo --expt-relaxed-constexpr --extra-device-vectorization>
+  $<$<COMPILE_LANGUAGE:CXX>:-march=native>
 )
 target_compile_definitions(autobrane_qwen4_runtime PRIVATE ${_qwen4_sm_defs})
 target_include_directories(autobrane_qwen4_runtime PRIVATE

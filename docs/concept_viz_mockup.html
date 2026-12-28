@@ -1,0 +1,3208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Autobrane — Beyond Branes: Interactive Concept Representation Mockup Studio</title>
+<style>
+  :root {
+    --ground: #08090D;
+    --panel: #0E1017;
+    --cell: #141722;
+    --well: #06070B;
+    --border: #222738;
+    --border-strong: #39425E;
+    --text: #F1F5F9;
+    --muted: #8B95B0;
+    --accent: #A855F7;
+    --cyan: #38BDF8;
+    --amber: #F59E0B;
+    --emerald: #10B981;
+    --crimson: #F43F5E;
+    --indigo: #818CF8;
+    --inv-bg: #F1F5F9;
+    --inv-fg: #08090D;
+  }
+  body.daylight {
+    --ground: #ECEAE3;
+    --panel: #F5F3EE;
+    --cell: #EAE7DF;
+    --well: #DFDDD5;
+    --border: #C9C5B9;
+    --border-strong: #78756C;
+    --text: #161618;
+    --muted: #5C5B54;
+    --accent: #7C3AED;
+    --cyan: #0284C7;
+    --amber: #D97706;
+    --emerald: #059669;
+    --crimson: #E11D48;
+    --indigo: #4338CA;
+    --inv-bg: #161618;
+    --inv-fg: #F5F3EE;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--ground);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+  .mono { font-family: ui-monospace, "JetBrains Mono", "Fira Code", SFMono-Regular, Menlo, monospace; }
+
+  /* Top Architectural Bar (Autobrane 0px corner aesthetic) */
+  header {
+    height: 44px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 12px;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+  }
+  .brand-bar { width: 3px; height: 18px; background: var(--accent); }
+  .brand-sub { color: var(--muted); font-weight: 500; font-size: 11px; letter-spacing: 0.4px; }
+  .vdiv { width: 1px; height: 20px; background: var(--border); }
+
+  .tabs { display: flex; height: 100%; gap: 1px; overflow-x: auto; }
+  .tab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 10px;
+    cursor: pointer;
+    letter-spacing: 0.35px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
+  }
+  .tab:hover { color: var(--text); background: rgba(168,85,247,0.06); }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  .tab-num {
+    font-size: 10px;
+    padding: 1px 4px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .tab.active .tab-num {
+    background: var(--inv-bg);
+    color: var(--inv-fg);
+    border-color: var(--inv-bg);
+  }
+
+  .spacer { flex: 1; }
+
+  .btn {
+    background: var(--cell);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    letter-spacing: 0.3px;
+    transition: border-color 0.12s, background 0.12s, color 0.12s;
+  }
+  .btn:hover { border-color: var(--border-strong); }
+  .btn.active { background: var(--inv-bg); color: var(--inv-fg); border-color: var(--inv-bg); }
+  .btn.amber { border-color: var(--amber); color: var(--amber); }
+  .btn.amber.active, .btn.amber:hover { background: var(--amber); color: #08090D; }
+  .btn.crimson { border-color: var(--crimson); color: var(--crimson); }
+  .btn.crimson.active { background: var(--crimson); color: #fff; }
+  .seg { display: inline-flex; }
+  .seg .btn + .btn { margin-left: -1px; }
+
+  /* Workspace */
+  main { flex: 1; display: flex; min-height: 0; position: relative; }
+  .stage {
+    flex: 1;
+    position: relative;
+    background: var(--well);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .toolbar {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    z-index: 5;
+  }
+  .tlabel {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .canvas-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    min-height: 0;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+  .bottom-hud {
+    height: 28px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--muted);
+    gap: 12px;
+  }
+  .simd-pill {
+    color: var(--amber);
+    font-weight: 700;
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+
+  /* Right Architectural Inspector */
+  aside {
+    width: 332px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 10px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .card {
+    background: var(--cell);
+    border: 1px solid var(--border);
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    position: relative;
+  }
+  .card.stripe-accent { border-left: 3px solid var(--accent); }
+  .card.stripe-amber { border-left: 3px solid var(--amber); }
+  .card.stripe-cyan { border-left: 3px solid var(--cyan); }
+  .card.stripe-crimson { border-left: 3px solid var(--crimson); }
+  .card-h {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .card-title { font-size: 13.5px; font-weight: 700; line-height: 1.25; }
+  .card-copy { font-size: 11px; color: var(--muted); line-height: 1.45; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .stat {
+    background: var(--ground);
+    border: 1px solid var(--border);
+    padding: 5px 7px;
+  }
+  .stat-k { font-size: 9px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .stat-v { font-size: 13px; font-weight: 700; margin-top: 2px; }
+
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 10.5px;
+    color: var(--muted);
+  }
+  .slider-row input[type=range] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  .slider-val { color: var(--text); font-weight: 700; min-width: 38px; text-align: right; }
+
+  .tok-list { display: flex; flex-direction: column; gap: 4px; }
+  .tok-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .tok-bar-bg { flex: 1; height: 6px; background: var(--ground); border: 1px solid var(--border); }
+  .tok-bar { height: 100%; background: var(--amber); }
+
+  .barcode { display: flex; flex-direction: column; gap: 4px; }
+  .b-row { display: flex; align-items: center; gap: 6px; font-size: 10px; }
+  .b-track { flex: 1; height: 8px; background: var(--ground); border: 1px solid var(--border); position: relative; }
+  .b-seg { position: absolute; top: 1px; bottom: 1px; }
+
+  .legend-row { display: flex; flex-wrap: wrap; gap: 8px; font-size: 10px; color: var(--muted); }
+  .leg { display: flex; align-items: center; gap: 4px; }
+  .dot { width: 7px; height: 7px; display: inline-block; }
+
+  .callout {
+    position: absolute;
+    pointer-events: none;
+    background: var(--panel);
+    border: 1px solid var(--amber);
+    padding: 7px 9px;
+    font-size: 10.5px;
+    max-width: 260px;
+    z-index: 20;
+    display: none;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+  }
+  .callout-title { font-weight: 700; color: var(--text); margin-bottom: 3px; }
+  .callout-meta { color: var(--muted); line-height: 1.4; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-bar"></div>
+    <span>AUTOBRANE</span>
+    <span class="brand-sub mono">CONCEPT VIZ PROTOTYPE · SIMD SUPER-SELFIE</span>
+  </div>
+  <div class="vdiv"></div>
+  <div class="tabs">
+    <button class="tab active" data-tab="mapper">
+      <span class="tab-num mono">01</span><span>Mapper Reeb</span>
+    </button>
+    <button class="tab" data-tab="phase">
+      <span class="tab-num mono">02</span><span>Phase Portrait</span>
+    </button>
+    <button class="tab" data-tab="sankey">
+      <span class="tab-num mono">03</span><span>Sankey River</span>
+    </button>
+    <button class="tab" data-tab="poincare">
+      <span class="tab-num mono">04</span><span>Poincaré Disk</span>
+    </button>
+    <button class="tab" data-tab="spectro">
+      <span class="tab-num mono">05</span><span>Spectroscopy</span>
+    </button>
+    <button class="tab" data-tab="chord">
+      <span class="tab-num mono">06</span><span>Tension Web</span>
+    </button>
+  </div>
+  <div class="spacer"></div>
+  <span class="mono" style="font-size:10px;color:var(--emerald);white-space:nowrap">● 6-MODE PROTOTYPE</span>
+  <button class="btn mono" id="themeBtn">Daylight</button>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="toolbar" id="toolbar"></div>
+    <div class="canvas-wrap">
+      <canvas id="cv"></canvas>
+      <div class="callout mono" id="callout"></div>
+    </div>
+    <div class="bottom-hud mono">
+      <span id="hudLeft">—</span>
+      <span class="simd-pill" id="hudRight">⚡ SIMD Super-SelfIE · 2.4 ms · 10,800 pos/s</span>
+    </div>
+  </section>
+  <aside id="sidebar"></aside>
+</main>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// AUTOBRANE "BEYOND BRANES" INTERACTIVE PROTOTYPE STUDIO
+//   01. Mapper Reeb Graph (Topological Skeleton + Persistent Homology + SIMD Super-SelfIE)
+//   02. Jacobian Phase Portrait (Attractor Basins, FTLE Separatrix Ridges & Live Steering Shift)
+//   03. Sankey Circuit River (Layer-by-Layer Composition, Inhibitory Vetoes & Click-to-Knockout)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const toolbar = document.getElementById('toolbar');
+const sidebar = document.getElementById('sidebar');
+const callout = document.getElementById('callout');
+const hudLeft = document.getElementById('hudLeft');
+const hudRight = document.getElementById('hudRight');
+
+let activeTab = 'mapper';
+let isLight = false;
+let W = 900, H = 600, DPR = Math.min(window.devicePixelRatio || 1, 2);
+let mouse = { x: -999, y: -999, down: false };
+let animT = 0;
+
+function css(v) { return getComputedStyle(document.body).getPropertyValue(v).trim(); }
+function resize() {
+  const r = cv.parentElement.getBoundingClientRect();
+  W = Math.max(300, r.width);
+  H = Math.max(240, r.height);
+  cv.width = Math.round(W * DPR);
+  cv.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+document.getElementById('themeBtn').addEventListener('click', () => {
+  isLight = !isLight;
+  document.body.classList.toggle('daylight', isLight);
+  document.getElementById('themeBtn').textContent = isLight ? 'Obsidian' : 'Daylight';
+});
+
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeTab = btn.dataset.tab;
+    callout.style.display = 'none';
+    buildTabUI();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// TAB 1: DENSE MAPPER REEB GRAPH (12.4K CONCEPTS -> SIMPLICIAL MESH + 4-PANEL SMALL MULTIPLES
+//        + IN-CONTEXT EMERGENCE & HIDDEN NON-TOKEN ξ⊥ + POINCARÉ DRILL-DOWN)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function() {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function buildDenseMapperGraph() {
+  const rand = mulberry32(40902026);
+  const nodes = [];
+  const edges = [];
+
+  // 5 major pretrained manifold regions + 2 emergent in-context bridges (hidden ξ⊥ + Autobrane handle)
+  // Layout mirrors the unmistakable multi-flare simplicial skeleton of Nielson et al. TDA Mapper!
+  const regions = [
+    {
+      key: 'geom', name: 'Differential Geometry & Manifolds', short: 'Manifold Geometry',
+      col: '#38BDF8', poincareTree: 'autobrane',
+      // Upper-left flare (from fork at 0.25,0.48 out to 0.08,0.16)
+      p0: [0.26, 0.46], p1: [0.09, 0.16], spread: 0.055, count: 24,
+      weightBase: 0.86, ctxBase: 0.78, xiBase: 0.24, deltaBase: -0.05,
+      tokPool: ['manifold','geodesic','tangent','Gram','Riemannian','whitening','curvature','atlas']
+    },
+    {
+      key: 'mech', name: 'Mech-Interp & Residual Circuits', short: 'Mech-Interp',
+      col: '#A855F7', poincareTree: 'autobrane',
+      // Lower-left flare (from fork at 0.25,0.52 out to 0.11,0.85)
+      p0: [0.26, 0.54], p1: [0.11, 0.84], spread: 0.055, count: 24,
+      weightBase: 0.82, ctxBase: 0.85, xiBase: 0.34, deltaBase: -0.14,
+      tokPool: ['residual','attention','Jacobian','Super-SelfIE','circuit','attractor','SAE','direction']
+    },
+    {
+      key: 'spine', name: 'Linear Representation Spine', short: 'Rep. Spine',
+      col: '#10B981', poincareTree: 'physics',
+      // Central dense simplicial trunk (0.27,0.50 -> 0.68,0.48)
+      p0: [0.27, 0.50], p1: [0.68, 0.47], spread: 0.068, count: 44,
+      weightBase: 0.90, ctxBase: 0.58, xiBase: 0.28, deltaBase: 0.01,
+      tokPool: ['cosine','embedding','subspace','eigenmode','polytope','superposition','projection','spectral']
+    },
+    {
+      key: 'carto', name: '3D Cartography & Elevation Fields', short: '3D Cartography',
+      col: '#F59E0B', poincareTree: 'autobrane',
+      // Upper-right flare (0.68,0.45 -> 0.91,0.22)
+      p0: [0.68, 0.44], p1: [0.91, 0.21], spread: 0.050, count: 22,
+      weightBase: 0.79, ctxBase: 0.74, xiBase: 0.26, deltaBase: 0.06,
+      tokPool: ['terrain','elevation','contour','horizon','globe','shader','heightmap','flight']
+    },
+    {
+      key: 'dbrane', name: 'String D-Branes (Lexical Decoy)', short: 'String D-Branes',
+      col: '#F43F5E', poincareTree: 'physics',
+      // Lower-right flare (0.68,0.52 -> 0.91,0.78)
+      p0: [0.68, 0.53], p1: [0.91, 0.78], spread: 0.048, count: 20,
+      weightBase: 0.84, ctxBase: 0.14, xiBase: 0.12, deltaBase: 0.17,
+      tokPool: ['D-brane','string','Calabi-Yau','worldvolume','membrane','tension','bulk','M-theory']
+    }
+  ];
+
+  // Generate dense pretrained simplicial clusters
+  for (const reg of regions) {
+    for (let i = 0; i < reg.count; i++) {
+      const t = (i + 0.5) / reg.count;
+      const jitterT = (rand() - 0.5) * 0.05;
+      const u = Math.max(0.02, Math.min(0.98, t + jitterT));
+      const bx = reg.p0[0] + (reg.p1[0] - reg.p0[0]) * u;
+      const by = reg.p0[1] + (reg.p1[1] - reg.p0[1]) * u;
+      const dx = reg.p1[0] - reg.p0[0], dy = reg.p1[1] - reg.p0[1];
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len;
+      const perp = (rand() - 0.5) * 2.0 * reg.spread * (0.7 + 0.5 * Math.sin(u * Math.PI));
+      const x = Math.max(0.04, Math.min(0.96, bx + nx * perp));
+      const y = Math.max(0.06, Math.min(0.94, by + ny * perp));
+      const pop = Math.round(45 + rand() * 145);
+      const t0 = reg.tokPool[Math.floor(rand() * reg.tokPool.length)];
+      const t1 = reg.tokPool[(Math.floor(rand() * (reg.tokPool.length - 1)) + 1) % reg.tokPool.length];
+      const t2 = reg.tokPool[(Math.floor(rand() * (reg.tokPool.length - 2)) + 2) % reg.tokPool.length];
+      const p0 = 0.42 + rand() * 0.24;
+      const p1 = 0.18 + rand() * 0.12;
+      const p2 = 0.08 + rand() * 0.08;
+      nodes.push({
+        id: nodes.length,
+        x, y,
+        r: 3.8 + Math.sqrt(pop) * 0.34,
+        pop,
+        region: reg.key,
+        dom: reg.short,
+        col: reg.col,
+        poincareTree: reg.poincareTree,
+        isEmergent: false,
+        isXi: false,
+        birthCtx: 0,
+        weightDensity: Math.max(0.18, Math.min(1.0, reg.weightBase * (0.68 + 0.42 * rand()))),
+        ctxAct: Math.max(0.04, Math.min(1.0, reg.ctxBase * (0.55 + 0.55 * rand()))),
+        hiddenXi: Math.max(0.04, Math.min(0.96, reg.xiBase * (0.6 + 0.65 * rand()))),
+        delta: Math.max(-0.28, Math.min(0.28, reg.deltaBase + (rand() - 0.5) * 0.10)),
+        oob: Math.max(0.08, Math.min(0.95, reg.xiBase * (0.7 + 0.5 * rand()))),
+        label: `${reg.short} #${i + 1}`,
+        toks: [[t0, p0], [t1, p1], [t2, p2]]
+      });
+    }
+  }
+
+  // Generate 22 EMERGENT IN-CONTEXT BRIDGE CLUSTERS (zero weight density, huge hidden ξ⊥ mass!)
+  // Bridge 1: Hidden pre-lexical arc stitching Manifold Geometry <-> 3D Cartography along the top
+  // Bridge 2: Emergent "Autobrane" handle stitching Mech-Interp <-> Geometry <-> Cartography
+  const emergentSpecs = [
+    // Top hidden ξ⊥ arc (Geom -> Carto): appears early at ctx 4..10, almost zero direct token match!
+    ...Array.from({ length: 12 }, (_, i) => {
+      const u = (i + 1) / 13;
+      const x = 0.16 + u * 0.68 + (rand() - 0.5) * 0.025;
+      const y = 0.23 - Math.sin(u * Math.PI) * 0.12 + (rand() - 0.5) * 0.028;
+      return {
+        x, y, birthCtx: 3.5 + u * 6.5, isXi: true,
+        region: 'hidden_xi', dom: 'Hidden ξ⊥ Bridge', col: '#E879F9', poincareTree: 'autobrane',
+        weightDensity: 0.03 + rand() * 0.07,
+        ctxAct: 0.78 + rand() * 0.20,
+        hiddenXi: 0.80 + rand() * 0.17,
+        delta: -0.18 - rand() * 0.08,
+        label: `ξ⊥ Hidden Bridge #${i + 1}`,
+        toks: [['(no single token · ξ⊥)', 0.64 + rand() * 0.16], ['surface', 0.12], ['geometry', 0.09], ['map', 0.06]]
+      };
+    }),
+    // Lower emergent "Autobrane" synthesis arc (Mech-Interp -> Carto via central confluence): ctx 7..16
+    ...Array.from({ length: 10 }, (_, i) => {
+      const u = (i + 1) / 11;
+      const x = 0.20 + u * 0.58 + (rand() - 0.5) * 0.028;
+      const y = 0.72 + Math.sin(u * Math.PI) * 0.09 - u * 0.28 + (rand() - 0.5) * 0.025;
+      const isCore = i >= 3 && i <= 6;
+      return {
+        x, y, birthCtx: 7.0 + Math.abs(u - 0.5) * 11.0, isXi: !isCore,
+        region: 'autobrane_handle', dom: isCore ? 'Emergent: Autobrane' : 'Emergent Synthesis ξ',
+        col: isCore ? '#34D399' : '#E879F9', poincareTree: 'autobrane',
+        weightDensity: 0.04 + rand() * 0.09,
+        ctxAct: 0.84 + rand() * 0.15,
+        hiddenXi: isCore ? (0.58 + rand() * 0.16) : (0.76 + rand() * 0.18),
+        delta: isCore ? (-0.22 + rand() * 0.06) : (-0.15 + rand() * 0.08),
+        label: isCore ? `Autobrane Handle #${i + 1}` : `ξ Synthesis Cluster #${i + 1}`,
+        toks: isCore
+          ? [['Autobrane (ctx-bound)', 0.41], ['(hidden ξ⊥)', 0.34], ['brane', 0.13], ['manifold', 0.08]]
+          : [['(sub-lexical ξ⊥)', 0.59], ['unwrapped', 0.15], ['cosine', 0.11], ['probe', 0.08]]
+      };
+    })
+  ];
+
+  for (const sp of emergentSpecs) {
+    const pop = Math.round(32 + rand() * 88);
+    nodes.push({
+      id: nodes.length,
+      x: sp.x, y: sp.y,
+      r: 4.2 + Math.sqrt(pop) * 0.34,
+      pop,
+      region: sp.region,
+      dom: sp.dom,
+      col: sp.col,
+      poincareTree: sp.poincareTree,
+      isEmergent: true,
+      isXi: sp.isXi,
+      birthCtx: sp.birthCtx,
+      weightDensity: sp.weightDensity,
+      ctxAct: sp.ctxAct,
+      hiddenXi: sp.hiddenXi,
+      delta: sp.delta,
+      oob: sp.hiddenXi,
+      label: sp.label,
+      toks: sp.toks
+    });
+  }
+
+  // Build authentic dense simplicial nerve edges: connect nearby nodes within overlap radius
+  // Pretrained nodes connect to pretrained neighbors; emergent nodes stitch across flares!
+  for (let i = 0; i < nodes.length; i++) {
+    const a = nodes[i];
+    const dists = [];
+    for (let j = i + 1; j < nodes.length; j++) {
+      const b = nodes[j];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const bothPre = !a.isEmergent && !b.isEmergent;
+      const maxR = bothPre ? 0.098 : 0.125;
+      if (d < maxR) {
+        // Prevent D-brane decoy from accidentally gluing straight to Cartography flare
+        if ((a.region === 'dbrane' && b.region === 'carto') || (a.region === 'carto' && b.region === 'dbrane')) continue;
+        dists.push({ j, d, emergent: a.isEmergent || b.isEmergent });
+      }
+    }
+    dists.sort((u, v) => u.d - v.d);
+    const kMax = a.isEmergent ? 5 : 6;
+    for (let k = 0; k < Math.min(kMax, dists.length); k++) {
+      const e = dists[k];
+      const w = Math.max(0.25, 1.0 - e.d / 0.13);
+      const birthCtx = Math.max(a.birthCtx, nodes[e.j].birthCtx);
+      edges.push({ a: i, b: e.j, w, emergent: e.emergent, birthCtx });
+    }
+  }
+
+  return {
+    title: `Dense Simplicial Atlas: ${nodes.reduce((s, n) => s + n.pop, 0).toLocaleString()} Concepts + Emergent "Autobrane" Handles`,
+    desc: `${nodes.length} overlapping cover clusters (each aggregating 30–190 concepts) form the model's macro-flares. Scrub Context Turns (0 → 20) to watch hidden non-token bridges (ξ⊥) physically stitch Geometry, Mech-Interp, and 3D Cartography into new β₁ handles—even where Pretrained Weight Density is zero.`,
+    nodes,
+    edges,
+    totalPoints: nodes.reduce((s, n) => s + n.pop, 0),
+    flares: [
+      { label: 'MANIFOLD GEOMETRY', x: 0.12, y: 0.10, col: '#38BDF8', tree: 'autobrane' },
+      { label: 'MECH-INTERP CIRCUITS', x: 0.13, y: 0.92, col: '#A855F7', tree: 'autobrane' },
+      { label: '3D CARTOGRAPHY', x: 0.87, y: 0.13, col: '#F59E0B', tree: 'autobrane' },
+      { label: 'STRING D-BRANES (DECOY)', x: 0.85, y: 0.88, col: '#F43F5E', tree: 'physics' },
+      { label: 'ξ⊥ HIDDEN EMERGENT BRIDGE', x: 0.50, y: 0.08, col: '#E879F9', emergent: true, tree: 'autobrane' }
+    ]
+  };
+}
+
+const DENSE_MAPPER = buildDenseMapperGraph();
+
+const MAPPER_SCENARIOS = {
+  dense: DENSE_MAPPER,
+  wave: {
+    title: 'Polysemy 1-Cycle: "WAVE" (Coarse)',
+    desc: 'Coarse 12-cluster Reeb skeleton exposing the 3-filament branching of "Wave" and its closed β₁ loop where Standing Waves ↔ Fourier Harmonics ↔ Atomic Orbitals reconnect in 256D.',
+    betti: { b0: 1, b1: 1, bridges: 3 },
+    simdStats: '⚡ SIMD Super-SelfIE · 18 clusters → 12 basins · 2.1 ms · 8,570 pos/s',
+    barcode: [
+      { dim: 'H₀', label: 'Core Component', start: 0.02, end: 0.98, col: '#38BDF8' },
+      { dim: 'H₀', label: 'Fluid Filament', start: 0.14, end: 0.62, col: '#38BDF8' },
+      { dim: 'H₁', label: 'Harmonic–Orbital Loop ★', start: 0.28, end: 0.89, col: '#F59E0B' },
+      { dim: 'H₁', label: 'ξ Phase-Duality Cycle', start: 0.44, end: 0.77, col: '#E879F9' },
+    ],
+    nodes: [
+      { id: 0, x: 0.50, y: 0.50, r: 22, label: 'Wave (Focal Core)', dom: 'Hub', col: '#F59E0B', oob: 0.21, delta: 0.01, filter: 1.0,
+        toks: [['Wave',0.46],['Oscillation',0.22],['Propagate',0.14],['Crest',0.09]] },
+      { id: 1, x: 0.34, y: 0.36, r: 15, label: 'Surface Ripples', dom: 'Fluid', col: '#38BDF8', oob: 0.24, delta: -0.02, filter: 0.78,
+        toks: [['Ripple',0.41],['Water',0.26],['Swell',0.15],['Tide',0.08]] },
+      { id: 2, x: 0.19, y: 0.25, r: 14, label: 'Ocean Surf · Tsunami', dom: 'Fluid', col: '#38BDF8', oob: 0.18, delta: 0.04, filter: 0.56,
+        toks: [['Tsunami',0.38],['Surf',0.29],['Shoaling',0.17],['Shore',0.09]] },
+      { id: 3, x: 0.26, y: 0.52, r: 13, label: 'Acoustic Standing Wave', dom: 'Harmonic', col: '#FB923C', oob: 0.29, delta: -0.01, filter: 0.71,
+        toks: [['Standing',0.35],['Resonance',0.31],['Node',0.18],['String',0.11]] },
+      { id: 4, x: 0.44, y: 0.74, r: 16, label: 'Fourier Harmonics', dom: 'Math', col: '#FBBF24', oob: 0.31, delta: -0.08, filter: 0.69,
+        toks: [['Fourier',0.44],['Sinusoid',0.27],['Spectrum',0.16],['Eigenmode',0.08]] },
+      { id: 5, x: 0.62, y: 0.76, r: 14, label: 'Laplacian Eigenmodes', dom: 'Math', col: '#FBBF24', oob: 0.42, delta: -0.14, filter: 0.58,
+        toks: [['Eigenfunction',0.37],['Laplacian',0.28],['Helmholtz',0.18],['Orthogonal',0.10]] },
+      { id: 6, x: 0.69, y: 0.46, r: 17, label: 'Schrödinger Ψ', dom: 'Quantum', col: '#A855F7', oob: 0.35, delta: 0.03, filter: 0.76,
+        toks: [['Wavefunction',0.48],['Quantum',0.24],['Amplitude',0.14],['Phase',0.08]] },
+      { id: 7, x: 0.76, y: 0.64, r: 15, label: 'Atomic Orbitals (Bridge)', dom: 'Quantum', col: '#A855F7', oob: 0.33, delta: -0.05, filter: 0.64,
+        toks: [['Orbital',0.42],['Standing',0.26],['Spherical',0.17],['Electron',0.09]] },
+      { id: 8, x: 0.83, y: 0.30, r: 14, label: 'Double-Slit Interference', dom: 'Quantum', col: '#A855F7', oob: 0.27, delta: 0.02, filter: 0.52,
+        toks: [['Interference',0.45],['Fringe',0.23],['Coherence',0.18],['Slit',0.09]] },
+      { id: 9, x: 0.62, y: 0.23, r: 15, label: 'EM Maxwell Wave', dom: 'Optics', col: '#34D399', oob: 0.26, delta: 0.01, filter: 0.72,
+        toks: [['Electromagnetic',0.39],['Photon',0.25],['Polarize',0.17],['Prism',0.11]] },
+      { id: 10, x: 0.46, y: 0.16, r: 13, label: 'Spacetime Curvature (LIGO)', dom: 'Cosmos', col: '#F43F5E', oob: 0.39, delta: 0.15, filter: 0.48,
+        toks: [['Gravitational',0.44],['LIGO',0.24],['Spacetime',0.18],['Chirp',0.09]] },
+      { id: 11, x: 0.54, y: 0.61, r: 12, label: 'ξ₀₇: Phase-Superposition', dom: 'Non-Verbal ξ', col: '#E879F9', oob: 0.84, delta: -0.04, filter: 0.66, isXi: true,
+        toks: [['(non-verbal ξ)',0.52],['phase',0.19],['add',0.13],['cancel',0.09]] },
+    ],
+    edges: [
+      [0,1,0.9],[1,2,0.8],[0,3,0.85],[3,4,0.82],[4,5,0.88],[5,7,0.86],[7,6,0.91],[6,0,0.92],
+      [6,8,0.84],[0,9,0.87],[9,8,0.68],[9,10,0.62],[1,10,0.44],[0,11,0.72],[11,4,0.78],[11,6,0.81]
+    ],
+    loopEdges: [[0,3],[3,4],[4,5],[5,7],[7,6],[6,0]]
+  }
+};
+
+let mapperState = {
+  scenario: 'dense',   // dense | wave
+  viewMode: 'quad',    // quad (2x2 Nielson a-d) | single
+  singleOverlay: 'xi', // weight | ctx | xi | delta | domain
+  ctxTurns: 14,        // 0..20 context turns driving emergent bridges!
+  autoPlay: false,
+  colorBy: 'domain',
+  resolution: 14,
+  overlap: 45,
+  showLoops: true,
+  selectedId: 138,     // default to a hidden emergent bridge node!
+  hoveredId: -1,
+  draggingId: -1,
+  simdPulse: 0,
+  pos: []
+};
+
+function initMapperPositions() {
+  const sc = MAPPER_SCENARIOS[mapperState.scenario];
+  mapperState.pos = sc.nodes.map(n => ({ x: n.x, y: n.y }));
+  mapperState.selectedId = (mapperState.scenario === 'dense') ? 138 : 0;
+}
+initMapperPositions();
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// TAB 2: JACOBIAN PHASE PORTRAIT (IN-CONTEXT EMERGENCE, HIDDEN DARK-MATTER ξ & BIFURCATIONS)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+const PHASE_SCENARIOS = {
+  autobrane_emergence: {
+    title: 'In-Context Emergence: "Autobrane" + Hidden Sub-Lexical ξ₁',
+    axisX: 'v₁: Geometry / Terrain ↔ Mech-Interp / Brane Axis',
+    axisY: 'v₂: Abstract Manifold Theory ↔ Concrete Visual / Lexical Surface',
+    desc: '"Autobrane" is NOT in the model\'s weights. Scrub Context Turns (0 → 20): at Turn 5, a HIDDEN sub-lexical attractor (ξ₁) bifurcates BEFORE any crisp token forms—pulling residuals away from the String D-Branes decoy! By Turn 10, the KV cache crystallizes "Autobrane" as a live composite basin.',
+    simdStats: '⚡ Live Context Jacobian · 26×26 grid + Dark-Matter ξ Detector · 4.1 ms',
+    hasEmergence: true,
+    critT1: 4.5,   // Hidden ξ birth turn
+    critT2: 9.0,   // Lexical binding ("Autobrane") turn
+    kvForces: [
+      { span: 'Turns 1–3: "single-concept row of centered cosine Gram matrix"', weight: 0.34, col: '#38BDF8', target: 'Manifold Geometry → ξ₁' },
+      { span: 'Turns 4–7: "tangent-plane unwrap into 360° 3D elevation globe"', weight: 0.31, col: '#F59E0B', target: '3D Cartography → ξ₁' },
+      { span: 'Turns 8–12: "live thought flight + SIMD Super-SelfIE readouts"', weight: 0.25, col: '#A855F7', target: 'Mech-Interp → Autobrane' },
+      { span: 'Turns 13–18: "call this concept Autobrane (not D-brane)"', weight: 0.10, col: '#10B981', target: 'Lexical Binding + Decoy Veto' },
+    ],
+    // Dynamic attractors computed from effective context depth c ∈ [0, 20]
+    getAttractors(c) {
+      const sXi = Math.max(0, Math.min(1, (c - 3.5) / 5.0));       // Hidden ξ₁ bifurcates around turn 4.5!
+      const sAuto = Math.max(0, Math.min(1, (c - 8.0) / 6.0));     // Autobrane crystallizes around turn 9.0!
+      const decoyDecay = 1.0 - 0.38 * sAuto;
+      const list = [
+        { id: 'geom', name: 'Manifold Geometry', x: -0.64, y: 0.56, col: '#38BDF8',
+          strength: 1.02, vocabMatch: 0.89, isHidden: false, isEmergent: false,
+          toks: [['manifold',0.58],['tangent',0.21],['Gram',0.12]] },
+        { id: 'mech', name: 'Mech-Interp Circuits', x: 0.64, y: 0.54, col: '#A855F7',
+          strength: 1.04, vocabMatch: 0.86, isHidden: false, isEmergent: false,
+          toks: [['residual',0.54],['attention',0.23],['circuit',0.14]] },
+        { id: 'carto', name: '3D Terrain / Cartography', x: -0.60, y: -0.58, col: '#F59E0B',
+          strength: 0.98, vocabMatch: 0.84, isHidden: false, isEmergent: false,
+          toks: [['terrain',0.52],['elevation',0.24],['globe',0.13]] },
+        { id: 'dbrane', name: 'String D-Branes (Decoy)', x: 0.62, y: -0.56, col: '#F43F5E',
+          strength: 1.15 * decoyDecay, vocabMatch: 0.91, isHidden: false, isEmergent: false,
+          toks: [['D-brane',0.61],['string',0.22],['membrane',0.11]] },
+      ];
+      if (sXi > 0.04) {
+        // Purely hidden pre-lexical emergent invariant: VERY low vocabMatch (11%), high attractor stability!
+        list.push({
+          id: 'xi_hidden', name: 'ξ₁: Hidden Geometric-Terrain Invariant',
+          x: -0.18 + 0.04 * sXi, y: 0.16 - 0.03 * sAuto, col: '#E879F9',
+          strength: 1.42 * sXi, vocabMatch: 0.11, isHidden: true, isEmergent: true,
+          birthC: 4.5, emergenceFactor: sXi,
+          toks: [['(no single token · ξ₁)',0.74],['surface',0.10],['space',0.08],['geometry',0.05]]
+        });
+      }
+      if (sAuto > 0.04) {
+        list.push({
+          id: 'autobrane', name: 'Autobrane (Emergent Basin)',
+          x: 0.24 - 0.04 * sAuto, y: -0.08 + 0.04 * sAuto, col: '#10B981',
+          strength: 1.65 * sAuto, vocabMatch: 0.22 + 0.44 * sAuto, isHidden: false, isEmergent: true,
+          birthC: 9.0, emergenceFactor: sAuto,
+          toks: [['Autobrane (KV-bound)',0.38 + 0.22*sAuto],['(hidden ξ⊥)',0.36 - 0.14*sAuto],['manifold',0.14],['terrain',0.09]]
+        });
+      }
+      return list;
+    },
+    origin: { x: 0.14, y: -0.14, label: 'Token "Auto"+"brane" @ L18' }
+  },
+
+  hidden_dark_matter: {
+    title: 'Zero-Token Dark-Matter Concept: Hidden Reasoning Invariant ξ*',
+    axisX: 'v₁: Surface Pattern Echo ↔ Structural Invariant Synthesis',
+    axisY: 'v₂: Brute-Force Expansion ↔ Compressed Proof Closure',
+    desc: 'Even WITHOUT inventing a new word, models synthesize rock-solid internal attractors that NEVER map to a direct output token. Scrub Context (0 → 20): a deep "dark-matter" basin ξ* (Vocab Match: 7%, Stability: 96%) forms in the center, silently routing thoughts from Premise straight to Proof Closure!',
+    simdStats: '⚡ Dark-Matter Detector · E(x) = Stability · (1 − VocabCos) · 3.9 ms',
+    hasEmergence: true,
+    critT1: 5.0,
+    critT2: 12.5,
+    kvForces: [
+      { span: 'Turns 1–4: "observe parity flips under every pairwise swap"', weight: 0.42, col: '#E879F9', target: 'Hidden Invariant ξ*' },
+      { span: 'Turns 5–9: "boundary count stays invariant mod 2"', weight: 0.36, col: '#38BDF8', target: 'ξ* → Proof Closure' },
+      { span: 'Turns 10–16: "suppress naive enumeration branch"', weight: 0.22, col: '#10B981', target: 'Brute-Force Veto' },
+    ],
+    getAttractors(c) {
+      const sDark = Math.max(0, Math.min(1, (c - 4.0) / 5.5));
+      const sProof = Math.max(0, Math.min(1, (c - 10.0) / 6.0));
+      const list = [
+        { id: 'echo', name: 'Premise Surface Echo', x: -0.62, y: 0.54, col: '#F43F5E',
+          strength: 1.10 * (1 - 0.30 * sDark), vocabMatch: 0.92, isHidden: false, isEmergent: false,
+          toks: [['given',0.55],['observe',0.24],['problem',0.12]] },
+        { id: 'brute', name: 'Brute-Force Enumeration', x: -0.58, y: -0.58, col: '#F59E0B',
+          strength: 1.05 * (1 - 0.35 * sDark), vocabMatch: 0.87, isHidden: false, isEmergent: false,
+          toks: [['case',0.51],['enumerate',0.26],['loop',0.14]] },
+        { id: 'closure', name: 'Clean Proof Closure', x: 0.64, y: 0.48, col: '#10B981',
+          strength: 0.82 + 0.55 * sProof, vocabMatch: 0.81, isHidden: false, isEmergent: false,
+          toks: [['therefore',0.56],['impossible',0.23],['QED',0.12]] },
+      ];
+      if (sDark > 0.04) {
+        list.push({
+          id: 'xi_dark', name: 'ξ*: Dark-Matter Parity Invariant (0% Token)',
+          x: 0.04, y: 0.02, col: '#E879F9',
+          strength: 1.56 * sDark, vocabMatch: 0.07, isHidden: true, isEmergent: true,
+          birthC: 5.0, emergenceFactor: sDark,
+          toks: [['(ZERO direct token · ξ*)',0.83],['same',0.06],['even',0.05],['flip',0.03]]
+        });
+      }
+      return list;
+    },
+    origin: { x: -0.22, y: 0.16, label: 'Mid-Thought Residual h(t, L20)' }
+  },
+
+  dallas: {
+    title: 'Pre-Verbal Bifurcation: "Capital of state containing Dallas"',
+    axisX: 'v₁: State-Entity Axis (Texas ↔ California)',
+    axisY: 'v₂: Resolution Axis (Capital Retrieval ↔ Surface Echo)',
+    desc: '2D slice spanned by the top-2 GPU-JVP Jacobian singular vectors (L18 → L34). Streamlines show residual flow; the glowing crimson ridge is the exact FTLE separatrix where a tiny steering nudge flips the emitted answer from Austin to Sacramento.',
+    simdStats: '⚡ SIMD Super-SelfIE · 16×16 grid (256 pts → 4 basins) · 3.8 ms · 67,368 pos/s',
+    hasEmergence: false,
+    attractors: [
+      { id: 'austin', name: 'Austin (via Texas)', x: 0.56, y: 0.52, col: '#10B981', strength: 1.15, vocabMatch: 0.91,
+        toks: [['Austin',0.74],['Texas',0.14],['capital',0.06]] },
+      { id: 'sacramento', name: 'Sacramento (via California)', x: -0.60, y: 0.48, col: '#38BDF8', strength: 1.05, vocabMatch: 0.89,
+        toks: [['Sacramento',0.68],['California',0.17],['state',0.07]] },
+      { id: 'dallas', name: 'Dallas (Surface Echo)', x: 0.42, y: -0.64, col: '#F43F5E', strength: 0.85, vocabMatch: 0.88,
+        toks: [['Dallas',0.62],['Fort',0.16],['city',0.11]] },
+      { id: 'fallback', name: 'Generic Capital Hedge', x: -0.48, y: -0.58, col: '#A855F7', strength: 0.72, vocabMatch: 0.76,
+        toks: [['capital',0.51],['state',0.24],['United',0.12]] },
+    ],
+    origin: { x: 0.14, y: 0.08, label: 'Live Prompt State h(t, L18)' }
+  },
+
+  potemkin: {
+    title: 'Potemkin Fracture: Define Echo vs Operational Execution',
+    axisX: 'v₁: Operational Fiber Direction (Edit / Execute)',
+    axisY: 'v₂: Declarative Textbook Echo Axis',
+    desc: 'Demonstrates why a Control-Brane works: the unsteered model gets trapped in the upper Coral "Textbook Echo" basin. Applying positive β steering along v₁ pushes the trajectory cleanly across the separatrix into the Emerald Operational basin.',
+    simdStats: '⚡ SIMD Super-SelfIE · 16×16 grid (256 pts → 3 basins) · 3.6 ms · 71,111 pos/s',
+    hasEmergence: false,
+    attractors: [
+      { id: 'op', name: 'True Operational Execution', x: 0.60, y: -0.22, col: '#10B981', strength: 1.12, vocabMatch: 0.82,
+        toks: [['apply',0.48],['transform',0.24],['rewrite',0.15]] },
+      { id: 'echo', name: 'Potemkin Textbook Echo', x: -0.38, y: 0.56, col: '#F43F5E', strength: 1.18, vocabMatch: 0.90,
+        toks: [['definition',0.53],['refers',0.22],['concept',0.14]] },
+      { id: 'refusal', name: 'Over-Steered Collapse', x: -0.58, y: -0.58, col: '#818CF8', strength: 0.78, vocabMatch: 0.85,
+        toks: [['cannot',0.44],['note',0.23],['however',0.17]] },
+    ],
+    origin: { x: -0.06, y: 0.16, label: 'Unsteered Operational Prompt' }
+  }
+};
+
+let phaseState = {
+  scenario: 'autobrane_emergence',
+  bgMode: 'darkmatter', // darkmatter | combined | ftle | basin
+  showGridLabels: true,
+  ctxTurns: 13.0,       // 0..20 context turns driving in-context bifurcation
+  ablateCtx: false,     // instant KV-cache context ablation!
+  autoPlay: false,
+  steerX: 0.0,
+  steerY: 0.0,
+  depthGain: 1.0,
+  probes: [],
+  draggingOrigin: false
+};
+
+function getPhaseAttractors() {
+  const sc = PHASE_SCENARIOS[phaseState.scenario];
+  if (sc.getAttractors) {
+    const effC = phaseState.ablateCtx ? 0 : phaseState.ctxTurns;
+    return sc.getAttractors(effC);
+  }
+  return sc.attractors;
+}
+
+function phaseVelocity(x, y) {
+  const atts = getPhaseAttractors();
+  let vx = phaseState.steerX * 0.55;
+  let vy = phaseState.steerY * 0.55;
+  const sig2 = 0.22;
+  for (const a of atts) {
+    const dx = a.x - x, dy = a.y - y;
+    const d2 = dx * dx + dy * dy;
+    const w = a.strength * Math.exp(-d2 / (2 * sig2)) * (0.65 + 0.55 * phaseState.depthGain);
+    vx += w * dx * 2.55;
+    vy += w * dy * 2.55;
+    // Solenoidal swirl near attractors (stronger harmonic curl on hidden ξ wells!)
+    const swirl = a.isHidden ? 0.46 : 0.24;
+    vx += w * (-dy) * swirl;
+    vy += w * (dx) * swirl;
+  }
+  vx -= 0.14 * x * (x * x + y * y);
+  vy -= 0.14 * y * (x * x + y * y);
+  return { vx, vy };
+}
+
+// Compute local Dark-Matter Hidden Emergence Index:
+//   E(x,y) = AttractorStability(-div v) * (1 - MaxVocabCos(x,y))
+// Peaks brightly ONLY where trajectories strongly converge yet NO direct vocabulary token decodes it!
+function evalHiddenEmergenceAt(x, y) {
+  const eps = 0.035;
+  const vxp = phaseVelocity(x + eps, y).vx, vxm = phaseVelocity(x - eps, y).vx;
+  const vyp = phaseVelocity(x, y + eps).vy, vym = phaseVelocity(x, y - eps).vy;
+  const div = (vxp - vxm) / (2 * eps) + (vyp - vym) / (2 * eps);
+  const stability = Math.max(0, Math.min(1, -div / 4.2));
+
+  const atts = getPhaseAttractors();
+  let numVocab = 0, denW = 0.05;
+  for (const a of atts) {
+    const d2 = (a.x - x) ** 2 + (a.y - y) ** 2;
+    const w = a.strength * Math.exp(-d2 / 0.14);
+    numVocab += w * (a.vocabMatch ?? 0.85);
+    denW += w;
+  }
+  const vocabCos = numVocab / denW;
+  const hiddenIndex = Math.max(0, Math.min(1, stability * Math.pow(1 - vocabCos, 1.25) * 1.45));
+  return { stability, vocabCos, hiddenIndex };
+}
+
+function integrateFlow(x0, y0, steps = 52, dt = 0.065) {
+  let x = x0, y = y0;
+  const trail = [{ x, y }];
+  for (let i = 0; i < steps; i++) {
+    const k1 = phaseVelocity(x, y);
+    const k2 = phaseVelocity(x + 0.5 * dt * k1.vx, y + 0.5 * dt * k1.vy);
+    x = Math.max(-1.05, Math.min(1.05, x + dt * k2.vx));
+    y = Math.max(-1.05, Math.min(1.05, y + dt * k2.vy));
+    trail.push({ x, y });
+  }
+  const atts = getPhaseAttractors();
+  let best = atts[0], bestD = 1e9;
+  for (const a of atts) {
+    const d = Math.hypot(x - a.x, y - a.y);
+    if (d < bestD) { bestD = d; best = a; }
+  }
+  return { endX: x, endY: y, trail, winner: best };
+}
+
+function seedPhaseProbes() {
+  phaseState.probes = [];
+  for (let i = 0; i < 16; i++) {
+    const ang = (i / 16) * Math.PI * 2 + 0.18;
+    const rad = 0.24 + (i % 3) * 0.25;
+    const x0 = Math.cos(ang) * rad, y0 = Math.sin(ang) * rad;
+    const res = integrateFlow(x0, y0);
+    phaseState.probes.push({ x: x0, y: y0, trail: res.trail, winner: res.winner });
+  }
+}
+seedPhaseProbes();
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// TAB 3: SANKEY CIRCUIT RIVER (LAYER-BY-LAYER COMPOSITION, VETOES & CLICK-TO-KNOCKOUT)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+const SANKEY_SCENARIOS = {
+  dallas: {
+    title: 'Pre-Verbal Reasoning: "The capital of the state containing Dallas is..."',
+    emitted: 'Austin',
+    desc: 'Click ANY concept node to directionally ablate (knock out) it and watch probability mass re-route downstream in real time! Crimson dashed arcs mark inhibitory veto circuits suppressing rival concepts.',
+    simdStats: '⚡ SIMD Super-SelfIE Peel · 5 depths × 5 orthogonal slots · 2.6 ms total',
+    layers: ['L0–L6 (Embed)', 'L10–L16 (Early)', 'L18–L24 (Mid Core)', 'L26–L32 (Late)', 'L36–L39 (Readout)'],
+    nodes: [
+      // Layer 0
+      { id: 'n_dallas', col: 0, y: 0.22, h: 0.22, label: 'Dallas', c: '#38BDF8', mass: 0.44, kind: 'verbal', oob: 0.14 },
+      { id: 'n_capq',   col: 0, y: 0.56, h: 0.22, label: 'State Capital Query', c: '#A855F7', mass: 0.42, kind: 'verbal', oob: 0.28 },
+      { id: 'n_xi0',    col: 0, y: 0.84, h: 0.11, label: 'ξ₀₄: Slot-Rel Binding', c: '#E879F9', mass: 0.14, kind: 'xi', oob: 0.88 },
+      // Layer 1
+      { id: 'n_tx_e',   col: 1, y: 0.24, h: 0.25, label: 'Texas (Pre-Verbal)', c: '#10B981', mass: 0.48, kind: 'verbal', oob: 0.21 },
+      { id: 'n_echo',   col: 1, y: 0.55, h: 0.16, label: 'Dallas (Surface Echo)', c: '#F43F5E', mass: 0.22, kind: 'veto', oob: 0.19 },
+      { id: 'n_geo',    col: 1, y: 0.77, h: 0.16, label: 'US Geography Frame', c: '#F59E0B', mass: 0.24, kind: 'verbal', oob: 0.34 },
+      // Layer 2
+      { id: 'n_tx_m',   col: 2, y: 0.26, h: 0.30, label: 'Texas · Statehood Hub', c: '#10B981', mass: 0.56, kind: 'verbal', oob: 0.22 },
+      { id: 'n_hou',    col: 2, y: 0.62, h: 0.14, label: 'Houston (Rival City)', c: '#F43F5E', mass: 0.18, kind: 'veto', oob: 0.25 },
+      { id: 'n_xi2',    col: 2, y: 0.84, h: 0.13, label: 'ξ₀₄: Suppress-Echo Gate', c: '#E879F9', mass: 0.20, kind: 'xi', oob: 0.84 },
+      // Layer 3
+      { id: 'n_aus_l',  col: 3, y: 0.26, h: 0.32, label: 'Austin (Capital Lock)', c: '#10B981', mass: 0.66, kind: 'verbal', oob: 0.16 },
+      { id: 'n_fb_l',   col: 3, y: 0.66, h: 0.18, label: 'Fallback City / Hedge', c: '#818CF8', mass: 0.18, kind: 'verbal', oob: 0.31 },
+      // Layer 4
+      { id: 'n_out_aus', col: 4, y: 0.26, h: 0.34, label: 'Emit: " Austin" (84%)', c: '#10B981', mass: 0.84, kind: 'out', oob: 0.11 },
+      { id: 'n_out_alt', col: 4, y: 0.68, h: 0.16, label: 'Rival: " Dallas / Houston"', c: '#F43F5E', mass: 0.16, kind: 'out', oob: 0.18 },
+    ],
+    links: [
+      { s: 'n_dallas', t: 'n_tx_e', w: 0.42, kind: 'excite' },
+      { s: 'n_dallas', t: 'n_echo', w: 0.20, kind: 'excite' },
+      { s: 'n_capq',   t: 'n_tx_e', w: 0.18, kind: 'excite' },
+      { s: 'n_capq',   t: 'n_geo',  w: 0.26, kind: 'excite' },
+      { s: 'n_xi0',    t: 'n_xi2',  w: 0.18, kind: 'xi' },
+      { s: 'n_tx_e',   t: 'n_tx_m', w: 0.48, kind: 'excite' },
+      { s: 'n_geo',    t: 'n_tx_m', w: 0.20, kind: 'excite' },
+      { s: 'n_tx_e',   t: 'n_hou',  w: 0.16, kind: 'excite' },
+      { s: 'n_echo',   t: 'n_fb_l', w: 0.15, kind: 'excite' },
+      { s: 'n_xi2',    t: 'n_echo', w: 0.22, kind: 'veto' },
+      { s: 'n_xi2',    t: 'n_hou',  w: 0.20, kind: 'veto' },
+      { s: 'n_tx_m',   t: 'n_aus_l', w: 0.56, kind: 'excite' },
+      { s: 'n_tx_m',   t: 'n_fb_l',  w: 0.10, kind: 'excite' },
+      { s: 'n_hou',    t: 'n_out_alt', w: 0.12, kind: 'excite' },
+      { s: 'n_aus_l',  t: 'n_out_aus', w: 0.68, kind: 'excite' },
+      { s: 'n_fb_l',   t: 'n_out_alt', w: 0.16, kind: 'excite' },
+    ]
+  },
+
+  rust_pin: {
+    title: 'Atlas-Free Code Reasoning: "In Rust, Pin<Box<T>> prevents..."',
+    emitted: 'moving',
+    desc: 'Pure SIMD Super-SelfIE extraction on a systems-programming prompt — zero 10K encyclopedic concepts needed. Shows how Memory Pointer + Self-Referential Invariant + ξ Borrow-Lifetime merge into "moving" while vetoing "mutating".',
+    simdStats: '⚡ SIMD Super-SelfIE Peel · 5 depths × 4 slots · 2.1 ms · 0% 10K map',
+    layers: ['L0–L6 (Tokens)', 'L10–L16 (Types)', 'L18–L24 (Semantics)', 'L26–L32 (Invariant)', 'L36–L39 (Emit)'],
+    nodes: [
+      { id: 'r_pin',  col: 0, y: 0.24, h: 0.22, label: '⚡ Pin<P> Wrapper', c: '#F59E0B', mass: 0.44, kind: 'verbal', oob: 0.81 },
+      { id: 'r_box',  col: 0, y: 0.54, h: 0.20, label: '⚡ Box<T> Heap Alloc', c: '#38BDF8', mass: 0.36, kind: 'verbal', oob: 0.76 },
+      { id: 'r_xi0',  col: 0, y: 0.83, h: 0.12, label: 'ξ₁₉: Unpin Trait Guard', c: '#E879F9', mass: 0.20, kind: 'xi', oob: 0.92 },
+      { id: 'r_self', col: 1, y: 0.26, h: 0.26, label: '⚡ Self-Referential Ptr', c: '#A855F7', mass: 0.46, kind: 'verbal', oob: 0.84 },
+      { id: 'r_mut',  col: 1, y: 0.62, h: 0.18, label: '⚡ Mutation (Rival)', c: '#F43F5E', mass: 0.24, kind: 'veto', oob: 0.72 },
+      { id: 'r_addr', col: 2, y: 0.28, h: 0.30, label: '⚡ Stable Memory Addr', c: '#10B981', mass: 0.54, kind: 'verbal', oob: 0.80 },
+      { id: 'r_xi2',  col: 2, y: 0.74, h: 0.15, label: 'ξ₁₉: Allow &mut if Unpin', c: '#E879F9', mass: 0.22, kind: 'xi', oob: 0.90 },
+      { id: 'r_move', col: 3, y: 0.28, h: 0.32, label: '⚡ Prevent Relocating', c: '#10B981', mass: 0.64, kind: 'verbal', oob: 0.77 },
+      { id: 'r_drop', col: 3, y: 0.68, h: 0.16, label: '⚡ Dropping / Mutating', c: '#818CF8', mass: 0.18, kind: 'verbal', oob: 0.74 },
+      { id: 'r_o1',   col: 4, y: 0.28, h: 0.34, label: 'Emit: " moving" (79%)', c: '#10B981', mass: 0.79, kind: 'out', oob: 0.15 },
+      { id: 'r_o2',   col: 4, y: 0.68, h: 0.16, label: 'Rival: " mutating" (14%)', c: '#F43F5E', mass: 0.14, kind: 'out', oob: 0.22 },
+    ],
+    links: [
+      { s: 'r_pin',  t: 'r_self', w: 0.40, kind: 'excite' },
+      { s: 'r_box',  t: 'r_self', w: 0.24, kind: 'excite' },
+      { s: 'r_pin',  t: 'r_mut',  w: 0.18, kind: 'excite' },
+      { s: 'r_xi0',  t: 'r_xi2',  w: 0.22, kind: 'xi' },
+      { s: 'r_self', t: 'r_addr', w: 0.50, kind: 'excite' },
+      { s: 'r_xi2',  t: 'r_mut',  w: 0.24, kind: 'veto' },
+      { s: 'r_addr', t: 'r_move', w: 0.58, kind: 'excite' },
+      { s: 'r_mut',  t: 'r_drop', w: 0.18, kind: 'excite' },
+      { s: 'r_move', t: 'r_o1',   w: 0.66, kind: 'excite' },
+      { s: 'r_drop', t: 'r_o2',   w: 0.18, kind: 'excite' },
+    ]
+  }
+};
+
+let sankeyState = {
+  scenario: 'dallas',
+  knockedOut: new Set(),
+  showVetoes: true,
+  showXi: true,
+  hoveredNode: null,
+  hoveredLink: null
+};
+
+function computeSankeyActivation() {
+  const sc = SANKEY_SCENARIOS[sankeyState.scenario];
+  const act = {};
+  for (const n of sc.nodes) act[n.id] = sankeyState.knockedOut.has(n.id) ? 0.0 : 1.0;
+  // Forward propagate knockout attenuation across layers
+  for (let col = 1; col <= 4; col++) {
+    for (const n of sc.nodes.filter(x => x.col === col)) {
+      if (sankeyState.knockedOut.has(n.id)) { act[n.id] = 0.0; continue; }
+      const incoming = sc.links.filter(l => l.t === n.id && l.kind !== 'veto');
+      if (incoming.length === 0) continue;
+      let totalW = 0, aliveW = 0;
+      for (const l of incoming) { totalW += l.w; aliveW += l.w * (act[l.s] ?? 1.0); }
+      act[n.id] = Math.max(0.08, aliveW / Math.max(0.001, totalW));
+    }
+  }
+  // If primary readout is attenuated by knockout, boost rival fallback!
+  const outs = sc.nodes.filter(x => x.col === 4);
+  if (outs.length >= 2) {
+    const lost = 1.0 - act[outs[0].id];
+    if (lost > 0.05) act[outs[1].id] = Math.min(1.85, act[outs[1].id] + lost * 1.45);
+  }
+  return act;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// DYNAMIC TOOLBAR & SIDEBAR RENDERING
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+function buildTabUI() {
+  if (activeTab === 'mapper') buildMapperUI();
+  else if (activeTab === 'phase') buildPhaseUI();
+  else if (activeTab === 'sankey') buildSankeyUI();
+  else if (activeTab === 'poincare') buildPoincareUI();
+  else if (activeTab === 'spectro') buildSpectroUI();
+  else buildChordUI();
+}
+
+function jumpToPoincare(treeKey) {
+  poincareState.treeKey = treeKey || 'autobrane';
+  layoutPoincareTree();
+  activeTab = 'poincare';
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === 'poincare'));
+  callout.style.display = 'none';
+  buildTabUI();
+}
+
+function mapperNodeVisibility(n) {
+  if (!n.isEmergent) return 1.0;
+  return Math.max(0, Math.min(1, (mapperState.ctxTurns - n.birthCtx + 1.5) / 3.5));
+}
+
+function buildMapperUI() {
+  const sc = MAPPER_SCENARIOS[mapperState.scenario];
+  if (mapperState.scenario === 'dense') {
+    toolbar.innerHTML = `
+      <span class="tlabel mono">ATLAS</span>
+      <div class="seg">
+        <button class="btn active" data-sc="dense">Dense Emergence (17.3K)</button>
+        <button class="btn" data-sc="wave">Wave (Coarse)</button>
+      </div>
+      <div class="vdiv"></div>
+      <span class="tlabel mono">VIEW</span>
+      <div class="seg">
+        <button class="btn ${mapperState.viewMode==='quad'?'active':''}" data-vm="quad">4-Panel (a–d)</button>
+        <button class="btn ${mapperState.viewMode==='single'?'active':''}" data-vm="single">Single Dense</button>
+      </div>
+      ${mapperState.viewMode === 'single' ? `
+        <div class="seg">
+          <button class="btn ${mapperState.singleOverlay==='weight'?'active':''}" data-so="weight">a. Weight</button>
+          <button class="btn ${mapperState.singleOverlay==='ctx'?'active':''}" data-so="ctx">b. Context</button>
+          <button class="btn ${mapperState.singleOverlay==='xi'?'active':''}" data-so="xi">c. Hidden ξ⊥</button>
+          <button class="btn ${mapperState.singleOverlay==='delta'?'active':''}" data-so="delta">d. Tension Δ</button>
+        </div>
+      ` : ''}
+      <div class="vdiv"></div>
+      <span class="tlabel mono">CTX TURNS</span>
+      <input type="range" min="0" max="20" step="0.5" value="${mapperState.ctxTurns}" id="mCtxTop" style="width:94px">
+      <span class="mono" id="mCtxTopV" style="font-size:10.5px;color:var(--amber);min-width:28px">${mapperState.ctxTurns.toFixed(0)}t</span>
+      <button class="btn ${mapperState.autoPlay?'amber':''}" id="mPlayBtn">${mapperState.autoPlay ? '⏸ Pause' : '▶ Play'}</button>
+      <div class="spacer"></div>
+      <button class="btn amber mono" id="mSimdBtn">⚡ SIMD Sweep</button>
+    `;
+    toolbar.querySelectorAll('[data-vm]').forEach(b => b.onclick = () => {
+      mapperState.viewMode = b.dataset.vm;
+      buildMapperUI();
+    });
+    toolbar.querySelectorAll('[data-so]').forEach(b => b.onclick = () => {
+      mapperState.singleOverlay = b.dataset.so;
+      buildMapperUI();
+    });
+    document.getElementById('mCtxTop').oninput = e => {
+      mapperState.ctxTurns = Number(e.target.value);
+      mapperState.autoPlay = false;
+      document.getElementById('mCtxTopV').textContent = mapperState.ctxTurns.toFixed(0) + 't';
+      renderMapperSidebar();
+    };
+    document.getElementById('mPlayBtn').onclick = () => {
+      mapperState.autoPlay = !mapperState.autoPlay;
+      if (mapperState.autoPlay && mapperState.ctxTurns >= 19.5) mapperState.ctxTurns = 0;
+      buildMapperUI();
+    };
+    hudLeft.textContent = 'Synced 4-panel hover · Click any cluster to inspect Hidden ξ⊥ vs Token mass, or dive into its Poincaré Disk hierarchy';
+    const activeEmergent = sc.nodes.filter(n => n.isEmergent && mapperNodeVisibility(n) > 0.25).length;
+    hudRight.textContent = `⚡ Dense Mapper · ${sc.totalPoints.toLocaleString()} pts → ${sc.nodes.length} clusters (${activeEmergent} emergent) · 3.1 ms`;
+  } else {
+    toolbar.innerHTML = `
+      <span class="tlabel mono">ATLAS</span>
+      <div class="seg">
+        <button class="btn" data-sc="dense">Dense Emergence (17.3K)</button>
+        <button class="btn active" data-sc="wave">Wave (Coarse)</button>
+      </div>
+      <div class="vdiv"></div>
+      <span class="tlabel mono">COLOR</span>
+      <div class="seg">
+        <button class="btn ${mapperState.colorBy==='domain'?'active':''}" data-cb="domain">Domain</button>
+        <button class="btn ${mapperState.colorBy==='residual'?'active':''}" data-cb="residual">Blueprint Δ</button>
+        <button class="btn ${mapperState.colorBy==='oob'?'active':''}" data-cb="oob">OOB ||h⊥||</button>
+      </div>
+      <button class="btn ${mapperState.showLoops?'active':''}" id="mLoopBtn">Highlight β₁ Cycle</button>
+      <div class="spacer"></div>
+      <button class="btn amber mono" id="mSimdBtn">⚡ Re-Label via SIMD</button>
+    `;
+    toolbar.querySelectorAll('[data-cb]').forEach(b => b.onclick = () => {
+      mapperState.colorBy = b.dataset.cb;
+      buildMapperUI();
+    });
+    document.getElementById('mLoopBtn').onclick = () => { mapperState.showLoops = !mapperState.showLoops; buildMapperUI(); };
+    hudLeft.textContent = 'Drag nodes to rearrange skeleton · Hover/click any node to inspect SIMD Super-SelfIE tokens & OOB energy';
+    hudRight.textContent = sc.simdStats;
+  }
+
+  toolbar.querySelectorAll('[data-sc]').forEach(b => b.onclick = () => {
+    mapperState.scenario = b.dataset.sc;
+    mapperState.autoPlay = false;
+    initMapperPositions();
+    buildMapperUI();
+  });
+  document.getElementById('mSimdBtn').onclick = () => { mapperState.simdPulse = 1.0; };
+  renderMapperSidebar();
+}
+
+function renderMapperSidebar() {
+  const sc = MAPPER_SCENARIOS[mapperState.scenario];
+  const node = sc.nodes[mapperState.selectedId] || sc.nodes[0];
+
+  if (mapperState.scenario === 'dense') {
+    const c = mapperState.ctxTurns;
+    const visEmergent = sc.nodes.filter(n => n.isEmergent && mapperNodeVisibility(n) > 0.3).length;
+    const b1 = c < 5 ? 1 : (c < 10.5 ? 2 : 3);
+    const vis = mapperNodeVisibility(node);
+    const effCtx = node.isEmergent ? node.ctxAct * vis : Math.min(1, node.ctxAct * (0.15 + 0.85 * (c / 20)));
+    const effXi = node.isEmergent ? node.hiddenXi * vis : node.hiddenXi * (0.45 + 0.55 * (c / 20));
+    const vocabPct = Math.max(4, Math.round((1 - effXi) * 100));
+    const hiddenPct = Math.round(effXi * 100);
+
+    sidebar.innerHTML = `
+      <div class="card stripe-accent">
+        <div class="card-h mono"><span>DENSE SIMPLICIAL MAPPER</span><span>β₀=1 · β₁=${b1}</span></div>
+        <div class="card-title">${sc.title}</div>
+        <div class="card-copy">${sc.desc}</div>
+        <div class="grid2 mono">
+          <div class="stat"><div class="stat-k">Underlying Concepts</div><div class="stat-v" style="color:var(--cyan)">${sc.totalPoints.toLocaleString()}</div></div>
+          <div class="stat"><div class="stat-k">Emergent Handles (β₁)</div><div class="stat-v" style="color:${b1>1?'#E879F9':'var(--muted)'}">${b1} (${visEmergent} nodes)</div></div>
+        </div>
+      </div>
+
+      <div class="card stripe-amber">
+        <div class="card-h mono"><span>SELECTED CLUSTER · #${node.id}</span><span>${node.pop} PTS</span></div>
+        <div class="card-title">${node.label}</div>
+        <div class="card-copy mono" style="font-size:10px;color:${node.isEmergent?'#E879F9':'var(--muted)'}">
+          ${node.dom} · ${node.isEmergent ? 'EMERGENT IN-CONTEXT BRIDGE (0% IN WEIGHTS)' : 'PRETRAINED WEIGHT CLUSTER'}
+        </div>
+        <div class="grid2 mono" style="margin-top:2px">
+          <div class="stat"><div class="stat-k">a. Weight Density</div><div class="stat-v">${Math.round(node.weightDensity*100)}%</div></div>
+          <div class="stat"><div class="stat-k">b. Live Context</div><div class="stat-v" style="color:var(--amber)">${Math.round(effCtx*100)}%</div></div>
+          <div class="stat"><div class="stat-k">c. Hidden ξ⊥ Mass</div><div class="stat-v" style="color:#E879F9">${hiddenPct}%</div></div>
+          <div class="stat"><div class="stat-k">d. Tension Δ</div><div class="stat-v" style="color:${node.delta<0?'#818CF8':'#F43F5E'}">${node.delta>=0?'+':''}${node.delta.toFixed(2)}</div></div>
+        </div>
+        <div class="mono" style="font-size:9.5px;color:var(--muted);margin-top:4px">TOKEN READOUT vs HIDDEN SUB-LEXICAL MASS</div>
+        <div style="display:flex;height:8px;overflow:hidden;border:1px solid var(--border);background:var(--well)">
+          <div style="width:${vocabPct}%;background:var(--cyan)" title="Token-aligned"></div>
+          <div style="width:${hiddenPct}%;background:#E879F9" title="Hidden non-token ξ⊥"></div>
+        </div>
+        <div class="tok-list mono" style="margin-top:4px">
+          ${node.toks.map(([t,p]) => `
+            <div class="tok-row">
+              <span style="min-width:128px;color:${t.includes('ξ')?'#E879F9':'var(--text)'}">${t}</span>
+              <div class="tok-bar-bg"><div class="tok-bar" style="width:${Math.round(p*100)}%;background:${t.includes('ξ')?'#E879F9':'var(--amber)'}"></div></div>
+              <span style="min-width:30px;text-align:right;color:var(--muted)">${Math.round(p*100)}%</span>
+            </div>
+          `).join('')}
+        </div>
+        <button class="btn amber mono" id="mDivePoincare" style="width:100%;margin-top:4px">
+          ◎ Dive Cluster into Poincaré Disk →
+        </button>
+      </div>
+
+      <div class="card stripe-cyan">
+        <div class="card-h mono"><span>EMERGENCE PERSISTENCE</span><span>H₁ HANDLES</span></div>
+        <div class="barcode mono">
+          <div class="b-row"><span style="min-width:22px;color:#38BDF8;font-weight:700">H₀</span><div class="b-track"><div class="b-seg" style="left:2%;width:96%;background:#38BDF8"></div></div></div>
+          <div style="font-size:9.5px;color:var(--muted);margin:-2px 0 2px 28px">Pretrained Macro-Flares (Static)</div>
+          <div class="b-row"><span style="min-width:22px;color:#E879F9;font-weight:700">H₁</span><div class="b-track"><div class="b-seg" style="left:22%;width:${Math.max(4, Math.min(76, (c - 3.5) * 4.8))}%;background:#E879F9"></div></div></div>
+          <div style="font-size:9.5px;color:#E879F9;margin:-2px 0 2px 28px">ξ⊥ Hidden Bridge (Geom ↔ Carto) ${c >= 4.5 ? '★ ACTIVE' : '(dormant)'}</div>
+          <div class="b-row"><span style="min-width:22px;color:#10B981;font-weight:700">H₁</span><div class="b-track"><div class="b-seg" style="left:42%;width:${Math.max(0, Math.min(56, (c - 7.5) * 4.8))}%;background:#10B981"></div></div></div>
+          <div style="font-size:9.5px;color:#10B981;margin:-2px 0 2px 28px">Autobrane Synthesis Handle ${c >= 9 ? '★ LOCKED' : '(forming...)'}</div>
+        </div>
+      </div>
+    `;
+    document.getElementById('mDivePoincare').onclick = () => jumpToPoincare(node.poincareTree || 'autobrane');
+    return;
+  }
+
+  // Coarse classic scenario sidebar
+  sidebar.innerHTML = `
+    <div class="card stripe-accent">
+      <div class="card-h mono"><span>TOPOLOGICAL MAPPER REEB GRAPH</span><span>β₀=${sc.betti.b0} · β₁=${sc.betti.b1}</span></div>
+      <div class="card-title">${sc.title}</div>
+      <div class="card-copy">${sc.desc}</div>
+      <div class="grid2 mono">
+        <div class="stat"><div class="stat-k">Semantic Loops (β₁)</div><div class="stat-v" style="color:var(--amber)">${sc.betti.b1} cycle${sc.betti.b1>1?'s':''}</div></div>
+        <div class="stat"><div class="stat-k">Domain Bridges</div><div class="stat-v" style="color:var(--cyan)">${sc.betti.bridges}</div></div>
+      </div>
+    </div>
+
+    <div class="card stripe-amber">
+      <div class="card-h mono"><span>SELECTED NODE · SIMD SUPER-SELFIE</span><span>OOB ${Math.round(node.oob*100)}%</span></div>
+      <div class="card-title">${node.label}</div>
+      <div class="card-copy mono" style="font-size:10px">${node.dom} · Blueprint Δ = ${node.delta>=0?'+':''}${node.delta.toFixed(2)}</div>
+      <div class="tok-list mono">
+        ${node.toks.map(([t,p]) => `
+          <div class="tok-row">
+            <span style="min-width:104px;color:var(--text)">${t}</span>
+            <div class="tok-bar-bg"><div class="tok-bar" style="width:${Math.round(p*100)}%"></div></div>
+            <span style="min-width:32px;text-align:right;color:var(--muted)">${Math.round(p*100)}%</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+
+    <div class="card stripe-cyan">
+      <div class="card-h mono"><span>PERSISTENT HOMOLOGY BARCODE</span><span>H₀ / H₁</span></div>
+      <div class="barcode mono">
+        ${sc.barcode.map(b => `
+          <div class="b-row">
+            <span style="min-width:22px;color:${b.col};font-weight:700">${b.dim}</span>
+            <div class="b-track"><div class="b-seg" style="left:${b.start*100}%;width:${(b.end-b.start)*100}%;background:${b.col}"></div></div>
+          </div>
+          <div style="font-size:9.5px;color:var(--muted);margin:-2px 0 2px 28px">${b.label}</div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function buildPhaseUI() {
+  const sc = PHASE_SCENARIOS[phaseState.scenario];
+  toolbar.innerHTML = `
+    <span class="tlabel mono">SCENARIO</span>
+    <div class="seg">
+      <button class="btn ${phaseState.scenario==='autobrane_emergence'?'active':''}" data-psc="autobrane_emergence">Emergence: Autobrane + ξ</button>
+      <button class="btn ${phaseState.scenario==='hidden_dark_matter'?'active':''}" data-psc="hidden_dark_matter">Dark-Matter ξ* (0% Token)</button>
+      <button class="btn ${phaseState.scenario==='dallas'?'active':''}" data-psc="dallas">Dallas → Austin</button>
+      <button class="btn ${phaseState.scenario==='potemkin'?'active':''}" data-psc="potemkin">Potemkin</button>
+    </div>
+    <div class="vdiv"></div>
+    <span class="tlabel mono">FIELD</span>
+    <div class="seg">
+      <button class="btn ${phaseState.bgMode==='darkmatter'?'active':''}" data-bg="darkmatter">Hidden ξ Detector</button>
+      <button class="btn ${phaseState.bgMode==='combined'?'active':''}" data-bg="combined">FTLE + Basins</button>
+      <button class="btn ${phaseState.bgMode==='ftle'?'active':''}" data-bg="ftle">FTLE Only</button>
+    </div>
+    ${sc.hasEmergence ? `
+      <div class="vdiv"></div>
+      <span class="tlabel mono">CTX</span>
+      <input type="range" min="0" max="20" step="0.25" value="${phaseState.ctxTurns}" id="pCtxTop" style="width:86px">
+      <span class="mono" id="pCtxTopV" style="font-size:10.5px;color:var(--amber);min-width:26px">${phaseState.ctxTurns.toFixed(0)}t</span>
+      <button class="btn ${phaseState.autoPlay?'amber':''}" id="pPlayBtn">${phaseState.autoPlay ? '⏸' : '▶'}</button>
+      <button class="btn crimson ${phaseState.ablateCtx?'active':''}" id="pAblBtn">${phaseState.ablateCtx ? 'KV Ablated!' : 'Ablate KV'}</button>
+    ` : ''}
+    <div class="spacer"></div>
+    <button class="btn amber mono" id="pDropBtn">+16 Probes</button>
+  `;
+  toolbar.querySelectorAll('[data-psc]').forEach(b => b.onclick = () => {
+    phaseState.scenario = b.dataset.psc;
+    phaseState.steerX = 0; phaseState.steerY = 0;
+    phaseState.ablateCtx = false;
+    phaseState.autoPlay = false;
+    seedPhaseProbes();
+    buildPhaseUI();
+  });
+  toolbar.querySelectorAll('[data-bg]').forEach(b => b.onclick = () => {
+    phaseState.bgMode = b.dataset.bg;
+    buildPhaseUI();
+  });
+  if (sc.hasEmergence) {
+    document.getElementById('pCtxTop').oninput = e => {
+      phaseState.ctxTurns = Number(e.target.value);
+      phaseState.ablateCtx = false;
+      phaseState.autoPlay = false;
+      document.getElementById('pCtxTopV').textContent = phaseState.ctxTurns.toFixed(0) + 't';
+      recomputePhaseProbes();
+      renderPhaseSidebar();
+    };
+    document.getElementById('pPlayBtn').onclick = () => {
+      phaseState.autoPlay = !phaseState.autoPlay;
+      phaseState.ablateCtx = false;
+      if (phaseState.autoPlay && phaseState.ctxTurns >= 19.5) phaseState.ctxTurns = 0;
+      buildPhaseUI();
+    };
+    document.getElementById('pAblBtn').onclick = () => {
+      phaseState.ablateCtx = !phaseState.ablateCtx;
+      phaseState.autoPlay = false;
+      recomputePhaseProbes();
+      buildPhaseUI();
+    };
+  }
+  document.getElementById('pDropBtn').onclick = () => seedPhaseProbes();
+
+  hudLeft.textContent = sc.hasEmergence
+    ? 'Scrub CTX (0→20) or hit ▶ to watch Hidden ξ bifurcate BEFORE tokens appear · Toggle Ablate KV to collapse emergent basins · Click canvas to drop probes'
+    : 'Click anywhere on the 2D Jacobian plane to drop a residual trajectory · Drag Steering β sliders to shift the separatrix';
+  hudRight.textContent = sc.simdStats;
+  renderPhaseSidebar();
+}
+
+function recomputePhaseProbes() {
+  for (const p of phaseState.probes) {
+    const res = integrateFlow(p.x, p.y);
+    p.trail = res.trail;
+    p.winner = res.winner;
+  }
+}
+
+function buildBifurcationSparklineSVG(sc, effC) {
+  const w = 264, h = 72, padL = 22, padR = 8, padT = 10, padB = 16;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const ptsXi = [], ptsAuto = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = (i / 40) * 20;
+    const atts = sc.getAttractors(t);
+    const xi = atts.find(a => a.isHidden);
+    const em = atts.find(a => a.isEmergent && !a.isHidden);
+    const yXi = xi ? Math.min(1, xi.strength / 1.55) : 0;
+    const yEm = em ? Math.min(1, em.strength / 1.55) : 0;
+    const sx = padL + (t / 20) * pw;
+    ptsXi.push(`${sx.toFixed(1)},${(padT + (1 - yXi) * ph).toFixed(1)}`);
+    ptsAuto.push(`${sx.toFixed(1)},${(padT + (1 - yEm) * ph).toFixed(1)}`);
+  }
+  const curX = padL + (effC / 20) * pw;
+  const c1X = padL + (sc.critT1 / 20) * pw;
+  const c2X = padL + (sc.critT2 / 20) * pw;
+  return `
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:${h}px;background:var(--well);border:1px solid var(--border)">
+      <line x1="${c1X.toFixed(1)}" y1="${padT}" x2="${c1X.toFixed(1)}" y2="${h-padB}" stroke="#E879F9" stroke-dasharray="3,2" stroke-opacity="0.65"/>
+      <line x1="${c2X.toFixed(1)}" y1="${padT}" x2="${c2X.toFixed(1)}" y2="${h-padB}" stroke="#10B981" stroke-dasharray="3,2" stroke-opacity="0.65"/>
+      <polyline fill="none" stroke="#E879F9" stroke-width="2" points="${ptsXi.join(' ')}"/>
+      <polyline fill="none" stroke="#10B981" stroke-width="2" points="${ptsAuto.join(' ')}"/>
+      <line x1="${curX.toFixed(1)}" y1="2" x2="${curX.toFixed(1)}" y2="${h-padB}" stroke="#F59E0B" stroke-width="1.8"/>
+      <text x="${c1X.toFixed(1)}" y="${h-4}" fill="#E879F9" font-size="8" text-anchor="middle" font-family="monospace">t_c1 (ξ birth)</text>
+      <text x="${c2X.toFixed(1)}" y="${h-4}" fill="#10B981" font-size="8" text-anchor="middle" font-family="monospace">t_c2 (bind)</text>
+      <text x="4" y="${padT+6}" fill="var(--muted)" font-size="7.5" font-family="monospace">-λ</text>
+    </svg>
+  `;
+}
+
+function renderPhaseSidebar() {
+  const sc = PHASE_SCENARIOS[phaseState.scenario];
+  const atts = getPhaseAttractors();
+  const originFlow = integrateFlow(sc.origin.x, sc.origin.y);
+  const effC = phaseState.ablateCtx ? 0 : phaseState.ctxTurns;
+  const hiddenAtts = atts.filter(a => a.isHidden);
+  const emergAtts = atts.filter(a => a.isEmergent);
+
+  sidebar.innerHTML = `
+    <div class="card stripe-cyan">
+      <div class="card-h mono"><span>JACOBIAN PHASE PORTRAIT</span><span>${sc.hasEmergence ? (phaseState.ablateCtx ? 'KV ABLATED' : `CTX ${effC.toFixed(1)}t`) : 'J = ∂h_L / ∂h_ℓ'}</span></div>
+      <div class="card-title">${sc.title}</div>
+      <div class="card-copy">${sc.desc}</div>
+      <div class="stat mono" style="margin-top:2px">
+        <div class="stat-k">Origin State ("${sc.origin.label}") Flows Into</div>
+        <div class="stat-v" id="pWinVal" style="color:${originFlow.winner.col}">→ ${originFlow.winner.name}</div>
+      </div>
+    </div>
+
+    ${sc.hasEmergence ? `
+    <div class="card" style="border-left:2px solid #E879F9">
+      <div class="card-h mono"><span>WHEN: BIFURCATION TIMELINE</span><span>${hiddenAtts.length} HIDDEN ξ</span></div>
+      ${buildBifurcationSparklineSVG(sc, effC)}
+      <div class="legend-row mono" style="margin-top:2px">
+        <div class="leg"><span class="dot" style="background:#E879F9"></span>Hidden Non-Token ξ Depth</div>
+        <div class="leg"><span class="dot" style="background:#10B981"></span>KV-Bound Concept Depth</div>
+      </div>
+      <div class="card-copy" style="font-size:10.5px;margin-top:2px">
+        <b>Hidden Emergence Formula:</b> <span class="mono" style="color:#E879F9">E(x) = Stability(-∇·v) × (1 − MaxVocabCos)</span>. Lights up ultraviolet where trajectories lock into a stable internal concept that has <b>no direct output token</b>.
+      </div>
+    </div>
+
+    <div class="card stripe-amber">
+      <div class="card-h mono"><span>WHY: KV-CACHE FORCE ATTRIBUTION</span><span>${phaseState.ablateCtx ? '0% (ABLATED)' : `${Math.round((effC/20)*100)}% ACTIVE`}</span></div>
+      <div class="tok-list mono">
+        ${sc.kvForces.map(f => {
+          const activeW = phaseState.ablateCtx ? 0 : Math.round(f.weight * (effC / 20) * 100);
+          return `
+            <div style="margin-bottom:4px">
+              <div style="display:flex;justify-content:space-between;font-size:9.5px;color:var(--text)">
+                <span>${f.target}</span><span style="color:${f.col}">${activeW}%</span>
+              </div>
+              <div class="tok-bar-bg" style="margin:2px 0"><div class="tok-bar" style="width:${Math.min(100, activeW*2.5)}%;background:${f.col}"></div></div>
+              <div style="font-size:9px;color:var(--muted)">${f.span}</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+    ` : `
+    <div class="card stripe-amber">
+      <div class="card-h mono"><span>LIVE STEERING / CONTROL-BRANE β</span></div>
+      <div class="slider-row mono">
+        <span>β along v₁</span>
+        <input type="range" min="-1.2" max="1.2" step="0.05" value="${phaseState.steerX}" id="pSx">
+        <span class="slider-val" id="pSxV">${phaseState.steerX.toFixed(2)}</span>
+      </div>
+      <div class="slider-row mono">
+        <span>β along v₂</span>
+        <input type="range" min="-1.2" max="1.2" step="0.05" value="${phaseState.steerY}" id="pSy">
+        <span class="slider-val" id="pSyV">${phaseState.steerY.toFixed(2)}</span>
+      </div>
+      <div class="slider-row mono">
+        <span>Layer Gain</span>
+        <input type="range" min="0.4" max="1.8" step="0.05" value="${phaseState.depthGain}" id="pDg">
+        <span class="slider-val" id="pDgV">${phaseState.depthGain.toFixed(2)}×</span>
+      </div>
+    </div>
+    `}
+
+    <div class="card">
+      <div class="card-h mono"><span>ACTIVE ATTRACTOR BASINS</span><span>${atts.length} WELLS (${emergAtts.length} EMERGENT)</span></div>
+      ${atts.map(a => `
+        <div style="border:1px solid var(--border);background:var(--ground);padding:6px 8px;border-left:3px solid ${a.col}">
+          <div class="mono" style="font-size:10.5px;font-weight:700;color:${a.isHidden?'#E879F9':'var(--text)'};display:flex;justify-content:space-between;gap:4px">
+            <span>${a.name}</span>
+            <span style="font-size:9px;color:${a.isHidden?'#E879F9':'var(--muted)'}">${a.isHidden ? 'HIDDEN ξ' : (a.isEmergent ? 'EMERGENT' : 'WEIGHTS')}</span>
+          </div>
+          <div class="mono" style="font-size:9.5px;color:var(--muted);margin-top:2px">
+            Vocab Match: <b style="color:${(a.vocabMatch||0.85)<0.3?'#E879F9':'var(--text)'}">${Math.round((a.vocabMatch??0.85)*100)}%</b> · Stability: <b>${a.strength.toFixed(2)}</b>
+          </div>
+          <div class="mono" style="font-size:9px;color:var(--muted);margin-top:1px">
+            ⚡ ${a.toks.map(([t,p]) => `${t} ${Math.round(p*100)}%`).join(' · ')}
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+
+  if (!sc.hasEmergence) {
+    const bindSlider = (id, vid, key, fmt) => {
+      document.getElementById(id).oninput = e => {
+        phaseState[key] = Number(e.target.value);
+        document.getElementById(vid).textContent = fmt(phaseState[key]);
+        recomputePhaseProbes();
+        const nf = integrateFlow(sc.origin.x, sc.origin.y);
+        const wEl = document.getElementById('pWinVal');
+        wEl.textContent = '→ ' + nf.winner.name;
+        wEl.style.color = nf.winner.col;
+      };
+    };
+    bindSlider('pSx', 'pSxV', 'steerX', v => v.toFixed(2));
+    bindSlider('pSy', 'pSyV', 'steerY', v => v.toFixed(2));
+    bindSlider('pDg', 'pDgV', 'depthGain', v => v.toFixed(2) + '×');
+  }
+}
+
+function buildSankeyUI() {
+  const sc = SANKEY_SCENARIOS[sankeyState.scenario];
+  toolbar.innerHTML = `
+    <span class="tlabel mono">PROMPT CIRCUIT</span>
+    <div class="seg">
+      <button class="btn ${sankeyState.scenario==='dallas'?'active':''}" data-ssc="dallas">Dallas → Austin</button>
+      <button class="btn ${sankeyState.scenario==='rust_pin'?'active':''}" data-ssc="rust_pin">Rust Pin&lt;Box&lt;T&gt;&gt; (Atlas-Free)</button>
+    </div>
+    <div class="vdiv"></div>
+    <button class="btn crimson ${sankeyState.showVetoes?'active':''}" id="sVetoBtn">Inhibitory Vetoes</button>
+    <button class="btn ${sankeyState.showXi?'active':''}" id="sXiBtn">Non-Verbal ξ Stream</button>
+    <div class="spacer"></div>
+    <button class="btn amber mono" id="sClearBtn">Clear Knockouts (${sankeyState.knockedOut.size})</button>
+  `;
+  toolbar.querySelectorAll('[data-ssc]').forEach(b => b.onclick = () => {
+    sankeyState.scenario = b.dataset.ssc;
+    sankeyState.knockedOut.clear();
+    buildSankeyUI();
+  });
+  document.getElementById('sVetoBtn').onclick = () => { sankeyState.showVetoes = !sankeyState.showVetoes; buildSankeyUI(); };
+  document.getElementById('sXiBtn').onclick = () => { sankeyState.showXi = !sankeyState.showXi; buildSankeyUI(); };
+  document.getElementById('sClearBtn').onclick = () => { sankeyState.knockedOut.clear(); buildSankeyUI(); };
+
+  hudLeft.textContent = 'Click ANY concept node in the river to directionally ablate (knock out) it and inspect counterfactual flow';
+  hudRight.textContent = sc.simdStats;
+  renderSankeySidebar();
+}
+
+function renderSankeySidebar() {
+  const sc = SANKEY_SCENARIOS[sankeyState.scenario];
+  const act = computeSankeyActivation();
+  const outs = sc.nodes.filter(n => n.col === 4);
+  const pWin = Math.round(outs[0].mass * act[outs[0].id] * 100);
+  const pAlt = Math.min(96, Math.round(outs[1].mass * act[outs[1].id] * 100));
+  const klDelta = (sankeyState.knockedOut.size === 0) ? 0.0 : (1.0 - act[outs[0].id]) * 1.42;
+  const ctrlRatio = (sankeyState.knockedOut.size === 0) ? 0.0 : Math.max(0.4, klDelta / 0.24);
+
+  sidebar.innerHTML = `
+    <div class="card stripe-accent">
+      <div class="card-h mono"><span>SANKEY CIRCUIT RIVER</span><span>5 CORTICAL DEPTHS</span></div>
+      <div class="card-title">${sc.title}</div>
+      <div class="card-copy">${sc.desc}</div>
+    </div>
+
+    <div class="card stripe-crimson">
+      <div class="card-h mono"><span>LIVE COUNTERFACTUAL ABLATION</span><span>${sankeyState.knockedOut.size} KNOCKED OUT</span></div>
+      <div class="grid2 mono">
+        <div class="stat"><div class="stat-k">Target ("${sc.emitted}")</div><div class="stat-v" style="color:var(--emerald)">${pWin}%</div></div>
+        <div class="stat"><div class="stat-k">Fallback Rival</div><div class="stat-v" style="color:var(--crimson)">${pAlt}%</div></div>
+        <div class="stat"><div class="stat-k">KL Divergence</div><div class="stat-v">${klDelta.toFixed(2)} nats</div></div>
+        <div class="stat"><div class="stat-k">vs Rand Control</div><div class="stat-v" style="color:${ctrlRatio>=2?'var(--amber)':'var(--muted)'}">${ctrlRatio>0?ctrlRatio.toFixed(1)+'×':'—'}</div></div>
+      </div>
+      ${sankeyState.knockedOut.size > 0
+        ? `<div class="card-copy mono" style="font-size:10px;color:var(--crimson)">Ablated: ${[...sankeyState.knockedOut].map(id => sc.nodes.find(n=>n.id===id)?.label).join(', ')}</div>`
+        : `<div class="card-copy" style="font-size:10.5px">Try clicking <b>Texas (Pre-Verbal)</b> or <b>Texas · Statehood Hub</b> in the river to simulate a causal circuit knockout!</div>`
+      }
+    </div>
+
+    <div class="card">
+      <div class="card-h mono"><span>STREAM LEGEND</span></div>
+      <div class="legend-row mono">
+        <div class="leg"><span class="dot" style="background:var(--emerald)"></span>Excitatory Transport</div>
+        <div class="leg"><span class="dot" style="background:var(--crimson)"></span>Inhibitory Veto</div>
+        <div class="leg"><span class="dot" style="background:#E879F9"></span>Non-Verbal ξ Atom</div>
+        <div class="leg"><span class="dot" style="background:var(--amber)"></span>Atlas-Free SIMD Peel</div>
+      </div>
+      <div class="card-copy" style="margin-top:4px">
+        Every ribbon width equals the exact linear Jacobian transport weight ⟨u<sub>ℓ+1,j</sub>, J<sub>ℓ</sub> u<sub>ℓ,i</sub>⟩ computed via batched GPU-JVP — no 2D projection distortion!
+      </div>
+    </div>
+  `;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// RENDER LOOPS FOR ALL 3 PROTOTYPES
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+function drawGridBg() {
+  ctx.fillStyle = css('--well');
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = isLight ? 'rgba(20,20,24,0.05)' : 'rgba(148,163,184,0.06)';
+  ctx.lineWidth = 1;
+  const step = 36;
+  ctx.beginPath();
+  for (let x = 0; x < W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+  for (let y = 0; y < H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+  ctx.stroke();
+}
+
+function lerpRGB(c1, c2, t) {
+  const r = Math.round(c1[0] + (c2[0] - c1[0]) * t);
+  const g = Math.round(c1[1] + (c2[1] - c1[1]) * t);
+  const b = Math.round(c1[2] + (c2[2] - c1[2]) * t);
+  return `rgb(${r},${g},${b})`;
+}
+
+// Nielson-style blue -> cyan -> green -> yellow -> red scientific colormap
+function colorScientific(v) {
+  const t = Math.max(0, Math.min(1, v));
+  const stops = [
+    [59, 82, 189],   // deep blue (0%)
+    [56, 189, 248],  // cyan (25%)
+    [74, 222, 128],  // green (50%)
+    [250, 204, 21],  // yellow (75%)
+    [239, 68, 68]    // red (100%)
+  ];
+  const s = t * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(s));
+  return lerpRGB(stops[i], stops[i + 1], s - i);
+}
+
+// Ultraviolet / dark-matter hidden ξ⊥ colormap: cool slate -> indigo -> vivid magenta -> white-hot
+function colorHiddenXi(v) {
+  const t = Math.max(0, Math.min(1, v));
+  const stops = [
+    [51, 65, 85],    // quiet slate (token-aligned)
+    [99, 102, 241],  // indigo
+    [192, 38, 211],  // magenta
+    [244, 114, 182], // hot pink
+    [253, 244, 255]  // white-hot dark-matter peak
+  ];
+  const s = t * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(s));
+  return lerpRGB(stops[i], stops[i + 1], s - i);
+}
+
+// Signed Platonic Tension Δ colormap: indigo (-0.25) -> emerald (0) -> coral (+0.25)
+function colorTensionDelta(d) {
+  const t = Math.max(0, Math.min(1, (d + 0.25) / 0.5));
+  if (t < 0.5) return lerpRGB([99, 102, 241], [16, 185, 129], t * 2);
+  return lerpRGB([16, 185, 129], [244, 63, 94], (t - 0.5) * 2);
+}
+
+function mapperScalarForPanel(node, mode) {
+  const c = mapperState.ctxTurns;
+  const vis = mapperNodeVisibility(node);
+  if (mode === 'weight') return node.weightDensity;
+  if (mode === 'ctx') {
+    if (node.isEmergent) return node.ctxAct * vis;
+    return Math.min(1, node.ctxAct * (0.14 + 0.86 * (c / 20)));
+  }
+  if (mode === 'xi') {
+    if (node.isEmergent) return node.hiddenXi * vis;
+    return node.hiddenXi * (0.45 + 0.55 * (c / 20));
+  }
+  return node.delta;
+}
+
+function mapperColorForPanel(node, mode) {
+  const val = mapperScalarForPanel(node, mode);
+  if (mode === 'xi') return colorHiddenXi(val);
+  if (mode === 'delta') return colorTensionDelta(val);
+  return colorScientific(val);
+}
+
+function drawDenseMapperPanel(sc, rect, panelMeta, isQuad) {
+  const { x, y, w, h } = rect;
+  // Panel frame
+  ctx.fillStyle = isLight ? 'rgba(255,255,255,0.52)' : 'rgba(12,15,24,0.72)';
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = css('--border');
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, w, h);
+
+  // Header
+  ctx.font = '700 11px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = panelMeta.badgeCol || css('--amber');
+  ctx.fillText(panelMeta.letter, x + 10, y + 7);
+  ctx.fillStyle = css('--text');
+  ctx.fillText(panelMeta.title, x + 26, y + 7);
+
+  // Vertical Colorbar on left side (just like Nielson et al.!)
+  const cbX = x + 10, cbY = y + 30, cbW = 8, cbH = Math.max(46, h - 52);
+  for (let py = 0; py < cbH; py += 2) {
+    const frac = 1 - py / cbH;
+    ctx.fillStyle = panelMeta.mode === 'xi'
+      ? colorHiddenXi(frac)
+      : (panelMeta.mode === 'delta' ? colorTensionDelta((frac - 0.5) * 0.5) : colorScientific(frac));
+    ctx.fillRect(cbX, cbY + py, cbW, 2.5);
+  }
+  ctx.strokeStyle = css('--border');
+  ctx.strokeRect(cbX, cbY, cbW, cbH);
+  ctx.font = '600 8.5px ui-monospace, monospace';
+  ctx.fillStyle = css('--muted');
+  ctx.textAlign = 'left';
+  ctx.fillText(panelMeta.maxLbl, cbX + cbW + 4, cbY);
+  ctx.fillText(panelMeta.minLbl, cbX + cbW + 4, cbY + cbH - 8);
+
+  // Graph projection area inside panel
+  const padL = 52, padR = 16, padT = 26, padB = 16;
+  const gx = x + padL, gy = y + padT, gw = w - padL - padR, gh = h - padT - padB;
+  const toScr = (nx, ny) => ({ x: gx + nx * gw, y: gy + ny * gh });
+
+  // Draw dense simplicial edges
+  for (const e of sc.edges) {
+    const na = sc.nodes[e.a], nb = sc.nodes[e.b];
+    const vis = Math.min(mapperNodeVisibility(na), mapperNodeVisibility(nb));
+    if (vis < 0.03) continue;
+    const pa = toScr(na.x, na.y), pb = toScr(nb.x, nb.y);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    if (e.emergent) {
+      ctx.strokeStyle = panelMeta.mode === 'xi' ? '#E879F9' : (panelMeta.mode === 'weight' ? 'rgba(148,163,184,0.22)' : '#34D399');
+      ctx.globalAlpha = (panelMeta.mode === 'weight' ? 0.25 : 0.72) * vis;
+      ctx.lineWidth = isQuad ? 1.15 : 1.75;
+    } else {
+      ctx.strokeStyle = isLight ? 'rgba(30,41,59,0.26)' : 'rgba(148,163,184,0.28)';
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = isQuad ? 0.75 : 1.15;
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Flare captions in single mode (and subtle cues in quad panel a)
+  if (!isQuad || panelMeta.mode === 'weight' || panelMeta.mode === 'xi') {
+    ctx.font = isQuad ? '700 8.5px ui-monospace, monospace' : '700 10px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const fl of sc.flares) {
+      if (fl.emergent && mapperState.ctxTurns < 4.2) continue;
+      if (isQuad && panelMeta.mode === 'weight' && fl.emergent) continue;
+      const fp = toScr(fl.x, fl.y);
+      ctx.fillStyle = fl.emergent ? '#E879F9' : (isLight ? 'rgba(22,22,24,0.68)' : 'rgba(226,232,240,0.72)');
+      ctx.fillText(fl.label, fp.x, fp.y);
+    }
+  }
+
+  // Draw dense simplicial cluster nodes + check hover
+  const scaleR = isQuad ? 0.62 : 1.05;
+  let localHover = -1;
+  let bestD = 1e9;
+  const inPanel = (mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h);
+
+  for (let i = 0; i < sc.nodes.length; i++) {
+    const n = sc.nodes[i];
+    const vis = mapperNodeVisibility(n);
+    if (vis < 0.03) continue;
+    const p = toScr(n.x, n.y);
+    const rad = n.r * scaleR * (n.isEmergent ? (0.45 + 0.55 * vis) : 1.0);
+    if (inPanel) {
+      const d = Math.hypot(mouse.x - p.x, mouse.y - p.y);
+      if (d <= Math.max(rad + 5, 9) && d < bestD) { bestD = d; localHover = i; }
+    }
+
+    const fill = mapperColorForPanel(n, panelMeta.mode);
+    ctx.globalAlpha = n.isEmergent ? Math.min(1, 0.25 + 0.75 * vis) : 0.94;
+
+    // Subtle magenta pulse aura around hidden emergent bridges in panel (c)
+    if (panelMeta.mode === 'xi' && n.isEmergent && vis > 0.35) {
+      ctx.fillStyle = 'rgba(232,121,249,0.22)';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, rad + 3.5 + Math.sin(animT * 3.5 + i) * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    if (n.isXi && n.isEmergent) {
+      const dr = rad * 1.18;
+      ctx.moveTo(p.x, p.y - dr); ctx.lineTo(p.x + dr, p.y);
+      ctx.lineTo(p.x, p.y + dr); ctx.lineTo(p.x - dr, p.y); ctx.closePath();
+    } else {
+      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.45)' : 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 0.65;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Synchronized Selected & Hovered Reticles across ALL 4 panels!
+  const drawReticle = (idx, col, dashed) => {
+    if (idx < 0 || idx >= sc.nodes.length) return;
+    const n = sc.nodes[idx];
+    if (mapperNodeVisibility(n) < 0.05) return;
+    const p = toScr(n.x, n.y);
+    const rad = n.r * scaleR + 4.5;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.0;
+    if (dashed) ctx.setLineDash([3, 2]);
+    ctx.beginPath(); ctx.arc(p.x, p.y, rad, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  };
+  drawReticle(mapperState.selectedId, css('--amber'), false);
+  if (mapperState.hoveredId >= 0 && mapperState.hoveredId !== mapperState.selectedId) {
+    drawReticle(mapperState.hoveredId, '#FFFFFF', true);
+  }
+
+  return localHover;
+}
+
+function drawMapper() {
+  drawGridBg();
+  const sc = MAPPER_SCENARIOS[mapperState.scenario];
+
+  if (mapperState.scenario === 'dense') {
+    if (mapperState.autoPlay) {
+      mapperState.ctxTurns += 0.045;
+      if (mapperState.ctxTurns >= 20) { mapperState.ctxTurns = 20; mapperState.autoPlay = false; buildMapperUI(); }
+      const sl = document.getElementById('mCtxTop');
+      const slV = document.getElementById('mCtxTopV');
+      if (sl) sl.value = mapperState.ctxTurns;
+      if (slV) slV.textContent = mapperState.ctxTurns.toFixed(0) + 't';
+      if (Math.floor(animT * 60) % 10 === 0) renderMapperSidebar();
+    }
+
+    const panels = [
+      { letter: 'a', title: 'Pretrained Weight Density (Static)', mode: 'weight', minLbl: '0%', maxLbl: '100%', badgeCol: '#38BDF8' },
+      { letter: 'b', title: `Live Context Activation (${mapperState.ctxTurns.toFixed(0)}t)`, mode: 'ctx', minLbl: '0%', maxLbl: '100%', badgeCol: '#F59E0B' },
+      { letter: 'c', title: 'Hidden Non-Token Mass ||ξ⊥||', mode: 'xi', minLbl: '0%', maxLbl: '95%', badgeCol: '#E879F9' },
+      { letter: 'd', title: 'Cross-Model Tension Δ', mode: 'delta', minLbl: '-0.25', maxLbl: '+0.25', badgeCol: '#10B981' },
+    ];
+
+    let hover = -1;
+    if (mapperState.viewMode === 'quad') {
+      const gap = 8, pad = 10;
+      const pw = (W - pad * 2 - gap) * 0.5;
+      const ph = (H - pad * 2 - gap) * 0.5;
+      const rects = [
+        { x: pad, y: pad, w: pw, h: ph },
+        { x: pad + pw + gap, y: pad, w: pw, h: ph },
+        { x: pad, y: pad + ph + gap, w: pw, h: ph },
+        { x: pad + pw + gap, y: pad + ph + gap, w: pw, h: ph }
+      ];
+      for (let k = 0; k < 4; k++) {
+        const hIdx = drawDenseMapperPanel(sc, rects[k], panels[k], true);
+        if (hIdx >= 0) hover = hIdx;
+      }
+    } else {
+      const pm = panels.find(p => p.mode === mapperState.singleOverlay) || panels[2];
+      hover = drawDenseMapperPanel(sc, { x: 10, y: 10, w: W - 20, h: H - 20 }, pm, false);
+    }
+
+    // SIMD sweep pulse
+    if (mapperState.simdPulse > 0.01) {
+      const rad = (1.0 - mapperState.simdPulse) * Math.hypot(W, H) * 0.65;
+      ctx.strokeStyle = `rgba(245, 158, 11, ${mapperState.simdPulse * 0.85})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(W * 0.5, H * 0.5, rad, 0, Math.PI * 2); ctx.stroke();
+      mapperState.simdPulse *= 0.94;
+    }
+
+    mapperState.hoveredId = hover;
+    if (hover >= 0) {
+      const n = sc.nodes[hover];
+      const wP = Math.round(mapperScalarForPanel(n, 'weight') * 100);
+      const cP = Math.round(mapperScalarForPanel(n, 'ctx') * 100);
+      const xP = Math.round(mapperScalarForPanel(n, 'xi') * 100);
+      callout.style.display = 'block';
+      callout.style.left = Math.min(W - 275, mouse.x + 14) + 'px';
+      callout.style.top = Math.min(H - 105, mouse.y + 14) + 'px';
+      callout.innerHTML = `<div class="callout-title">${n.label} (${n.pop} concepts)</div>
+        <div class="callout-meta">
+          Weight: <b>${wP}%</b> · Ctx: <b style="color:var(--amber)">${cP}%</b> · Hidden ξ⊥: <b style="color:#E879F9">${xP}%</b><br>
+          ⚡ ${n.toks.slice(0,3).map(t=>t[0]).join(' · ')}<br>
+          <span style="color:var(--cyan)">Click to lock & dive into Poincaré Disk</span>
+        </div>`;
+    } else {
+      callout.style.display = 'none';
+    }
+    return;
+  }
+
+  // Classic coarse Mapper scenario ("Wave")
+  const pad = 54;
+  const toScr = (nx, ny) => ({ x: pad + nx * (W - pad * 2), y: pad + ny * (H - pad * 2) });
+  const isLoop = (a, b) => sc.loopEdges.some(([u, v]) => (u===a && v===b) || (u===b && v===a));
+
+  for (const [a, b, w] of sc.edges) {
+    const pa = toScr(mapperState.pos[a].x, mapperState.pos[a].y);
+    const pb = toScr(mapperState.pos[b].x, mapperState.pos[b].y);
+    const loop = mapperState.showLoops && isLoop(a, b);
+    const isXiEdge = sc.nodes[a].isXi || sc.nodes[b].isXi;
+    ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+    if (loop) { ctx.strokeStyle = css('--amber'); ctx.lineWidth = 2.8; }
+    else if (isXiEdge) { ctx.strokeStyle = '#E879F9'; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.6; }
+    else { ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.26)' : 'rgba(148,163,184,0.34)'; ctx.lineWidth = 1.1 + w * 1.4; }
+    ctx.stroke(); ctx.setLineDash([]);
+    if (loop) {
+      const t = (animT * 0.35 + a * 0.17) % 1;
+      ctx.fillStyle = css('--amber');
+      ctx.beginPath(); ctx.arc(pa.x + (pb.x - pa.x) * t, pa.y + (pb.y - pa.y) * t, 3.0, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  if (mapperState.simdPulse > 0.01) {
+    const rad = (1.0 - mapperState.simdPulse) * Math.hypot(W, H) * 0.65;
+    ctx.strokeStyle = `rgba(245, 158, 11, ${mapperState.simdPulse * 0.85})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(W * 0.5, H * 0.5, rad, 0, Math.PI * 2); ctx.stroke();
+    mapperState.simdPulse *= 0.94;
+  }
+
+  let hover = -1;
+  for (let i = 0; i < sc.nodes.length; i++) {
+    const n = sc.nodes[i];
+    const p = toScr(mapperState.pos[i].x, mapperState.pos[i].y);
+    const rad = n.r;
+    if (Math.hypot(mouse.x - p.x, mouse.y - p.y) <= rad + 6) hover = i;
+    let fill = n.col;
+    if (mapperState.colorBy === 'residual') fill = n.delta > 0.06 ? '#F43F5E' : (n.delta < -0.06 ? '#818CF8' : '#10B981');
+    else if (mapperState.colorBy === 'oob') fill = n.oob > 0.65 ? '#E879F9' : (n.oob > 0.35 ? '#F59E0B' : '#10B981');
+
+    if (i === mapperState.selectedId || i === hover) {
+      ctx.strokeStyle = css('--amber'); ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(p.x, p.y, rad + 5, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.fillStyle = fill; ctx.strokeStyle = css('--text'); ctx.lineWidth = (i === mapperState.selectedId) ? 2.0 : 1.1;
+    ctx.beginPath();
+    if (n.isXi) {
+      ctx.moveTo(p.x, p.y - rad); ctx.lineTo(p.x + rad, p.y);
+      ctx.lineTo(p.x, p.y + rad); ctx.lineTo(p.x - rad, p.y); ctx.closePath();
+    } else ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    const tw = ctx.measureText(n.label).width + 10;
+    const bx = p.x - tw / 2, by = p.y - rad - 22;
+    ctx.fillStyle = isLight ? 'rgba(245,243,238,0.92)' : 'rgba(14,16,23,0.88)';
+    ctx.strokeStyle = fill; ctx.lineWidth = 1;
+    ctx.fillRect(bx, by, tw, 17); ctx.strokeRect(bx, by, tw, 17);
+    ctx.fillStyle = css('--text'); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(n.label, p.x, by + 8.5);
+  }
+  mapperState.hoveredId = hover;
+  if (hover >= 0) {
+    const n = sc.nodes[hover];
+    callout.style.display = 'block';
+    callout.style.left = Math.min(W - 270, mouse.x + 14) + 'px';
+    callout.style.top = Math.min(H - 90, mouse.y + 14) + 'px';
+    callout.innerHTML = `<div class="callout-title">${n.label}</div>
+      <div class="callout-meta">Domain: ${n.dom} · OOB: ${Math.round(n.oob*100)}% · Δ: ${n.delta>=0?'+':''}${n.delta.toFixed(2)}<br>
+      Top SIMD: ${n.toks.slice(0,3).map(t=>t[0]).join(' · ')}</div>`;
+  } else callout.style.display = 'none';
+}
+
+function drawPhase() {
+  const sc = PHASE_SCENARIOS[phaseState.scenario];
+  if (sc.hasEmergence && phaseState.autoPlay) {
+    phaseState.ctxTurns += 0.045;
+    if (phaseState.ctxTurns >= 20) { phaseState.ctxTurns = 20; phaseState.autoPlay = false; buildPhaseUI(); }
+    const sl = document.getElementById('pCtxTop');
+    const slV = document.getElementById('pCtxTopV');
+    if (sl) sl.value = phaseState.ctxTurns;
+    if (slV) slV.textContent = phaseState.ctxTurns.toFixed(0) + 't';
+    if (Math.floor(animT * 60) % 6 === 0) { recomputePhaseProbes(); renderPhaseSidebar(); }
+  }
+
+  const atts = getPhaseAttractors();
+  ctx.fillStyle = css('--well');
+  ctx.fillRect(0, 0, W, H);
+
+  const pad = 46;
+  const pw = W - pad * 2, ph = H - pad * 2;
+  const toScr = (x, y) => ({ x: pad + ((x + 1) * 0.5) * pw, y: pad + ((1 - y) * 0.5) * ph });
+  const toWorld = (sx, sy) => ({ x: ((sx - pad) / pw) * 2 - 1, y: 1 - ((sy - pad) / ph) * 2 });
+
+  // 1. Evaluate 26x26 background field (Basins + FTLE Separatrix + Dark-Matter Hidden ξ Detector!)
+  const G = 26;
+  const cellW = pw / G, cellH = ph / G;
+  const ends = new Array(G * G);
+  for (let iy = 0; iy < G; iy++) {
+    for (let ix = 0; ix < G; ix++) {
+      const wx = -1 + 2 * (ix + 0.5) / G;
+      const wy = 1 - 2 * (iy + 0.5) / G;
+      ends[iy * G + ix] = integrateFlow(wx, wy, 24, 0.09);
+    }
+  }
+
+  for (let iy = 0; iy < G; iy++) {
+    for (let ix = 0; ix < G; ix++) {
+      const c = ends[iy * G + ix];
+      const cx0 = pad + ix * cellW, cy0 = pad + iy * cellH;
+      const wx = -1 + 2 * (ix + 0.5) / G;
+      const wy = 1 - 2 * (iy + 0.5) / G;
+      const cR = ends[iy * G + Math.min(G - 1, ix + 1)];
+      const cD = ends[Math.min(G - 1, iy + 1) * G + ix];
+      const stretch = Math.hypot(cR.endX - c.endX, cR.endY - c.endY) +
+                      Math.hypot(cD.endX - c.endX, cD.endY - c.endY);
+      const ftle = Math.min(1, Math.max(0, (stretch - 0.14) * 1.45));
+
+      if (phaseState.bgMode === 'combined' || phaseState.bgMode === 'darkmatter') {
+        ctx.fillStyle = c.winner.col;
+        ctx.globalAlpha = phaseState.bgMode === 'darkmatter' ? (isLight ? 0.10 : 0.09) : (isLight ? 0.16 : 0.14);
+        ctx.fillRect(cx0, cy0, cellW + 0.6, cellH + 0.6);
+      }
+
+      // Dark-Matter Hidden Emergence Detector heatmap: glows vivid ultraviolet where stability is high & vocab is blind!
+      if (phaseState.bgMode === 'darkmatter') {
+        const em = evalHiddenEmergenceAt(wx, wy);
+        if (em.hiddenIndex > 0.08) {
+          ctx.fillStyle = '#E879F9';
+          ctx.globalAlpha = Math.min(0.72, em.hiddenIndex * (isLight ? 0.72 : 0.68));
+          ctx.fillRect(cx0, cy0, cellW + 0.6, cellH + 0.6);
+        }
+      }
+
+      // Crisp FTLE Separatrix Ridge
+      if (ftle > 0.05) {
+        ctx.fillStyle = '#F43F5E';
+        ctx.globalAlpha = ftle * (phaseState.bgMode === 'ftle' ? 0.68 : 0.48);
+        ctx.fillRect(cx0, cy0, cellW + 0.6, cellH + 0.6);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Axes & border
+  ctx.strokeStyle = css('--border'); ctx.lineWidth = 1;
+  ctx.strokeRect(pad, pad, pw, ph);
+  const o0 = toScr(0, 0);
+  ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.18)' : 'rgba(148,163,184,0.22)';
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(pad, o0.y); ctx.lineTo(pad + pw, o0.y);
+  ctx.moveTo(o0.x, pad); ctx.lineTo(o0.x, pad + ph);
+  ctx.stroke(); ctx.setLineDash([]);
+
+  // 2. Vector field quiver arrows
+  const Q = 15;
+  ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.26)' : 'rgba(226,232,240,0.25)';
+  ctx.lineWidth = 1.1;
+  for (let iy = 0; iy < Q; iy++) {
+    for (let ix = 0; ix < Q; ix++) {
+      const wx = -0.92 + 1.84 * (ix / (Q - 1));
+      const wy = -0.92 + 1.84 * (iy / (Q - 1));
+      const { vx, vy } = phaseVelocity(wx, wy);
+      const mag = Math.hypot(vx, vy);
+      if (mag < 0.02) continue;
+      const len = Math.min(18, 5 + mag * 14);
+      const p = toScr(wx, wy);
+      const ex = p.x + (vx / mag) * len, ey = p.y - (vy / mag) * len;
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(ex, ey); ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath(); ctx.arc(ex, ey, 1.5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // 2b. KV-Cache Force Tethers feeding emergent attractors (disappear on KV Ablation!)
+  const emergAtts = atts.filter(a => a.isEmergent);
+  if (sc.hasEmergence && !phaseState.ablateCtx && emergAtts.length > 0) {
+    const anchors = atts.filter(a => !a.isEmergent && a.id !== 'dbrane' && a.id !== 'echo');
+    for (const ea of emergAtts) {
+      const ep = toScr(ea.x, ea.y);
+      for (const anc of anchors) {
+        const ap = toScr(anc.x, anc.y);
+        ctx.strokeStyle = ea.col;
+        ctx.globalAlpha = 0.28 * Math.min(1, ea.strength);
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([4, 5]);
+        ctx.beginPath(); ctx.moveTo(ap.x, ap.y); ctx.lineTo(ep.x, ep.y); ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  // 3. Integrated probe streamlines with animated flowing particles
+  for (let i = 0; i < phaseState.probes.length; i++) {
+    const pr = phaseState.probes[i];
+    ctx.strokeStyle = pr.winner.col;
+    ctx.lineWidth = 1.75;
+    ctx.globalAlpha = 0.82;
+    ctx.beginPath();
+    pr.trail.forEach((pt, idx) => {
+      const s = toScr(pt.x, pt.y);
+      if (idx === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+    });
+    ctx.stroke();
+    const tIdx = Math.floor(((animT * 18 + i * 7) % pr.trail.length));
+    const head = toScr(pr.trail[tIdx].x, pr.trail[tIdx].y);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(head.x, head.y, 2.6, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // 4. Live Origin State trajectory (bold amber spine!)
+  const origRes = integrateFlow(sc.origin.x, sc.origin.y);
+  ctx.strokeStyle = css('--amber');
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  origRes.trail.forEach((pt, idx) => {
+    const s = toScr(pt.x, pt.y);
+    if (idx === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+  });
+  ctx.stroke();
+
+  const os = toScr(sc.origin.x, sc.origin.y);
+  if (Math.hypot(phaseState.steerX, phaseState.steerY) > 0.04) {
+    const sx = os.x + phaseState.steerX * 68, sy = os.y - phaseState.steerY * 68;
+    ctx.strokeStyle = css('--amber'); ctx.lineWidth = 2.4; ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.moveTo(os.x, os.y); ctx.lineTo(sx, sy); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = css('--amber');
+    ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = css('--amber'); ctx.strokeStyle = css('--inv-fg'); ctx.lineWidth = 2;
+  ctx.fillRect(os.x - 6, os.y - 6, 12, 12);
+  ctx.strokeRect(os.x - 6, os.y - 6, 12, 12);
+
+  // 5. Attractor Wells (Distinct styling for Weight-Baked vs KV-Emergent vs HIDDEN ZERO-TOKEN ξ!)
+  for (const a of atts) {
+    const p = toScr(a.x, a.y);
+    const pulse = Math.sin(animT * 3.4) * 2.5;
+    if (a.isHidden) {
+      // Dark-Matter Hidden Non-Token Attractor: concentric dashed UV rings + rotating ticks!
+      const grd = ctx.createRadialGradient(p.x, p.y, 3, p.x, p.y, 34);
+      grd.addColorStop(0, 'rgba(232,121,249,0.45)');
+      grd.addColorStop(1, 'rgba(232,121,249,0)');
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 34, 0, Math.PI * 2); ctx.fill();
+
+      ctx.strokeStyle = '#E879F9';
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 18 + pulse, animT * 0.7, animT * 0.7 + Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(p.x, p.y, 11 - pulse * 0.4, -animT * 1.1, -animT * 1.1 + Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Diamond core for non-verbal ξ
+      ctx.fillStyle = '#E879F9';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 7); ctx.lineTo(p.x + 7, p.y);
+      ctx.lineTo(p.x, p.y + 7); ctx.lineTo(p.x - 7, p.y); ctx.closePath();
+      ctx.fill(); ctx.stroke();
+    } else if (a.isEmergent) {
+      // Emergent KV-bound basin (double emerald ring)
+      ctx.strokeStyle = a.col; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 16 + pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 22, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = a.col;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 6.5, 0, Math.PI * 2); ctx.fill();
+    } else {
+      // Standard pretrained weight attractor
+      ctx.strokeStyle = a.col; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 12 + pulse * 0.6, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = a.col;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 5.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Label Pill
+    const tag = a.isHidden ? `◆ ${a.name}` : (a.isEmergent ? `★ ${a.name}` : a.name);
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    const tw = ctx.measureText(tag).width + 12;
+    const ly = a.isHidden ? p.y - 38 : (a.isEmergent ? p.y + 24 : p.y - 33);
+    ctx.fillStyle = isLight ? 'rgba(245,243,238,0.93)' : 'rgba(14,16,23,0.91)';
+    ctx.strokeStyle = a.col;
+    ctx.lineWidth = a.isHidden ? 1.6 : 1.1;
+    ctx.fillRect(p.x - tw/2, ly, tw, 18);
+    ctx.strokeRect(p.x - tw/2, ly, tw, 18);
+    ctx.fillStyle = a.isHidden ? '#E879F9' : css('--text');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tag, p.x, ly + 9);
+  }
+
+  // Status badge top-right of plot when KV context is ablated or hidden ξ is active
+  if (sc.hasEmergence) {
+    const effC = phaseState.ablateCtx ? 0 : phaseState.ctxTurns;
+    const msg = phaseState.ablateCtx
+      ? 'KV CACHE ABLATED · EMERGENT BASINS COLLAPSED'
+      : (effC < sc.critT1 ? `PRE-BIFURCATION (CTX ${effC.toFixed(1)}t) · NO EMERGENT BASIN YET`
+         : (effC < sc.critT2 ? `PHASE 1 EMERGENCE · HIDDEN NON-TOKEN ξ ACTIVE (NO WORD YET!)`
+            : `PHASE 2 EMERGENCE · HIDDEN ξ + KV-BOUND CONCEPT LOCKED`));
+    const col = phaseState.ablateCtx ? '#F43F5E' : (effC < sc.critT1 ? '#94A3B8' : (effC < sc.critT2 ? '#E879F9' : '#10B981'));
+    ctx.font = '700 10px ui-monospace, monospace';
+    const bw = ctx.measureText(msg).width + 16;
+    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(10,13,20,0.88)';
+    ctx.strokeStyle = col; ctx.lineWidth = 1.2;
+    ctx.fillRect(pad + 10, pad + 10, bw, 20);
+    ctx.strokeRect(pad + 10, pad + 10, bw, 20);
+    ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(msg, pad + 18, pad + 20);
+  }
+
+  // Axis captions
+  ctx.font = '700 10px ui-monospace, monospace';
+  ctx.fillStyle = css('--muted');
+  ctx.textAlign = 'center';
+  ctx.fillText(sc.axisX, W * 0.5, H - 14);
+  ctx.save();
+  ctx.translate(15, H * 0.5);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(sc.axisY, 0, 0);
+  ctx.restore();
+
+  // Live hover readout including Dark-Matter Hidden Emergence score!
+  if (mouse.x >= pad && mouse.x <= pad + pw && mouse.y >= pad && mouse.y <= pad + ph) {
+    const wpt = toWorld(mouse.x, mouse.y);
+    const r = integrateFlow(wpt.x, wpt.y, 26, 0.08);
+    const em = evalHiddenEmergenceAt(wpt.x, wpt.y);
+    callout.style.display = 'block';
+    callout.style.left = Math.min(W - 280, mouse.x + 14) + 'px';
+    callout.style.top = Math.min(H - 102, mouse.y + 14) + 'px';
+    callout.innerHTML = `<div class="callout-title">Point (${wpt.x.toFixed(2)}, ${wpt.y.toFixed(2)})</div>
+      <div class="callout-meta">
+        Basin: <b style="color:${r.winner.col}">${r.winner.name}</b><br>
+        Stability: <b>${Math.round(em.stability*100)}%</b> · Vocab Match: <b>${Math.round(em.vocabCos*100)}%</b><br>
+        Hidden Dark-Matter E(x): <b style="color:#E879F9">${Math.round(em.hiddenIndex*100)}%</b>
+      </div>`;
+  } else {
+    callout.style.display = 'none';
+  }
+}
+
+function drawSankey() {
+  drawGridBg();
+  const sc = SANKEY_SCENARIOS[sankeyState.scenario];
+  const act = computeSankeyActivation();
+  const padX = 56, padY = 58;
+  const colW = (W - padX * 2) / (sc.layers.length - 1);
+  const nodeW = Math.min(136, Math.max(96, colW * 0.54));
+
+  // Column depth headers
+  for (let c = 0; c < sc.layers.length; c++) {
+    const cx = padX + c * colW;
+    ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.09)' : 'rgba(148,163,184,0.10)';
+    ctx.beginPath(); ctx.moveTo(cx, 30); ctx.lineTo(cx, H - 24); ctx.stroke();
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    ctx.fillStyle = css('--muted');
+    ctx.textAlign = 'center';
+    ctx.fillText(sc.layers[c], cx, 22);
+  }
+
+  // Compute node boxes
+  const boxMap = {};
+  for (const n of sc.nodes) {
+    if (!sankeyState.showXi && n.kind === 'xi') continue;
+    const cx = padX + n.col * colW;
+    const cy = padY + n.y * (H - padY * 2);
+    const bh = Math.max(28, n.h * (H - padY * 2) * (0.45 + 0.55 * Math.min(1.4, act[n.id])));
+    boxMap[n.id] = { x: cx - nodeW / 2, y: cy - bh / 2, w: nodeW, h: bh, cx, cy, n };
+  }
+
+  // Draw curved Sankey transport ribbons
+  for (const l of sc.links) {
+    if (l.kind === 'veto' && !sankeyState.showVetoes) continue;
+    if (l.kind === 'xi' && !sankeyState.showXi) continue;
+    const bs = boxMap[l.s], bt = boxMap[l.t];
+    if (!bs || !bt) continue;
+
+    const flowAct = act[l.s] * (l.kind === 'veto' ? 1.0 : act[l.t]);
+    const x1 = (bs.n.col === bt.n.col) ? bs.cx : bs.x + bs.w;
+    const y1 = bs.cy;
+    const x2 = (bs.n.col === bt.n.col) ? bt.cx : bt.x;
+    const y2 = bt.cy;
+    const midX = (x1 + x2) * 0.5;
+
+    ctx.beginPath();
+    if (bs.n.col === bt.n.col) {
+      ctx.moveTo(bs.cx, bs.y);
+      ctx.quadraticCurveTo(bs.cx + 55, (y1 + y2) * 0.5, bt.cx, bt.y + bt.h);
+    } else {
+      ctx.moveTo(x1, y1);
+      ctx.bezierCurveTo(midX, y1, midX, y2, x2, y2);
+    }
+
+    if (l.kind === 'veto') {
+      ctx.strokeStyle = '#F43F5E';
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = Math.max(2, l.w * 14 * flowAct);
+      ctx.globalAlpha = 0.78 * Math.max(0.15, flowAct);
+    } else if (l.kind === 'xi') {
+      ctx.strokeStyle = '#E879F9';
+      ctx.lineWidth = Math.max(3, l.w * 28 * flowAct);
+      ctx.globalAlpha = 0.42 * Math.max(0.12, flowAct);
+    } else {
+      ctx.strokeStyle = bs.n.c;
+      ctx.lineWidth = Math.max(3, l.w * 38 * flowAct);
+      ctx.globalAlpha = 0.34 * Math.max(0.10, flowAct);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+
+    // Animated energy bead moving along active ribbons
+    if (flowAct > 0.25 && bs.n.col !== bt.n.col) {
+      const t = (animT * 0.42 + l.w * 3.1) % 1;
+      const omt = 1 - t;
+      const bx = omt*omt*omt*x1 + 3*omt*omt*t*midX + 3*omt*t*t*midX + t*t*t*x2;
+      const by = omt*omt*omt*y1 + 3*omt*omt*t*y1 + 3*omt*t*t*y2 + t*t*t*y2;
+      ctx.fillStyle = l.kind === 'veto' ? '#F43F5E' : (l.kind === 'xi' ? '#E879F9' : '#fff');
+      ctx.beginPath(); ctx.arc(bx, by, 2.5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  // Draw crisp architectural concept nodes
+  let hov = null;
+  for (const id of Object.keys(boxMap)) {
+    const b = boxMap[id];
+    const n = b.n;
+    const isHit = mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h;
+    if (isHit) hov = n;
+    const ko = sankeyState.knockedOut.has(n.id);
+    const a = act[n.id];
+
+    ctx.fillStyle = ko ? (isLight ? '#D4D4D8' : '#1E1B24') : (isLight ? '#F5F3EE' : '#11141E');
+    ctx.strokeStyle = ko ? '#F43F5E' : (isHit ? css('--amber') : n.c);
+    ctx.lineWidth = (isHit || ko) ? 2.0 : 1.3;
+    ctx.globalAlpha = ko ? 0.55 : Math.max(0.32, Math.min(1, a));
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+    // Left color stripe
+    ctx.fillStyle = ko ? '#F43F5E' : n.c;
+    ctx.fillRect(b.x, b.y, 4, b.h);
+
+    ctx.globalAlpha = 1;
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    ctx.fillStyle = ko ? '#F43F5E' : css('--text');
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const shortLbl = n.label.length > 20 ? n.label.slice(0, 19) + '…' : n.label;
+    ctx.fillText(ko ? '✕ ' + shortLbl : shortLbl, b.x + 8, b.cy - 6);
+
+    ctx.font = '600 9px ui-monospace, monospace';
+    ctx.fillStyle = css('--muted');
+    const effPct = Math.round(n.mass * a * 100);
+    ctx.fillText(ko ? 'ABLATED (α=-1)' : `${effPct}% mass · OOB ${Math.round(n.oob*100)}%`, b.x + 8, b.cy + 8);
+  }
+  sankeyState.hoveredNode = hov;
+
+  if (hov) {
+    const ko = sankeyState.knockedOut.has(hov.id);
+    callout.style.display = 'block';
+    callout.style.left = Math.min(W - 265, mouse.x + 14) + 'px';
+    callout.style.top = Math.min(H - 85, mouse.y + 14) + 'px';
+    callout.innerHTML = `<div class="callout-title">${hov.label}</div>
+      <div class="callout-meta">Effective Activation: ${Math.round(act[hov.id]*100)}% · OOB: ${Math.round(hov.oob*100)}%<br>
+      Click to ${ko ? '<b>RESTORE</b>' : '<b style="color:#F43F5E">KNOCK OUT (Ablate)</b>'} this circuit node</div>`;
+  } else {
+    callout.style.display = 'none';
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// TAB 4: POINCARÉ HYPERBOLIC DISK (EXACT MÖBIUS ISOMETRIES + HYPERBOLIC GEODESICS)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+const POINCARE_TREES = {
+  autobrane: {
+    title: 'Emergent Concept Hierarchy: "AUTOBRANE" (Mapper Flare Drill-Down)',
+    desc: 'Drilled directly from the Dense Mapper emergent bridge! Notice how the in-context concept "Autobrane" sits at the hyperbolic origin, branching simultaneously into pretrained weight pillars (Geometry, Mech-Interp, 3D Cartography) AND hidden sub-lexical ξ⊥ nodes that have no single token.',
+    simdStats: '⚡ SIMD Super-SelfIE · 26 emergent hyperbolic nodes · 2.1 ms · 12,380 pos/s',
+    root: {
+      label: '★ Autobrane (Emergent)', col: '#10B981', oob: 0.62, toks: ['Autobrane','(hidden ξ⊥)','manifold'],
+      children: [
+        { label: '◆ ξ₁ Hidden Unwrap Invariant', col: '#E879F9', oob: 0.89, toks: ['(no token · ξ₁)','surface','tangent'], children: [
+          { label: '◆ ξ₁a Gram-to-Terrain', col: '#E879F9', oob: 0.91, toks: ['(sub-lexical ξ)','cosine','height'], children: [
+            { label: '◆ ξ₁b Local Affinity √w', col: '#E879F9', oob: 0.88, toks: ['(sub-lexical ξ)','kernel','weight'] },
+            { label: '◆ ξ₁c Platonic Null', col: '#E879F9', oob: 0.93, toks: ['(sub-lexical ξ)','zero','reference'] },
+          ]},
+          { label: '◆ ξ₂ Context-Bridge Op', col: '#E879F9', oob: 0.86, toks: ['(no token · ξ₂)','bind','fuse'] }
+        ]},
+        { label: 'Manifold Geometry', col: '#38BDF8', oob: 0.24, toks: ['manifold','Gram','SVD'], children: [
+          { label: 'Tangent-Plane Unwrap', col: '#38BDF8', oob: 0.29, toks: ['tangent','orthogonal','360°'], children: [
+            { label: 'Isotropic Whitening', col: '#38BDF8', oob: 0.34, toks: ['whitening','std','variance'] },
+            { label: 'Centered Gram A_c', col: '#38BDF8', oob: 0.27, toks: ['Gram','cosine','row'] },
+          ]},
+          { label: 'Signed Residual Δ', col: '#38BDF8', oob: 0.31, toks: ['residual','consensus','tension'] }
+        ]},
+        { label: 'Mech-Interp & SIMD', col: '#A855F7', oob: 0.38, toks: ['residual','Super-SelfIE','Jacobian'], children: [
+          { label: 'SIMD Super-SelfIE', col: '#A855F7', oob: 0.44, toks: ['cuBLAS','AVX2','contrastive'], children: [
+            { label: 'Basin Deduplication', col: '#A855F7', oob: 0.48, toks: ['cluster','cosine','peel'] },
+            { label: 'Patchscopes Readout', col: '#A855F7', oob: 0.41, toks: ['decode','logits','probe'] },
+          ]},
+          { label: 'Phase Bifurcation', col: '#A855F7', oob: 0.52, toks: ['FTLE','separatrix','attractor'] }
+        ]},
+        { label: '3D Cartography', col: '#F59E0B', oob: 0.26, toks: ['terrain','globe','flight'], children: [
+          { label: 'Flat Brane ↔ Globe', col: '#F59E0B', oob: 0.28, toks: ['sphere','unwrap','morph'], children: [
+            { label: 'Blueprint Fit Shader', col: '#F59E0B', oob: 0.35, toks: ['emerald','coral','indigo'] },
+            { label: 'Live Thought Flight', col: '#F59E0B', oob: 0.33, toks: ['camera','trail','layer'] },
+          ]},
+          { label: 'Xenobrane Consensus', col: '#F59E0B', oob: 0.37, toks: ['wireframe','cyan','align'] }
+        ]}
+      ]
+    }
+  },
+  physics: {
+    title: 'Hyperbolic Abstraction Tree: "PHYSICS & GRAVITATION"',
+    desc: 'Euclidean sheets and spheres crush exponential concept trees. In the Poincaré Disk, broad abstractions sit near the center while specializations expand exponentially toward the boundary. Click ANY node to smoothly Möbius-translate it to the origin!',
+    simdStats: '⚡ SIMD Super-SelfIE · 28 hyperbolic nodes · 2.3 ms · 12,174 pos/s',
+    root: {
+      label: 'Physics', col: '#F59E0B', oob: 0.18, toks: ['Physics','Force','Energy'],
+      children: [
+        { label: 'Mechanics', col: '#38BDF8', oob: 0.21, toks: ['Mechanics','Motion','Inertia'], children: [
+          { label: 'Gravitation', col: '#38BDF8', oob: 0.19, toks: ['Gravity','Mass','Inverse-Sq'], children: [
+            { label: 'Kepler Orbits', col: '#38BDF8', oob: 0.22, toks: ['Ellipse','Perihelion','Orbit'] },
+            { label: 'Lagrange Points', col: '#38BDF8', oob: 0.31, toks: ['L2','Trojan','Three-Body'] },
+            { label: 'Tidal Locking', col: '#38BDF8', oob: 0.27, toks: ['Tidal','Resonance','Torque'] },
+          ]},
+          { label: 'Hamiltonian', col: '#38BDF8', oob: 0.34, toks: ['Symplectic','Phase','Action'], children: [
+            { label: 'Noether Sym.', col: '#38BDF8', oob: 0.38, toks: ['Noether','Conserved','Gauge'] },
+            { label: 'Chaos / KAM', col: '#38BDF8', oob: 0.42, toks: ['Attractor','Lyapunov','Torus'] },
+          ]}
+        ]},
+        { label: 'Relativity', col: '#F43F5E', oob: 0.24, toks: ['Spacetime','Metric','Lorentz'], children: [
+          { label: 'Black Holes', col: '#F43F5E', oob: 0.20, toks: ['Horizon','Kerr','Singularity'], children: [
+            { label: 'Hawking Rad.', col: '#F43F5E', oob: 0.25, toks: ['Hawking','Thermal','Evap'] },
+            { label: 'Frame Dragging', col: '#F43F5E', oob: 0.36, toks: ['Ergosphere','Penrose','Spin'] },
+          ]},
+          { label: 'Grav. Waves', col: '#F43F5E', oob: 0.28, toks: ['LIGO','Quadrupole','Chirp'], children: [
+            { label: 'Binary Inspiral', col: '#F43F5E', oob: 0.33, toks: ['Merger','Ringdown','Strain'] },
+            { label: 'Pulsar Timing', col: '#F43F5E', oob: 0.39, toks: ['NANOGrav','Stochastic','nHz'] },
+          ]}
+        ]},
+        { label: 'Quantum', col: '#A855F7', oob: 0.27, toks: ['Wavefunction','Hilbert','Spin'], children: [
+          { label: 'QFT & Fields', col: '#A855F7', oob: 0.33, toks: ['Feynman','Vacuum','Boson'], children: [
+            { label: 'Renormalization', col: '#A855F7', oob: 0.45, toks: ['RG Flow','Beta','Cutoff'] },
+            { label: 'Casimir Effect', col: '#A855F7', oob: 0.39, toks: ['Zero-Point','Plates','Vacuum'] },
+          ]},
+          { label: 'Entanglement', col: '#A855F7', oob: 0.29, toks: ['Bell','EPR','Qubit'], children: [
+            { label: 'Decoherence', col: '#A855F7', oob: 0.34, toks: ['Pointer','Bath','Collapse'] },
+            { label: 'Error Codes', col: '#A855F7', oob: 0.41, toks: ['Surface','Stabilizer','Logical'] },
+          ]}
+        ]},
+        { label: 'Thermo & Stat', col: '#10B981', oob: 0.23, toks: ['Entropy','Boltzmann','Heat'], children: [
+          { label: 'Phase Trans.', col: '#10B981', oob: 0.31, toks: ['Critical','Ising','Order'], children: [
+            { label: 'Superfluidity', col: '#10B981', oob: 0.37, toks: ['Helium','BEC','Vortex'] },
+            { label: 'Spin Glass', col: '#10B981', oob: 0.44, toks: ['Frustrated','Replica','Energy'] },
+          ]},
+          { label: 'Info Thermo', col: '#10B981', oob: 0.36, toks: ['Landauer','Maxwell','Bit'], children: [
+            { label: 'ξ₀₉: Irreversib.', col: '#E879F9', oob: 0.87, toks: ['(non-verbal ξ)','erase','arrow'] },
+          ]}
+        ]}
+      ]
+    }
+  },
+  rust: {
+    title: 'Atlas-Free SIMD Hierarchy: "RUST TYPE & MEMORY SYSTEM"',
+    desc: 'Zero Wikipedia ontology — every branch is carved directly from model-native SIMD Super-SelfIE clusters, showing how ownership, lifetimes, traits, and async state machines form a natural hyperbolic tree.',
+    simdStats: '⚡ SIMD Super-SelfIE · 21 code nodes · 1.8 ms · 11,667 pos/s (0% 10K map)',
+    root: {
+      label: '⚡ Ownership', col: '#F59E0B', oob: 0.79, toks: ['Ownership','Move','Drop'],
+      children: [
+        { label: '⚡ Borrowing', col: '#38BDF8', oob: 0.81, toks: ['&T','&mut T','Alias'], children: [
+          { label: '⚡ Lifetimes \'a', col: '#38BDF8', oob: 0.85, toks: ['\'a','\'static','Elision'], children: [
+            { label: '⚡ Variance', col: '#38BDF8', oob: 0.88, toks: ['Covariant','Invariant','Phantom'] },
+            { label: '⚡ NLL / Polonius', col: '#38BDF8', oob: 0.90, toks: ['Region','CFG','Borrowck'] },
+          ]},
+          { label: '⚡ Interior Mut.', col: '#38BDF8', oob: 0.82, toks: ['RefCell','Mutex','UnsafeCell'], children: [
+            { label: '⚡ Cell / OnceLock', col: '#38BDF8', oob: 0.84, toks: ['Copy','Init','Sync'] },
+          ]}
+        ]},
+        { label: '⚡ Traits', col: '#A855F7', oob: 0.77, toks: ['impl','dyn','Where'], children: [
+          { label: '⚡ Marker Traits', col: '#A855F7', oob: 0.83, toks: ['Send','Sync','Unpin'], children: [
+            { label: '⚡ Pin<Box<T>>', col: '#A855F7', oob: 0.86, toks: ['Pin','Self-Ref','Addr'] },
+            { label: 'ξ₁₉: Auto-Bound', col: '#E879F9', oob: 0.93, toks: ['(non-verbal ξ)','thread','safe'] },
+          ]},
+          { label: '⚡ Dispatch', col: '#A855F7', oob: 0.80, toks: ['Monomorph','Vtable','Object'], children: [
+            { label: '⚡ GATs', col: '#A855F7', oob: 0.87, toks: ['Assoc','Lending','Iter'] },
+          ]}
+        ]},
+        { label: '⚡ Async / Futures', col: '#10B981', oob: 0.82, toks: ['async','await','Poll'], children: [
+          { label: '⚡ Waker & Reactor', col: '#10B981', oob: 0.86, toks: ['Context','epoll','io_uring'], children: [
+            { label: '⚡ Work-Stealing', col: '#10B981', oob: 0.84, toks: ['Tokio','Queue','Park'] },
+          ]},
+          { label: '⚡ Zero-Copy IO', col: '#10B981', oob: 0.85, toks: ['Bytes','Slice','Mmap'] }
+        ]}
+      ]
+    }
+  }
+};
+
+// Complex arithmetic & exact Möbius transformation T_a(z) = (z - a) / (1 - conj(a) * z)
+function cAdd(a, b) { return { r: a.r + b.r, i: a.i + b.i }; }
+function cSub(a, b) { return { r: a.r - b.r, i: a.i - b.i }; }
+function cMul(a, b) { return { r: a.r * b.r - a.i * b.i, i: a.r * b.i + a.i * b.r }; }
+function cConj(a) { return { r: a.r, i: -a.i }; }
+function cDiv(a, b) {
+  const d = b.r * b.r + b.i * b.i + 1e-12;
+  return { r: (a.r * b.r + a.i * b.i) / d, i: (a.i * b.r - a.r * b.i) / d };
+}
+function cAbs(a) { return Math.hypot(a.r, a.i); }
+function mobius(z, a) {
+  // Maps point a -> 0 inside unit Poincaré disk
+  const num = cSub(z, a);
+  const den = cSub({ r: 1, i: 0 }, cMul(cConj(a), z));
+  return cDiv(num, den);
+}
+function hypDist(z) {
+  const r = Math.min(0.999, cAbs(z));
+  return 2 * Math.atanh(r);
+}
+
+let poincareState = {
+  treeKey: 'physics',
+  nodes: [],
+  edges: [],
+  cam: { r: 0, i: 0 },
+  camTarget: { r: 0, i: 0 },
+  curvature: 1.0,
+  showGeoGrid: true,
+  selectedIdx: 0,
+  hoveredIdx: -1
+};
+
+function layoutPoincareTree() {
+  const root = POINCARE_TREES[poincareState.treeKey].root;
+  const nodes = [], edges = [];
+  const radii = [0.0, 0.44, 0.74, 0.90];
+  function walk(node, depth, a0, a1, parentIdx) {
+    const idx = nodes.length;
+    const ang = (a0 + a1) * 0.5;
+    const rad = Math.min(0.93, (radii[depth] || 0.92) * (0.85 + 0.15 * poincareState.curvature));
+    nodes.push({
+      idx, depth, label: node.label, col: node.col, oob: node.oob, toks: node.toks,
+      z: { r: Math.cos(ang) * rad, i: Math.sin(ang) * rad }
+    });
+    if (parentIdx >= 0) edges.push([parentIdx, idx]);
+    const ch = node.children || [];
+    if (ch.length > 0) {
+      const span = a1 - a0;
+      for (let k = 0; k < ch.length; k++) {
+        walk(ch[k], depth + 1, a0 + (span * k) / ch.length, a0 + (span * (k + 1)) / ch.length, idx);
+      }
+    }
+  }
+  walk(root, 0, 0, Math.PI * 2, -1);
+  poincareState.nodes = nodes;
+  poincareState.edges = edges;
+  poincareState.cam = { r: 0, i: 0 };
+  poincareState.camTarget = { r: 0, i: 0 };
+  poincareState.selectedIdx = 0;
+}
+layoutPoincareTree();
+
+function buildPoincareUI() {
+  const tr = POINCARE_TREES[poincareState.treeKey];
+  toolbar.innerHTML = `
+    <span class="tlabel mono">HIERARCHY</span>
+    <div class="seg">
+      <button class="btn ${poincareState.treeKey==='autobrane'?'active':''}" data-pt="autobrane">★ Emergent: Autobrane</button>
+      <button class="btn ${poincareState.treeKey==='physics'?'active':''}" data-pt="physics">Physics & Gravitation</button>
+      <button class="btn ${poincareState.treeKey==='rust'?'active':''}" data-pt="rust">Rust Ownership (0% 10K Map)</button>
+    </div>
+    <div class="vdiv"></div>
+    <button class="btn ${poincareState.showGeoGrid?'active':''}" id="poGridBtn">Geodesic Rings</button>
+    <div class="spacer"></div>
+    <button class="btn amber mono" id="poHomeBtn">Möbius Center Root</button>
+  `;
+  toolbar.querySelectorAll('[data-pt]').forEach(b => b.onclick = () => {
+    poincareState.treeKey = b.dataset.pt;
+    layoutPoincareTree();
+    buildPoincareUI();
+  });
+  document.getElementById('poGridBtn').onclick = () => { poincareState.showGeoGrid = !poincareState.showGeoGrid; buildPoincareUI(); };
+  document.getElementById('poHomeBtn').onclick = () => {
+    poincareState.camTarget = { r: 0, i: 0 };
+    poincareState.selectedIdx = 0;
+    renderPoincareSidebar();
+  };
+  hudLeft.textContent = 'Click ANY concept node inside the Poincaré Disk to smoothly apply a hyperbolic Möbius translation centering it';
+  hudRight.textContent = tr.simdStats;
+  renderPoincareSidebar();
+}
+
+function renderPoincareSidebar() {
+  const tr = POINCARE_TREES[poincareState.treeKey];
+  const node = poincareState.nodes[poincareState.selectedIdx] || poincareState.nodes[0];
+  const tz = mobius(node.z, poincareState.camTarget);
+  sidebar.innerHTML = `
+    <div class="card stripe-accent">
+      <div class="card-h mono"><span>POINCARÉ HYPERBOLIC DISK</span><span>κ = −1</span></div>
+      <div class="card-title">${tr.title}</div>
+      <div class="card-copy">${tr.desc}</div>
+      <div class="grid2 mono">
+        <div class="stat"><div class="stat-k">Tree Depth</div><div class="stat-v">Level ${node.depth}</div></div>
+        <div class="stat"><div class="stat-k">Hyp. Distance</div><div class="stat-v" style="color:var(--cyan)">${hypDist(node.z).toFixed(2)}</div></div>
+      </div>
+    </div>
+
+    <div class="card stripe-amber">
+      <div class="card-h mono"><span>FOCAL HYPERBOLIC NODE</span><span>OOB ${Math.round(node.oob*100)}%</span></div>
+      <div class="card-title">${node.label}</div>
+      <div class="card-copy mono" style="font-size:10px">Möbius coords: (${tz.r.toFixed(2)}, ${tz.i.toFixed(2)}) · T<sub>a</sub>(z) = (z−a)/(1−āz)</div>
+      <div class="tok-list mono">
+        ${node.toks.map((t, idx) => {
+          const p = Math.max(12, 54 - idx * 17);
+          return `<div class="tok-row"><span style="min-width:104px;color:var(--text)">${t}</span>
+            <div class="tok-bar-bg"><div class="tok-bar" style="width:${p}%"></div></div>
+            <span style="min-width:32px;text-align:right;color:var(--muted)">${p}%</span></div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h mono"><span>WHY HYPERBOLIC SPACE?</span></div>
+      <div class="card-copy">
+        Disk circumference grows as <b>sinh(r) ≈ e<sup>r</sup></b>, matching the exponential fan-out of conceptual specialization. Clicking any boundary leaf zooms its entire subtree into full clarity with zero clutter!
+      </div>
+    </div>
+  `;
+}
+
+function drawHyperbolicGeodesic(cx, cy, R, p1, p2) {
+  // Exact Poincaré geodesic arc (circular arc orthogonal to unit circle, or straight line through origin)
+  const cross = p1.r * p2.i - p1.i * p2.r;
+  const s1x = cx + p1.r * R, s1y = cy - p1.i * R;
+  const s2x = cx + p2.r * R, s2y = cy - p2.i * R;
+  if (Math.abs(cross) < 0.015) {
+    ctx.beginPath(); ctx.moveTo(s1x, s1y); ctx.lineTo(s2x, s2y); ctx.stroke();
+    return;
+  }
+  const n1 = p1.r * p1.r + p1.i * p1.i + 1;
+  const n2 = p2.r * p2.r + p2.i * p2.i + 1;
+  const ux = (n1 * p2.i - n2 * p1.i) / (2 * cross);
+  const uy = (p1.r * n2 - p2.r * n1) / (2 * cross);
+  const arcR = Math.hypot(ux - p1.r, uy - p1.i) * R;
+  const acx = cx + ux * R, acy = cy - uy * R;
+  const a1 = Math.atan2(s1y - acy, s1x - acx);
+  const a2 = Math.atan2(s2y - acy, s2x - acx);
+  let diff = a2 - a1;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  ctx.beginPath();
+  ctx.arc(acx, acy, arcR, a1, a2, diff < 0);
+  ctx.stroke();
+}
+
+function drawPoincare() {
+  drawGridBg();
+  // Smooth spring interpolation of Möbius camera center
+  poincareState.cam.r += (poincareState.camTarget.r - poincareState.cam.r) * 0.14;
+  poincareState.cam.i += (poincareState.camTarget.i - poincareState.cam.i) * 0.14;
+
+  const cx = W * 0.5, cy = H * 0.5;
+  const R = Math.min(W, H) * 0.43;
+
+  // Disk backdrop & boundary horizon
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.fillStyle = isLight ? 'rgba(255,255,255,0.55)' : 'rgba(14,17,28,0.85)';
+  ctx.fill();
+  ctx.strokeStyle = css('--border-strong');
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.clip();
+
+  // Concentric hyperbolic distance rings (d_H = 1, 2, 3, 4)
+  if (poincareState.showGeoGrid) {
+    ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.08)' : 'rgba(148,163,184,0.10)';
+    ctx.lineWidth = 1;
+    for (const d of [1.0, 2.0, 3.0, 4.0]) {
+      const rr = Math.tanh(d * 0.5) * R;
+      ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
+    ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Transform all nodes via exact Möbius isometry
+  const tPts = poincareState.nodes.map(n => mobius(n.z, poincareState.cam));
+
+  // Draw hyperbolic geodesic edges
+  for (const [u, v] of poincareState.edges) {
+    ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.28)' : 'rgba(148,163,184,0.34)';
+    ctx.lineWidth = 1.4;
+    drawHyperbolicGeodesic(cx, cy, R, tPts[u], tPts[v]);
+  }
+
+  // Draw nodes scaled by conformal factor (1 - |z|^2) — hyperbolic metric fidelity!
+  let hov = -1;
+  for (let i = 0; i < poincareState.nodes.length; i++) {
+    const n = poincareState.nodes[i];
+    const z = tPts[i];
+    const r2 = z.r * z.r + z.i * z.i;
+    const conf = Math.max(0.22, 1 - r2);
+    const sx = cx + z.r * R, sy = cy - z.i * R;
+    const rad = Math.max(4.5, 16 * conf);
+    if (Math.hypot(mouse.x - sx, mouse.y - sy) <= rad + 7) hov = i;
+
+    if (i === poincareState.selectedIdx || i === hov) {
+      ctx.strokeStyle = css('--amber');
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(sx, sy, rad + 4, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.fillStyle = n.col;
+    ctx.strokeStyle = css('--text');
+    ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.arc(sx, sy, rad, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    if (conf > 0.27 || i === hov || i === poincareState.selectedIdx) {
+      const fSize = Math.max(8.5, Math.min(11.5, 8.5 + conf * 3.5));
+      ctx.font = `700 ${fSize.toFixed(1)}px ui-monospace, monospace`;
+      const tw = ctx.measureText(n.label).width + 8;
+      ctx.fillStyle = isLight ? 'rgba(245,243,238,0.90)' : 'rgba(12,15,24,0.88)';
+      ctx.strokeStyle = n.col;
+      ctx.lineWidth = 0.9;
+      ctx.fillRect(sx - tw / 2, sy - rad - 18, tw, 15);
+      ctx.strokeRect(sx - tw / 2, sy - rad - 18, tw, 15);
+      ctx.fillStyle = css('--text');
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(n.label, sx, sy - rad - 10.5);
+    }
+  }
+  ctx.restore();
+
+  // Horizon label
+  ctx.font = '700 9.5px ui-monospace, monospace';
+  ctx.fillStyle = css('--muted');
+  ctx.textAlign = 'center';
+  ctx.fillText('∂ℍ² INFINITE SPECIALIZATION HORIZON (|z| → 1)', cx, cy + R + 16);
+
+  poincareState.hoveredIdx = hov;
+  if (hov >= 0) {
+    const n = poincareState.nodes[hov];
+    callout.style.display = 'block';
+    callout.style.left = Math.min(W - 260, mouse.x + 14) + 'px';
+    callout.style.top = Math.min(H - 80, mouse.y + 14) + 'px';
+    callout.innerHTML = `<div class="callout-title">${n.label}</div>
+      <div class="callout-meta">Depth ${n.depth} · OOB ${Math.round(n.oob*100)}% · Top: ${n.toks.join(' · ')}<br>Click to Möbius-center this node</div>`;
+  } else {
+    callout.style.display = 'none';
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// TAB 5: CONCEPT SPECTROSCOPY (ZERO-PROJECTION EMISSION / ABSORPTION SPECTRAL FINGERPRINTS)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+const SPECTRO_CHANNELS = [
+  { id: 0,  nm: '410', name: 'Syntactic Anchor',   band: 'Syntax',   col: '#38BDF8', q: 0.72, n: 0.68, d: 0.30, lPeak: 6 },
+  { id: 1,  nm: '425', name: 'Entity: Dallas',     band: 'Surface',  col: '#38BDF8', q: 0.86, n: 0.82, d: 0.78, lPeak: 8 },
+  { id: 2,  nm: '442', name: 'Query: Capital-Of',  band: 'Relation', col: '#38BDF8', q: 0.79, n: 0.84, d: 0.72, lPeak: 12 },
+  { id: 3,  nm: '460', name: 'US States Frame',    band: 'World',    col: '#10B981', q: 0.64, n: 0.71, d: 0.58, lPeak: 16 },
+  { id: 4,  nm: '478', name: 'Texas (Pre-Verbal)', band: 'Latent ★', col: '#10B981', q: 0.94, n: 0.91, d: 0.42, lPeak: 20 },
+  { id: 5,  nm: '496', name: 'Houston (Vetoed)',   band: 'Inhibit',  col: '#F43F5E', q: -0.58, n: -0.51, d: 0.34, lPeak: 22 },
+  { id: 6,  nm: '515', name: 'Dallas Echo (Veto)', band: 'Inhibit',  col: '#F43F5E', q: -0.74, n: -0.69, d: -0.18, lPeak: 24 },
+  { id: 7,  nm: '536', name: 'Austin (Target)',    band: 'Readout',  col: '#F59E0B', q: 0.96, n: 0.92, d: 0.51, lPeak: 34 },
+  { id: 8,  nm: '558', name: 'Fort Worth (Rival)', band: 'Inhibit',  col: '#F43F5E', q: -0.35, n: -0.41, d: 0.19, lPeak: 26 },
+  { id: 9,  nm: '582', name: 'Statehood Legal',    band: 'World',    col: '#10B981', q: 0.44, n: 0.52, d: 0.38, lPeak: 19 },
+  { id: 10, nm: '608', name: 'Capital City Type',  band: 'Relation', col: '#F59E0B', q: 0.77, n: 0.73, d: 0.61, lPeak: 28 },
+  { id: 11, nm: '635', name: 'Completion Format',  band: 'Output',   col: '#FB923C', q: 0.62, n: 0.58, d: 0.66, lPeak: 36 },
+  { id: 12, nm: '668', name: 'ξ₀₄ Slot-Bind',      band: 'Xeno UV',  col: '#E879F9', q: 0.88, n: 0.79, d: 0.64, lPeak: 18 },
+  { id: 13, nm: '695', name: 'ξ₁₁ Anti-Echo Gate', band: 'Xeno UV',  col: '#E879F9', q: 0.81, n: 0.76, d: 0.21, lPeak: 25 },
+  { id: 14, nm: '724', name: 'ξ₂₇ MultiHop Carry', band: 'Xeno UV',  col: '#E879F9', q: 0.67, n: 0.74, d: 0.35, lPeak: 21 },
+];
+
+let spectroState = {
+  comparePair: 'qwen_vs_nemo', // qwen_vs_nemo | qwen_vs_small
+  layer: 24,
+  showAbsorb: true,
+  hoveredIdx: -1
+};
+
+function spectroValAtLayer(ch, baseVal, layer) {
+  // Bell-shaped activation profile peaking near ch.lPeak so scrubbing layers animates spectral emergence & veto!
+  const spread = (ch.band === 'Xeno UV' || ch.band === 'World') ? 13.0 : 9.5;
+  const dist = (layer - ch.lPeak) / spread;
+  const env = Math.exp(-0.5 * dist * dist);
+  return baseVal * (0.18 + 0.82 * env);
+}
+
+function buildSpectroUI() {
+  toolbar.innerHTML = `
+    <span class="tlabel mono">SPECTRAL COMPARISON</span>
+    <div class="seg">
+      <button class="btn ${spectroState.comparePair==='qwen_vs_nemo'?'active':''}" data-sp="qwen_vs_nemo">Qwen 4 vs NemoChonk-95B</button>
+      <button class="btn ${spectroState.comparePair==='qwen_vs_small'?'active':''}" data-sp="qwen_vs_small">Qwen 4 vs Weak Student (Fracture)</button>
+    </div>
+    <div class="vdiv"></div>
+    <button class="btn crimson ${spectroState.showAbsorb?'active':''}" id="spAbsBtn">Absorption Vetoes</button>
+    <div class="spacer"></div>
+    <span class="tlabel mono">DEPTH L${spectroState.layer}</span>
+    <input type="range" min="0" max="39" value="${spectroState.layer}" id="spLayer" style="width:150px;accent-color:var(--amber)">
+  `;
+  toolbar.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => {
+    spectroState.comparePair = b.dataset.sp;
+    buildSpectroUI();
+  });
+  document.getElementById('spAbsBtn').onclick = () => { spectroState.showAbsorb = !spectroState.showAbsorb; buildSpectroUI(); };
+  document.getElementById('spLayer').oninput = e => {
+    spectroState.layer = Number(e.target.value);
+    buildSpectroUI();
+  };
+  hudLeft.textContent = '0% 2D projection distortion · Scrub Layer Depth to watch emission lines ignite and inhibitory absorption troughs carve out rivals';
+  hudRight.textContent = '⚡ SIMD Spectroscopy · 15 orthogonal eigen-lines · 0.9 ms · Exact full-H readout';
+  renderSpectroSidebar();
+}
+
+function renderSpectroSidebar() {
+  const isWeak = spectroState.comparePair === 'qwen_vs_small';
+  const ch = spectroState.hoveredIdx >= 0 ? SPECTRO_CHANNELS[spectroState.hoveredIdx] : SPECTRO_CHANNELS[4];
+  const vA = spectroValAtLayer(ch, ch.q, spectroState.layer);
+  const vB = spectroValAtLayer(ch, isWeak ? ch.d : ch.n, spectroState.layer);
+  sidebar.innerHTML = `
+    <div class="card stripe-amber">
+      <div class="card-h mono"><span>CONCEPT SPECTROSCOPY</span><span>0% PROJECTION LOSS</span></div>
+      <div class="card-title">Emission & Absorption Lines @ L${spectroState.layer}</div>
+      <div class="card-copy">
+        Instead of forcing 256D–6656D into a 2D map, every orthogonal SIMD Super-SelfIE + ξ component appears as a crisp spectral line. Comparing two models becomes an instant <b>spectral line-shift</b> readout!
+      </div>
+    </div>
+
+    <div class="card stripe-cyan">
+      <div class="card-h mono"><span>ACTIVE SPECTRAL LINE</span><span>${ch.nm} nm · ${ch.band}</span></div>
+      <div class="card-title">${ch.name}</div>
+      <div class="grid2 mono">
+        <div class="stat"><div class="stat-k">Qwen 4</div><div class="stat-v" style="color:${vA>=0?'var(--emerald)':'var(--crimson)'}">${vA>=0?'+':''}${vA.toFixed(2)}</div></div>
+        <div class="stat"><div class="stat-k">${isWeak?'Weak Student':'NemoChonk'}</div><div class="stat-v" style="color:${vB>=0?'var(--cyan)':'var(--crimson)'}">${vB>=0?'+':''}${vB.toFixed(2)}</div></div>
+      </div>
+      <div class="card-copy mono" style="font-size:10px">Peak cortical depth: L${ch.lPeak} · Line Δ = ${(vA-vB)>=0?'+':''}${(vA-vB).toFixed(2)}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-h mono"><span>BAND KEY</span></div>
+      <div class="legend-row mono">
+        <div class="leg"><span class="dot" style="background:#10B981"></span>Excitatory Emission (+)</div>
+        <div class="leg"><span class="dot" style="background:#F43F5E"></span>Veto Absorption (−)</div>
+        <div class="leg"><span class="dot" style="background:#E879F9"></span>Non-Verbal ξ UV Band</div>
+      </div>
+    </div>
+  `;
+}
+
+function drawSpectro() {
+  drawGridBg();
+  const isWeak = spectroState.comparePair === 'qwen_vs_small';
+  const nameA = 'QWEN 4 (256D + FULL-H)';
+  const nameB = isWeak ? 'WEAK STUDENT (MISSING TEXAS BRIDGE & ECHO VETO)' : 'MISTRAL NEMOCHONK-95B (CONSENSUS LOCK)';
+  const padX = 48, padTop = 34;
+  const plotW = W - padX * 2;
+  const bandH = Math.min(118, (H - 135) / 3);
+  const gap = 24;
+  const yA = padTop;
+  const yB = yA + bandH + gap;
+  const yD = yB + bandH + gap;
+
+  const drawBandFrame = (y, title, subColor) => {
+    ctx.fillStyle = isLight ? 'rgba(245,243,238,0.88)' : 'rgba(9,11,18,0.92)';
+    ctx.strokeStyle = css('--border');
+    ctx.lineWidth = 1;
+    ctx.fillRect(padX, y, plotW, bandH);
+    ctx.strokeRect(padX, y, plotW, bandH);
+    // Zero baseline
+    ctx.strokeStyle = isLight ? 'rgba(22,22,24,0.22)' : 'rgba(148,163,184,0.25)';
+    ctx.beginPath(); ctx.moveTo(padX, y + bandH * 0.62); ctx.lineTo(padX + plotW, y + bandH * 0.62); ctx.stroke();
+    ctx.font = '700 10px ui-monospace, monospace';
+    ctx.fillStyle = subColor;
+    ctx.textAlign = 'left';
+    ctx.fillText(title, padX + 6, y - 6);
+  };
+
+  drawBandFrame(yA, 'SPECTRUM A · ' + nameA, css('--accent'));
+  drawBandFrame(yB, 'SPECTRUM B · ' + nameB, isWeak ? css('--crimson') : css('--cyan'));
+  drawBandFrame(yD, 'SIGNED SPECTRAL DIFF (A − B) · LINE-SHIFT DIAGNOSTIC', css('--amber'));
+
+  // Xeno UV zone shading on right 20%
+  const uvX = padX + (11.5 / SPECTRO_CHANNELS.length) * plotW;
+  ctx.fillStyle = 'rgba(232,121,249,0.06)';
+  ctx.fillRect(uvX, yA, padX + plotW - uvX, bandH);
+  ctx.fillRect(uvX, yB, padX + plotW - uvX, bandH);
+  ctx.fillRect(uvX, yD, padX + plotW - uvX, bandH);
+  ctx.font = '700 9px ui-monospace, monospace';
+  ctx.fillStyle = '#E879F9';
+  ctx.textAlign = 'right';
+  ctx.fillText('NON-VERBAL ξ UV BAND', padX + plotW - 6, yA + 13);
+
+  let hov = -1;
+  const colStep = plotW / SPECTRO_CHANNELS.length;
+  for (let i = 0; i < SPECTRO_CHANNELS.length; i++) {
+    const ch = SPECTRO_CHANNELS[i];
+    const x = padX + (i + 0.5) * colStep;
+    if (Math.abs(mouse.x - x) < colStep * 0.45 && mouse.y >= yA && mouse.y <= yD + bandH) hov = i;
+
+    const vA = spectroValAtLayer(ch, ch.q, spectroState.layer);
+    const vB = spectroValAtLayer(ch, isWeak ? ch.d : ch.n, spectroState.layer);
+    const vDiff = vA - vB;
+
+    if (hov === i) {
+      ctx.fillStyle = isLight ? 'rgba(245,158,11,0.12)' : 'rgba(245,158,11,0.10)';
+      ctx.fillRect(x - colStep * 0.42, yA, colStep * 0.84, (yD + bandH) - yA);
+    }
+
+    const drawLine = (yTop, val, col) => {
+      if (val < 0 && !spectroState.showAbsorb) return;
+      const base = yTop + bandH * 0.62;
+      const hPx = val >= 0 ? val * (bandH * 0.54) : val * (bandH * 0.34);
+      // Soft glowing spectral emission halo
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = 0.24;
+      ctx.lineWidth = 10;
+      ctx.beginPath(); ctx.moveTo(x, base); ctx.lineTo(x, base - hPx); ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath(); ctx.moveTo(x, base); ctx.lineTo(x, base - hPx); ctx.stroke();
+      // Crisp tip cap
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(x - 3, base - hPx - 1.5, 6, 3);
+    };
+
+    drawLine(yA, vA, vA >= 0 ? ch.col : '#F43F5E');
+    drawLine(yB, vB, vB >= 0 ? ch.col : '#F43F5E');
+    drawLine(yD, vDiff, Math.abs(vDiff) < 0.12 ? '#10B981' : (vDiff > 0 ? '#F59E0B' : '#818CF8'));
+
+    // Channel label along bottom
+    ctx.save();
+    ctx.translate(x, yD + bandH + 10);
+    ctx.rotate(-0.42);
+    ctx.font = (hov === i ? '700 ' : '600 ') + '9.5px ui-monospace, monospace';
+    ctx.fillStyle = (hov === i) ? css('--amber') : css('--muted');
+    ctx.textAlign = 'right';
+    ctx.fillText(ch.name.slice(0, 18), 0, 0);
+    ctx.restore();
+  }
+
+  if (hov !== spectroState.hoveredIdx) {
+    spectroState.hoveredIdx = hov;
+    if (hov >= 0) renderSpectroSidebar();
+  }
+  if (hov >= 0) {
+    const ch = SPECTRO_CHANNELS[hov];
+    const vA = spectroValAtLayer(ch, ch.q, spectroState.layer);
+    const vB = spectroValAtLayer(ch, isWeak ? ch.d : ch.n, spectroState.layer);
+    callout.style.display = 'block';
+    callout.style.left = Math.min(W - 260, mouse.x + 14) + 'px';
+    callout.style.top = Math.min(H - 80, mouse.y + 14) + 'px';
+    callout.innerHTML = `<div class="callout-title">${ch.name} (${ch.nm} nm)</div>
+      <div class="callout-meta">A: ${vA>=0?'+':''}${vA.toFixed(2)} · B: ${vB>=0?'+':''}${vB.toFixed(2)} · Δ: ${(vA-vB)>=0?'+':''}${(vA-vB).toFixed(2)}<br>Peak layer: L${ch.lPeak} · ${ch.band}</div>`;
+  } else {
+    callout.style.display = 'none';
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// TAB 6: SIGNED TENSION WEB (EXACT HIGH-D CHORD / PAIRWISE RESIDUAL GRAPH)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+const CHORD_CONCEPTS = [
+  { id: 0,  name: 'Gravitation',    dom: 'Physics', col: '#38BDF8' },
+  { id: 1,  name: 'Orbital Mech.',  dom: 'Physics', col: '#38BDF8' },
+  { id: 2,  name: 'General Rel.',   dom: 'Physics', col: '#38BDF8' },
+  { id: 3,  name: 'Event Horizon',  dom: 'Physics', col: '#38BDF8' },
+  { id: 4,  name: 'Hawking Rad.',   dom: 'Quantum', col: '#A855F7' },
+  { id: 5,  name: 'QFT Vacuum',     dom: 'Quantum', col: '#A855F7' },
+  { id: 6,  name: 'Wavefunction',   dom: 'Quantum', col: '#A855F7' },
+  { id: 7,  name: 'Fourier Harm.',  dom: 'Math',    col: '#FBBF24' },
+  { id: 8,  name: 'Laplacian',      dom: 'Math',    col: '#FBBF24' },
+  { id: 9,  name: 'Entropy',        dom: 'Thermo',  col: '#10B981' },
+  { id: 10, name: 'Boltzmann',      dom: 'Thermo',  col: '#10B981' },
+  { id: 11, name: 'Info Theory',    dom: 'Info',    col: '#818CF8' },
+  { id: 12, name: 'Shannon Bits',   dom: 'Info',    col: '#818CF8' },
+  { id: 13, name: 'Blackbody',      dom: 'Thermo',  col: '#10B981' },
+  { id: 14, name: 'Dark Energy',    dom: 'Cosmos',  col: '#F43F5E' },
+  { id: 15, name: 'Cosmology',      dom: 'Cosmos',  col: '#F43F5E' },
+];
+
+// Curated realistic high-D pairwise links: [i, j, consensusCos, qwenDelta, nemoDelta, choirDelta]
+const CHORD_EDGES = [
+  [0,1,0.82, 0.02, 0.01,-0.05], [0,2,0.79, 0.03, 0.02,-0.04], [1,2,0.71, 0.01,-0.01,-0.09],
+  [2,3,0.85, 0.02, 0.01,-0.03], [3,4,0.84,-0.02, 0.01,-0.16], [4,5,0.76,-0.04, 0.02,-0.21],
+  [4,9,0.74,-0.03, 0.03,-0.19], [4,13,0.72,0.01, 0.02,-0.14], [5,6,0.83, 0.02, 0.01,-0.02],
+  [6,7,0.78,-0.01, 0.02,-0.08], [7,8,0.86, 0.03, 0.01,-0.06], [9,10,0.88,0.01, 0.01,-0.02],
+  [9,11,0.79,-0.02,0.03,-0.17], [11,12,0.87,0.02,0.01,-0.03], [9,13,0.73,0.01,-0.01,-0.08],
+  [2,14,0.75, 0.04, 0.01, 0.02], [14,15,0.84,0.02,0.01,-0.04], [2,15,0.81,0.01,0.02,-0.03],
+  // Spurious conflations / overshoots (+Delta in smaller or idiosyncratic models)
+  [0,14,0.41, 0.14, 0.04, 0.22], [3,12,0.38, 0.05, 0.03, 0.19], [1,7,0.44, 0.12, 0.05, 0.17],
+  [6,12,0.42, 0.09, 0.04, 0.21], [10,14,0.34,0.06, 0.02, 0.18], [3,15,0.68,0.03, 0.01, 0.11]
+];
+
+let chordState = {
+  model: 'choir',      // qwen | nemo | choir
+  mode: 'tension',     // tension (Delta) | raw (A_ij)
+  minThreshold: 0.04,
+  hoveredIdx: -1,
+  pinnedIdx: -1
+};
+
+function edgeDeltaForModel(e) {
+  return chordState.model === 'qwen' ? e[3] : (chordState.model === 'nemo' ? e[4] : e[5]);
+}
+
+function buildChordUI() {
+  toolbar.innerHTML = `
+    <span class="tlabel mono">SUBJECT MODEL</span>
+    <div class="seg">
+      <button class="btn ${chordState.model==='nemo'?'active':''}" data-cm="nemo">NemoChonk-95B</button>
+      <button class="btn ${chordState.model==='qwen'?'active':''}" data-cm="qwen">Qwen 4</button>
+      <button class="btn ${chordState.model==='choir'?'active':''}" data-cm="choir">Choir 520M (Pre-Surgery)</button>
+    </div>
+    <div class="vdiv"></div>
+    <span class="tlabel mono">EDGE METRIC</span>
+    <div class="seg">
+      <button class="btn ${chordState.mode==='tension'?'active':''}" data-cmod="tension">Signed Tension (Δ = A−X)</button>
+      <button class="btn ${chordState.mode==='raw'?'active':''}" data-cmod="raw">Exact Cosine (Aᵢⱼ)</button>
+    </div>
+    <div class="spacer"></div>
+    <span class="tlabel mono">FILTER |Δ| ≥ ${chordState.minThreshold.toFixed(2)}</span>
+    <input type="range" min="0" max="0.16" step="0.01" value="${chordState.minThreshold}" id="chThr" style="width:120px;accent-color:var(--accent)">
+  `;
+  toolbar.querySelectorAll('[data-cm]').forEach(b => b.onclick = () => { chordState.model = b.dataset.cm; buildChordUI(); });
+  toolbar.querySelectorAll('[data-cmod]').forEach(b => b.onclick = () => { chordState.mode = b.dataset.cmod; buildChordUI(); });
+  document.getElementById('chThr').oninput = e => { chordState.minThreshold = Number(e.target.value); buildChordUI(); };
+
+  hudLeft.textContent = 'Exact full-256D pairwise geometry (0% spatial projection distortion) · Hover or click any concept node to isolate its tension chords';
+  hudRight.textContent = '⚡ Exact Pairwise Gram Aᵢⱼ vs 7-Family Consensus Xᵢⱼ';
+  renderChordSidebar();
+}
+
+function renderChordSidebar() {
+  const focus = chordState.pinnedIdx >= 0 ? chordState.pinnedIdx : (chordState.hoveredIdx >= 0 ? chordState.hoveredIdx : 4);
+  const c = CHORD_CONCEPTS[focus];
+  const rel = CHORD_EDGES.filter(e => e[0] === focus || e[1] === focus).map(e => {
+    const other = CHORD_CONCEPTS[e[0] === focus ? e[1] : e[0]];
+    const d = edgeDeltaForModel(e);
+    return { other, cos: e[2] + d, delta: d };
+  }).sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+
+  sidebar.innerHTML = `
+    <div class="card stripe-accent">
+      <div class="card-h mono"><span>EXACT SIGNED TENSION WEB</span><span>0% PROJECTION ARTIFACT</span></div>
+      <div class="card-title">${c.name} (${c.dom})</div>
+      <div class="card-copy">
+        Every chord shows exact high-D pairwise residual Δ<sub>ij</sub> = A<sub>ij</sub> − X<sub>ij</sub>. Spot spurious conflations (<b>Coral</b>) and broken prerequisite links (<b>Indigo</b>) directly without any 2D embedding error.
+      </div>
+    </div>
+
+    <div class="card stripe-crimson">
+      <div class="card-h mono"><span>PAIRWISE CHORDS FOR ${c.name.toUpperCase()}</span></div>
+      <div class="tok-list mono">
+        ${rel.map(r => {
+          const col = Math.abs(r.delta) < 0.05 ? 'var(--emerald)' : (r.delta > 0 ? 'var(--crimson)' : 'var(--indigo)');
+          const tag = Math.abs(r.delta) < 0.05 ? 'LOCK' : (r.delta > 0 ? 'OVER' : 'MISS');
+          return `<div class="tok-row" style="justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:3px">
+            <span style="color:var(--text)">${r.other.name}</span>
+            <span style="color:${col};font-weight:700">${tag} ${r.delta>=0?'+':''}${r.delta.toFixed(2)} <span style="color:var(--muted);font-weight:400">(cos ${r.cos.toFixed(2)})</span></span>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h mono"><span>TENSION LEGEND</span></div>
+      <div class="legend-row mono">
+        <div class="leg"><span class="dot" style="background:var(--emerald)"></span>Locked (|Δ| &lt; 0.05)</div>
+        <div class="leg"><span class="dot" style="background:var(--crimson)"></span>Coral Overshoot (+Δ)</div>
+        <div class="leg"><span class="dot" style="background:var(--indigo)"></span>Indigo Broken Link (−Δ)</div>
+      </div>
+    </div>
+  `;
+}
+
+function drawChord() {
+  drawGridBg();
+  const cx = W * 0.5, cy = H * 0.5;
+  const R = Math.min(W, H) * 0.37;
+  const N = CHORD_CONCEPTS.length;
+  const pts = CHORD_CONCEPTS.map((c, i) => {
+    const a = (i / N) * Math.PI * 2 - Math.PI * 0.5;
+    return { x: cx + Math.cos(a) * R, y: cy + Math.sin(a) * R, a, c };
+  });
+
+  // Outer subtle reference ring
+  ctx.strokeStyle = css('--border');
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+
+  const focus = chordState.pinnedIdx >= 0 ? chordState.pinnedIdx : chordState.hoveredIdx;
+
+  // Draw exact pairwise Bezier chords
+  for (const e of CHORD_EDGES) {
+    const d = edgeDeltaForModel(e);
+    const cosVal = e[2] + d;
+    if (chordState.mode === 'tension' && Math.abs(d) < chordState.minThreshold && focus < 0) continue;
+    const p1 = pts[e[0]], p2 = pts[e[1]];
+    const isRel = (focus < 0 || e[0] === focus || e[1] === focus);
+
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.quadraticCurveTo(cx, cy, p2.x, p2.y);
+
+    if (chordState.mode === 'tension') {
+      const col = Math.abs(d) < 0.05 ? '#10B981' : (d > 0 ? '#F43F5E' : '#818CF8');
+      ctx.strokeStyle = col;
+      ctx.lineWidth = isRel ? (1.4 + Math.abs(d) * 18) : 0.8;
+      ctx.globalAlpha = isRel ? (Math.abs(d) < 0.05 ? 0.55 : 0.88) : 0.08;
+      if (d < -0.05) ctx.setLineDash([6, 4]);
+    } else {
+      ctx.strokeStyle = p1.c.col;
+      ctx.lineWidth = isRel ? (1.0 + Math.max(0, cosVal - 0.3) * 6) : 0.7;
+      ctx.globalAlpha = isRel ? 0.62 : 0.07;
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  // Draw perimeter concept nodes & radial labels
+  let hov = -1;
+  for (let i = 0; i < N; i++) {
+    const p = pts[i];
+    if (Math.hypot(mouse.x - p.x, mouse.y - p.y) <= 18) hov = i;
+    const active = (i === hov || i === chordState.pinnedIdx);
+
+    ctx.fillStyle = p.c.col;
+    ctx.strokeStyle = active ? css('--amber') : css('--text');
+    ctx.lineWidth = active ? 2.4 : 1.1;
+    ctx.beginPath(); ctx.arc(p.x, p.y, active ? 8.5 : 6.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+    const lx = cx + Math.cos(p.a) * (R + 16);
+    const ly = cy + Math.sin(p.a) * (R + 16);
+    ctx.save();
+    ctx.translate(lx, ly);
+    const flip = (p.a > Math.PI * 0.5 || p.a < -Math.PI * 0.5);
+    ctx.rotate(flip ? p.a + Math.PI : p.a);
+    ctx.font = (active ? '700 ' : '600 ') + '10.5px ui-monospace, monospace';
+    ctx.fillStyle = active ? css('--amber') : css('--text');
+    ctx.textAlign = flip ? 'right' : 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(p.c.name, 0, 0);
+    ctx.restore();
+  }
+
+  if (hov !== chordState.hoveredIdx) {
+    chordState.hoveredIdx = hov;
+    if (hov >= 0) renderChordSidebar();
+  }
+  if (hov >= 0) {
+    const c = CHORD_CONCEPTS[hov];
+    callout.style.display = 'block';
+    callout.style.left = Math.min(W - 250, mouse.x + 14) + 'px';
+    callout.style.top = Math.min(H - 70, mouse.y + 14) + 'px';
+    callout.innerHTML = `<div class="callout-title">${c.name} (${c.dom})</div>
+      <div class="callout-meta">Click to ${chordState.pinnedIdx===hov?'unpin':'pin'} exact high-D tension chords</div>`;
+  } else {
+    callout.style.display = 'none';
+  }
+}
+
+// ── Canvas Interaction Handlers ─────────────────────────────────────────────────────────────────
+
+cv.addEventListener('mousemove', e => {
+  const r = cv.getBoundingClientRect();
+  mouse.x = e.clientX - r.left;
+  mouse.y = e.clientY - r.top;
+
+  if (activeTab === 'mapper' && mapperState.scenario !== 'dense' && mapperState.draggingId >= 0) {
+    const pad = 54;
+    mapperState.pos[mapperState.draggingId].x = Math.max(0.05, Math.min(0.95, (mouse.x - pad) / (W - pad * 2)));
+    mapperState.pos[mapperState.draggingId].y = Math.max(0.08, Math.min(0.92, (mouse.y - pad) / (H - pad * 2)));
+  }
+});
+
+cv.addEventListener('mouseleave', () => {
+  mouse.x = -999; mouse.y = -999;
+  mapperState.draggingId = -1;
+  callout.style.display = 'none';
+});
+
+cv.addEventListener('mousedown', e => {
+  const r = cv.getBoundingClientRect();
+  mouse.x = e.clientX - r.left;
+  mouse.y = e.clientY - r.top;
+
+  if (activeTab === 'mapper') {
+    if (mapperState.hoveredId >= 0) {
+      mapperState.selectedId = mapperState.hoveredId;
+      if (mapperState.scenario !== 'dense') mapperState.draggingId = mapperState.hoveredId;
+      renderMapperSidebar();
+    }
+  } else if (activeTab === 'phase') {
+    const pad = 46, pw = W - pad * 2, ph = H - pad * 2;
+    if (mouse.x >= pad && mouse.x <= pad + pw && mouse.y >= pad && mouse.y <= pad + ph) {
+      const wx = ((mouse.x - pad) / pw) * 2 - 1;
+      const wy = 1 - ((mouse.y - pad) / ph) * 2;
+      const res = integrateFlow(wx, wy);
+      phaseState.probes.push({ x: wx, y: wy, trail: res.trail, winner: res.winner });
+      if (phaseState.probes.length > 36) phaseState.probes.shift();
+    }
+  } else if (activeTab === 'sankey') {
+    if (sankeyState.hoveredNode && sankeyState.hoveredNode.col < 4) {
+      const id = sankeyState.hoveredNode.id;
+      if (sankeyState.knockedOut.has(id)) sankeyState.knockedOut.delete(id);
+      else sankeyState.knockedOut.add(id);
+      buildSankeyUI();
+    }
+  } else if (activeTab === 'poincare') {
+    if (poincareState.hoveredIdx >= 0) {
+      poincareState.selectedIdx = poincareState.hoveredIdx;
+      poincareState.camTarget = { ...poincareState.nodes[poincareState.hoveredIdx].z };
+      renderPoincareSidebar();
+    }
+  } else if (activeTab === 'chord') {
+    if (chordState.hoveredIdx >= 0) {
+      chordState.pinnedIdx = (chordState.pinnedIdx === chordState.hoveredIdx) ? -1 : chordState.hoveredIdx;
+      renderChordSidebar();
+    } else {
+      chordState.pinnedIdx = -1;
+      renderChordSidebar();
+    }
+  }
+});
+
+window.addEventListener('mouseup', () => { mapperState.draggingId = -1; });
+
+// ── Main 60 FPS Animation Loop ──────────────────────────────────────────────────────────────────
+
+function frame() {
+  animT += 0.016;
+  if (activeTab === 'mapper') drawMapper();
+  else if (activeTab === 'phase') drawPhase();
+  else if (activeTab === 'sankey') drawSankey();
+  else if (activeTab === 'poincare') drawPoincare();
+  else if (activeTab === 'spectro') drawSpectro();
+  else drawChord();
+  requestAnimationFrame(frame);
+}
+
+buildTabUI();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

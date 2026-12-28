@@ -348,6 +348,27 @@ AutobraneConfig build_default_config() {
     cfg.models.push_back(std::move(m));
   }
 
+  // 8. Daughter (EIM-1) (daughter)
+  {
+    ProfileConfig m;
+    m.id = "daughter";
+    m.family = "daughter";
+    m.display_name = "Daughter (EIM-1)";
+    m.model_id = "Sauers/daughter-eim1";
+    m.hf_repo_id = "Sauers/daughter-eim1";
+    m.model_dir = cfg.data_dir / "models/daughter-eim1";
+    m.autobrane_pack_path = cfg.data_dir / "autobrane/daughter-fhk-10000-autobrane.bin";
+    m.space_pack_path = cfg.data_dir / "space/daughter-eim1-space.bin";
+    m.steering_dir = cfg.data_dir / "steering/daughter";
+    m.max_ctx = 128;
+    m.kv_format = "fp64";
+    m.experts_quant = "fp32";
+    m.legacy_port = 8020;
+    m.provider_aliases = {"daughter", "daughter-eim1", "eim1", "custom:daughter"};
+    m.tap_socket_path = cfg.tap_socket;
+    cfg.models.push_back(std::move(m));
+  }
+
   return cfg;
 }
 
@@ -495,6 +516,11 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
         m.provider_aliases = n["provider_aliases"].as<std::vector<std::string>>();
       }
       m.tap_socket_path = n["tap_socket_path"].as<std::string>(cfg.tap_socket);
+      if (n["extra"] && n["extra"].IsMap()) {
+        for (const auto& kv : n["extra"]) {
+          m.extra[kv.first.as<std::string>()] = kv.second.as<std::string>();
+        }
+      }
       cfg.models.push_back(std::move(m));
     }
   }
@@ -596,6 +622,13 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
     out << YAML::Key << "legacy_port" << YAML::Value << m.legacy_port;
     out << YAML::Key << "provider_aliases" << YAML::Value << m.provider_aliases;
     out << YAML::Key << "tap_socket_path" << YAML::Value << m.tap_socket_path;
+    if (!m.extra.empty()) {
+      out << YAML::Key << "extra" << YAML::Value << YAML::BeginMap;
+      for (const auto& [ek, ev] : m.extra) {
+        out << YAML::Key << ek << YAML::Value << ev;
+      }
+      out << YAML::EndMap;
+    }
     out << YAML::EndMap;
   }
   out << YAML::EndSeq;

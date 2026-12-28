@@ -10,8 +10,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -106,7 +109,8 @@ __global__ void __launch_bounds__(256)
                                 std::uint32_t* __restrict__ slot_touched,
                                 std::int32_t* __restrict__ miss_tiles,
                                 std::uint32_t* __restrict__ miss_cnt,
-                                std::uint32_t* __restrict__ hit_cnt, int max_batch) {
+                                std::uint32_t* __restrict__ hit_cnt, int max_batch,
+                                int sealed_end_pos) {
   __shared__ std::int32_t s_ht[kHashCap];
   const int tid = static_cast<int>(threadIdx.x);
   for (int i = tid; i < kHashCap; i += 256) s_ht[i] = -1;
@@ -116,7 +120,7 @@ __global__ void __launch_bounds__(256)
   }
   __syncthreads();
 
-  const int p_end = positions[T - 1];
+  const int p_end = (sealed_end_pos >= 0) ? max(sealed_end_pos, positions[T - 1]) : positions[T - 1];
   const int tail_tile = (p_end + 1) >> 4;
   constexpr int kSinkTiles = kQsaSinkToks / kQsaBmsTile;  // 4
   if (tail_tile <= kSinkTiles) {
@@ -208,6 +212,7 @@ struct QsaTieredSlab::Impl {
     std::vector<std::int32_t> tile_to_slot_host;
     std::vector<std::int32_t> slot_to_tile;
     std::vector<std::uint8_t> slot_ref;
+    std::vector<std::uint32_t> slot_last_seen_epoch;
     std::uint32_t* slot_touched_host = nullptr;  // mapped pinned [num_slab_slots]
     std::uint32_t* slot_touched_dev = nullptr;
     std::int32_t clock_hand = 0;
@@ -247,11 +252,18 @@ struct QsaTieredSlab::Impl {
       const std::int32_t s = ls.clock_hand;
       ls.clock_hand = (s + 1 < N) ? (s + 1) : 0;
 
-      // Refresh host ref bit from GPU hit tracker if touched since last check!
+      // Refresh host ref bit from GPU hit tracker if touched on ANY step since last CLOCK visit!
+      // (Fixes CLOCK degeneration to FIFO when hot hits took the misses == 0 fast path.)
       const std::uint32_t touched = ls.slot_touched_host[s];
-      if (protected_epoch != 0u && touched == protected_epoch) {
+      if (touched != ls.slot_last_seen_epoch[static_cast<std::size_t>(s)]) {
+        ls.slot_last_seen_epoch[static_cast<std::size_t>(s)] = touched;
         ls.slot_ref[static_cast<std::size_t>(s)] = 1;
-        continue;  // pinned for the current attention step!
+        if (protected_epoch != 0u && touched == protected_epoch) {
+          continue;  // pinned for the current attention step!
+        }
+      } else if (protected_epoch != 0u && touched == protected_epoch) {
+        ls.slot_ref[static_cast<std::size_t>(s)] = 1;
+        continue;
       }
       const std::int32_t old_tile = ls.slot_to_tile[static_cast<std::size_t>(s)];
       if (old_tile < 0) {
@@ -260,6 +272,7 @@ struct QsaTieredSlab::Impl {
         ls.slot_ref[static_cast<std::size_t>(s)] = 1;
         ls.tile_to_slot_host[static_cast<std::size_t>(new_tile)] = s;
         ls.slot_touched_host[s] = protected_epoch;
+        ls.slot_last_seen_epoch[static_cast<std::size_t>(s)] = protected_epoch;
         updates.push_back({new_tile, s});
         return s;
       }
@@ -273,6 +286,7 @@ struct QsaTieredSlab::Impl {
       ls.slot_ref[static_cast<std::size_t>(s)] = 1;
       ls.tile_to_slot_host[static_cast<std::size_t>(new_tile)] = s;
       ls.slot_touched_host[s] = protected_epoch;
+      ls.slot_last_seen_epoch[static_cast<std::size_t>(s)] = protected_epoch;
       updates.push_back({old_tile, -1});
       updates.push_back({new_tile, s});
       ++stats.evictions;
@@ -373,6 +387,7 @@ QsaTieredSlab::QsaTieredSlab(std::int32_t num_layers, std::int32_t kv_heads, std
     ls.tile_to_slot_host.assign(static_cast<std::size_t>(m.num_logical_tiles), -1);
     ls.slot_to_tile.assign(static_cast<std::size_t>(m.num_slab_slots), -1);
     ls.slot_ref.assign(static_cast<std::size_t>(m.num_slab_slots), 0);
+    ls.slot_last_seen_epoch.assign(static_cast<std::size_t>(m.num_slab_slots), 0);
 
     const std::size_t touch_bytes =
         static_cast<std::size_t>(m.num_slab_slots) * sizeof(std::uint32_t);
@@ -452,6 +467,7 @@ void QsaTieredSlab::reset(cudaStream_t stream) {
     std::fill(ls.tile_to_slot_host.begin(), ls.tile_to_slot_host.end(), -1);
     std::fill(ls.slot_to_tile.begin(), ls.slot_to_tile.end(), -1);
     std::fill(ls.slot_ref.begin(), ls.slot_ref.end(), 0);
+    std::fill(ls.slot_last_seen_epoch.begin(), ls.slot_last_seen_epoch.end(), 0);
     std::memset(ls.slot_touched_host, 0,
                 static_cast<std::size_t>(m.num_slab_slots) * sizeof(std::uint32_t));
     ls.clock_hand = 0;
@@ -522,13 +538,14 @@ void QsaTieredSlab::ensure_selected_resident(std::int32_t layer, const std::int3
                                              const std::int32_t* counts_dev,
                                              const std::int32_t* positions_dev, std::int32_t T,
                                              std::int32_t top_blocks, std::int32_t block_sz,
-                                             cudaStream_t stream) {
+                                             cudaStream_t stream, std::int32_t sealed_end_pos) {
   auto& m = *impl_;
   auto& ls = m.layers[static_cast<std::size_t>(layer)];
   if (++ls.epoch == 0u) {
     // Wraparound guard (once per 4B steps).
     std::memset(ls.slot_touched_host, 0,
                 static_cast<std::size_t>(m.num_slab_slots) * sizeof(std::uint32_t));
+    std::fill(ls.slot_last_seen_epoch.begin(), ls.slot_last_seen_epoch.end(), 0);
     ls.epoch = 1u;
   }
   const std::uint32_t cur_epoch = ls.epoch;
@@ -536,7 +553,7 @@ void QsaTieredSlab::ensure_selected_resident(std::int32_t layer, const std::int3
   qsa_slab_find_misses_kernel<<<1, 256, 0, stream>>>(
       ls.tile_to_slot_dev, m.num_logical_tiles, selected_dev, counts_dev, positions_dev, T,
       top_blocks, block_sz, cur_epoch, ls.slot_touched_dev, m.d_miss_tiles, m.d_miss_cnt,
-      m.d_hit_cnt, kMaxBatchTiles);
+      m.d_hit_cnt, kMaxBatchTiles, sealed_end_pos);
   CUDA_CHECK(cudaStreamSynchronize(stream));
 
   const std::uint32_t misses = *m.h_miss_cnt;

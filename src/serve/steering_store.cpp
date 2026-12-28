@@ -5,10 +5,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
 #include <numeric>
+#include <sstream>
 
 namespace autobrane {
 
@@ -167,49 +172,59 @@ bool SteeringStore::load_direction_from_safetensors(const std::filesystem::path&
   }
 }
 
+bool SteeringStore::parse_single_record_json(const nlohmann::json& j,
+                                             const std::filesystem::path& source_path,
+                                             int default_num_layers, SteeringRecord& out) {
+  if (!j.is_object()) return false;
+
+  out = SteeringRecord{};
+  out.source_path = source_path;
+  const std::string fallback_slug =
+      !source_path.empty() ? source_path.stem().string() : "affect";
+  out.slug = j.value("slug", fallback_slug);
+  if (out.slug.empty()) out.slug = slugify(j.value("label", fallback_slug));
+  out.label = j.value("label", out.slug);
+  out.opposite = j.value("opposite", "");
+  out.description = j.value("description", "");
+  out.snr = j.value("snr", 0.0);
+  if (out.snr == 0.0 && j.contains("top_neurons") && j["top_neurons"].is_array() &&
+      !j["top_neurons"].empty() && j["top_neurons"][0].is_object()) {
+    out.snr = std::abs(j["top_neurons"][0].value("cohen_d", 0.0));
+  }
+  out.strength = j.value("strength", 0.0f);
+  const int def_start = default_num_layers > 0 ? std::max(0, (default_num_layers * 35) / 100) : 0;
+  const int def_end =
+      default_num_layers > 0 ? std::max(def_start, (default_num_layers * 75) / 100) : -1;
+  out.layer_start = j.value("layer_start", def_start);
+  out.layer_end = j.value("layer_end", def_end);
+  out.stream_mask = j.value("stream_mask", 0xFFFFFFFFu);
+  out.rms_distributed = j.value("rms_distributed", true);
+  out.directional_ablate = j.value("directional_ablate", false);
+
+  if (j.contains("vector") && j["vector"].is_array() && !j["vector"].empty()) {
+    out.direction = j["vector"].get<std::vector<float>>();
+  } else if (j.contains("direction") && j["direction"].is_array() && !j["direction"].empty()) {
+    out.direction = j["direction"].get<std::vector<float>>();
+  } else if (j.contains("safetensors_path") && j["safetensors_path"].is_string()) {
+    std::filesystem::path st_path = j["safetensors_path"].get<std::string>();
+    if (!std::filesystem::exists(st_path) && !source_path.empty()) {
+      st_path = source_path.parent_path() / (out.slug + ".safetensors");
+    }
+    load_direction_from_safetensors(st_path, out.direction);
+  }
+
+  if (out.direction.empty()) return false;
+  out.top_channels = compute_top_channels(out.direction, 8);
+  return true;
+}
+
 bool SteeringStore::load_record_from_json(const std::filesystem::path& json_path,
                                           int default_num_layers, SteeringRecord& out) {
   try {
     std::ifstream ifs(json_path);
     if (!ifs) return false;
     const json j = json::parse(ifs);
-    if (!j.is_object()) return false;
-
-    out = SteeringRecord{};
-    out.source_path = json_path;
-    out.slug = j.value("slug", json_path.stem().string());
-    out.label = j.value("label", out.slug);
-    out.opposite = j.value("opposite", "");
-    out.description = j.value("description", "");
-    out.snr = j.value("snr", 0.0);
-    if (out.snr == 0.0 && j.contains("top_neurons") && j["top_neurons"].is_array() &&
-        !j["top_neurons"].empty() && j["top_neurons"][0].is_object()) {
-      out.snr = std::abs(j["top_neurons"][0].value("cohen_d", 0.0));
-    }
-    out.strength = j.value("strength", 0.0f);
-    const int def_start = default_num_layers > 0 ? std::max(0, (default_num_layers * 35) / 100) : 0;
-    const int def_end = default_num_layers > 0 ? std::max(def_start, (default_num_layers * 75) / 100) : -1;
-    out.layer_start = j.value("layer_start", def_start);
-    out.layer_end = j.value("layer_end", def_end);
-    out.stream_mask = j.value("stream_mask", 0xFFFFFFFFu);
-    out.rms_distributed = j.value("rms_distributed", true);
-    out.directional_ablate = j.value("directional_ablate", false);
-
-    if (j.contains("vector") && j["vector"].is_array() && !j["vector"].empty()) {
-      out.direction = j["vector"].get<std::vector<float>>();
-    } else if (j.contains("direction") && j["direction"].is_array() && !j["direction"].empty()) {
-      out.direction = j["direction"].get<std::vector<float>>();
-    } else if (j.contains("safetensors_path") && j["safetensors_path"].is_string()) {
-      std::filesystem::path st_path = j["safetensors_path"].get<std::string>();
-      if (!std::filesystem::exists(st_path)) {
-        st_path = json_path.parent_path() / (out.slug + ".safetensors");
-      }
-      load_direction_from_safetensors(st_path, out.direction);
-    }
-
-    if (out.direction.empty()) return false;
-    out.top_channels = compute_top_channels(out.direction, 8);
-    return true;
+    return parse_single_record_json(j, json_path, default_num_layers, out);
   } catch (const std::exception& ex) {
     spdlog::warn("[SteeringStore] Skipping malformed steering file {}: {}", json_path.string(),
                  ex.what());
@@ -488,6 +503,493 @@ bool SteeringStore::delete_slug(const std::string& model_key, const std::filesys
     }
   }
   return true;
+}
+
+namespace {
+
+std::filesystem::path home_dir() {
+  if (const char* h = std::getenv("HOME"); h && *h) return std::filesystem::path(h);
+  return std::filesystem::path("/tmp");
+}
+
+std::filesystem::path xdg_data_home() {
+  if (const char* d = std::getenv("XDG_DATA_HOME"); d && *d) return std::filesystem::path(d);
+  return home_dir() / ".local" / "share";
+}
+
+std::filesystem::path xdg_config_home() {
+  if (const char* c = std::getenv("XDG_CONFIG_HOME"); c && *c) return std::filesystem::path(c);
+  return home_dir() / ".config";
+}
+
+std::string to_lower_ascii(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+std::string utc_iso8601_now() {
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm tm_utc{};
+  gmtime_r(&tt, &tm_utc);
+  std::ostringstream oss;
+  oss << std::put_time(&tm_utc, "%Y-%m-%dT%H:%M:%SZ");
+  return oss.str();
+}
+
+std::filesystem::path infer_repo_steering_dir(const std::filesystem::path& model_dir,
+                                              const std::filesystem::path& fallback_dir) {
+  if (!model_dir.empty()) {
+    std::filesystem::path cur = model_dir;
+    for (int depth = 0; depth < 4 && !cur.empty(); ++depth) {
+      const auto cand = cur / "results" / "steering";
+      if (std::filesystem::exists(cand) && std::filesystem::is_directory(cand)) {
+        return cand;
+      }
+      if (cur == cur.parent_path()) break;
+      cur = cur.parent_path();
+    }
+    // Even if results/steering does not exist yet, if model_dir is `<repo>/models/<ckpt>`,
+    // prefer `<repo>/results/steering` so export can create it cleanly in the runner repo.
+    const auto parent = model_dir.parent_path();
+    if (parent.filename() == "models" && !parent.parent_path().empty()) {
+      return parent.parent_path() / "results" / "steering";
+    }
+  }
+  return fallback_dir;
+}
+
+}  // namespace
+
+nlohmann::json SteeringStore::record_to_disk_json(const SteeringRecord& r,
+                                                  bool preserve_strength) {
+  return json{
+      {"slug", r.slug},
+      {"label", r.label},
+      {"opposite", r.opposite},
+      {"description", r.description},
+      {"snr", r.snr},
+      {"strength", preserve_strength ? static_cast<double>(r.strength) : 0.0},
+      {"layer_start", r.layer_start},
+      {"layer_end", r.layer_end},
+      {"stream_mask", r.stream_mask},
+      {"rms_distributed", r.rms_distributed},
+      {"directional_ablate", r.directional_ablate},
+      {"vector", r.direction},
+  };
+}
+
+bool SteeringStore::write_json_atomic(const std::filesystem::path& path, const nlohmann::json& j,
+                                      int indent) {
+  if (path.empty()) return false;
+  std::error_code ec;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  auto tmp_path = path;
+  tmp_path += ".tmp";
+  {
+    std::ofstream ofs(tmp_path);
+    if (!ofs) return false;
+    ofs << j.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
+    ofs.flush();
+    if (!ofs.good()) return false;
+  }
+  std::filesystem::rename(tmp_path, path, ec);
+  if (ec) {
+    std::filesystem::remove(tmp_path, ec);
+    return false;
+  }
+  return true;
+}
+
+std::vector<LegacyRunnerInfo> SteeringStore::discover_legacy_runners(
+    const std::map<std::string, std::filesystem::path>& model_dirs) {
+  std::vector<LegacyRunnerInfo> out;
+
+  // 1. Qwunner (Qwen 4 standalone runner)
+  {
+    LegacyRunnerInfo r;
+    r.id = "qwunner";
+    r.display_name = "Qwunner";
+    r.default_model = "qwen4";
+    r.vectors_dir = xdg_data_home() / "qwunner" / "vectors";
+    r.state_path = xdg_config_home() / "qwunner" / "affect_state.json";
+    r.default_stream_mask = 15u;  // 4-stream GR
+    r.default_rms_distributed = false;
+    out.push_back(std::move(r));
+  }
+
+  // 2. LeChatonFat (Mistral NemoChonk standalone runner)
+  {
+    LegacyRunnerInfo r;
+    r.id = "lechatonfat";
+    r.display_name = "LeChatonFat";
+    r.default_model = "nemochonk";
+    std::filesystem::path nemo_model_dir;
+    if (auto it = model_dirs.find("nemochonk"); it != model_dirs.end()) {
+      nemo_model_dir = it->second;
+    }
+    r.vectors_dir = infer_repo_steering_dir(
+        nemo_model_dir, home_dir() / "Code" / "LeChatonFat" / "results" / "steering");
+    r.state_path = xdg_config_home() / "lechaton" / "affect_state.json";
+    r.default_stream_mask = 7u;  // 3-stream Wide Residual
+    r.default_rms_distributed = true;
+    out.push_back(std::move(r));
+  }
+
+  return out;
+}
+
+bool SteeringStore::find_legacy_runner(
+    const std::string& runner_id, LegacyRunnerInfo& out,
+    const std::map<std::string, std::filesystem::path>& model_dirs) {
+  const std::string key = to_lower_ascii(runner_id);
+  const auto runners = discover_legacy_runners(model_dirs);
+  for (const auto& r : runners) {
+    if (r.id == key) {
+      out = r;
+      return true;
+    }
+    if (r.id == "lechatonfat" &&
+        (key == "lechaton" || key == "le-chaton-fat" || key == "le_chaton_fat")) {
+      out = r;
+      return true;
+    }
+  }
+  return false;
+}
+
+void SteeringStore::apply_state_overlay(std::vector<SteeringRecord>& recs,
+                                        const std::filesystem::path& state_path,
+                                        bool apply_strengths) {
+  if (state_path.empty() || !std::filesystem::exists(state_path)) return;
+  try {
+    std::ifstream ifs(state_path);
+    if (!ifs) return;
+    const json state = json::parse(ifs);
+    if (!state.is_object()) return;
+    for (auto& r : recs) {
+      auto it = state.find(r.slug);
+      if (it == state.end() || !it->is_object()) continue;
+      const json& st = *it;
+      if (st.contains("layer_start") && st["layer_start"].is_number_integer()) {
+        r.layer_start = std::max(0, st["layer_start"].get<int>());
+      }
+      if (st.contains("layer_end") && st["layer_end"].is_number_integer()) {
+        r.layer_end = st["layer_end"].get<int>();
+      }
+      if (st.contains("stream_mask") && st["stream_mask"].is_number_unsigned()) {
+        r.stream_mask = st["stream_mask"].get<uint32_t>();
+      } else if (st.contains("stream_mask") && st["stream_mask"].is_number_integer()) {
+        r.stream_mask = static_cast<uint32_t>(std::max(1, st["stream_mask"].get<int>()));
+      }
+      if (apply_strengths && st.contains("strength") && st["strength"].is_number()) {
+        r.strength = std::clamp(st["strength"].get<float>(), -8.0f, 8.0f);
+      }
+    }
+  } catch (const std::exception& ex) {
+    spdlog::warn("[SteeringStore] Could not parse state file {}: {}", state_path.string(),
+                 ex.what());
+  }
+}
+
+void SteeringStore::merge_state_file(const std::filesystem::path& state_path,
+                                     const std::vector<SteeringRecord>& recs) {
+  if (state_path.empty() || recs.empty()) return;
+  json state = json::object();
+  if (std::filesystem::exists(state_path)) {
+    try {
+      std::ifstream ifs(state_path);
+      if (ifs) {
+        json existing = json::parse(ifs);
+        if (existing.is_object()) state = std::move(existing);
+      }
+    } catch (...) {
+    }
+  }
+  for (const auto& r : recs) {
+    state[r.slug] = {
+        {"layer_start", r.layer_start},
+        {"layer_end", r.layer_end},
+        {"stream_mask", r.stream_mask},
+        {"strength", r.strength},
+    };
+  }
+  write_json_atomic(state_path, state, 4);
+}
+
+std::vector<SteeringRecord> SteeringStore::parse_records_from_json(
+    const nlohmann::json& j, int default_num_layers, const std::filesystem::path& source_hint) {
+  std::vector<SteeringRecord> out;
+  if (j.is_array()) {
+    for (const auto& item : j) {
+      SteeringRecord rec;
+      if (parse_single_record_json(item, source_hint, default_num_layers, rec)) {
+        out.push_back(std::move(rec));
+      }
+    }
+  } else if (j.is_object()) {
+    if (j.contains("vectors") && j["vectors"].is_array()) {
+      for (const auto& item : j["vectors"]) {
+        SteeringRecord rec;
+        if (parse_single_record_json(item, source_hint, default_num_layers, rec)) {
+          out.push_back(std::move(rec));
+        }
+      }
+    } else {
+      SteeringRecord rec;
+      if (parse_single_record_json(j, source_hint, default_num_layers, rec)) {
+        out.push_back(std::move(rec));
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<SteeringRecord> SteeringStore::scan_records_from_path(
+    const std::filesystem::path& source_path, int default_num_layers,
+    const std::filesystem::path& state_path, bool include_state, bool apply_strengths) {
+  std::vector<SteeringRecord> out;
+  if (source_path.empty() || !std::filesystem::exists(source_path)) return out;
+
+  if (std::filesystem::is_directory(source_path)) {
+    std::vector<std::filesystem::path> files;
+    for (const auto& ent : std::filesystem::directory_iterator(source_path)) {
+      if (ent.is_regular_file() && ent.path().extension() == ".json") {
+        files.push_back(ent.path());
+      }
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto& f : files) {
+      try {
+        std::ifstream ifs(f);
+        if (!ifs) continue;
+        const json j = json::parse(ifs);
+        auto recs = parse_records_from_json(j, default_num_layers, f);
+        for (auto& r : recs) out.push_back(std::move(r));
+      } catch (const std::exception& ex) {
+        spdlog::warn("[SteeringStore] Skipping malformed affect file {}: {}", f.string(),
+                     ex.what());
+      }
+    }
+  } else if (std::filesystem::is_regular_file(source_path)) {
+    try {
+      std::ifstream ifs(source_path);
+      if (ifs) {
+        const json j = json::parse(ifs);
+        out = parse_records_from_json(j, default_num_layers, source_path);
+      }
+    } catch (const std::exception& ex) {
+      spdlog::warn("[SteeringStore] Failed reading affect file {}: {}", source_path.string(),
+                   ex.what());
+    }
+  }
+
+  if (include_state && !state_path.empty()) {
+    apply_state_overlay(out, state_path, apply_strengths);
+  }
+  if (!apply_strengths) {
+    for (auto& r : out) r.strength = 0.0f;
+  }
+  return out;
+}
+
+AffectImportResult SteeringStore::import_records(const std::string& model_key,
+                                                 const std::filesystem::path& dest_dir,
+                                                 std::vector<SteeringRecord> records,
+                                                 const AffectImportOptions& opts) {
+  AffectImportResult res;
+
+  std::set<std::string> existing_slugs;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (auto it = banks_.find(model_key); it != banks_.end()) {
+      for (const auto& r : it->second) existing_slugs.insert(r.slug);
+    }
+  }
+
+  for (auto& rec : records) {
+    if (rec.slug.empty()) rec.slug = slugify(rec.label);
+    if (rec.label.empty()) rec.label = rec.slug;
+    if (rec.direction.empty()) {
+      res.failed_items.push_back(rec.slug);
+      continue;
+    }
+    if (!opts.slugs.empty() && opts.slugs.count(rec.slug) == 0) {
+      continue;
+    }
+    if (!opts.overwrite && existing_slugs.count(rec.slug) > 0) {
+      res.skipped_slugs.push_back(rec.slug);
+      continue;
+    }
+
+    if (!opts.apply_strengths) {
+      rec.strength = 0.0f;
+    }
+    rec.top_channels = compute_top_channels(rec.direction, 8);
+
+    if (!dest_dir.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(dest_dir, ec);
+      const auto out_path = dest_dir / (rec.slug + ".json");
+      // Always persist neutral strength on disk for clean cold boot
+      if (!write_json_atomic(out_path, record_to_disk_json(rec, /*preserve_strength=*/false), 2)) {
+        res.failed_items.push_back(rec.slug);
+        continue;
+      }
+      rec.source_path = out_path;
+    }
+
+    const std::string slug_copy = rec.slug;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      auto& vec = banks_[model_key];
+      bool replaced = false;
+      for (auto& existing : vec) {
+        if (existing.slug == slug_copy) {
+          existing = std::move(rec);
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) vec.push_back(std::move(rec));
+    }
+    existing_slugs.insert(slug_copy);
+    res.imported_slugs.push_back(slug_copy);
+  }
+
+  if (!res.imported_slugs.empty()) {
+    spdlog::info("[SteeringStore] Imported {} affect(s) into '{}' (skipped {}, failed {})",
+                 res.imported_slugs.size(), model_key, res.skipped_slugs.size(),
+                 res.failed_items.size());
+  }
+  return res;
+}
+
+AffectImportResult SteeringStore::import_from_path(const std::string& model_key,
+                                                   const std::filesystem::path& dest_dir,
+                                                   const std::filesystem::path& source_path,
+                                                   const AffectImportOptions& opts) {
+  auto recs = scan_records_from_path(source_path, opts.default_num_layers, opts.state_path,
+                                     opts.include_state, opts.apply_strengths);
+  return import_records(model_key, dest_dir, std::move(recs), opts);
+}
+
+AffectExportResult SteeringStore::export_to_dir(const std::string& model_key,
+                                                const std::filesystem::path& dest_dir,
+                                                const AffectExportOptions& opts) const {
+  AffectExportResult res;
+  res.target_path = dest_dir;
+  if (dest_dir.empty()) return res;
+
+  std::vector<SteeringRecord> selected;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = banks_.find(model_key);
+    if (it == banks_.end()) return res;
+    for (const auto& r : it->second) {
+      if (!opts.slugs.empty() && opts.slugs.count(r.slug) == 0) continue;
+      if (r.direction.empty()) continue;
+      selected.push_back(r);
+    }
+  }
+
+  std::error_code ec;
+  std::filesystem::create_directories(dest_dir, ec);
+
+  std::vector<SteeringRecord> actually_exported;
+  for (const auto& r : selected) {
+    const auto out_path = dest_dir / (r.slug + ".json");
+    if (!opts.overwrite && std::filesystem::exists(out_path)) {
+      res.skipped_slugs.push_back(r.slug);
+      continue;
+    }
+    // Old runners (Qwunner, LeChatonFat) boot neutral from vector JSON and read strengths from affect_state.json
+    if (write_json_atomic(out_path, record_to_disk_json(r, /*preserve_strength=*/false), 2)) {
+      res.exported_slugs.push_back(r.slug);
+      actually_exported.push_back(r);
+    }
+  }
+
+  if (opts.write_state && !opts.state_path.empty() && !actually_exported.empty()) {
+    merge_state_file(opts.state_path, actually_exported);
+  }
+
+  if (!res.exported_slugs.empty()) {
+    spdlog::info("[SteeringStore] Exported {} affect(s) from '{}' to {} (skipped {})",
+                 res.exported_slugs.size(), model_key, dest_dir.string(),
+                 res.skipped_slugs.size());
+  }
+  return res;
+}
+
+nlohmann::json SteeringStore::export_bundle_json(const std::string& model_key,
+                                                 const std::set<std::string>& slugs) const {
+  json arr = json::array();
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (auto it = banks_.find(model_key); it != banks_.end()) {
+      for (const auto& r : it->second) {
+        if (!slugs.empty() && slugs.count(r.slug) == 0) continue;
+        if (r.direction.empty()) continue;
+        arr.push_back(record_to_disk_json(r, /*preserve_strength=*/true));
+      }
+    }
+  }
+  return json{
+      {"format", "autobrane.affect_bundle.v1"},
+      {"model", model_key},
+      {"exported_at", utc_iso8601_now()},
+      {"count", arr.size()},
+      {"vectors", std::move(arr)},
+  };
+}
+
+AffectExportResult SteeringStore::export_to_file(const std::string& model_key,
+                                                 const std::filesystem::path& file_path,
+                                                 const AffectExportOptions& opts) const {
+  AffectExportResult res;
+  res.target_path = file_path;
+  if (file_path.empty()) return res;
+
+  if (!opts.overwrite && std::filesystem::exists(file_path)) {
+    return res;
+  }
+
+  std::vector<SteeringRecord> selected;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = banks_.find(model_key);
+    if (it == banks_.end()) return res;
+    for (const auto& r : it->second) {
+      if (!opts.slugs.empty() && opts.slugs.count(r.slug) == 0) continue;
+      if (r.direction.empty()) continue;
+      selected.push_back(r);
+    }
+  }
+
+  json payload;
+  if (!opts.single_file_bundle && selected.size() == 1) {
+    payload = record_to_disk_json(selected[0], /*preserve_strength=*/true);
+  } else {
+    json arr = json::array();
+    for (const auto& r : selected) {
+      arr.push_back(record_to_disk_json(r, /*preserve_strength=*/true));
+    }
+    payload = {
+        {"format", "autobrane.affect_bundle.v1"},
+        {"model", model_key},
+        {"exported_at", utc_iso8601_now()},
+        {"count", arr.size()},
+        {"vectors", std::move(arr)},
+    };
+  }
+
+  if (write_json_atomic(file_path, payload, 2)) {
+    for (const auto& r : selected) res.exported_slugs.push_back(r.slug);
+  }
+  return res;
 }
 
 }  // namespace autobrane
