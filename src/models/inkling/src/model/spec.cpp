@@ -343,6 +343,12 @@ void SpecLoop::generate(std::int32_t token, int max_new_tokens, const Sampling& 
       const Buffers& rb = rt_.buffers(r.m);
       tap_streamer->emit_device(rb.taps.data, acc, nullptr, TapPhase::Decode, last_tok, P + acc,
                                 static_cast<std::uint16_t>(acc), static_cast<std::uint16_t>(r.m), rb.extra_taps.data);
+      if (tap_streamer->wants_logits() && rb.logits.data) {
+        const float* row_lg =
+            static_cast<const float*>(rb.logits.data) + std::size_t(acc) * std::size_t(V);
+        tap_streamer->emit_logits_device(row_lg, V, nullptr, TapPhase::Decode, last_tok, P + acc,
+                                         sampling.temperature, false);
+      }
     }
     round_P = P;
     round_m = r.m;

@@ -1439,8 +1439,9 @@ class NemoChonkBackend final : public ModelBackend {
     TapStreamer* ts = ext_tap_streamer_;
     lechaton::ExternalTapSink sink;
     sink.has_listener = [ts]() -> bool {
-      return ts && !ts->suppressed() && !ts->socket_path().empty() &&
-             (::access(ts->socket_path().c_str(), F_OK) == 0);
+      return ts && !ts->suppressed() &&
+             (ts->subscriber_count() > 0 ||
+              (!ts->socket_path().empty() && (::access(ts->socket_path().c_str(), F_OK) == 0)));
     };
     sink.emit_device = [ts](const void* taps_dev, cudaStream_t producer_stream,
                             lechaton::TapPhase phase, std::int32_t token_id, std::int32_t pos,
@@ -1454,6 +1455,21 @@ class NemoChonkBackend final : public ModelBackend {
                             std::span<const std::int32_t> tokens) {
       if (!ts) return;
       ts->emit_tokens(static_cast<autobrane::TapPhase>(phase), pos, tokens);
+    };
+    sink.emit_logits = [ts](lechaton::TapPhase phase, std::int32_t token_id, std::int32_t pos,
+                            float entropy_nats, float top1_prob, float top2_margin,
+                            float varentropy, float eff_temp, float selected_prob,
+                            std::uint32_t flags) {
+      if (!ts) return;
+      TapLogitStats st;
+      st.entropy_nats = entropy_nats;
+      st.top1_prob = top1_prob;
+      st.top2_margin = top2_margin;
+      st.varentropy = varentropy;
+      st.eff_temp = eff_temp;
+      st.selected_prob = selected_prob;
+      st.flags = flags;
+      ts->emit_logits(static_cast<autobrane::TapPhase>(phase), token_id, pos, st);
     };
     sink.emit_idle = [ts](std::int32_t pos) {
       if (!ts) return;

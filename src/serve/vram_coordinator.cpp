@@ -24,6 +24,24 @@ std::string to_lower(std::string s) {
   return s;
 }
 
+void publish_tap_metadata(TapStreamer* ts, const std::string& canonical, const ModelInfo& mi) {
+  if (!ts) return;
+  TapStreamMetadata meta;
+  meta.model_key = canonical;
+  meta.model_id = !mi.model_id.empty() ? mi.model_id : canonical;
+  meta.family = mi.family;
+  meta.num_layers = mi.num_layers;
+  meta.hidden_dim = mi.hidden_dim;
+  meta.vocab_size = mi.vocab_size;
+  meta.tap_layers.reserve(mi.default_tap_layers.size());
+  for (int l : mi.default_tap_layers) meta.tap_layers.push_back(static_cast<int32_t>(l));
+  meta.tap_labels = mi.tap_labels;
+  meta.loaded = (mi.hidden_dim > 0);
+  meta.has_logits = true;
+  meta.has_attn = false;
+  ts->set_stream_metadata(std::move(meta));
+}
+
 }  // namespace
 
 VRAMCoordinator::VRAMCoordinator(AutobraneConfig cfg, HardwareInventory hw)
@@ -136,6 +154,7 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
         if (tap_streamer_) {
           tap_streamer_->set_active_model("");
           tap_streamer_->reconfigure(0, 0);
+          tap_streamer_->clear_stream_metadata();
         }
         prev_it->second->unload();
       }
@@ -167,6 +186,7 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
       const int nt = mi.default_tap_layers.empty() ? 4 : static_cast<int>(mi.default_tap_layers.size());
       if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
       tap_streamer_->set_active_model(canonical);
+      publish_tap_metadata(tap_streamer_, canonical, mi);
       it->second->set_tap_streamer(tap_streamer_);
     }
     std::vector<SculptLockSpec> locks_to_apply;
@@ -262,6 +282,7 @@ void VRAMCoordinator::unload_all(const std::string& reason) {
         if (tap_streamer_) {
           tap_streamer_->set_active_model("");
           tap_streamer_->reconfigure(0, 0);
+          tap_streamer_->clear_stream_metadata();
         }
         b->unload();
         unloaded_any = true;
@@ -470,6 +491,7 @@ bool VRAMCoordinator::apply_loop_passes(const std::string& model_key, int passes
       const int nt = mi.default_tap_layers.empty() ? 4 : static_cast<int>(mi.default_tap_layers.size());
       if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
       tap_streamer_->set_active_model(canonical);
+      publish_tap_metadata(tap_streamer_, canonical, mi);
       it->second->set_tap_streamer(tap_streamer_);
     }
     std::vector<SculptLockSpec> locks_to_apply;
@@ -492,6 +514,20 @@ bool VRAMCoordinator::apply_loop_passes(const std::string& model_key, int passes
     }
   }
   return true;
+}
+
+bool VRAMCoordinator::apply_loop_breath(const std::string& model_key, const LoopBreathSpec& spec) {
+  std::optional<ProfileConfig> profile_opt = model_profile(model_key);
+  const std::string canonical = profile_opt ? profile_opt->id : model_key;
+  bind_primary_device();
+  std::lock_guard<std::mutex> swap_lk(swap_mu_);
+  std::lock_guard<std::mutex> exec_lk(exec_mu_);
+  auto it = backends_.find(canonical);
+  if (it == backends_.end() || !it->second) return false;
+  auto* le = it->second->loop_ext();
+  if (!le || !le->supports_loop_breath()) return false;
+  le->set_loop_breath(spec);
+  return it->second->is_loaded();
 }
 
 CoordinatorStatus VRAMCoordinator::status() const {

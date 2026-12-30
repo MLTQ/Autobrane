@@ -3,6 +3,7 @@
 #include "autobrane/decision_api.h"
 #include "core/cuda_check.h"
 #include "core/tap_stream.h"
+#include "interp/breath_bridge.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
 
@@ -38,19 +39,21 @@ constexpr int kInklingLoopStart = 6;
 constexpr int kInklingLoopEnd = 18;
 constexpr int kInklingLayers = 24;
 
+constexpr int kInklingMaxPasses = 18;
+
 int num_visits_for_passes(int passes) {
-  const int p = std::clamp(passes, 3, 5);
+  const int p = std::clamp(passes, 3, kInklingMaxPasses);
   return kInklingLoopStart + (kInklingLoopEnd - kInklingLoopStart) * p + (kInklingLayers - kInklingLoopEnd);
 }
 
 std::vector<int> default_taps_for_passes(int passes) {
-  const int p = std::clamp(passes, 3, 5);
+  const int p = std::clamp(passes, 3, kInklingMaxPasses);
   const int nv = num_visits_for_passes(p);
   return {5, 6 + 12 + 5, 6 + (p - 1) * 12 + 11, nv - 1};
 }
 
 std::vector<std::string> default_tap_labels_for_passes(int passes) {
-  const int p = std::clamp(passes, 3, 5);
+  const int p = std::clamp(passes, 3, kInklingMaxPasses);
   return {"D0_L5", "D1_L11p1", "D2_L17p" + std::to_string(p - 1), "D3_final"};
 }
 
@@ -113,7 +116,8 @@ bool has_vision_files(const std::filesystem::path& model_dir) {
 class InklingBackend final : public ModelBackend, public LoopExtension, public LoraExtension {
  public:
   explicit InklingBackend(ProfileConfig cfg) : cfg_(std::move(cfg)) {
-    active_passes_ = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= 5) ? cfg_.loop_passes : 3;
+    active_passes_ = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= kInklingMaxPasses) ? cfg_.loop_passes : 3;
+    init_breath_from_profile_locked(cfg_);
   }
 
   ~InklingBackend() override {
@@ -148,7 +152,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
 
   BudgetReport plan_budget(const ProfileConfig& cfg, const HardwareInventory& hw) const override {
     BudgetReport r;
-    const int passes = (cfg.loop_passes >= 3 && cfg.loop_passes <= 5) ? cfg.loop_passes : 3;
+    const int passes = (cfg.loop_passes >= 3 && cfg.loop_passes <= kInklingMaxPasses) ? cfg.loop_passes : 3;
     const int ctx = cfg.max_ctx > 0 ? cfg.max_ctx : 131072;
     const int nf = 1 + 2 * passes + 1;
     const bool use_sidecar = cfg.enable_sidecar_kv && hw.has_sidecar_gpu() && cfg.kv_format != "fp8" &&
@@ -174,8 +178,10 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     } else if (cfg.kv_format == "tq4") {
       bytes_per_tok_full = static_cast<std::size_t>(nf) * 2ULL * 528ULL;
     } else {
-      // LoopDelta-TQ default: 4 TQ4 anchors + (nf-4) LD2 deltas
-      const std::size_t anchors = std::min<std::size_t>(nf, 4);
+      // LoopDelta-TQ default: L5 + L23 anchors + 2 TQ4 anchors per breath (L11 & L17)
+      const int bl = (cfg.breath_len > 0 && cfg.breath_len <= passes) ? cfg.breath_len : 0;
+      const int n_breaths = (bl > 0) ? ((passes + bl - 1) / bl) : 1;
+      const std::size_t anchors = std::min<std::size_t>(nf, static_cast<std::size_t>(2 + 2 * n_breaths));
       const std::size_t deltas = static_cast<std::size_t>(nf) - anchors;
       bytes_per_tok_full = 2ULL * (anchors * 528ULL + deltas * 288ULL);
     }
@@ -238,7 +244,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
         opt.lora_mode = cfg_.lora_mode.empty() ? "runtime" : cfg_.lora_mode;
         opt.lora_dtype = cfg_.lora_dtype.empty() ? "auto" : cfg_.lora_dtype;
       }
-      opt.loop_passes = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= 5) ? cfg_.loop_passes : 3;
+      opt.loop_passes = (cfg_.loop_passes >= 3 && cfg_.loop_passes <= kInklingMaxPasses) ? cfg_.loop_passes : 3;
       opt.max_ctx = cfg_.max_ctx > 0 ? cfg_.max_ctx : 131072;
       opt.prefill_chunk = cfg_.prefill_chunk > 0 ? cfg_.prefill_chunk : 1024;
       opt.draft_ctx = cfg_.draft_ctx > 0 ? cfg_.draft_ctx : 8192;
@@ -266,11 +272,7 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
 
       opt.spec = cfg_.enable_spec && has_drafter_files(cfg_.model_dir);
       opt.vision = cfg_.enable_vision && has_vision_files(cfg_.model_dir);
-      if (tap_streamer_ && !tap_streamer_->socket_path().empty()) {
-        opt.tap_socket = tap_streamer_->socket_path();
-      } else if (!cfg_.tap_socket_path.empty()) {
-        opt.tap_socket = cfg_.tap_socket_path;
-      }
+      opt.tap_socket.clear();  // Managed externally via Autobrane shared TapStreamer
       opt.tap_all_visits = true;
       opt.start_unloaded = false;
 
@@ -279,6 +281,9 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
       active_passes_ = gen_->loop_passes();
       primary_dev_ = gen_->primary_device_id();
       sidecar_dev_ = gen_->sidecar_device_id();
+      if (tap_streamer_) {
+        push_tap_sink_locked();
+      }
 
       if (!cfg_.rs_lens_path.empty() && std::filesystem::exists(cfg_.rs_lens_path)) {
         try {
@@ -288,8 +293,22 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
         }
       }
 
-      // Re-apply any steering, sculpt locks, or lexotomy configured prior to load.
+      // Re-apply any steering, sculpt locks, breath config, or lexotomy configured prior to load.
       push_combined_pins_locked();
+      if (breath_spec_.breath_len == 0 && breath_spec_.rank == 0 && breath_spec_.bridge_path.empty() &&
+          (cfg_.breath_len > 0 || cfg_.breath_beta > 0.0f || !cfg_.breath_bridge_path.empty())) {
+        init_breath_from_profile_locked(cfg_);
+      }
+      if (!breath_spec_.bridge_path.empty() && breath_spec_.A.empty()) {
+        try {
+          hydrate_bridge_from_path_locked(breath_spec_);
+        } catch (const std::exception& ex) {
+          spdlog::warn("[inkling] Ignoring breath bridge {}: {}", breath_spec_.bridge_path, ex.what());
+        }
+      }
+      if (breath_spec_.breath_len > 0 || breath_spec_.beta > 0.0f || breath_spec_.rank > 0) {
+        gen_->set_loop_breath(to_ingine_breath(breath_spec_));
+      }
       if (!lexotomy_.token_ids.empty()) {
         gen_->set_logit_biases(lexotomy_.token_ids, lexotomy_.biases);
       }
@@ -397,22 +416,17 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
       if (std::find(stop_ids.begin(), stop_ids.end(), sid) == stop_ids.end()) stop_ids.push_back(sid);
     }
 
-    const std::string saved_tap = tap_streamer_ ? tap_streamer_->socket_path() : "";
-    struct TapSocketGuard {
-      ingine::model::Generator* gen;
-      std::string path;
-      bool restore;
-      ~TapSocketGuard() {
-        if (restore && gen && !path.empty()) {
-          try {
-            gen->set_tap_socket(path, true);
-          } catch (...) {
-          }
-        }
+    struct TapSuppressGuard {
+      TapStreamer* ts;
+      bool prev;
+      bool active;
+      ~TapSuppressGuard() {
+        if (active && ts) ts->set_suppressed(prev);
       }
-    } tap_guard{gen_.get(), saved_tap, !params.stream_taps && !saved_tap.empty()};
+    } tap_guard{tap_streamer_, tap_streamer_ ? tap_streamer_->suppressed() : false,
+                !params.stream_taps && tap_streamer_ != nullptr};
     if (!params.stream_taps && tap_streamer_) {
-      gen_->set_tap_socket("");
+      tap_streamer_->set_suppressed(true);
     }
 
     auto parser = chat_fmt_->parser(prefill_ids, params.stop_strings);
@@ -887,8 +901,63 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     std::lock_guard<std::mutex> lk(mu_);
     tap_streamer_ = streamer;
     if (gen_ && loaded_) {
-      gen_->set_tap_socket(streamer ? streamer->socket_path() : "", true);
+      push_tap_sink_locked();
     }
+  }
+
+  void push_tap_sink_locked() {
+    if (!gen_) return;
+    if (!tap_streamer_) {
+      gen_->set_external_tap_sink(nullptr, false);
+      return;
+    }
+    TapStreamer* ts = tap_streamer_;
+    // Ensure IMET advertises Inkling's exact 8 chronological live visit taps when all_visits=true.
+    const int p = std::clamp(active_passes_, 3, kInklingMaxPasses);
+    const int nv = num_visits_for_passes(p);
+    TapStreamMetadata meta;
+    meta.model_key = cfg_.id.empty() ? "inkling" : cfg_.id;
+    meta.model_id = cfg_.model_id.empty() ? "inkling-2-mini-abliterated" : cfg_.model_id;
+    meta.family = "inkling";
+    meta.num_layers = nv;
+    meta.hidden_dim = kInklingHidden;
+    meta.vocab_size = kInklingVocab;
+    meta.tap_layers = {5, 11, 17, 23, 29, 35, 41, nv - 1};
+    meta.tap_labels = {"V5_L5", "V11_L11p0", "V17_L17p0", "V23_L11p1",
+                       "V29_L17p1", "V35_L11p2", "V41_L17p2", "D3_final"};
+    meta.loaded = true;
+    meta.has_logits = true;
+    meta.has_attn = false;
+    ts->set_stream_metadata(std::move(meta));
+
+    ingine::model::ExternalTapSink sink;
+    sink.emit_host_bf16 = [ts](std::span<const std::uint16_t> taps_bf16, std::int32_t num_taps,
+                               std::int32_t hidden_dim, std::uint16_t phase, std::int32_t token_id,
+                               std::int32_t pos, std::uint16_t spec_accepted,
+                               std::uint16_t spec_width, std::uint32_t meta_packed) {
+      ts->emit_host_bf16(taps_bf16, num_taps, hidden_dim, static_cast<TapPhase>(phase), token_id,
+                         pos, spec_accepted, spec_width, meta_packed);
+    };
+    sink.emit_tokens = [ts](std::uint16_t phase, std::int32_t pos,
+                            std::span<const std::int32_t> tokens) {
+      ts->emit_tokens(static_cast<TapPhase>(phase), pos, tokens);
+    };
+    sink.emit_logits = [ts](std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                            float entropy_nats, float top1_prob, float top2_margin,
+                            float varentropy, float eff_temp, float selected_prob,
+                            std::uint32_t flags) {
+      TapLogitStats st;
+      st.entropy_nats = entropy_nats;
+      st.top1_prob = top1_prob;
+      st.top2_margin = top2_margin;
+      st.varentropy = varentropy;
+      st.eff_temp = eff_temp;
+      st.selected_prob = selected_prob;
+      st.flags = flags;
+      ts->emit_logits(static_cast<TapPhase>(phase), token_id, pos, st);
+    };
+    sink.emit_idle = [ts](std::int32_t pos) { ts->emit_idle(pos); };
+    gen_->set_external_tap_sink(&sink, /*all_visits=*/true);
   }
 
   LogitLensResult run_logit_lens(const LogitLensReq& req) override {
@@ -1208,11 +1277,12 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     return (gen_ && loaded_) ? gen_->loop_passes() : active_passes_;
   }
 
-  std::vector<int> supported_loop_passes() const override { return {3, 4, 5}; }
+  std::vector<int> supported_loop_passes() const override { return {3, 4, 5, 6, 7, 8, 9, 12, 15, 18}; }
 
   void set_loop_passes(int passes) override {
-    if (passes < 3 || passes > 5) {
-      throw std::invalid_argument("Inkling-2 supports loop_passes in {3, 4, 5}, got " + std::to_string(passes));
+    if (passes < 3 || passes > kInklingMaxPasses) {
+      throw std::invalid_argument("Inkling-2 supports loop_passes in 3.." + std::to_string(kInklingMaxPasses) +
+                                  ", got " + std::to_string(passes));
     }
     std::lock_guard<std::mutex> lk(mu_);
     active_passes_ = passes;
@@ -1220,6 +1290,55 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     if (gen_ && loaded_) {
       if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
       gen_->set_loop_passes(passes);
+      push_combined_pins_locked();
+    }
+  }
+
+  bool supports_loop_breath() const override { return true; }
+
+  LoopBreathSpec loop_breath() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (gen_ && loaded_) {
+      auto s = from_ingine_breath(gen_->loop_breath());
+      s.bridge_path = breath_spec_.bridge_path;
+      s.bridge_lora_tag = breath_spec_.bridge_lora_tag;
+      return s;
+    }
+    return breath_spec_;
+  }
+
+  void set_loop_breath(const LoopBreathSpec& spec) override {
+    if (spec.breath_len < 0 || spec.breath_len > kInklingMaxPasses) {
+      throw std::invalid_argument("Inkling-2 breath_len must be in 0.." + std::to_string(kInklingMaxPasses));
+    }
+    std::lock_guard<std::mutex> lk(mu_);
+    LoopBreathSpec next = spec;
+    if (!next.bridge_path.empty()) {
+      const bool needs_materialize =
+          next.A.empty() || next.B_T.empty() ||
+          next.bridge_path != loaded_bridge_path_ ||
+          (loaded_bridge_.has_value() && std::abs(next.alpha_id - breath_spec_.alpha_id) > 1e-6f);
+      if (needs_materialize) {
+        hydrate_bridge_from_path_locked(next);
+      }
+    } else if (next.rank == 0) {
+      loaded_bridge_.reset();
+      loaded_bridge_path_.clear();
+      next.bridge_lora_tag.clear();
+    } else {
+      // Inline base64 bridge supplied directly
+      loaded_bridge_.reset();
+      loaded_bridge_path_.clear();
+    }
+    breath_spec_ = std::move(next);
+    cfg_.breath_len = breath_spec_.breath_len;
+    cfg_.breath_beta = breath_spec_.beta;
+    cfg_.breath_mode = breath_spec_.mode;
+    cfg_.breath_alpha_id = breath_spec_.alpha_id;
+    cfg_.breath_bridge_path = breath_spec_.bridge_path;
+    if (gen_ && loaded_) {
+      if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+      gen_->set_loop_breath(to_ingine_breath(breath_spec_));
       push_combined_pins_locked();
     }
   }
@@ -1428,6 +1547,65 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     }
   }
 
+  static ingine::model::LoopBreathConfig to_ingine_breath(const LoopBreathSpec& s) {
+    ingine::model::LoopBreathConfig c;
+    c.breath_len = s.breath_len;
+    c.beta = s.beta;
+    c.mode = s.mode;
+    c.rank = s.rank;
+    c.alpha_id = s.alpha_id;
+    c.has_gate = s.has_gate;
+    c.gate_b = s.gate_b;
+    c.mu_in = s.mu_in;
+    c.mu_out = s.mu_out;
+    c.A = s.A;
+    c.B_T = s.B_T;
+    c.gate_w = s.gate_w;
+    return c;
+  }
+
+  static LoopBreathSpec from_ingine_breath(const ingine::model::LoopBreathConfig& c) {
+    LoopBreathSpec s;
+    s.breath_len = c.breath_len;
+    s.beta = c.beta;
+    s.mode = c.mode;
+    s.rank = c.rank;
+    s.alpha_id = c.alpha_id;
+    s.has_gate = c.has_gate;
+    s.gate_b = c.gate_b;
+    s.mu_in = c.mu_in;
+    s.mu_out = c.mu_out;
+    s.A = c.A;
+    s.B_T = c.B_T;
+    s.gate_w = c.gate_w;
+    return s;
+  }
+
+  void hydrate_bridge_from_path_locked(LoopBreathSpec& spec) {
+    if (spec.bridge_path.empty()) return;
+    if (!loaded_bridge_.has_value() || loaded_bridge_path_ != spec.bridge_path) {
+      loaded_bridge_ = load_breath_bridge_npz(spec.bridge_path);
+      loaded_bridge_path_ = spec.bridge_path;
+    }
+    materialize_breath_spec(*loaded_bridge_, spec.alpha_id, spec);
+  }
+
+  void init_breath_from_profile_locked(const ProfileConfig& cfg) {
+    breath_spec_.breath_len = cfg.breath_len;
+    breath_spec_.beta = cfg.breath_beta;
+    breath_spec_.mode = cfg.breath_mode;
+    breath_spec_.alpha_id = cfg.breath_alpha_id;
+    breath_spec_.bridge_path = cfg.breath_bridge_path.string();
+    if (!breath_spec_.bridge_path.empty() && std::filesystem::exists(breath_spec_.bridge_path)) {
+      try {
+        hydrate_bridge_from_path_locked(breath_spec_);
+      } catch (const std::exception& ex) {
+        spdlog::warn("[inkling] Failed loading configured breath_bridge_path {}: {}", breath_spec_.bridge_path,
+                     ex.what());
+      }
+    }
+  }
+
   ProfileConfig cfg_;
   mutable std::mutex mu_;
   std::atomic<bool> busy_{false};
@@ -1435,6 +1613,9 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
   std::string state_str_ = "unloaded";
   std::string last_error_;
   int active_passes_ = 3;
+  LoopBreathSpec breath_spec_{};
+  std::optional<BreathBridgeData> loaded_bridge_;
+  std::string loaded_bridge_path_;
   int primary_dev_ = -1;
   int sidecar_dev_ = -1;
 

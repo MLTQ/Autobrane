@@ -64,7 +64,7 @@ Prefiller::Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaS
   auto f32 = [&](std::size_t n) { return static_cast<float*>(alloc(n * 4)); };
   auto bf16 = [&](std::size_t n) { return static_cast<__nv_bfloat16*>(alloc(n * 2)); };
   auto i32 = [&](std::size_t n) { return static_cast<int*>(alloc(n * 4)); };
-  B0_ = f32(C * H), B1_ = f32(C * H);
+  B0_ = f32(C * H), B1_ = f32(C * H), B1_0_ = f32(C * H);
   for (int p = 0; p < MAX_PASSES; ++p) B2_[p] = f32(C * H), E_[p] = f32(C * H);
   hid_ = f32(C * H), part_ = f32(C * H), y_ = f32(C * H), y2_ = f32(C * H);
   xin_ = bf16(3 * C * H), xm_ = bf16(C * H), xf_ = bf16(C * H);
@@ -221,7 +221,8 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     const int l = plan.visits[v].layer, p = plan.visits[v].pass;
     const int av = plan.abl_visit[v];
     const Layer& layer = w.layers[l];
-    const bool msgs = is_loop_layer(l) && p > 0;
+    const bool is_breath_start = (plan.breath_len > 0 && p > 0 && (p % plan.breath_len == 0));
+    const bool msgs = is_loop_layer(l) && p > 0 && !is_breath_start;
     const bool boundary = l % BLOCK == 0;
     const std::vector<const float*> blocks = blocks_of(l, p, last_pass, B0_, B1_, B2_, E_);
 
@@ -271,6 +272,19 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
         res_patched_e_prev = true;
       }
       add_resid_delta_f32(E_[p - 1], add_patch->d_delta_vec, add_patch->tok_slot, H, add_patch->scale, s);
+    }
+    if (is_breath_start && l == LOOP_START) {
+      if (!res_patched_e_prev) {
+        mix({}, part_, y2_, r_prev, w_prev, E_[p - 1], nullptr, 1, nullptr, nullptr, nullptr);
+      }
+      apply_breath_bridge_f32(
+          B1_0_, B1_, E_[p - 1], B1_, T, H,
+          f32p(st.breath_beta), static_cast<const std::int32_t*>(st.breath_rank.data),
+          static_cast<const std::int32_t*>(st.breath_mode.data),
+          static_cast<const std::int32_t*>(st.breath_has_gate.data),
+          f32p(st.breath_gate_b), f32p(st.breath_alpha_id),
+          f32p(st.breath_mu_in), f32p(st.breath_mu_out),
+          f32p(st.breath_A), f32p(st.breath_B_T), f32p(st.breath_gate_w), s);
     }
     if (msgs) {
       const int i = l - LOOP_START;
@@ -339,6 +353,9 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     } else {
       mix(blocks, base, write, r_prev, w_prev, partial_out, l > 0 ? queries : nullptr, l > 0 ? nq : 1,
           f32p(layer.attn_norm_mix), xin_, nullptr);
+    }
+    if (l == LOOP_START && p == 0 && plan.breath_len > 0) {
+      CUDA_CHECK(cudaMemcpyAsync(B1_0_, B1_, std::size_t(T) * H * sizeof(float), cudaMemcpyDeviceToDevice, s));
     }
     if (hook && hook->on_layer_in) hook->on_layer_in(v, l, p, hid, T, H, s);
     if (tap < 3 && v == plan.tap_visits[tap]) {

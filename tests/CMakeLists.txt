@@ -9,6 +9,15 @@ target_link_libraries(test_core_and_coordinator PRIVATE
 add_test(NAME test_core_and_coordinator COMMAND test_core_and_coordinator)
 set_tests_properties(test_core_and_coordinator PROPERTIES LABELS "core")
 
+add_executable(test_unified_tap test_unified_tap.cpp)
+autobrane_internal_includes(test_unified_tap)
+target_link_libraries(test_unified_tap PRIVATE
+  autobrane_core
+  autobrane_serve
+)
+add_test(NAME test_unified_tap COMMAND test_unified_tap)
+set_tests_properties(test_unified_tap PROPERTIES LABELS "core;tap")
+
 add_executable(test_nvfp4_packer test_nvfp4_packer.cu)
 autobrane_internal_includes(test_nvfp4_packer)
 autobrane_cuda_target(test_nvfp4_packer)
@@ -105,6 +114,44 @@ if(ENABLE_INKLING AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/inkling/CMakeLists
   )
   add_test(NAME test_inkling_lora COMMAND test_inkling_lora)
   set_tests_properties(test_inkling_lora PROPERTIES LABELS "inkling;lora;kernels")
+endif()
+
+if(ENABLE_QWEN4 AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/qwen4/CMakeLists.txt)
+  add_executable(test_qwen4_lora test_qwen4_lora.cu)
+  autobrane_internal_includes(test_qwen4_lora)
+  autobrane_cuda_target(test_qwen4_lora)
+  target_include_directories(test_qwen4_lora BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/models/qwen4/include
+    ${PROJECT_SOURCE_DIR}/src/models/qwen4/src
+  )
+  target_link_libraries(test_qwen4_lora PRIVATE
+    autobrane_core
+    autobrane_qwen4_runtime
+    nlohmann_json::nlohmann_json
+    CUDA::cudart
+    CUDA::cublas
+  )
+  add_test(NAME test_qwen4_lora COMMAND test_qwen4_lora)
+  set_tests_properties(test_qwen4_lora PROPERTIES LABELS "qwen4;lora;kernels")
+endif()
+
+if(ENABLE_MUSE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/muse_glimmer/CMakeLists.txt)
+  add_executable(test_muse_lora test_muse_lora.cu)
+  autobrane_internal_includes(test_muse_lora)
+  autobrane_cuda_target(test_muse_lora)
+  target_include_directories(test_muse_lora BEFORE PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/models/muse_glimmer/include
+    ${PROJECT_SOURCE_DIR}/src/models/muse_glimmer/src
+  )
+  target_link_libraries(test_muse_lora PRIVATE
+    autobrane_core
+    autobrane_model_muse
+    nlohmann_json::nlohmann_json
+    CUDA::cudart
+    CUDA::cublas
+  )
+  add_test(NAME test_muse_lora COMMAND test_muse_lora)
+  set_tests_properties(test_muse_lora PROPERTIES LABELS "muse;lora;kernels")
 endif()
 
 if(ENABLE_DAUGHTER AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/daughter/CMakeLists.txt)

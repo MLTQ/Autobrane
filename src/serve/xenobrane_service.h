@@ -16,6 +16,8 @@
 
 namespace autobrane {
 
+struct TapWpkBasis;
+
 struct XenobraneBuildJobStatus {
   std::string job_id;
   std::string bundle_id;
@@ -107,6 +109,11 @@ class XenobraneService {
   // Lifts shared Xenobrane concept pins through each target model's W_PK^+ and arms/applies them
   // on the target model tab(s) via VRAMCoordinator.
   PortPinsResult port_pins(const PortPinsReq& req);
+
+  // Resolves a pre-transposed single-depth W_PK basis for live IXPK telemetry emission
+  // from available XBRN v2 bundles or single-model XBRN v1 packs (returns nullptr if none found).
+  std::shared_ptr<const TapWpkBasis> resolve_wpk_basis(const std::string& model_key,
+                                                       const ModelInfo& mi);
 
  private:
   struct BuildJob {

@@ -1031,6 +1031,40 @@ void MaskRuntime::reset_state() {
   }
 }
 
+LoraInfo MaskRuntime::set_lora(const std::filesystem::path& path, float scale) {
+  if (device_id_ >= 0) MASK_CUDA_CHECK(cudaSetDevice(device_id_));
+  if (path.empty()) return clear_lora();
+  auto next = std::make_unique<MaskLoraRuntime>(
+      manifest_.config.text, path, scale, max_chunk_, stream_);
+  MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
+  destroy_graph_caches();
+  reset_state();
+  lora_ = std::move(next);
+  return lora_->info();
+}
+
+LoraInfo MaskRuntime::set_lora_scale(float scale) {
+  if (!lora_) return LoraInfo{};
+  if (device_id_ >= 0) MASK_CUDA_CHECK(cudaSetDevice(device_id_));
+  const bool changed = std::fabs(scale - lora_->scale()) > 1e-6f;
+  lora_->set_scale(scale, stream_);
+  if (changed) reset_state();
+  return lora_->info();
+}
+
+LoraInfo MaskRuntime::clear_lora() {
+  if (device_id_ >= 0) MASK_CUDA_CHECK(cudaSetDevice(device_id_));
+  MASK_CUDA_CHECK(cudaStreamSynchronize(stream_));
+  destroy_graph_caches();
+  reset_state();
+  lora_.reset();
+  return LoraInfo{};
+}
+
+LoraInfo MaskRuntime::lora_info() const {
+  return lora_ ? lora_->info() : LoraInfo{};
+}
+
 void MaskRuntime::set_steering(const std::vector<SteeringSpec>& specs) {
   clear_steering();
   steering_specs_ = specs;
@@ -1509,6 +1543,10 @@ void MaskRuntime::record_target_w4a8_ops(
     // 1. Fused QKVG W4A8 MMA projection (4 -> 1 launch, CTA-local zero-scratch / dp4a / cp.async!)
     const std::size_t qkvg_seg_stride = mt * static_cast<std::size_t>(l.qkvg_mma.rows);
     kernels::w4a8_gemm(l.qkvg_mma, act_, 0, T, d_y_qkvg_, qkvg_seg_stride, a16, stream_);
+    if (lora_ && lora_->valid_layer(il)) {
+      lora_->apply_qkvg_from_act(il, act_, a16, T, d_y_qkvg_, l.qkvg_mma.rows,
+                                 q_dim, kv_dim, stream_);
+    }
 
     if (is_full && opts_.kv_mode == KvCacheMode::SELECTIVE_Q3) {
       const int gidx = cfg.global_kv_index[il];
@@ -1576,6 +1614,9 @@ void MaskRuntime::record_target_w4a8_ops(
     // 4. O projection (input already quantized in `act_`!)
     kernels::w4a8_gemm(l.o_mma, act_, 0, T, d_y_o_, mt * static_cast<std::size_t>(l.o_mma.rows),
                        a16, stream_);
+    if (lora_ && lora_->valid_layer(il)) {
+      lora_->apply_o_from_act(il, act_, a16, T, d_y_o_, l.o_mma.rows, stream_);
+    }
 
     // 5. Fused post_attention_layernorm + residual + pre_feedforward_layernorm + quant
     kernels::VecKernelArgs vf = make_vec(H);
@@ -2147,6 +2188,13 @@ void MaskRuntime::forward_target_legacy(
     kernels::linear_forward(cublas_, lw.k_proj, d_norm_, d_k_, T, &qws_, stream_);
     kernels::linear_forward(cublas_, lw.v_proj, d_norm_, d_v_, T, &qws_, stream_);
     kernels::linear_forward(cublas_, lw.gate_proj, d_norm_, d_attn_gate_, T, &qws_, stream_);
+    if (lora_ && lora_->valid_layer(l)) {
+      const auto& ll = lora_->layer(l);
+      lora_->apply_pair_bf16(ll.q_proj, d_norm_, T, d_q_, stream_);
+      lora_->apply_pair_bf16(ll.k_proj, d_norm_, T, d_k_, stream_);
+      lora_->apply_pair_bf16(ll.v_proj, d_norm_, T, d_v_, stream_);
+      lora_->apply_pair_bf16(ll.gate_proj, d_norm_, T, d_attn_gate_, stream_);
+    }
 
     if (tc.layer_is_full[l] && opts_.kv_mode == KvCacheMode::SELECTIVE_Q3) {
       const int gidx = cfg.global_kv_index[l];
@@ -2167,6 +2215,9 @@ void MaskRuntime::forward_target_legacy(
     kernels::sigmoid_gate_mul_inplace(d_attn_out_, d_attn_gate_, static_cast<std::size_t>(T) * q_dim, stream_);
     if (opts_.int8_act_sim) kernels::quant_dequant_int8_per_token(d_attn_out_, T, q_dim, stream_);
     kernels::linear_forward(cublas_, lw.o_proj, d_attn_out_, d_delta_, T, &qws_, stream_);
+    if (lora_ && lora_->valid_layer(l)) {
+      lora_->apply_pair_bf16(lora_->layer(l).o_proj, d_attn_out_, T, d_delta_, stream_);
+    }
     kernels::post_norm_residual_add(d_h_, d_delta_, lw.post_attention_layernorm, T, H, tc.post_norm_eps, stream_);
 
     kernels::rmsnorm_centered(d_h_, lw.pre_feedforward_layernorm, d_norm_, T, H, tc.rms_norm_eps, stream_);
@@ -3410,6 +3461,10 @@ GenerateStats MaskRuntime::generate_stream(
         taps_emit_tokens(TapPhase::Decode, seq_len_, std::span<const std::int32_t>(&cur_tok, 1));
         taps_emit_device(d_live_taps_, stream_, TapPhase::Decode, cur_tok, seq_len_,
                          0, 0, pack_tap_meta(eff_temp, in_thinking, 0.0f));
+        if (!(pure_greedy && weights_.w4a8_packed())) {
+          taps_emit_logits_from_host(TapPhase::Decode, cur_tok, seq_len_, h_logits_.data(), V,
+                                     eff_temp, in_thinking);
+        }
       }
       if (!on_token(cur_tok, in_thinking) || is_stop(cur_tok)) break;
     }
@@ -3695,6 +3750,53 @@ void MaskRuntime::taps_emit_tokens(TapPhase phase, std::int32_t pos,
     return;
   }
   if (tap_streamer_) tap_streamer_->emit_tokens(phase, pos, tokens);
+}
+
+void MaskRuntime::taps_emit_logits_from_host(TapPhase phase, std::int32_t token_id,
+                                             std::int32_t pos, const float* logits, int vocab_size,
+                                             float eff_temp, bool in_thinking) noexcept {
+  if (suppress_taps_ || !ext_tap_sink_ || !ext_tap_sink_.emit_logits || !logits || vocab_size <= 0) {
+    return;
+  }
+  double m1 = -std::numeric_limits<double>::infinity();
+  double m2 = -std::numeric_limits<double>::infinity();
+  for (int i = 0; i < vocab_size; ++i) {
+    const double v = static_cast<double>(logits[i]);
+    if (!std::isfinite(v)) continue;
+    if (v > m1) { m2 = m1; m1 = v; }
+    else if (v > m2) { m2 = v; }
+  }
+  if (!std::isfinite(m1)) return;
+  double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+  for (int i = 0; i < vocab_size; ++i) {
+    const double v = static_cast<double>(logits[i]);
+    if (!std::isfinite(v)) continue;
+    const double d = v - m1;
+    if (d < -40.0) continue;
+    const double e = std::exp(d);
+    s0 += e;
+    s1 += e * d;
+    s2 += e * d * d;
+  }
+  if (!(s0 > 0.0)) return;
+  const double inv_s0 = 1.0 / s0;
+  const double mu_d = s1 * inv_s0;
+  const float H = static_cast<float>(std::max(0.0, std::log(s0) - mu_d));
+  const float Vent = static_cast<float>(std::max(0.0, s2 * inv_s0 - mu_d * mu_d));
+  const float p1 = static_cast<float>(std::clamp(inv_s0, 0.0, 1.0));
+  const float p2 = std::isfinite(m2)
+                       ? static_cast<float>(std::clamp(std::exp(m2 - m1) * inv_s0, 0.0, 1.0))
+                       : 0.0f;
+  const float margin = std::clamp(p1 - p2, 0.0f, 1.0f);
+  std::uint32_t flags = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 6) |
+                        (in_thinking ? (1u << 5) : 0u);
+  float sel_p = std::numeric_limits<float>::quiet_NaN();
+  if (token_id >= 0 && token_id < vocab_size && std::isfinite(logits[token_id])) {
+    const double ds = static_cast<double>(logits[token_id]) - m1;
+    sel_p = static_cast<float>((ds < -60.0) ? 0.0 : std::clamp(std::exp(ds) * inv_s0, 0.0, 1.0));
+    flags |= (1u << 4);
+  }
+  ext_tap_sink_.emit_logits(phase, token_id, pos, H, p1, margin, Vent, eff_temp, sel_p, flags);
 }
 
 void MaskRuntime::taps_emit_idle(std::int32_t pos) noexcept {

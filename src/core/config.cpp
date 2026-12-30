@@ -431,6 +431,7 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
   if (root["lora_dir"]) cfg.lora_dir = expand_home(root["lora_dir"].as<std::string>());
   if (cfg.lora_dir.empty()) cfg.lora_dir = cfg.data_dir / "loras";
   if (root["tap_socket"]) cfg.tap_socket = root["tap_socket"].as<std::string>();
+  if (root["tap_pub_socket"]) cfg.tap_pub_socket = root["tap_pub_socket"].as<std::string>();
 
   if (auto h = root["hermes"]; h && h.IsMap()) {
     if (h["enabled"]) cfg.hermes.enabled = h["enabled"].as<bool>(true);
@@ -504,6 +505,14 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
       m.l2_ram_gb = n["l2_ram_gb"].as<double>(0.0);
       m.max_pinned_experts = n["max_pinned_experts"].as<int>(0);
       m.loop_passes = n["loop_passes"].as<int>(0);
+      m.breath_len = n["breath_len"].as<int>(0);
+      m.breath_beta = n["breath_beta"].as<float>(0.0f);
+      m.breath_mode = n["breath_mode"].as<int>(0);
+      m.breath_alpha_id = n["breath_alpha_id"].as<float>(0.0f);
+      if (n["breath_bridge_path"] && !n["breath_bridge_path"].IsNull()) {
+        const auto s = n["breath_bridge_path"].as<std::string>("");
+        if (!s.empty()) m.breath_bridge_path = expand_home(s);
+      }
       m.kv_format = n["kv_format"].as<std::string>("auto");
       m.experts_quant = n["experts_quant"].as<std::string>("auto");
       m.spine_fp8 = n["spine_fp8"].as<bool>(false);
@@ -555,6 +564,7 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
     out << YAML::Key << "lora_dir" << YAML::Value << cfg.lora_dir.string();
   }
   out << YAML::Key << "tap_socket" << YAML::Value << cfg.tap_socket;
+  out << YAML::Key << "tap_pub_socket" << YAML::Value << cfg.tap_pub_socket;
 
   out << YAML::Key << "hermes" << YAML::Value << YAML::BeginMap;
   out << YAML::Key << "enabled" << YAML::Value << cfg.hermes.enabled;
@@ -612,6 +622,15 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
     out << YAML::Key << "l2_ram_gb" << YAML::Value << m.l2_ram_gb;
     out << YAML::Key << "max_pinned_experts" << YAML::Value << m.max_pinned_experts;
     out << YAML::Key << "loop_passes" << YAML::Value << m.loop_passes;
+    if (m.breath_len > 0 || m.breath_beta > 0.0f || m.breath_mode != 0 || !m.breath_bridge_path.empty()) {
+      out << YAML::Key << "breath_len" << YAML::Value << m.breath_len;
+      out << YAML::Key << "breath_beta" << YAML::Value << m.breath_beta;
+      out << YAML::Key << "breath_mode" << YAML::Value << m.breath_mode;
+      out << YAML::Key << "breath_alpha_id" << YAML::Value << m.breath_alpha_id;
+      if (!m.breath_bridge_path.empty()) {
+        out << YAML::Key << "breath_bridge_path" << YAML::Value << m.breath_bridge_path.string();
+      }
+    }
     out << YAML::Key << "kv_format" << YAML::Value << m.kv_format;
     out << YAML::Key << "experts_quant" << YAML::Value << m.experts_quant;
     out << YAML::Key << "spine_fp8" << YAML::Value << m.spine_fp8;

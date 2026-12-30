@@ -1,4 +1,5 @@
 #include "serve/server.h"
+#include "interp/breath_bridge.h"
 #include "interp/sae_pack_builder.h"
 #include "interp/super_selfie.h"
 #include "interp/weight_concept_miner.h"
@@ -227,7 +228,7 @@ std::string build_prompt_text_from_messages(const json& body) {
 AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
     : cfg_(std::move(cfg)),
       hw_(std::move(hw)),
-      tap_streamer_(cfg_.tap_socket, 0, 4),
+      tap_streamer_(cfg_.tap_socket, 0, 4, cfg_.tap_pub_socket),
       coord_(cfg_, hw_),
       hermes_(cfg_.hermes, coord_),
       xeno_(coord_, cfg_.xenobrane_dir, cfg_.probe_dir),
@@ -268,6 +269,17 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
     if (!lex.token_ids.empty()) {
       backend.set_lexotomy(lex);
     }
+    try {
+      auto wpk = xeno_.resolve_wpk_basis(model_key, backend.info());
+      if (wpk) {
+        spdlog::info("[TapStreamer] Attached {}D W_PK projector for {} (tap[{}]=L{})",
+                     wpk->k_dim, model_key, wpk->source_tap_index, wpk->source_layer);
+      }
+      tap_streamer_.set_wpk_basis(std::move(wpk));
+    } catch (const std::exception& ex) {
+      spdlog::warn("[TapStreamer] Optional W_PK basis skipped for {}: {}", model_key, ex.what());
+      tap_streamer_.set_wpk_basis(nullptr);
+    }
   });
 }
 
@@ -295,11 +307,52 @@ nlohmann::json AutobraneServer::model_config_json(const std::string& model_key) 
   const int streams = (mc.id == "nemochonk") ? 3 : 1;
   std::vector<int> loop_opts;
   int live_loop = mc.loop_passes;
+  bool supports_breath = false;
+  LoopBreathSpec bspec;
+  bspec.breath_len = mc.breath_len;
+  bspec.beta = mc.breath_beta;
+  bspec.mode = mc.breath_mode;
+  bspec.alpha_id = mc.breath_alpha_id;
+  bspec.bridge_path = mc.breath_bridge_path.string();
   if (b) {
     if (auto* le = const_cast<ModelBackend*>(b)->loop_ext()) {
       loop_opts = le->supported_loop_passes();
       const int lp = le->loop_passes();
-      if (lp > 0) live_loop = lp;
+      if (b->is_loaded() && lp > 0) live_loop = lp;
+      supports_breath = le->supports_loop_breath();
+      if (supports_breath) bspec = le->loop_breath();
+    }
+  }
+  std::string cur_lora_tag = make_breath_lora_tag(
+      mc.lora_path.filename().string(),
+      !mc.lora_path.empty() && std::abs(mc.lora_scale) > 1e-4f,
+      mc.lora_scale);
+  if (b) {
+    if (auto* lre = const_cast<ModelBackend*>(b)->lora_ext()) {
+      const auto ls = lre->lora_status();
+      if (b->is_loaded()) {
+        cur_lora_tag = make_breath_lora_tag(ls.name, ls.active, ls.scale);
+      }
+    }
+  }
+  const bool breath_lora_mismatch =
+      supports_breath && bspec.rank > 0 && !bspec.bridge_lora_tag.empty() &&
+      bspec.bridge_lora_tag != cur_lora_tag;
+  json avail_bridges = json::array();
+  if (supports_breath && !cfg_.data_dir.empty()) {
+    const auto bdir = cfg_.data_dir / "breath_bridges";
+    std::error_code ec;
+    if (std::filesystem::exists(bdir, ec) && std::filesystem::is_directory(bdir, ec)) {
+      std::vector<std::filesystem::path> files;
+      for (const auto& entry : std::filesystem::directory_iterator(bdir, ec)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".npz") {
+          files.push_back(entry.path());
+        }
+      }
+      std::sort(files.begin(), files.end());
+      for (const auto& fp : files) {
+        avail_bridges.push_back({{"name", fp.filename().string()}, {"path", fp.string()}});
+      }
     }
   }
   return {
@@ -315,6 +368,18 @@ nlohmann::json AutobraneServer::model_config_json(const std::string& model_key) 
       {"max_pinned_experts", mc.max_pinned_experts},
       {"loop_passes", live_loop},
       {"supported_loop_passes", loop_opts},
+      {"supports_loop_breath", supports_breath},
+      {"breath_len", bspec.breath_len},
+      {"breath_beta", bspec.beta},
+      {"breath_mode", bspec.mode},
+      {"breath_alpha_id", bspec.alpha_id},
+      {"breath_rank", bspec.rank},
+      {"breath_has_gate", bspec.has_gate},
+      {"breath_bridge_path", bspec.bridge_path},
+      {"breath_bridge_lora_tag", bspec.bridge_lora_tag},
+      {"breath_current_lora_tag", cur_lora_tag},
+      {"breath_lora_mismatch", breath_lora_mismatch},
+      {"available_breath_bridges", avail_bridges},
       {"kv_format", mc.kv_format},
       {"experts_quant", mc.experts_quant},
       {"spine_fp8", mc.spine_fp8},
@@ -528,6 +593,7 @@ nlohmann::json AutobraneServer::server_config_json() const {
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
                     "/v1/steering", "/v1/steering/extract", "/v1/steering/runners",
                     "/v1/steering/import", "/v1/steering/export", "/v1/lexotomy", "/v1/loop",
+                    "/v1/loop/calibrate",
                     "/v1/lora", "/v1/lora/load", "/v1/lora/scale", "/v1/lora/unload", "/v1/lora/download",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
                     "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*",
@@ -621,14 +687,50 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           !mc.autobrane_pack_path.empty() && std::filesystem::exists(mc.autobrane_pack_path);
       std::vector<int> loop_opts;
       int live_loop = mc.loop_passes;
+      bool supports_breath = false;
+      LoopBreathSpec bspec;
+      bspec.breath_len = mc.breath_len;
+      bspec.beta = mc.breath_beta;
+      bspec.mode = mc.breath_mode;
+      bspec.alpha_id = mc.breath_alpha_id;
+      bspec.bridge_path = mc.breath_bridge_path.string();
       LoraStatus live_lora;
       if (b) {
         if (auto* le = const_cast<ModelBackend*>(b)->loop_ext()) {
           loop_opts = le->supported_loop_passes();
-          if (le->loop_passes() > 0) live_loop = le->loop_passes();
+          if (b->is_loaded() && le->loop_passes() > 0) live_loop = le->loop_passes();
+          supports_breath = le->supports_loop_breath();
+          if (supports_breath) bspec = le->loop_breath();
         }
         if (auto* lre = const_cast<ModelBackend*>(b)->lora_ext()) {
           live_lora = lre->lora_status();
+        }
+      }
+      std::string cur_lora_tag = make_breath_lora_tag(
+          mc.lora_path.filename().string(),
+          !mc.lora_path.empty() && std::abs(mc.lora_scale) > 1e-4f,
+          mc.lora_scale);
+      if (b && b->is_loaded()) {
+        cur_lora_tag = make_breath_lora_tag(live_lora.name, live_lora.active, live_lora.scale);
+      }
+      const bool breath_lora_mismatch =
+          supports_breath && bspec.rank > 0 && !bspec.bridge_lora_tag.empty() &&
+          bspec.bridge_lora_tag != cur_lora_tag;
+      json avail_bridges = json::array();
+      if (supports_breath && !cfg_.data_dir.empty()) {
+        const auto bdir = cfg_.data_dir / "breath_bridges";
+        std::error_code ec;
+        if (std::filesystem::exists(bdir, ec) && std::filesystem::is_directory(bdir, ec)) {
+          std::vector<std::filesystem::path> files;
+          for (const auto& entry : std::filesystem::directory_iterator(bdir, ec)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".npz") {
+              files.push_back(entry.path());
+            }
+          }
+          std::sort(files.begin(), files.end());
+          for (const auto& fp : files) {
+            avail_bridges.push_back({{"name", fp.filename().string()}, {"path", fp.string()}});
+          }
         }
       }
       backends[mc.id] = {
@@ -665,6 +767,18 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"max_pinned_experts", mc.max_pinned_experts},
           {"loop_passes", live_loop},
           {"supported_loop_passes", loop_opts},
+          {"supports_loop_breath", supports_breath},
+          {"breath_len", bspec.breath_len},
+          {"breath_beta", bspec.beta},
+          {"breath_mode", bspec.mode},
+          {"breath_alpha_id", bspec.alpha_id},
+          {"breath_rank", bspec.rank},
+          {"breath_has_gate", bspec.has_gate},
+          {"breath_bridge_path", bspec.bridge_path},
+          {"breath_bridge_lora_tag", bspec.bridge_lora_tag},
+          {"breath_current_lora_tag", cur_lora_tag},
+          {"breath_lora_mismatch", breath_lora_mismatch},
+          {"available_breath_bridges", avail_bridges},
           {"kv_format", mc.kv_format},
           {"experts_quant", mc.experts_quant},
           {"spine_fp8", mc.spine_fp8},
@@ -690,6 +804,10 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         {"swapping", st.swapping},
         {"active_operation", st.active_operation},
         {"tap_socket", cfg_.tap_socket},
+        {"tap_pub_socket", cfg_.tap_pub_socket},
+        {"tap_subscribers", tap_streamer_.subscriber_count()},
+        {"tap_wpk_active", tap_streamer_.has_wpk_basis()},
+        {"tap_stream_epoch", tap_streamer_.stream_epoch()},
         {"tap_recorded_model", tap_streamer_.active_model()},
         {"tap_recorded_packets", tap_streamer_.recorded_packet_count()},
         {"server_config", server_config_json()},
@@ -1918,25 +2036,81 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
-  // Recursive Loop-Pass Depth Control (/v1/loop for Inkling & Choir)
-  svr.Get("/v1/loop", [this, pinned_model_key](const httplib::Request& req,
-                                               httplib::Response& res) {
+  // Recursive Loop-Pass & Macro-Breath Control (/v1/loop, /v1/loop/calibrate for Inkling & Choir)
+  auto resolve_breath_lora_tag = [this](const std::string& target) -> std::string {
+    const auto prof = coord_.model_profile(target);
+    auto* b = coord_.find_backend(target);
+    if (b && b->is_loaded()) {
+      if (auto* lre = b->lora_ext()) {
+        const auto ls = lre->lora_status();
+        return make_breath_lora_tag(ls.name, ls.active, ls.scale);
+      }
+    }
+    if (prof) {
+      return make_breath_lora_tag(
+          prof->lora_path.filename().string(),
+          !prof->lora_path.empty() && std::abs(prof->lora_scale) > 1e-4f,
+          prof->lora_scale);
+    }
+    return "base";
+  };
+
+  auto list_available_bridges = [this]() -> json {
+    json arr = json::array();
+    if (cfg_.data_dir.empty()) return arr;
+    const auto bdir = cfg_.data_dir / "breath_bridges";
+    std::error_code ec;
+    if (!std::filesystem::exists(bdir, ec) || !std::filesystem::is_directory(bdir, ec)) return arr;
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::directory_iterator(bdir, ec)) {
+      if (entry.is_regular_file() && entry.path().extension() == ".npz") {
+        files.push_back(entry.path());
+      }
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto& fp : files) {
+      arr.push_back({{"name", fp.filename().string()}, {"path", fp.string()}});
+    }
+    return arr;
+  };
+
+  svr.Get("/v1/loop", [this, pinned_model_key, resolve_breath_lora_tag, list_available_bridges](
+                          const httplib::Request& req, httplib::Response& res) {
     try {
       const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
       const auto prof = coord_.model_profile(target);
       auto* b = coord_.find_backend(target);
       int passes = prof ? prof->loop_passes : 0;
       std::vector<int> supported;
+      bool supports_breath = false;
+      LoopBreathSpec bspec;
       if (b) {
         if (auto* le = b->loop_ext()) {
           supported = le->supported_loop_passes();
-          if (le->loop_passes() > 0) passes = le->loop_passes();
+          if (b->is_loaded() && le->loop_passes() > 0) passes = le->loop_passes();
+          supports_breath = le->supports_loop_breath();
+          if (supports_breath) bspec = le->loop_breath();
         }
       }
+      const std::string cur_lora_tag = resolve_breath_lora_tag(target);
+      const bool mismatch = supports_breath && bspec.rank > 0 && !bspec.bridge_lora_tag.empty() &&
+                            bspec.bridge_lora_tag != cur_lora_tag;
       res.set_content(json({{"ok", true},
                             {"model", target},
                             {"loop_passes", passes},
                             {"supported_loop_passes", supported},
+                            {"supports_loop_breath", supports_breath},
+                            {"breath_len", bspec.breath_len},
+                            {"breath_beta", bspec.beta},
+                            {"breath_mode", bspec.mode},
+                            {"breath_rank", bspec.rank},
+                            {"breath_alpha_id", bspec.alpha_id},
+                            {"breath_has_gate", bspec.has_gate},
+                            {"breath_bridge_path", bspec.bridge_path},
+                            {"breath_bridge_lora_tag", bspec.bridge_lora_tag},
+                            {"current_lora_tag", cur_lora_tag},
+                            {"breath_lora_mismatch", mismatch},
+                            {"available_breath_bridges", supports_breath ? list_available_bridges() : json::array()},
                             {"loaded", b != nullptr && b->is_loaded()}})
                           .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
@@ -1946,21 +2120,318 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
-  svr.Post("/v1/loop", [this, pinned_model_key](const httplib::Request& req,
-                                                httplib::Response& res) {
+  svr.Post("/v1/loop", [this, pinned_model_key, resolve_breath_lora_tag](
+                           const httplib::Request& req, httplib::Response& res) {
     try {
       const json body = json::parse(req.body);
       const std::string target = resolve_target_model(req, body, pinned_model_key);
-      const int passes = std::clamp(body.value("loop_passes", body.value("passes", 0)), 1, 16);
-      coord_.update_model_profile(
-          target, [&](ProfileConfig& p) { p.loop_passes = passes; }, true, false);
-      const bool applied_live = coord_.apply_loop_passes(target, passes);
-      push_log("Set loop_passes=" + std::to_string(passes) + " on " + target +
-               (applied_live ? " (live)" : " (saved)"));
+      auto* b = coord_.find_backend(target);
+      const auto prof = coord_.model_profile(target);
+      const bool save_cfg = body.value("save_config", false);
+      int passes = prof ? prof->loop_passes : 3;
+      if (b && b->is_loaded() && b->loop_ext() && b->loop_ext()->loop_passes() > 0) {
+        passes = b->loop_ext()->loop_passes();
+      }
+      bool applied_live = false;
+      if (body.contains("loop_passes") || body.contains("passes")) {
+        passes = std::clamp(body.value("loop_passes", body.value("passes", passes)), 1, 24);
+        coord_.update_model_profile(
+            target, [&](ProfileConfig& p) { p.loop_passes = passes; }, save_cfg,
+            /*mark_dirty_if_loaded=*/false);
+        applied_live = coord_.apply_loop_passes(target, passes);
+      }
+
+      const bool has_breath_update =
+          body.contains("breath_len") || body.contains("breath_beta") || body.contains("breath_mode") ||
+          body.contains("breath_rank") || body.contains("breath_alpha_id") || body.contains("breath_has_gate") ||
+          body.contains("breath_gate_b") || body.contains("breath_bridge") ||
+          body.contains("breath_bridge_path") || body.value("clear_bridge", false);
+      bool breath_applied_live = false;
+      LoopBreathSpec bspec;
+      if (b && b->loop_ext() && b->loop_ext()->supports_loop_breath()) {
+        bspec = b->loop_ext()->loop_breath();
+      }
+      if (has_breath_update) {
+        auto decode_f32_field = [](const json& obj, const char* key) -> std::vector<float> {
+          if (!obj.contains(key) || !obj[key].is_string()) return {};
+          const auto bytes = b64_decode(obj[key].get<std::string>());
+          if (bytes.size() % sizeof(float) != 0) {
+            throw std::invalid_argument(std::string("Invalid float32 base64 length for ") + key);
+          }
+          std::vector<float> out(bytes.size() / sizeof(float));
+          if (!out.empty()) std::memcpy(out.data(), bytes.data(), bytes.size());
+          return out;
+        };
+        auto clear_bridge_fields = [](LoopBreathSpec& s) {
+          s.rank = 0;
+          s.has_gate = false;
+          s.alpha_id = 1.0f;
+          s.gate_b = 0.0f;
+          s.bridge_path.clear();
+          s.bridge_lora_tag.clear();
+          s.mu_in.clear();
+          s.mu_out.clear();
+          s.A.clear();
+          s.B_T.clear();
+          s.gate_w.clear();
+        };
+
+        if (body.contains("breath_len")) bspec.breath_len = body["breath_len"].get<int>();
+        if (body.contains("breath_beta")) bspec.beta = body["breath_beta"].get<float>();
+        if (body.contains("breath_mode")) bspec.mode = body["breath_mode"].get<int>();
+        if (body.contains("breath_alpha_id")) bspec.alpha_id = body["breath_alpha_id"].get<float>();
+        if (body.contains("breath_has_gate")) bspec.has_gate = body["breath_has_gate"].get<bool>();
+        if (body.contains("breath_gate_b")) bspec.gate_b = body["breath_gate_b"].get<float>();
+
+        const bool explicit_clear = body.value("clear_bridge", false) ||
+                                    (body.contains("breath_rank") && body["breath_rank"].get<int>() == 0) ||
+                                    (body.contains("breath_bridge") && body["breath_bridge"].is_null());
+        if (explicit_clear) {
+          clear_bridge_fields(bspec);
+        }
+        if (body.contains("breath_bridge_path") && body["breath_bridge_path"].is_string()) {
+          const std::string raw_p = body["breath_bridge_path"].get<std::string>();
+          if (raw_p.empty()) {
+            clear_bridge_fields(bspec);
+          } else {
+            std::filesystem::path resolved = expand_tilde_path(raw_p);
+            if (!resolved.is_absolute() && !std::filesystem::exists(resolved) && !cfg_.data_dir.empty()) {
+              const auto cand = cfg_.data_dir / "breath_bridges" / resolved;
+              if (std::filesystem::exists(cand)) resolved = cand;
+            }
+            if (!std::filesystem::exists(resolved)) {
+              throw std::invalid_argument("Breath bridge file not found: " + resolved.string());
+            }
+            bspec.bridge_path = resolved.string();
+            bspec.A.clear();
+            bspec.B_T.clear();
+            if (!body.contains("breath_alpha_id")) bspec.alpha_id = 0.0f;
+          }
+        }
+        if (body.contains("breath_bridge") && body["breath_bridge"].is_object()) {
+          const auto& br = body["breath_bridge"];
+          bspec.bridge_path.clear();
+          bspec.bridge_lora_tag.clear();
+          bspec.rank = br.value("rank", 0);
+          bspec.alpha_id = br.value("alpha_id", 1.0f);
+          bspec.has_gate = br.value("has_gate", false);
+          bspec.gate_b = br.value("gate_b", 0.0f);
+          bspec.mu_in = decode_f32_field(br, "mu_in_b64");
+          bspec.mu_out = decode_f32_field(br, "mu_out_b64");
+          bspec.A = decode_f32_field(br, "A_b64");
+          bspec.B_T = decode_f32_field(br, "B_T_b64");
+          bspec.gate_w = decode_f32_field(br, "gate_w_b64");
+        }
+        // Smart auto-attach: if enabling Macro-Breath with no bridge attached yet, auto-load
+        // a matching calibrated .npz bridge for the current LoRA state if one exists on disk.
+        if (body.value("auto_load_bridge", true) && !explicit_clear && bspec.breath_len > 0 &&
+            bspec.rank == 0 && bspec.bridge_path.empty() && !cfg_.data_dir.empty()) {
+          const std::string tag = resolve_breath_lora_tag(target);
+          const auto cand = cfg_.data_dir / "breath_bridges" / (target + "_" + tag + "_r256.npz");
+          if (std::filesystem::exists(cand)) {
+            bspec.bridge_path = cand.string();
+            if (!body.contains("breath_alpha_id")) bspec.alpha_id = 0.0f;
+          }
+        }
+
+        breath_applied_live = coord_.apply_loop_breath(target, bspec);
+        if (b && b->loop_ext() && b->loop_ext()->supports_loop_breath()) {
+          bspec = b->loop_ext()->loop_breath();
+        }
+        coord_.update_model_profile(
+            target,
+            [&](ProfileConfig& p) {
+              p.breath_len = bspec.breath_len;
+              p.breath_beta = bspec.beta;
+              p.breath_mode = bspec.mode;
+              p.breath_alpha_id = bspec.alpha_id;
+              p.breath_bridge_path = bspec.bridge_path;
+            },
+            save_cfg, /*mark_dirty_if_loaded=*/false);
+      }
+
+      const std::string cur_lora_tag = resolve_breath_lora_tag(target);
+      const bool mismatch = bspec.rank > 0 && !bspec.bridge_lora_tag.empty() &&
+                            bspec.bridge_lora_tag != cur_lora_tag;
+      push_log("Set loop_passes=" + std::to_string(passes) + " breath_len=" + std::to_string(bspec.breath_len) +
+               " breath_beta=" + std::to_string(bspec.beta) + " rank=" + std::to_string(bspec.rank) + " on " +
+               target + ((applied_live || breath_applied_live) ? " (live)" : " (saved)"));
       res.set_content(json({{"ok", true},
                             {"model", target},
                             {"loop_passes", passes},
-                            {"applied_live", applied_live}})
+                            {"applied_live", applied_live},
+                            {"breath_len", bspec.breath_len},
+                            {"breath_beta", bspec.beta},
+                            {"breath_mode", bspec.mode},
+                            {"breath_rank", bspec.rank},
+                            {"breath_alpha_id", bspec.alpha_id},
+                            {"breath_has_gate", bspec.has_gate},
+                            {"breath_bridge_path", bspec.bridge_path},
+                            {"breath_bridge_lora_tag", bspec.bridge_lora_tag},
+                            {"current_lora_tag", cur_lora_tag},
+                            {"breath_lora_mismatch", mismatch},
+                            {"breath_applied_live", breath_applied_live}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    }
+  });
+
+  // One-click native GPU Procrustes Breath Bridge Calibration (/v1/loop/calibrate)
+  svr.Post("/v1/loop/calibrate", [this, pinned_model_key](const httplib::Request& req,
+                                                          httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const int rank = std::clamp(body.value("rank", 256), 8, 256);
+      const bool apply = body.value("apply", true);
+      const bool save_cfg = body.value("save_config", false);
+      const int target_passes = std::clamp(body.value("loop_passes", 6), 3, 18);
+      const int target_breath_len = std::clamp(body.value("breath_len", 3), 0, 18);
+      const float target_beta = std::clamp(body.value("breath_beta", 0.30f), 0.0f, 1.0f);
+      const int target_mode = std::clamp(body.value("breath_mode", 0), 0, 1);
+      const float target_alpha_id = std::clamp(body.value("breath_alpha_id", 0.0f), 0.0f, 1.0f);
+      const std::string explicit_out = body.value("output_path", std::string());
+
+      std::vector<std::string> prompts;
+      if (body.contains("prompts") && body["prompts"].is_array() && !body["prompts"].empty()) {
+        prompts = body["prompts"].get<std::vector<std::string>>();
+      } else {
+        prompts = default_breath_calibration_prompts();
+      }
+
+      const auto t0 = std::chrono::steady_clock::now();
+      struct CalibOutcome {
+        BreathBridgeData br;
+        std::filesystem::path saved_path;
+        LoopBreathSpec applied_spec;
+        int final_passes = 3;
+      };
+
+      auto out = coord_.with_model(
+          target, "loop_calibrate",
+          [&](ModelBackend& b, std::atomic<bool>& cancel) -> CalibOutcome {
+            auto* le = b.loop_ext();
+            if (!le || !le->supports_loop_breath()) {
+              throw std::invalid_argument("Model '" + target + "' does not support Macro-Breath looping");
+            }
+            const int prev_passes = le->loop_passes();
+            const LoopBreathSpec prev_breath = le->loop_breath();
+
+            std::string lora_tag = "base";
+            if (auto* lre = b.lora_ext()) {
+              const auto ls = lre->lora_status();
+              lora_tag = make_breath_lora_tag(ls.name, ls.active, ls.scale);
+            }
+
+            // Capture clean (B1, E[2]) from stock 3-pass forward pass (visits 6 and 42)
+            LoopBreathSpec clean_spec{};
+            clean_spec.breath_len = 0;
+            clean_spec.beta = 0.0f;
+            le->set_loop_breath(clean_spec);
+            if (le->loop_passes() != 3) {
+              le->set_loop_passes(3);
+            }
+
+            ResidualExtractReq er;
+            er.prompts = prompts;
+            er.layers = {6, 42};
+            er.pool = "all_tokens";
+            er.readout = "final";
+            er.cancel = &cancel;
+            const auto batch = b.extract_residuals(er);
+            if (batch.num_layers != 2 || batch.num_items < 32 || batch.hidden_dim <= 0) {
+              le->set_loop_passes(prev_passes);
+              le->set_loop_breath(prev_breath);
+              throw std::runtime_error("Breath calibration extracted insufficient activations (tokens=" +
+                                       std::to_string(batch.num_items) + ")");
+            }
+
+            const auto hw = coord_.hardware();
+            BreathBridgeData br = fit_breath_bridge_procrustes_gpu(
+                hw.primary_device, batch.data.data(), batch.num_items, batch.hidden_dim, rank, lora_tag);
+
+            std::filesystem::path save_path;
+            if (!explicit_out.empty()) {
+              save_path = expand_tilde_path(explicit_out);
+            } else {
+              const auto bdir = (cfg_.data_dir.empty() ? std::filesystem::path(".") : cfg_.data_dir) / "breath_bridges";
+              std::filesystem::create_directories(bdir);
+              save_path = bdir / (target + "_" + lora_tag + "_r" + std::to_string(br.rank) + ".npz");
+            }
+            save_breath_bridge_npz(br, save_path);
+
+            CalibOutcome res_out;
+            res_out.br = std::move(br);
+            res_out.saved_path = save_path;
+
+            if (apply) {
+              LoopBreathSpec next_spec{};
+              next_spec.breath_len = target_breath_len;
+              next_spec.beta = target_beta;
+              next_spec.mode = target_mode;
+              next_spec.alpha_id = target_alpha_id;
+              next_spec.bridge_path = save_path.string();
+              materialize_breath_spec(res_out.br, target_alpha_id, next_spec);
+              le->set_loop_passes(target_passes);
+              le->set_loop_breath(next_spec);
+              res_out.applied_spec = le->loop_breath();
+              res_out.final_passes = le->loop_passes();
+            } else {
+              le->set_loop_passes(prev_passes);
+              le->set_loop_breath(prev_breath);
+              res_out.applied_spec = le->loop_breath();
+              res_out.final_passes = le->loop_passes();
+            }
+            return res_out;
+          });
+
+      if (apply) {
+        coord_.update_model_profile(
+            target,
+            [&](ProfileConfig& p) {
+              p.loop_passes = out.final_passes;
+              p.breath_len = out.applied_spec.breath_len;
+              p.breath_beta = out.applied_spec.beta;
+              p.breath_mode = out.applied_spec.mode;
+              p.breath_alpha_id = out.applied_spec.alpha_id;
+              p.breath_bridge_path = out.saved_path;
+            },
+            save_cfg, /*mark_dirty_if_loaded=*/false);
+      }
+
+      const double elapsed_s =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      const double aligned_angle_deg =
+          std::acos(std::clamp(static_cast<double>(out.br.aligned_cos_e2_b1), -1.0, 1.0)) *
+          180.0 / 3.14159265358979323846;
+
+      push_log("Calibrated Macro-Breath bridge on " + target + " (" + out.br.lora_tag + ", " +
+               std::to_string(out.br.n_tokens) + " tok, rank=" + std::to_string(out.br.rank) +
+               ", cos " + std::to_string(out.br.raw_cos_e2_b1) + " -> " +
+               std::to_string(out.br.aligned_cos_e2_b1) + ") in " + std::to_string(elapsed_s) + "s");
+
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"bridge_path", out.saved_path.string()},
+                            {"bridge_name", out.saved_path.filename().string()},
+                            {"lora_tag", out.br.lora_tag},
+                            {"n_tokens", out.br.n_tokens},
+                            {"rank", out.br.rank},
+                            {"hidden_dim", out.br.hidden_dim},
+                            {"raw_cos_e2_b1", out.br.raw_cos_e2_b1},
+                            {"aligned_cos_e2_b1", out.br.aligned_cos_e2_b1},
+                            {"phase_angle_deg", out.br.phase_angle_deg},
+                            {"aligned_angle_deg", aligned_angle_deg},
+                            {"elapsed_s", elapsed_s},
+                            {"applied", apply},
+                            {"loop_passes", out.final_passes},
+                            {"breath_len", out.applied_spec.breath_len},
+                            {"breath_beta", out.applied_spec.beta},
+                            {"breath_mode", out.applied_spec.mode},
+                            {"breath_alpha_id", out.applied_spec.alpha_id}})
                           .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {

@@ -12,6 +12,7 @@ add_library(autobrane_model_muse STATIC
   src/kernels/dflash/dflash.cu
   src/kernels/head/head.cu
   src/model/budget.cpp
+  src/model/lora.cu
   src/model/tap_stream.cpp
   src/model/weights.cu
   src/model/runtime.cu

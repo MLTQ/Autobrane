@@ -45,6 +45,18 @@ void add_resid_delta_f32(float* resid, const float* delta_vec, int tok_slot, int
 void rmsnorm_to_bf16_f32(const float* x, const float* w, __nv_bfloat16* out, int rows, int cols,
                          float eps, cudaStream_t stream);
 
+// CUDA-graph-safe Macro-Breath re-entry bridge at p % breath_len == 0 (p > 0):
+// Transports unit-normalized E[p-1] via optional rank-R affine/Bures-Wasserstein operator and blends on the
+// unit sphere with B1_0 (mode==0, Halpern) or previous B1 (mode==1, Mann), preserving exact L2/RMS norm of anchor.
+// When *beta_dev <= 0.0f, copies anchor bit-for-bit into b1_out.
+void apply_breath_bridge_f32(const float* b1_orig, const float* b1_prev, const float* e_prev, float* b1_out,
+                             int rows, int cols, const float* beta_dev, const std::int32_t* rank_dev,
+                             const std::int32_t* mode_dev, const std::int32_t* has_gate_dev,
+                             const float* gate_b_dev, const float* alpha_id_dev,
+                             const float* mu_in, const float* mu_out,
+                             const float* A, const float* B_T, const float* gate_w,
+                             cudaStream_t stream);
+
 // Accumulates row-wise sum over rows [start_row, start_row + count) of y [T, H] into float out_sum [H]
 // for fast GPU activation pooling in capture_visits.
 void accum_rows_sum(const float* y, int start_row, int count, int cols, float* out_sum, cudaStream_t stream);

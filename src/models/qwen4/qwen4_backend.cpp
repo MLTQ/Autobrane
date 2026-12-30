@@ -1,6 +1,7 @@
 #include "qwen4_backend.h"
 
 #include "autobrane/decision_api.h"
+#include "autobrane/lora.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -152,7 +153,7 @@ double logsumexp_span(const std::vector<float>& vals) {
   return static_cast<double>(mx) + std::log(std::max(s, 1e-30));
 }
 
-class Qwen4Backend final : public ModelBackend, public LoopExtension {
+class Qwen4Backend final : public ModelBackend, public LoopExtension, public LoraExtension {
  public:
   explicit Qwen4Backend(const ProfileConfig& cfg) : profile_(cfg) {
     loop_passes_ = std::clamp(cfg.loop_passes > 0 ? cfg.loop_passes : 1, 1, 4);
@@ -185,7 +186,7 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
     mi.tap_labels = compute_tap_labels(mi.default_tap_layers, mi.num_layers);
     mi.caps = kCapText | kCapThinking | kCapSpeculative | kCapSidecarKV | kCapSteering |
               kCapAblation | kCapSelfIE | kCapLexotomy | kCapLogitLens | kCapJacobianLens |
-              kCapLoopDepth | kCapRSLensPack;
+              kCapLoopDepth | kCapRSLensPack | kCapLora;
     if (!model_cfg_valid_ || model_cfg_.vision.present) {
       mi.caps |= kCapVision;
     }
@@ -248,6 +249,14 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
 
     const auto est = qwunner::model::estimate_memory(mc, opt);
     rep.primary_vram_required_bytes = est.primary_gpu_bytes(use_sidecar);
+    if (!cfg.lora_path.empty() && cfg.lora_mode != "merge" && std::filesystem::exists(cfg.lora_path)) {
+      try {
+        const auto desc = inspect_lora_adapter(cfg.lora_path);
+        // Runtime BF16/FP8 LoRA takes at most ~file_bytes (half when FP32->BF16).
+        rep.primary_vram_required_bytes += desc.file_bytes + (4ULL << 20);
+      } catch (...) {
+      }
+    }
     rep.sidecar_vram_required_bytes = est.sidecar_gpu_bytes(use_sidecar);
     rep.host_ram_required_bytes = est.total_host_ram_bytes();
 
@@ -332,6 +341,12 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
       if (!cfg.rs_lens_path.empty() && std::filesystem::exists(cfg.rs_lens_path)) {
         opt.rs_lens_path = cfg.rs_lens_path;
         opt.neuron_lens = true;
+      }
+      if (!cfg.lora_path.empty() && std::filesystem::exists(cfg.lora_path)) {
+        opt.lora_path = cfg.lora_path;
+        opt.lora_scale = cfg.lora_scale;
+        opt.lora_mode = cfg.lora_mode.empty() ? "runtime" : cfg.lora_mode;
+        opt.lora_dtype = cfg.lora_dtype.empty() ? "auto" : cfg.lora_dtype;
       }
 
       // Optional backend-specific extras from ProfileConfig::extra
@@ -449,6 +464,12 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
       t.kv_used_tokens = rt.kv_used_tokens;
       t.kv_max_tokens = rt.kv_max_tokens;
       t.effective_temp = rt.effective_temp;
+      const auto ls = gen_->get_lora();
+      t.lora_loaded = ls.loaded;
+      t.lora_scale = ls.scale;
+      t.lora_name = ls.name;
+      t.lora_mode = ls.mode;
+      t.lora_vram_bytes = ls.vram_bytes;
     }
     return t;
   }
@@ -1578,15 +1599,149 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension {
                            static_cast<TapPhase>(phase), token_id, pos, spec_accepted, spec_width,
                            meta_packed);
     };
+    sink.emit_xeno_device_bf16 = [ts](const void* xeno_dev, std::int32_t num_layers, void* stream,
+                                      std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                                      std::uint16_t spec_accepted, std::uint16_t spec_width,
+                                      std::uint32_t meta_packed) {
+      ts->emit_xeno_device_bf16(xeno_dev, num_layers, static_cast<cudaStream_t>(stream),
+                                static_cast<TapPhase>(phase), token_id, pos, spec_accepted,
+                                spec_width, meta_packed);
+    };
     sink.emit_tokens = [ts](std::uint16_t phase, std::int32_t pos,
                             std::span<const std::int32_t> tokens) {
       ts->emit_tokens(static_cast<TapPhase>(phase), pos, tokens);
+    };
+    sink.emit_logits = [ts](std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                            float entropy_nats, float top1_prob, float top2_margin,
+                            float varentropy, float eff_temp, float selected_prob,
+                            std::uint32_t flags) {
+      TapLogitStats st;
+      st.entropy_nats = entropy_nats;
+      st.top1_prob = top1_prob;
+      st.top2_margin = top2_margin;
+      st.varentropy = varentropy;
+      st.eff_temp = eff_temp;
+      st.selected_prob = selected_prob;
+      st.flags = flags;
+      ts->emit_logits(static_cast<TapPhase>(phase), token_id, pos, st);
     };
     sink.emit_idle = [ts](std::int32_t pos) { ts->emit_idle(pos); };
     sink.set_suppressed = [ts](bool sup) { ts->set_suppressed(sup); };
     sink.is_suppressed = [ts]() { return ts->suppressed(); };
     gen_->set_external_tap_sink(&sink);
   }
+
+  static LoraStatus from_qw_lora(const qwunner::model::LoraStateInfo& src) {
+    LoraStatus out;
+    out.supported = true;
+    out.loaded = src.loaded;
+    out.active = src.active;
+    out.path = src.path;
+    out.name = src.name;
+    out.base_model = src.base_model;
+    out.mode = src.mode;
+    out.dtype = src.dtype;
+    out.rank = src.rank;
+    out.alpha = src.alpha;
+    out.peft_scaling = src.peft_scaling;
+    out.scale = src.scale;
+    out.num_attn_adapters = src.num_attn_adapters;
+    out.num_moe_adapters = src.num_moe_adapters;
+    out.vram_bytes = src.vram_bytes;
+    out.load_ms = src.load_ms;
+    out.live_scale_supported = src.live_scale_supported;
+    out.error = src.error;
+    return out;
+  }
+
+  LoraStatus lora_status_locked() const {
+    if (loaded_.load(std::memory_order_acquire) && gen_) {
+      return from_qw_lora(gen_->get_lora());
+    }
+    LoraStatus out;
+    out.supported = true;
+    out.loaded = false;
+    out.active = false;
+    out.path = profile_.lora_path.string();
+    out.name = profile_.lora_path.empty() ? std::string{} : profile_.lora_path.filename().string();
+    out.mode = profile_.lora_mode.empty() ? "runtime" : profile_.lora_mode;
+    out.dtype = profile_.lora_dtype.empty() ? "auto" : profile_.lora_dtype;
+    out.scale = profile_.lora_scale;
+    out.live_scale_supported = (out.mode != "merge");
+    return out;
+  }
+
+ public:
+  // ── LoraExtension ───────────────────────────────────────────────────────────────────────────
+
+  LoraExtension* lora_ext() override { return this; }
+
+  LoraStatus lora_status() const override {
+    std::shared_lock<std::shared_mutex> llk(life_mu_);
+    std::lock_guard<std::mutex> clk(ctrl_mu_);
+    return lora_status_locked();
+  }
+
+  LoraStatus set_lora(const LoraLoadSpec& spec) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!loaded_.load(std::memory_order_acquire) || !gen_) {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      profile_.lora_path = spec.path;
+      profile_.lora_scale = spec.scale;
+      profile_.lora_mode = lora_mode_to_string(spec.mode);
+      profile_.lora_dtype = lora_dtype_to_string(spec.dtype);
+      return lora_status_locked();
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    qwunner::model::LoraLoadRequest req;
+    req.path = spec.path;
+    req.scale = spec.scale;
+    req.mode = lora_mode_to_string(spec.mode);
+    req.dtype = lora_dtype_to_string(spec.dtype);
+    const auto st = from_qw_lora(gen_->set_lora(req));
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      profile_.lora_path = spec.path;
+      profile_.lora_scale = spec.scale;
+      profile_.lora_mode = req.mode;
+      profile_.lora_dtype = req.dtype;
+    }
+    return st;
+  }
+
+  LoraStatus set_lora_scale(float scale) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!loaded_.load(std::memory_order_acquire) || !gen_) {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      profile_.lora_scale = scale;
+      return lora_status_locked();
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    const auto st = from_qw_lora(gen_->set_lora_scale(scale));
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      profile_.lora_scale = scale;
+    }
+    return st;
+  }
+
+  LoraStatus clear_lora() override {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!loaded_.load(std::memory_order_acquire) || !gen_) {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      profile_.lora_path.clear();
+      return lora_status_locked();
+    }
+    if (primary_dev_ >= 0) cudaSetDevice(primary_dev_);
+    const auto st = from_qw_lora(gen_->clear_lora());
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      profile_.lora_path.clear();
+    }
+    return st;
+  }
+
+ private:
 
   mutable std::mutex mu_;
   mutable std::shared_mutex life_mu_;

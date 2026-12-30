@@ -27,6 +27,11 @@ struct FacadeExternalTapSink {
   std::function<void(std::uint16_t phase, std::int32_t pos,
                      std::span<const std::int32_t> tokens)>
       emit_tokens;
+  std::function<void(std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                     float entropy_nats, float top1_prob, float top2_margin,
+                     float varentropy, float eff_temp, float selected_prob,
+                     std::uint32_t flags)>
+      emit_logits;
   std::function<void(std::int32_t pos)> emit_idle;
 };
 

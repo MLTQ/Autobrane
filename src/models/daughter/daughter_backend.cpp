@@ -600,8 +600,10 @@ class DaughterBackend final : public ModelBackend {
         const std::size_t stride = static_cast<std::size_t>(cfg_.layers) * cfg_.width;
         const float* last_taps = taps_all.data() + static_cast<std::size_t>(T - 1) * stride;
         const int pos = stats.prompt_tokens + step;
+        const TapLogitStats lstats =
+            compute_logit_stats_host(adj.data(), cfg_.vocab, nxt, temp, false);
         tap_streamer_->emit_host_f32(std::span<const float>(last_taps, stride), TapPhase::Decode,
-                                     nxt, pos, 0, 0, pack_tap_meta(temp, false, 0.0f));
+                                     nxt, pos, 0, 0, pack_tap_meta(temp, false, 0.0f), &lstats);
       }
 
       bool stop_hit = false;

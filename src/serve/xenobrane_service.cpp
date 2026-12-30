@@ -1,4 +1,5 @@
 #include "serve/xenobrane_service.h"
+#include "core/tap_stream.h"
 #include "core/npz_io.h"
 
 #include <nlohmann/json.hpp>
@@ -1557,6 +1558,116 @@ PortPinsResult XenobraneService::port_pins(const PortPinsReq& req) {
     res.error = ex.what();
   }
   return res;
+}
+
+std::shared_ptr<const TapWpkBasis> XenobraneService::resolve_wpk_basis(const std::string& model_key,
+                                                                       const ModelInfo& mi) {
+  if (mi.hidden_dim <= 0) return nullptr;
+
+  auto build_basis = [&](int H, int num_taps, int K, const std::vector<int32_t>& pack_blocks,
+                         const std::vector<std::string>& pack_labels, int preferred_depth,
+                         const std::vector<float>& mu_x, const std::vector<float>& w_pk,
+                         const std::vector<float>& mu_t) -> std::shared_ptr<const TapWpkBasis> {
+    if (H != mi.hidden_dim || num_taps <= 0 || K <= 0) return nullptr;
+    const int d = std::clamp(preferred_depth, 0, num_taps - 1);
+    const std::size_t mu_x_off = static_cast<std::size_t>(d) * static_cast<std::size_t>(H);
+    const std::size_t w_pk_off =
+        static_cast<std::size_t>(d) * static_cast<std::size_t>(H) * static_cast<std::size_t>(K);
+    const std::size_t mu_t_off = static_cast<std::size_t>(d) * static_cast<std::size_t>(K);
+    if (mu_x_off + static_cast<std::size_t>(H) > mu_x.size() ||
+        w_pk_off + static_cast<std::size_t>(H) * static_cast<std::size_t>(K) > w_pk.size() ||
+        mu_t_off + static_cast<std::size_t>(K) > mu_t.size()) {
+      return nullptr;
+    }
+
+    const auto resolved_blocks =
+        resolve_real_tap_blocks(pack_blocks, pack_labels, mi.default_tap_layers, mi.num_layers);
+    const int target_layer = (d < static_cast<int>(resolved_blocks.size()))
+                                 ? resolved_blocks[static_cast<std::size_t>(d)]
+                                 : d;
+    int live_tap_idx = std::clamp(d, 0, std::max(0, static_cast<int>(mi.default_tap_layers.size()) - 1));
+    if (!mi.default_tap_layers.empty()) {
+      int best_dist = std::abs(mi.default_tap_layers[0] - target_layer);
+      live_tap_idx = 0;
+      for (int i = 1; i < static_cast<int>(mi.default_tap_layers.size()); ++i) {
+        const int dist = std::abs(mi.default_tap_layers[static_cast<std::size_t>(i)] - target_layer);
+        if (dist < best_dist) {
+          best_dist = dist;
+          live_tap_idx = i;
+        }
+      }
+    }
+
+    auto basis = std::make_shared<TapWpkBasis>();
+    basis->hidden_dim = H;
+    basis->k_dim = K;
+    basis->source_tap_index = live_tap_idx;
+    basis->source_layer = (!mi.default_tap_layers.empty() &&
+                           live_tap_idx < static_cast<int>(mi.default_tap_layers.size()))
+                              ? static_cast<int32_t>(mi.default_tap_layers[static_cast<std::size_t>(live_tap_idx)])
+                              : static_cast<int32_t>(target_layer);
+    basis->mu_x.assign(mu_x.begin() + static_cast<std::ptrdiff_t>(mu_x_off),
+                       mu_x.begin() + static_cast<std::ptrdiff_t>(mu_x_off + H));
+    basis->mu_t.assign(mu_t.begin() + static_cast<std::ptrdiff_t>(mu_t_off),
+                       mu_t.begin() + static_cast<std::ptrdiff_t>(mu_t_off + K));
+    // Transpose [H, K] -> [K, H] once so live per-token projection is sequential SIMD dot products.
+    basis->w_pk_t.resize(static_cast<std::size_t>(K) * static_cast<std::size_t>(H));
+    const float* src = w_pk.data() + w_pk_off;
+    for (int i = 0; i < H; ++i) {
+      for (int k = 0; k < K; ++k) {
+        basis->w_pk_t[static_cast<std::size_t>(k) * static_cast<std::size_t>(H) +
+                      static_cast<std::size_t>(i)] =
+            src[static_cast<std::size_t>(i) * static_cast<std::size_t>(K) +
+                static_cast<std::size_t>(k)];
+      }
+    }
+    return basis;
+  };
+
+  // 1. Prefer highest-k_dim XBRN v2 bundle containing this model (e.g. frontier_xenobrane_10k_256d)
+  try {
+    auto summaries = list_bundles();
+    std::sort(summaries.begin(), summaries.end(),
+              [](const XenobraneBundleSummary& a, const XenobraneBundleSummary& b) {
+                if (a.k_dim != b.k_dim) return a.k_dim > b.k_dim;
+                return a.concept_count > b.concept_count;
+              });
+    for (const auto& s : summaries) {
+      const bool has_member =
+          std::find(s.member_ids.begin(), s.member_ids.end(), model_key) != s.member_ids.end();
+      if (!has_member) continue;
+      auto bundle = try_load_bundle(s.bundle_id);
+      if (!bundle) continue;
+      for (const auto& mm : bundle->members) {
+        if (mm.model_id == model_key && mm.hidden_dim == mi.hidden_dim) {
+          if (auto b = build_basis(mm.hidden_dim, mm.num_taps, static_cast<int>(bundle->k_dim),
+                                   mm.tap_blocks, mm.tap_labels, mm.optimal_tap_index, mm.mu_x,
+                                   mm.w_pk, mm.mu_t)) {
+            return b;
+          }
+        }
+      }
+    }
+  } catch (...) {
+  }
+
+  // 2. Fallback to single-model XBRN v1 pack if present
+  try {
+    auto [v1_path, v1_pack] = load_v1_pack_for_model(model_key, "");
+    (void)v1_path;
+    if (v1_pack && static_cast<int>(v1_pack->hidden_dim) == mi.hidden_dim && v1_pack->num_taps > 0) {
+      const int pref_depth = std::max(0, static_cast<int>(v1_pack->num_taps) - 1);
+      if (auto b = build_basis(static_cast<int>(v1_pack->hidden_dim),
+                               static_cast<int>(v1_pack->num_taps),
+                               static_cast<int>(v1_pack->k_dim), v1_pack->tap_blocks,
+                               v1_pack->tap_labels, pref_depth, v1_pack->mu_x, v1_pack->w_pk,
+                               v1_pack->mu_t)) {
+        return b;
+      }
+    }
+  } catch (...) {
+  }
+  return nullptr;
 }
 
 }  // namespace autobrane

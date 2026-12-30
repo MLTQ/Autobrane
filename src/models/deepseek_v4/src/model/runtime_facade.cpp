@@ -335,6 +335,7 @@ void DeepSeekRuntimeFacade::set_external_tap_sink(const FacadeExternalTapSink* s
   ExternalTapSink es;
   es.emit_device_bf16 = sink->emit_device_bf16;
   es.emit_tokens = sink->emit_tokens;
+  es.emit_logits = sink->emit_logits;
   es.emit_idle = sink->emit_idle;
   impl_->rt->set_external_tap_sink(&es);
 }

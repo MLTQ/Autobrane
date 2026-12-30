@@ -118,6 +118,8 @@ class VRAMCoordinator {
 
   // Serializes LoopExtension::set_loop_passes under swap_mu_ + exec_mu_ and re-attaches coordinator hooks.
   bool apply_loop_passes(const std::string& model_key, int passes);
+  // Serializes LoopExtension::set_loop_breath under swap_mu_ + exec_mu_.
+  bool apply_loop_breath(const std::string& model_key, const LoopBreathSpec& spec);
 
   // Ensures the calling HTTP/worker thread is bound to the discovered primary CUDA device.
   void bind_primary_device() const;

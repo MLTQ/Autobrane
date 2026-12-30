@@ -509,6 +509,20 @@ class EngineGenerator final : public Generator {
     }
   }
 
+  void set_external_tap_sink(const ExternalTapSink* sink, bool all_visits = false) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    CUDA_CHECK(cudaSetDevice(device_));
+    if (!sink || !(*sink)) {
+      tap_streamer_.reset();
+      return;
+    }
+    tap_streamer_ = std::make_unique<TapStreamer>(*sink, all_visits);
+    if (!taps_.p) taps_ = DeviceBuffer(std::size_t(options_.prefill_chunk) * NUM_TAPS * HIDDEN * 2);
+    if (all_visits && !extra_taps_.p) {
+      extra_taps_ = DeviceBuffer(std::size_t(options_.prefill_chunk) * NUM_EXTRA_TAPS * HIDDEN * 2);
+    }
+  }
+
   void set_logit_biases(std::span<const std::int32_t> token_ids, std::span<const float> biases) override {
     std::lock_guard<std::mutex> lk(logit_bias_mutex_);
     const std::size_t n = std::min(token_ids.size(), biases.size());
@@ -529,6 +543,7 @@ class EngineGenerator final : public Generator {
     forget_state();
     parked_.clear();
     if (passes == rt_.loop_passes()) return;
+    checkpoint_ = DeviceBuffer{};
     rt_.set_loop_passes(passes);
     options_.loop_passes = passes;
     checkpoint_drafter_ = carved(rt_.checkpoint_bytes());
@@ -542,6 +557,31 @@ class EngineGenerator final : public Generator {
   }
 
   int loop_passes() const override { return rt_.loop_passes(); }
+
+  LoopBreathConfig loop_breath() const override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return rt_.loop_breath();
+  }
+
+  void set_loop_breath(const LoopBreathConfig& cfg) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    CUDA_CHECK(cudaSetDevice(device_));
+    forget_state();
+    parked_.clear();
+    const int prev_bl = rt_.state().plan.breath_len;
+    if (cfg.breath_len != prev_bl) checkpoint_ = DeviceBuffer{};
+    rt_.set_loop_breath(cfg);
+    if (cfg.breath_len != prev_bl) {
+      checkpoint_drafter_ = carved(rt_.checkpoint_bytes());
+      checkpoint_logits_ = checkpoint_drafter_ + (drafter_ ? carved(drafter_->checkpoint_bytes()) : 0);
+      checkpoint_ = DeviceBuffer(checkpoint_logits_ + logits_.bytes);
+      {
+        std::lock_guard<std::mutex> sl(steer_mutex_);
+        steer_dirty_ = true;
+      }
+      if (spec_) spec_ = std::make_unique<SpecLoop>(rt_, *drafter_);
+    }
+  }
 
   double eval_nll(std::span<const std::int32_t> tokens) override {
     if (tokens.size() < 2) return 0.0;
@@ -2222,6 +2262,11 @@ class EngineGenerator final : public Generator {
       if (tap_streamer_ && !suppress_taps_) {
         const Buffers& b1 = rt_.buffers(1);
         tap_streamer_->emit_device(b1.taps.data, 0, nullptr, TapPhase::Decode, token, n + i, 0, 0, b1.extra_taps.data);
+        if (tap_streamer_->wants_logits() && b1.logits.data) {
+          tap_streamer_->emit_logits_device(static_cast<const float*>(b1.logits.data), UNPADDED_VOCAB,
+                                            nullptr, TapPhase::Decode, token, n + i, sampling.temperature,
+                                            phase.in_thinking);
+        }
       }
       token = next_tok;
     }
@@ -2320,6 +2365,11 @@ class EngineGenerator final : public Generator {
       if (tap_streamer_ && !suppress_taps_) {
         const Buffers& b1 = rt_.buffers(1);
         tap_streamer_->emit_device(b1.taps.data, 0, nullptr, TapPhase::Decode, cur, pos, 0, 0, b1.extra_taps.data);
+        if (tap_streamer_->wants_logits() && b1.logits.data) {
+          tap_streamer_->emit_logits_device(static_cast<const float*>(b1.logits.data), UNPADDED_VOCAB,
+                                            nullptr, TapPhase::Decode, cur, pos, sampling.temperature,
+                                            phase.in_thinking);
+        }
       }
 
       if (sampling.repeat_guard && !escape_mode) {
@@ -3250,7 +3300,7 @@ class EngineGenerator final : public Generator {
   mutable std::mutex logit_bias_mutex_;
   std::vector<std::int32_t> logit_bias_ids_;
   std::vector<float> logit_bias_vals_;
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
 };
 
 class ManagedEngineGenerator final : public Generator {
@@ -3407,6 +3457,8 @@ class ManagedEngineGenerator final : public Generator {
     if (has_lexotomy_override_) lexotomy_stats_ = fresh->set_lexotomy(lexotomy_cfg_);
     if (has_bus_override_) fresh->set_bus_adapter(bus_adapter_path_, bus_encoder_path_);
     if (has_tap_override_) fresh->set_tap_socket(tap_socket_override_, tap_all_visits_override_);
+    if (has_ext_tap_sink_) fresh->set_external_tap_sink(&ext_tap_sink_, ext_tap_all_visits_);
+    if (has_breath_override_) fresh->set_loop_breath(breath_cfg_);
     if (!logit_bias_ids_.empty()) fresh->set_logit_biases(logit_bias_ids_, logit_bias_vals_);
     primary_device_ = fresh->device();
     sidecar_device_ = fresh->sidecar_device();
@@ -3457,6 +3509,23 @@ class ManagedEngineGenerator final : public Generator {
     if (g) g->set_loop_passes(passes);
   }
 
+  LoopBreathConfig loop_breath() const override {
+    std::lock_guard<std::mutex> lock(api_mutex_);
+    if (inner_) return inner_->loop_breath();
+    return breath_cfg_;
+  }
+
+  void set_loop_breath(const LoopBreathConfig& cfg) override {
+    EngineGenerator* g = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(api_mutex_);
+      breath_cfg_ = cfg;
+      has_breath_override_ = true;
+      g = inner_.get();
+    }
+    if (g) g->set_loop_breath(cfg);
+  }
+
   int primary_device_id() const override {
     std::lock_guard<std::mutex> lock(api_mutex_);
     return primary_device_;
@@ -3486,6 +3555,24 @@ class ManagedEngineGenerator final : public Generator {
       g = inner_.get();
     }
     if (g) g->set_tap_socket(path, all_visits);
+  }
+
+  void set_external_tap_sink(const ExternalTapSink* sink, bool all_visits = false) override {
+    EngineGenerator* g = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(api_mutex_);
+      if (sink && *sink) {
+        has_ext_tap_sink_ = true;
+        ext_tap_sink_ = *sink;
+        ext_tap_all_visits_ = all_visits;
+      } else {
+        has_ext_tap_sink_ = false;
+        ext_tap_sink_ = {};
+        ext_tap_all_visits_ = false;
+      }
+      g = inner_.get();
+    }
+    if (g) g->set_external_tap_sink(sink, all_visits);
   }
 
   void set_logit_biases(std::span<const std::int32_t> token_ids, std::span<const float> biases) override {
@@ -3735,6 +3822,11 @@ class ManagedEngineGenerator final : public Generator {
   bool has_tap_override_ = false;
   std::string tap_socket_override_;
   bool tap_all_visits_override_ = false;
+  bool has_ext_tap_sink_ = false;
+  ExternalTapSink ext_tap_sink_{};
+  bool ext_tap_all_visits_ = false;
+  bool has_breath_override_ = false;
+  LoopBreathConfig breath_cfg_;
   std::vector<std::int32_t> logit_bias_ids_;
   std::vector<float> logit_bias_vals_;
 };

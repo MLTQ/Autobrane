@@ -310,12 +310,32 @@ struct PatchedForwardResult {
 
 // ── Optional Backend Extensions ───────────────────────────────────────────────────────────────────
 
+struct LoopBreathSpec {
+  int breath_len = 0;            // 0 = disabled (stock continuous loop); 3 = Macro-Breath 3-pass cycles
+  float beta = 0.0f;             // Bridge mix weight in [0, 1]
+  int mode = 0;                  // 0 = Halpern (anchor to B1_0); 1 = Mann (chain from previous B1)
+  int rank = 0;                  // 0 = pure RMS-matched sphere blend; 1..256 = low-rank affine/OT transport
+  float alpha_id = 1.0f;         // Identity skip weight in affine/OT transport
+  bool has_gate = false;
+  float gate_b = 0.0f;
+  std::string bridge_path;       // Optional saved .npz Procrustes bridge file path
+  std::string bridge_lora_tag;   // Calibration LoRA tag ("base" or "lora_<name>_s<scale>")
+  std::vector<float> mu_in;      // [H]
+  std::vector<float> mu_out;     // [H]
+  std::vector<float> A;          // [rank * H]
+  std::vector<float> B_T;        // [rank * H]
+  std::vector<float> gate_w;     // [H]
+};
+
 class LoopExtension {
  public:
   virtual ~LoopExtension() = default;
   virtual int loop_passes() const = 0;
   virtual std::vector<int> supported_loop_passes() const = 0;
   virtual void set_loop_passes(int passes) = 0;
+  virtual bool supports_loop_breath() const { return false; }
+  virtual LoopBreathSpec loop_breath() const { return {}; }
+  virtual void set_loop_breath(const LoopBreathSpec& /*spec*/) {}
 };
 
 struct ChoirControlState {

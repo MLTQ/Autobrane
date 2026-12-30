@@ -124,7 +124,8 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
     const int av = plan.abl_visit[v];
     const Layer& layer = w.layers[l];
     const bool loop = is_loop_layer(l);
-    const bool msgs = loop && p > 0;
+    const bool is_breath_start = (plan.breath_len > 0 && p > 0 && (p % plan.breath_len == 0));
+    const bool msgs = loop && p > 0 && !is_breath_start;
     const bool boundary = l % BLOCK == 0;
     const std::vector<const float*> blocks = b.blocks(l, p);
 
@@ -161,6 +162,19 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
     const int pv = prev_v >= 0 ? plan.abl_visit[prev_v] : 0;
     const float* r_prev = mlp_dirs + std::size_t(pv) * H;
     const float* w_prev = mlp_w + 4 * std::size_t(pv);
+    if (is_breath_start && l == LOOP_START) {
+      dense::mix(mix_params({}, f32p(b.part), f32p(b.y2), r_prev, w_prev, f32m(b.E[p - 1]),
+                            nullptr, nullptr, nullptr, nullptr),
+                 pdl, stream);
+      apply_breath_bridge_f32(
+          f32p(b.B1_0), f32p(b.B1), f32p(b.E[p - 1]), f32m(b.B1), m, H,
+          f32p(st.breath_beta), static_cast<const std::int32_t*>(st.breath_rank.data),
+          static_cast<const std::int32_t*>(st.breath_mode.data),
+          static_cast<const std::int32_t*>(st.breath_has_gate.data),
+          f32p(st.breath_gate_b), f32p(st.breath_alpha_id),
+          f32p(st.breath_mu_in), f32p(st.breath_mu_out),
+          f32p(st.breath_A), f32p(st.breath_B_T), f32p(st.breath_gate_w), stream);
+    }
     dense::MixParams msg_mix;  // message visits: launched together with the attention read (independent of it)
     if (msgs) {
       const int i = l - LOOP_START;
@@ -190,6 +204,10 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
     }
     if (msgs) dense::mix_pair(ap, msg_mix, pdl, stream);
     else dense::mix(ap, pdl, stream);
+    if (l == LOOP_START && p == 0 && plan.breath_len > 0) {
+      CUDA_CHECK(cudaMemcpyAsync(f32m(b.B1_0), f32p(b.B1), std::size_t(m) * H * sizeof(float),
+                                 cudaMemcpyDeviceToDevice, stream));
+    }
     if (msgs)  // sliding layers mix one query: all three gates read b.mixf[0]
       dense::message_gates(f32p(b.mixf), !layer.full, f32p(b.msgs), 3, m,
                            static_cast<const __nv_bfloat16*>(layer.qkv_gate_down.data), layer.qkv_gate_forget16.data,

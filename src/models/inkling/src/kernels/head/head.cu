@@ -1152,6 +1152,116 @@ __global__ void apply_logit_bias_kernel(float* __restrict__ logits, int V, const
   if (id >= 0 && id < V) logits[id] += vals[i];
 }
 
+__device__ __forceinline__ void ink_top2_push(float& a1, float& a2, float v) {
+  if (v > a1) {
+    a2 = a1;
+    a1 = v;
+  } else if (v > a2) {
+    a2 = v;
+  }
+}
+
+__global__ void __launch_bounds__(256)
+    logit_stats_row_kernel(const float* __restrict__ logits, int V, std::int32_t selected_token,
+                           float* __restrict__ out5) {
+  float m1 = -CUDART_INF_F;
+  float m2 = -CUDART_INF_F;
+  for (int i = threadIdx.x; i < V; i += blockDim.x) {
+    const float v = logits[i];
+    if (isfinite(v)) ink_top2_push(m1, m2, v);
+  }
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    const float b1 = __shfl_down_sync(0xffffffffu, m1, off);
+    const float b2 = __shfl_down_sync(0xffffffffu, m2, off);
+    ink_top2_push(m1, m2, b1);
+    ink_top2_push(m1, m2, b2);
+  }
+  __shared__ float sm1[8], sm2[8];
+  if ((threadIdx.x & 31) == 0) {
+    sm1[threadIdx.x >> 5] = m1;
+    sm2[threadIdx.x >> 5] = m2;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    float g1 = -CUDART_INF_F, g2 = -CUDART_INF_F;
+    for (int w = 0; w < 8; ++w) {
+      ink_top2_push(g1, g2, sm1[w]);
+      ink_top2_push(g1, g2, sm2[w]);
+    }
+    sm1[0] = g1;
+    sm2[0] = g2;
+  }
+  __syncthreads();
+
+  const float gm1 = sm1[0];
+  const float gm2 = sm2[0];
+  double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+  if (isfinite(gm1)) {
+    for (int i = threadIdx.x; i < V; i += blockDim.x) {
+      const float v = logits[i];
+      if (!isfinite(v)) continue;
+      const double d = static_cast<double>(v - gm1);
+      if (d < -40.0) continue;
+      const double e = exp(d);
+      s0 += e;
+      s1 += e * d;
+      s2 += e * d * d;
+    }
+  }
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    s0 += __shfl_down_sync(0xffffffffu, s0, off);
+    s1 += __shfl_down_sync(0xffffffffu, s1, off);
+    s2 += __shfl_down_sync(0xffffffffu, s2, off);
+  }
+  __shared__ double ss0[8], ss1[8], ss2[8];
+  if ((threadIdx.x & 31) == 0) {
+    ss0[threadIdx.x >> 5] = s0;
+    ss1[threadIdx.x >> 5] = s1;
+    ss2[threadIdx.x >> 5] = s2;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    double t0 = 0.0, t1 = 0.0, t2 = 0.0;
+    for (int w = 0; w < 8; ++w) {
+      t0 += ss0[w];
+      t1 += ss1[w];
+      t2 += ss2[w];
+    }
+    if (t0 > 0.0 && isfinite(gm1)) {
+      const double inv_s0 = 1.0 / t0;
+      const double mu_d = t1 * inv_s0;
+      const float H = static_cast<float>(fmax(0.0, log(t0) - mu_d));
+      const float Vent = static_cast<float>(fmax(0.0, t2 * inv_s0 - mu_d * mu_d));
+      const float p1 = static_cast<float>(fmin(1.0, fmax(0.0, inv_s0)));
+      const float p2 = isfinite(gm2)
+                           ? static_cast<float>(fmin(1.0, fmax(0.0, exp(static_cast<double>(gm2 - gm1)) * inv_s0)))
+                           : 0.0f;
+      const float margin = fminf(1.0f, fmaxf(0.0f, p1 - p2));
+      float sel_p = CUDART_NAN_F;
+      if (selected_token >= 0 && selected_token < V) {
+        const float vs = logits[selected_token];
+        if (isfinite(vs)) {
+          const double ds = static_cast<double>(vs - gm1);
+          sel_p = static_cast<float>((ds < -60.0) ? 0.0 : fmin(1.0, fmax(0.0, exp(ds) * inv_s0)));
+        }
+      }
+      out5[0] = H;
+      out5[1] = p1;
+      out5[2] = margin;
+      out5[3] = Vent;
+      out5[4] = sel_p;
+    } else {
+      out5[0] = CUDART_NAN_F;
+      out5[1] = CUDART_NAN_F;
+      out5[2] = CUDART_NAN_F;
+      out5[3] = CUDART_NAN_F;
+      out5[4] = CUDART_NAN_F;
+    }
+  }
+}
+
 void uniform(int n, SamplerRng& rng, float* out, cudaStream_t stream) {
   require(n >= 0 && (n == 0 || out != nullptr), "bad uniform arguments");
   if (n == 0) return;
@@ -1174,6 +1284,13 @@ void apply_logit_bias(float* logits, int V, const std::int32_t* ids, const float
                       cudaStream_t stream) {
   if (!logits || V <= 0 || !ids || !vals || count <= 0) return;
   apply_logit_bias_kernel<<<(count + 255) / 256, 256, 0, stream>>>(logits, V, ids, vals, count);
+  CUDA_CHECK(cudaGetLastError());
+}
+
+void logit_stats_row(const float* logits, int V, std::int32_t selected_token, float* out_stats5_dev,
+                     cudaStream_t stream) {
+  if (!logits || V <= 0 || !out_stats5_dev) return;
+  logit_stats_row_kernel<<<1, 256, 0, stream>>>(logits, V, selected_token, out_stats5_dev);
   CUDA_CHECK(cudaGetLastError());
 }
 

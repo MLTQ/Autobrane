@@ -10,6 +10,7 @@
 
 // Autobrane core & mechinterp headers
 #include "autobrane/decision_api.h"
+#include "autobrane/lora.h"
 #include "core/tap_stream.h"
 #include "interp/jacobian_math.h"
 #include "interp/rs_lens_pack.h"
@@ -112,7 +113,7 @@ std::vector<LogitLensTokenProb> topk_from_logits(
   return out;
 }
 
-class MuseBackend final : public ModelBackend {
+class MuseBackend final : public ModelBackend, public LoraExtension {
  public:
   explicit MuseBackend(ProfileConfig cfg) : cfg_(std::move(cfg)) {
     try_peek_manifest();
@@ -135,7 +136,8 @@ class MuseBackend final : public ModelBackend {
     mi.default_tap_layers = runtime_ ? runtime_->tap_layers() : default_muse_tap_layers(mi.num_layers);
     mi.tap_labels = make_layer_labels(mi.default_tap_layers);
     mi.caps = kCapText | kCapVision | kCapThinking | kCapSpeculative | kCapSteering |
-              kCapAblation | kCapSelfIE | kCapLexotomy | kCapLogitLens | kCapJacobianLens;
+              kCapAblation | kCapSelfIE | kCapLexotomy | kCapLogitLens | kCapJacobianLens |
+              kCapLora;
     if (!cfg_.rs_lens_path.empty() || rs_lens_.loaded()) {
       mi.caps |= kCapRSLensPack;
     }
@@ -283,6 +285,15 @@ class MuseBackend final : public ModelBackend {
       apply_combined_steering_locked();
       if (!lexotomy_spec_.token_ids.empty()) {
         runtime_->set_lexotomy(lexotomy_spec_.token_ids, lexotomy_spec_.biases);
+      }
+      if (!cfg_.lora_path.empty()) {
+        if (parse_lora_mode(cfg_.lora_mode) == LoraMode::Merge) {
+          throw std::runtime_error(
+              "MuseBackend: merge mode is not supported for Muse Glimmer; use runtime mode");
+        }
+        const auto lst = runtime_->set_lora(cfg_.lora_path, cfg_.lora_scale);
+        spdlog::info("[MuseBackend] Loaded LoRA {} (r={}, scale={:.2f}, sites={})",
+                     lst.name, lst.rank, lst.scale, lst.num_attn_adapters);
       }
 
       rs_lens_.unload();
@@ -1402,8 +1413,9 @@ class MuseBackend final : public ModelBackend {
     TapStreamer* ts = ext_tap_streamer_;
     mask::ExternalTapSink sink;
     sink.has_listener = [ts]() -> bool {
-      return ts && !ts->suppressed() && !ts->socket_path().empty() &&
-             (::access(ts->socket_path().c_str(), F_OK) == 0);
+      return ts && !ts->suppressed() &&
+             (ts->subscriber_count() > 0 ||
+              (!ts->socket_path().empty() && (::access(ts->socket_path().c_str(), F_OK) == 0)));
     };
     sink.emit_device = [ts](const void* taps_dev, cudaStream_t producer_stream,
                             mask::TapPhase phase, std::int32_t token_id, std::int32_t pos,
@@ -1417,6 +1429,21 @@ class MuseBackend final : public ModelBackend {
                             std::span<const std::int32_t> tokens) {
       if (!ts) return;
       ts->emit_tokens(static_cast<autobrane::TapPhase>(phase), pos, tokens);
+    };
+    sink.emit_logits = [ts](mask::TapPhase phase, std::int32_t token_id, std::int32_t pos,
+                            float entropy_nats, float top1_prob, float top2_margin,
+                            float varentropy, float eff_temp, float selected_prob,
+                            std::uint32_t flags) {
+      if (!ts) return;
+      TapLogitStats st;
+      st.entropy_nats = entropy_nats;
+      st.top1_prob = top1_prob;
+      st.top2_margin = top2_margin;
+      st.varentropy = varentropy;
+      st.eff_temp = eff_temp;
+      st.selected_prob = selected_prob;
+      st.flags = flags;
+      ts->emit_logits(static_cast<autobrane::TapPhase>(phase), token_id, pos, st);
     };
     sink.emit_idle = [ts](std::int32_t pos) {
       if (!ts) return;
@@ -1606,6 +1633,103 @@ class MuseBackend final : public ModelBackend {
     if (!text.empty()) {
       out_ids = tokenizer_->encode(text, /*add_bos=*/true, /*allow_special=*/true);
     }
+  }
+
+  LoraExtension* lora_ext() override { return this; }
+
+  LoraStatus lora_status() const override {
+    std::lock_guard<std::mutex> lk(mu_);
+    return lora_status_locked();
+  }
+
+  LoraStatus set_lora(const LoraLoadSpec& spec) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (spec.mode == LoraMode::Merge) {
+      throw std::runtime_error(
+          "MuseBackend: merge mode is not supported for Muse Glimmer; use runtime mode");
+    }
+    if (spec.path.empty()) {
+      return clear_lora_locked();
+    }
+    if (!runtime_) {
+      cfg_.lora_path = spec.path;
+      cfg_.lora_scale = spec.scale;
+      cfg_.lora_mode = "runtime";
+      cfg_.lora_dtype = "bf16";
+      return lora_status_locked();
+    }
+    const auto st = from_mask_lora(runtime_->set_lora(spec.path, spec.scale));
+    cfg_.lora_path = spec.path;
+    cfg_.lora_scale = spec.scale;
+    cfg_.lora_mode = "runtime";
+    cfg_.lora_dtype = "bf16";
+    return st;
+  }
+
+  LoraStatus set_lora_scale(float scale) override {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_.lora_scale = scale;
+    if (!runtime_) {
+      return lora_status_locked();
+    }
+    const auto raw = runtime_->set_lora_scale(scale);
+    if (!raw.loaded) return lora_status_locked();
+    return from_mask_lora(raw);
+  }
+
+  LoraStatus clear_lora() override {
+    std::lock_guard<std::mutex> lk(mu_);
+    return clear_lora_locked();
+  }
+
+ private:
+  static LoraStatus from_mask_lora(const mask::LoraInfo& src) {
+    LoraStatus out;
+    out.supported = true;
+    out.loaded = src.loaded;
+    out.active = src.active;
+    out.path = src.path;
+    out.name = src.name;
+    out.base_model = src.base_model;
+    out.mode = src.mode;
+    out.dtype = src.dtype;
+    out.rank = src.rank;
+    out.alpha = src.alpha;
+    out.peft_scaling = src.peft_scaling;
+    out.scale = src.scale;
+    out.num_attn_adapters = src.num_attn_adapters;
+    out.num_moe_adapters = src.num_moe_adapters;
+    out.vram_bytes = src.vram_bytes;
+    out.load_ms = src.load_ms;
+    out.live_scale_supported = src.live_scale_supported;
+    out.error = src.error;
+    return out;
+  }
+
+  LoraStatus lora_status_locked() const {
+    if (runtime_) {
+      const auto raw = runtime_->lora_info();
+      if (raw.loaded) return from_mask_lora(raw);
+    }
+    LoraStatus out;
+    out.supported = true;
+    out.loaded = false;
+    out.active = false;
+    out.path = cfg_.lora_path.string();
+    out.name = cfg_.lora_path.empty() ? std::string{} : cfg_.lora_path.filename().string();
+    out.mode = "runtime";
+    out.dtype = "bf16";
+    out.scale = cfg_.lora_scale;
+    out.live_scale_supported = true;
+    return out;
+  }
+
+  LoraStatus clear_lora_locked() {
+    cfg_.lora_path.clear();
+    if (runtime_) {
+      runtime_->clear_lora();
+    }
+    return lora_status_locked();
   }
 
   ProfileConfig cfg_;

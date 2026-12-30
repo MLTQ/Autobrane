@@ -3660,6 +3660,10 @@ std::vector<std::int32_t> NemoChonkRuntime::generate(
     const std::int32_t one[1] = {first_tok};
     taps_emit_tokens(TapPhase::Decode, seq_len_, one);
     emit_tap_slot(last_tb - 1, TapPhase::Decode, first_tok, seq_len_, 0, 1);
+    if (!use_gpu_argmax && !logits.empty()) {
+      taps_emit_logits_from_host(TapPhase::Decode, first_tok, seq_len_, logits.data(), V,
+                                 sampling.temperature, in_thinking);
+    }
   }
   bool stop = (on_token && !on_token(first_tok)) || (first_tok == eos_id);
   std::int32_t tok_cur = first_tok;
@@ -3688,6 +3692,10 @@ std::vector<std::int32_t> NemoChonkRuntime::generate(
         const std::int32_t one[1] = {tok_cur};
         taps_emit_tokens(TapPhase::Decode, cur_pos + 1, one);
         emit_tap_slot(0, TapPhase::Decode, tok_cur, cur_pos + 1, 0, 1);
+        if (!use_gpu_argmax && !logits.empty()) {
+          taps_emit_logits_from_host(TapPhase::Decode, tok_cur, cur_pos + 1, logits.data(), V,
+                                     sampling.temperature, in_thinking);
+        }
       }
       if ((on_token && !on_token(tok_cur)) || tok_cur == eos_id) break;
     }
@@ -4061,6 +4069,54 @@ void NemoChonkRuntime::taps_emit_tokens(TapPhase phase, std::int32_t pos,
     return;
   }
   if (tap_streamer_) tap_streamer_->emit_tokens(phase, pos, tokens);
+}
+
+void NemoChonkRuntime::taps_emit_logits_from_host(TapPhase phase, std::int32_t token_id,
+                                                  std::int32_t pos, const float* logits,
+                                                  int vocab_size, float eff_temp,
+                                                  bool in_thinking) noexcept {
+  if (suppress_taps_ || !ext_tap_sink_ || !ext_tap_sink_.emit_logits || !logits || vocab_size <= 0) {
+    return;
+  }
+  double m1 = -std::numeric_limits<double>::infinity();
+  double m2 = -std::numeric_limits<double>::infinity();
+  for (int i = 0; i < vocab_size; ++i) {
+    const double v = static_cast<double>(logits[i]);
+    if (!std::isfinite(v)) continue;
+    if (v > m1) { m2 = m1; m1 = v; }
+    else if (v > m2) { m2 = v; }
+  }
+  if (!std::isfinite(m1)) return;
+  double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+  for (int i = 0; i < vocab_size; ++i) {
+    const double v = static_cast<double>(logits[i]);
+    if (!std::isfinite(v)) continue;
+    const double d = v - m1;
+    if (d < -40.0) continue;
+    const double e = std::exp(d);
+    s0 += e;
+    s1 += e * d;
+    s2 += e * d * d;
+  }
+  if (!(s0 > 0.0)) return;
+  const double inv_s0 = 1.0 / s0;
+  const double mu_d = s1 * inv_s0;
+  const float H = static_cast<float>(std::max(0.0, std::log(s0) - mu_d));
+  const float Vent = static_cast<float>(std::max(0.0, s2 * inv_s0 - mu_d * mu_d));
+  const float p1 = static_cast<float>(std::clamp(inv_s0, 0.0, 1.0));
+  const float p2 = std::isfinite(m2)
+                       ? static_cast<float>(std::clamp(std::exp(m2 - m1) * inv_s0, 0.0, 1.0))
+                       : 0.0f;
+  const float margin = std::clamp(p1 - p2, 0.0f, 1.0f);
+  std::uint32_t flags = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 6) |
+                        (in_thinking ? (1u << 5) : 0u);
+  float sel_p = std::numeric_limits<float>::quiet_NaN();
+  if (token_id >= 0 && token_id < vocab_size && std::isfinite(logits[token_id])) {
+    const double ds = static_cast<double>(logits[token_id]) - m1;
+    sel_p = static_cast<float>((ds < -60.0) ? 0.0 : std::clamp(std::exp(ds) * inv_s0, 0.0, 1.0));
+    flags |= (1u << 4);
+  }
+  ext_tap_sink_.emit_logits(phase, token_id, pos, H, p1, margin, Vent, eff_temp, sel_p, flags);
 }
 
 void NemoChonkRuntime::taps_emit_idle(std::int32_t pos) noexcept {

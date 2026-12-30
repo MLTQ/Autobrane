@@ -14,6 +14,7 @@ state_dir: "~/.local/state/autobrane"
 probe_dir: "~/.local/share/autobrane/probes"  # auto-discovers repo ./data/probes/full_human_knowledge_10000.json if absent
 xenobrane_dir: "~/.local/share/autobrane/xenobrane"  # place frontier_xenobrane_10k_256d.xbrn2 here via scripts/fetch-prebaked-branes.sh
 tap_socket: "/tmp/autobrane-taps.sock"
+tap_pub_socket: "/tmp/autobrane-taps-pub.sock"  # Multi-subscriber AF_UNIX SOCK_SEQPACKET unified telemetry stream
 
 hermes:
   enabled: false

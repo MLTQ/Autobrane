@@ -241,15 +241,98 @@ Runtime::~Runtime() {
 
 bool Runtime::has_width(int m) const { return buffers_.count(m) != 0; }
 
+void Runtime::upload_breath_bridge() {
+  const float beta = std::clamp(breath_cfg_.beta, 0.0f, 1.0f);
+  const std::int32_t rank = std::clamp(breath_cfg_.rank, 0, MAX_BREATH_RANK);
+  const std::int32_t mode = (breath_cfg_.mode == 1) ? 1 : 0;
+  const std::int32_t has_gate = (breath_cfg_.has_gate && breath_cfg_.gate_w.size() == HIDDEN) ? 1 : 0;
+  const float gate_b = breath_cfg_.gate_b;
+  const float alpha_id = breath_cfg_.alpha_id;
+  CUDA_CHECK(cudaMemcpyAsync(state_.breath_beta.data, &beta, sizeof(float), cudaMemcpyHostToDevice, stream_));
+  CUDA_CHECK(cudaMemcpyAsync(state_.breath_rank.data, &rank, sizeof(std::int32_t), cudaMemcpyHostToDevice, stream_));
+  CUDA_CHECK(cudaMemcpyAsync(state_.breath_mode.data, &mode, sizeof(std::int32_t), cudaMemcpyHostToDevice, stream_));
+  CUDA_CHECK(cudaMemcpyAsync(state_.breath_has_gate.data, &has_gate, sizeof(std::int32_t), cudaMemcpyHostToDevice, stream_));
+  CUDA_CHECK(cudaMemcpyAsync(state_.breath_gate_b.data, &gate_b, sizeof(float), cudaMemcpyHostToDevice, stream_));
+  CUDA_CHECK(cudaMemcpyAsync(state_.breath_alpha_id.data, &alpha_id, sizeof(float), cudaMemcpyHostToDevice, stream_));
+  if (breath_cfg_.mu_in.size() == HIDDEN) {
+    CUDA_CHECK(cudaMemcpyAsync(state_.breath_mu_in.data, breath_cfg_.mu_in.data(),
+                               std::size_t(HIDDEN) * sizeof(float), cudaMemcpyHostToDevice, stream_));
+  } else {
+    CUDA_CHECK(cudaMemsetAsync(state_.breath_mu_in.data, 0, std::size_t(HIDDEN) * sizeof(float), stream_));
+  }
+  if (breath_cfg_.mu_out.size() == HIDDEN) {
+    CUDA_CHECK(cudaMemcpyAsync(state_.breath_mu_out.data, breath_cfg_.mu_out.data(),
+                               std::size_t(HIDDEN) * sizeof(float), cudaMemcpyHostToDevice, stream_));
+  } else {
+    CUDA_CHECK(cudaMemsetAsync(state_.breath_mu_out.data, 0, std::size_t(HIDDEN) * sizeof(float), stream_));
+  }
+  if (rank > 0 && breath_cfg_.A.size() == std::size_t(rank) * HIDDEN &&
+      breath_cfg_.B_T.size() == std::size_t(rank) * HIDDEN) {
+    CUDA_CHECK(cudaMemcpyAsync(state_.breath_A.data, breath_cfg_.A.data(),
+                               std::size_t(rank) * HIDDEN * sizeof(float), cudaMemcpyHostToDevice, stream_));
+    CUDA_CHECK(cudaMemcpyAsync(state_.breath_B_T.data, breath_cfg_.B_T.data(),
+                               std::size_t(rank) * HIDDEN * sizeof(float), cudaMemcpyHostToDevice, stream_));
+  }
+  if (has_gate) {
+    CUDA_CHECK(cudaMemcpyAsync(state_.breath_gate_w.data, breath_cfg_.gate_w.data(),
+                               std::size_t(HIDDEN) * sizeof(float), cudaMemcpyHostToDevice, stream_));
+  } else {
+    CUDA_CHECK(cudaMemsetAsync(state_.breath_gate_w.data, 0, std::size_t(HIDDEN) * sizeof(float), stream_));
+  }
+}
+
 void Runtime::set_loop_passes(int passes) {
+  set_loop_config(passes, state_.plan.breath_len);
+}
+
+void Runtime::set_loop_breath(const LoopBreathConfig& cfg) {
+  if (cfg.breath_len < 0 || cfg.breath_len > MAX_PASSES) {
+    throw std::invalid_argument("set_loop_breath: breath_len " + std::to_string(cfg.breath_len) +
+                                " outside 0.." + std::to_string(MAX_PASSES));
+  }
+  if (cfg.rank < 0 || cfg.rank > MAX_BREATH_RANK) {
+    throw std::invalid_argument("set_loop_breath: rank " + std::to_string(cfg.rank) +
+                                " outside 0.." + std::to_string(MAX_BREATH_RANK));
+  }
+  if (!cfg.mu_in.empty() && cfg.mu_in.size() != HIDDEN) {
+    throw std::invalid_argument("set_loop_breath: mu_in length must be " + std::to_string(HIDDEN));
+  }
+  if (!cfg.mu_out.empty() && cfg.mu_out.size() != HIDDEN) {
+    throw std::invalid_argument("set_loop_breath: mu_out length must be " + std::to_string(HIDDEN));
+  }
+  if (cfg.rank > 0 && (cfg.A.size() != std::size_t(cfg.rank) * HIDDEN ||
+                       cfg.B_T.size() != std::size_t(cfg.rank) * HIDDEN)) {
+    throw std::invalid_argument("set_loop_breath: A and B_T must have length rank * HIDDEN");
+  }
+  if (cfg.has_gate && cfg.gate_w.size() != HIDDEN) {
+    throw std::invalid_argument("set_loop_breath: gate_w length must be " + std::to_string(HIDDEN));
+  }
+  breath_cfg_ = cfg;
+  breath_cfg_.beta = std::clamp(breath_cfg_.beta, 0.0f, 1.0f);
+  if (breath_cfg_.breath_len != state_.plan.breath_len) {
+    set_loop_config(state_.plan.num_passes, breath_cfg_.breath_len);
+  } else {
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+    upload_breath_bridge();
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+  }
+}
+
+void Runtime::set_loop_config(int passes, int breath_len) {
   if (passes < 1 || passes > MAX_PASSES) {
-    throw std::invalid_argument("set_loop_passes: " + std::to_string(passes) + " outside 1.." +
+    throw std::invalid_argument("set_loop_config: passes " + std::to_string(passes) + " outside 1.." +
                                 std::to_string(MAX_PASSES));
   }
-  if (passes == state_.plan.num_passes) return;
+  if (breath_len < 0 || breath_len > MAX_PASSES) {
+    throw std::invalid_argument("set_loop_config: breath_len " + std::to_string(breath_len) + " outside 0.." +
+                                std::to_string(MAX_PASSES));
+  }
+  if (passes == state_.plan.num_passes && breath_len == state_.plan.breath_len) return;
   CUDA_CHECK(cudaStreamSynchronize(stream_));
-  if (passes <= max_loop_passes_ && !state_.kv_sidecar && !state_.kv_field) {
-    state_.plan = make_loop_plan(passes);
+  breath_cfg_.breath_len = breath_len;
+  if (breath_len == 0 && state_.plan.breath_len == 0 && passes <= max_loop_passes_ && !state_.kv_sidecar &&
+      !state_.kv_field) {
+    state_.plan = make_loop_plan(passes, 0);
     for (auto& [m, b] : buffers_) b.num_passes = passes;
     for (auto& [m, exec] : graphs_) cudaGraphExecDestroy(exec);
     graphs_.clear();
@@ -257,7 +340,7 @@ void Runtime::set_loop_passes(int passes) {
     CUDA_CHECK(cudaStreamSynchronize(stream_));
     return;
   }
-  // Reallocate state, buffers, rollback storage, and decoder cleanly for the new pass count.
+  // Reallocate state, buffers, rollback storage, and decoder cleanly for the new pass/breath plan.
   for (auto& [m, exec] : graphs_) cudaGraphExecDestroy(exec);
   graphs_.clear();
   decoder_.reset();
@@ -266,6 +349,11 @@ void Runtime::set_loop_passes(int passes) {
   state_.kv_field_state.reset();
   auto saved_crown = state_.crown_tori;
   auto saved_lora = state_.lora;
+  // Release old KV/state/rollback storage BEFORE allocating the new state to avoid 2x peak VRAM during switches (e.g. P=12..18).
+  state_.storage.clear();
+  backup_storage_ = DeviceBuffer{};
+  undo_storage_[0] = DeviceBuffer{};
+  undo_storage_[1] = DeviceBuffer{};
 
   options_.loop_passes = passes;
   max_loop_passes_ = passes;
@@ -278,7 +366,8 @@ void Runtime::set_loop_passes(int passes) {
     fcfg.live_cap = std::max(2048, WINDOW + std::min(options_.prefill_chunk, 1024));
   }
   state_ = make_state(options_.max_ctx, options_.kv_fp8, options_.kv_tq4, options_.kv_loopdelta, options_.kv_sidecar,
-                      passes, options_.kv_field, options_.kv_field ? &fcfg : nullptr);
+                      passes, options_.kv_field, options_.kv_field ? &fcfg : nullptr, breath_len);
+  upload_breath_bridge();
   if (options_.kv_field) {
     state_.kv_field_state = std::make_shared<KvField>(fcfg, state_.plan.num_full_visits, stream_);
   }

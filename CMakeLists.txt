@@ -19,7 +19,7 @@ if(NOT DEFINED CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
   endforeach()
 endif()
 
-project(autobrane VERSION 0.2.0 LANGUAGES C CXX CUDA)
+project(autobrane VERSION 0.3.0 LANGUAGES C CXX CUDA)
 
 option(AUTOBRANE_BUILD_TESTS "Build Autobrane unit and oracle tests" ON)
 option(AUTOBRANE_BUILD_APPS  "Build Autobrane executables (serve, ctl, bench, inspect, pack)" ON)

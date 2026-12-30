@@ -16,6 +16,7 @@
 #include "kernels/moe/moe.h"
 #include "kernels/ple/ple.h"
 #include "model/loop_weights.h"
+#include "model/lora.h"
 #include "model/vision_encoder.h"
 #include "qwunner/config.h"
 #include "qwunner/generator.h"
@@ -301,6 +302,7 @@ struct Weights {
   DFlashWeights dflash;
   DmtpWeights dmtp;
   LoopAdapterWeights loop_adapter;
+  LoraInfo merged_lora_info;
   std::unique_ptr<VisionEncoder> vision;
 
   const PleLayerWeights* find_ple(std::int32_t layer) const noexcept {

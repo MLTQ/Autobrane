@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.2.0)'
+        description: 'Release tag to build and publish (e.g. v0.3.0)'
         required: true
         type: string
 
@@ -203,9 +203,9 @@ jobs:
           Native C++20/CUDA multi-model inference engine and Qt6 Mechanistic Interpretability Studio.
 
           ### Highlights in ${TAG}
-          - **Continuous Brane Smoothing & Live Anti-Aliasing:** Zero-lag 60 FPS live streaming with 1-frame burst anti-aliasing (eliminates 200 tok/s aliasing strobes), crisp live micro-smoothing, Catmull-Rom spherical spline playback, pop-free cached Native SAE cross-fading, Thick Brane / Xenobrane deformation smoothing, and a tunable **Smooth** Optics slider.
-          - **Mechanistic Interpretability Observatories:** Native Top-K SAE packs & exact decoder steering, Whole-Field Concept Scan & Click-to-Mine (Super SelfIE), Thick Brane Bipolar OOB Observatory, 3D Live Mapper-Reeb Topology, Individual Concept Space Viewer, Attractor Phase Portrait & Poincaré Hyperbolic Disk, Operational Sheafbrane Mating Honesty & Tear Quivers, and Control-Brane Flow Fields.
-          - **Choir & Daughter Backends + Daylight/Obsidian Studio:** Renamed Choir 9-Muse Toroid stack, Daughter (EIM-1) backend, Daylight Matte Stone & Obsidian Dark wireframe themes, and Loom chain flight import.
+          - **Unified Binary Telemetry Tap (v1):** Self-describing, versioned read-only telemetry contract over multi-subscriber \`AF_UNIX SOCK_SEQPACKET\` (\`/tmp/autobrane-taps-pub.sock\`) alongside Studio's \`SOCK_DGRAM\` socket. Adds \`IMET\` stream-start / on-connect metadata (\`model_id\`, \`num_layers\`, \`hidden_dim\`, \`vocab_size\`, \`tap_layers[]\`), per-token \`ILOG\` logit uncertainty scalars (\`entropy_nats\`, \`top1_prob\`, \`top2_margin\`, \`varentropy\`, \`eff_temp\`, \`selected_prob\`) across all 8 backends, automatic optional 256D \`IXPK\` (\`W_PK\`) projections when a Xenobrane basis is attached, Inkling bridged onto the shared \`TapStreamer\`, reserved optional \`IATN\` attention-band masses, public header (\`include/autobrane/tap_protocol.h\`), spec (\`docs/unified_tap_protocol.md\`), and zero-dependency Python subscriber (\`scripts/tap_subscribe.py\`).
+          - **Macro-Breath Looped Inference (Inkling-2):** 3–18× Macro-Breath looped decoder with rank-256 GPU Procrustes + Halpern/Mann bridges (\`breath_bridge.cu\`), \`autobrane-ctl loop/loop-set/loop-calibrate\`, and live Studio Telemetry Loader controls.
+          - **Native Runtime PEFT LoRA for Qwen 4 & Meta Muse Glimmer 1.5:** Hot-swappable runtime/merge LoRA kernels, unit tests (\`test_qwen4_lora\`, \`test_muse_lora\`), and unified \`/v1/lora/*\` & \`autobrane-ctl lora*\` management across Inkling-2, Qwen 4, and Muse Glimmer 1.5.
 
           ### Assets
           - \`autobrane-studio-${TAG}-linux-x86_64.tar.gz\` — Qt6 Desktop Studio + FHK probes + brane fetcher

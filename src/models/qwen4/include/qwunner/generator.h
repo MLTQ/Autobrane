@@ -115,6 +115,39 @@ struct RuntimeOptions {
 
   // Lifecycle: defer GPU allocation and weight loading until Generator::load() is called (0 B VRAM).
   bool start_unloaded = false;
+
+  // Optional PEFT LoRA adapter (runtime side-branch or load-time GPU merge).
+  std::filesystem::path lora_path;
+  float lora_scale = 1.0f;
+  std::string lora_mode = "runtime";   // "runtime" | "merge"
+  std::string lora_dtype = "auto";     // "auto" | "fp8" | "bf16"
+};
+
+struct LoraLoadRequest {
+  std::filesystem::path path;  // Empty => unload / clear runtime LoRA
+  float scale = 1.0f;
+  std::string mode = "runtime";  // "runtime" | "merge"
+  std::string dtype = "auto";    // "auto" | "fp8" | "bf16"
+};
+
+struct LoraStateInfo {
+  bool loaded = false;
+  bool active = false;
+  std::string path;
+  std::string name;
+  std::string base_model;
+  std::string mode = "runtime";
+  std::string dtype = "auto";
+  int rank = 0;
+  float alpha = 0.0f;
+  float peft_scaling = 1.0f;
+  float scale = 1.0f;
+  int num_attn_adapters = 0;
+  int num_moe_adapters = 0;
+  std::size_t vram_bytes = 0;
+  double load_ms = 0.0;
+  bool live_scale_supported = false;
+  std::string error;
 };
 
 struct VisionImageInput {
@@ -347,9 +380,19 @@ struct ExternalTapSink {
                      std::int32_t token_id, std::int32_t pos, std::uint16_t spec_accepted,
                      std::uint16_t spec_width, std::uint32_t meta_packed)>
       emit_device_bf16;
+  std::function<void(const void* xeno_dev, std::int32_t num_layers, void* stream,
+                     std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                     std::uint16_t spec_accepted, std::uint16_t spec_width,
+                     std::uint32_t meta_packed)>
+      emit_xeno_device_bf16;
   std::function<void(std::uint16_t phase, std::int32_t pos,
                      std::span<const std::int32_t> tokens)>
       emit_tokens;
+  std::function<void(std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                     float entropy_nats, float top1_prob, float top2_margin,
+                     float varentropy, float eff_temp, float selected_prob,
+                     std::uint32_t flags)>
+      emit_logits;
   std::function<void(std::int32_t pos)> emit_idle;
   std::function<void(bool)> set_suppressed;
   std::function<bool()> is_suppressed;
@@ -468,6 +511,16 @@ class Generator {
   virtual void clear_loop_gate() = 0;
   virtual LoopStats loop_stats() const = 0;
   virtual PrefixCacheStats prefix_cache_stats() const { return {}; }
+
+  // Live PEFT LoRA adapter management (runtime hot-swap + live scale slider without graph recapture).
+  virtual LoraStateInfo set_lora(const LoraLoadRequest& /*req*/) {
+    throw std::runtime_error("LoRA not supported by this generator");
+  }
+  virtual LoraStateInfo set_lora_scale(float /*scale*/) {
+    throw std::runtime_error("LoRA not supported by this generator");
+  }
+  virtual LoraStateInfo clear_lora() { return {}; }
+  virtual LoraStateInfo get_lora() const { return {}; }
 
   // Autobrane integration hooks (external TapStreamer forwarding, telemetry, GPU lm_head/JVP).
   virtual void set_external_tap_sink(const ExternalTapSink* sink) { (void)sink; }

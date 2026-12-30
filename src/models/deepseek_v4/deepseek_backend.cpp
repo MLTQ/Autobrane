@@ -1538,6 +1538,20 @@ class DeepSeekV4Backend final : public ModelBackend {
                             std::span<const std::int32_t> tokens) {
       ts->emit_tokens(static_cast<TapPhase>(phase), pos, tokens);
     };
+    sink.emit_logits = [ts](std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                            float entropy_nats, float top1_prob, float top2_margin,
+                            float varentropy, float eff_temp, float selected_prob,
+                            std::uint32_t flags) {
+      TapLogitStats st;
+      st.entropy_nats = entropy_nats;
+      st.top1_prob = top1_prob;
+      st.top2_margin = top2_margin;
+      st.varentropy = varentropy;
+      st.eff_temp = eff_temp;
+      st.selected_prob = selected_prob;
+      st.flags = flags;
+      ts->emit_logits(static_cast<TapPhase>(phase), token_id, pos, st);
+    };
     sink.emit_idle = [ts](std::int32_t pos) { ts->emit_idle(pos); };
     facade_.set_external_tap_sink(&sink);
   }

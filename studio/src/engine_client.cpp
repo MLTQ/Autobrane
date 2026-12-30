@@ -2007,22 +2007,95 @@ void EngineClient::updateModelConfig(const QString &modelId, const QVariantMap &
 
 void EngineClient::setLoopPasses(const QString &modelId, int passes) {
     if (modelId.isEmpty() || passes <= 0) return;
-    QJsonObject body{{QStringLiteral("model"), modelId}, {QStringLiteral("loop_passes"), passes}};
-    QNetworkReply *reply = m_net.post(makeJsonRequest(QStringLiteral("/v1/loop")),
-                                      QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, passes] {
+    setLoopConfig(modelId, QVariantMap{{QStringLiteral("loop_passes"), passes}});
+}
+
+void EngineClient::setLoopConfig(const QString &modelId, const QVariantMap &patch) {
+    if (modelId.isEmpty() || patch.isEmpty()) return;
+    QJsonObject body = QJsonObject::fromVariantMap(patch);
+    body.insert(QStringLiteral("model"), modelId);
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loop"));
+    req.setTransferTimeout(60000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
         reply->deleteLater();
         const auto doc = QJsonDocument::fromJson(reply->readAll());
-        if (reply->error() == QNetworkReply::NoError &&
-            doc.object().value(QStringLiteral("ok")).toBool(false)) {
-            const bool live = doc.object().value(QStringLiteral("applied_live")).toBool(false);
-            emit toast(tr("Loop depth set to %1× on %2%3")
-                           .arg(passes)
-                           .arg(modelId)
-                           .arg(live ? tr(" (live)") : tr(" (saved)")),
-                       false);
-            pollStatus();
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit toast(tr("Loop update failed on %1: %2").arg(modelId, err), true);
+            return;
         }
+        const int passes = obj.value(QStringLiteral("loop_passes")).toInt(3);
+        const int bl = obj.value(QStringLiteral("breath_len")).toInt(0);
+        const double beta = obj.value(QStringLiteral("breath_beta")).toDouble(0.0);
+        const int rank = obj.value(QStringLiteral("breath_rank")).toInt(0);
+        const bool live = obj.value(QStringLiteral("applied_live")).toBool(false) ||
+                          obj.value(QStringLiteral("breath_applied_live")).toBool(false);
+        const QString suffix = live ? tr(" (live)") : tr(" (saved)");
+        if (bl > 0) {
+            emit toast(tr("Macro-Breath %1× (×%2, β=%3, r=%4) on %5%6")
+                           .arg(passes)
+                           .arg(bl)
+                           .arg(beta, 0, 'f', 2)
+                           .arg(rank)
+                           .arg(modelId, suffix),
+                       false);
+        } else {
+            emit toast(tr("Loop depth set to %1× on %2%3").arg(passes).arg(modelId, suffix), false);
+        }
+        emit loopBreathChanged();
+        pollStatus();
+        pollHardware();
+    });
+}
+
+void EngineClient::calibrateLoopBreath(const QString &modelId, int targetPasses, double beta,
+                                       int rank, bool saveConfig) {
+    if (modelId.isEmpty() || m_loopBreathBusy) return;
+    m_loopBreathBusy = true;
+    emit loopBreathChanged();
+
+    QJsonObject body{
+        {QStringLiteral("model"), modelId},
+        {QStringLiteral("loop_passes"), targetPasses},
+        {QStringLiteral("breath_len"), 3},
+        {QStringLiteral("breath_beta"), beta},
+        {QStringLiteral("breath_mode"), 0},
+        {QStringLiteral("breath_alpha_id"), 0.0},
+        {QStringLiteral("rank"), rank},
+        {QStringLiteral("apply"), true},
+        {QStringLiteral("save_config"), saveConfig},
+    };
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/loop/calibrate"));
+    req.setTransferTimeout(240000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_loopBreathBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const auto obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            emit loopBreathChanged();
+            emit toast(tr("Breath calibration failed on %1: %2").arg(modelId, err), true);
+            return;
+        }
+        m_lastBreathCalib = obj.toVariantMap();
+        emit loopBreathChanged();
+        const double rawDeg = obj.value(QStringLiteral("phase_angle_deg")).toDouble(0.0);
+        const double alignedDeg = obj.value(QStringLiteral("aligned_angle_deg")).toDouble(0.0);
+        const int ntok = obj.value(QStringLiteral("n_tokens")).toInt(0);
+        const double secs = obj.value(QStringLiteral("elapsed_s")).toDouble(0.0);
+        emit toast(tr("Calibrated %1 bridge (%2 tok, %3° → %4°) in %5s")
+                       .arg(modelId)
+                       .arg(ntok)
+                       .arg(rawDeg, 0, 'f', 1)
+                       .arg(alignedDeg, 0, 'f', 1)
+                       .arg(secs, 0, 'f', 1),
+                   false);
+        pollStatus();
+        pollHardware();
     });
 }
 

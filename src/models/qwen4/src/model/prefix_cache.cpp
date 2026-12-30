@@ -435,7 +435,15 @@ void PrefixRingCache::compute_layout_and_seed(const ModelConfig& cfg, const Mode
   dk.loop_end = state.loop_end;
   dk.has_dflash = (state.dflash_k_ring.empty() ? 0 : 1) |
                   (state.has_dmtp_state() ? (state.dmtp_fp8 ? 6 : 2) : 0);
-  domain_seed_ = blake3_hash(&dk, sizeof(dk));
+  base_domain_seed_ = blake3_hash(&dk, sizeof(dk));
+  if (variant_tag_.empty()) {
+    domain_seed_ = base_domain_seed_;
+  } else {
+    std::vector<std::uint8_t> buf(base_domain_seed_.size() + variant_tag_.size());
+    std::memcpy(buf.data(), base_domain_seed_.data(), base_domain_seed_.size());
+    std::memcpy(buf.data() + base_domain_seed_.size(), variant_tag_.data(), variant_tag_.size());
+    domain_seed_ = blake3_hash(buf.data(), buf.size());
+  }
 
   const std::size_t raw_kv =
       state.sidecar
@@ -459,6 +467,21 @@ void PrefixRingCache::compute_layout_and_seed(const ModelConfig& cfg, const Mode
   }
   snap_slot_bytes_ = align64(gdn_bytes_ + ple_conv_bytes_ + qsa_ephem_bytes_ + dflash_bytes_);
   layout_ready_ = (snap_slot_bytes_ > 0);
+}
+
+void PrefixRingCache::set_variant_tag(std::string_view tag) {
+  if (variant_tag_ == tag) return;
+  flush_async();
+  variant_tag_.assign(tag.begin(), tag.end());
+  if (!layout_ready_) return;
+  if (variant_tag_.empty()) {
+    domain_seed_ = base_domain_seed_;
+  } else {
+    std::vector<std::uint8_t> buf(base_domain_seed_.size() + variant_tag_.size());
+    std::memcpy(buf.data(), base_domain_seed_.data(), base_domain_seed_.size());
+    std::memcpy(buf.data() + base_domain_seed_.size(), variant_tag_.data(), variant_tag_.size());
+    domain_seed_ = blake3_hash(buf.data(), buf.size());
+  }
 }
 
 void PrefixRingCache::init(const ModelConfig& cfg, const ModelState& state, KvFormat kv_fmt,

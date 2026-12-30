@@ -117,9 +117,45 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
                    ForwardWorkspace& ws, cublasHandle_t cublas, cudaStream_t stream,
                    const void* deferred_attn_y = nullptr, bool deferred_attn_f32 = false,
                    const float* steer_vec = nullptr, const float* steer_scale_dev = nullptr,
-                   bool capture_last_moe_act = false, const AuxStreamCtx* aux = nullptr) {
+                   bool capture_last_moe_act = false, const AuxStreamCtx* aux = nullptr,
+                   int layer_idx = -1) {
   run_gr_write_and_read(cfg, lw.mlp_gr, X_dev, deferred_attn_y, deferred_attn_f32, T,
                         /*with_inject=*/true, ws, cublas, stream);
+
+  LoraRuntime* lora = (ws.lora != nullptr && ws.lora->valid_layer(layer_idx)) ? ws.lora : nullptr;
+
+  auto run_shared_expert = [&](cublasHandle_t sh_cublas, void* sh_dequant, std::size_t sh_dq_bytes,
+                               bool use_aux_lora, cudaStream_t sh_stream) {
+    if (lora != nullptr && lora->layer(layer_idx).has_shared_gate_up()) {
+      linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate_up.view,
+                     ws.mlp_gate_up.p, false, sh_cublas, sh_dequant, sh_dq_bytes, sh_stream);
+      lora->apply_shared_gate_up(layer_idx, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                 static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p), cfg.shared_inter,
+                                 use_aux_lora, sh_stream);
+      swiglu_packed(static_cast<const __nv_bfloat16*>(ws.mlp_gate_up.p), T, cfg.shared_inter,
+                    static_cast<__nv_bfloat16*>(ws.mlp_act.p), sh_stream);
+    } else {
+      linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
+                            lw.moe.shared_gate_up.view,
+                            static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
+                            static_cast<__nv_bfloat16*>(ws.mlp_act.p), sh_cublas, sh_dequant,
+                            sh_dq_bytes, sh_stream);
+    }
+    linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T, lw.moe.shared_down_proj.view,
+                   ws.shared_out.p, false, sh_cublas, sh_dequant, sh_dq_bytes, sh_stream);
+    if (lora != nullptr) {
+      lora->apply_shared_down(layer_idx, static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
+                              static_cast<__nv_bfloat16*>(ws.shared_out.p), cfg.hidden,
+                              use_aux_lora, sh_stream);
+    }
+    linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate.view,
+                   ws.shared_gate_l.p, true, sh_cublas, sh_dequant, sh_dq_bytes, sh_stream);
+    if (lora != nullptr) {
+      lora->apply_shared_expert_gate(layer_idx, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                     static_cast<float*>(ws.shared_gate_l.p), use_aux_lora,
+                                     sh_stream);
+    }
+  };
 
   if (lw.is_moe) {
     const bool overlap_shared =
@@ -127,21 +163,17 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
          ws.aux_dequant_ws.p != nullptr);
     if (overlap_shared) {
       aux_fork(aux, stream);
-      linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
-                            lw.moe.shared_gate_up.view,
-                            static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
-                            static_cast<__nv_bfloat16*>(ws.mlp_act.p), aux->cublas,
-                            ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes, aux->stream);
-      linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
-                     lw.moe.shared_down_proj.view, ws.shared_out.p, false, aux->cublas,
-                     ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes, aux->stream);
-      linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate.view,
-                     ws.shared_gate_l.p, true, aux->cublas, ws.aux_dequant_ws.p,
-                     ws.aux_dequant_ws.bytes, aux->stream);
+      run_shared_expert(aux->cublas, ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes,
+                        /*use_aux_lora=*/true, aux->stream);
     }
 
     linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.router.view,
                    ws.moe_logits.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+    if (lora != nullptr) {
+      lora->apply_moe_router(layer_idx, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                             static_cast<float*>(ws.moe_logits.p), cfg.num_experts,
+                             /*use_aux_lora=*/false, stream);
+    }
     moe_route_softmax(static_cast<const float*>(ws.moe_logits.p), cfg.num_experts, T,
                       cfg.num_experts, cfg.top_k, cfg.norm_topk_prob,
                       static_cast<std::int32_t*>(ws.moe_idx.p),
@@ -173,17 +205,8 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
         if (overlap_shared) {
           aux_join(aux, stream);
         } else {
-          linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
-                                lw.moe.shared_gate_up.view,
-                                static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
-                                static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
-                                ws.dequant_ws.bytes, stream);
-          linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
-                         lw.moe.shared_down_proj.view, ws.shared_out.p, false, cublas,
-                         ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
-          linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate.view,
-                         ws.shared_gate_l.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
-                         stream);
+          run_shared_expert(cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
+                            /*use_aux_lora=*/false, stream);
         }
         moe_down_combine(static_cast<const __nv_bfloat16*>(ws.moe_act.p),
                          static_cast<const std::int32_t*>(ws.moe_idx.p),
@@ -203,17 +226,8 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
       if (overlap_shared) {
         aux_join(aux, stream);
       } else {
-        linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.shared_inter,
-                              lw.moe.shared_gate_up.view,
-                              static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
-                              static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
-                              ws.dequant_ws.bytes, stream);
-        linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
-                       lw.moe.shared_down_proj.view, ws.shared_out.p, false, cublas,
-                       ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
-        linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.moe.shared_gate.view,
-                       ws.shared_gate_l.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
-                       stream);
+        run_shared_expert(cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
+                          /*use_aux_lora=*/false, stream);
       }
       shared_expert_add(static_cast<float*>(ws.ffn_y.p),
                         static_cast<const __nv_bfloat16*>(ws.shared_out.p),
@@ -223,12 +237,28 @@ void run_ffn_layer(const ModelConfig& cfg, const LayerWeights& lw, float* X_dev,
                    ws.ffn_y.p, /*y_f32=*/true, steer_vec, steer_scale_dev, T, cfg.hidden,
                    cfg.streams, stream);
   } else {
-    linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.dense_inter,
-                          lw.dense_mlp.gate_up.view, static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
-                          static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
-                          ws.dequant_ws.bytes, stream);
+    if (lora != nullptr && lora->layer(layer_idx).has_dense_gate_up()) {
+      linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.dense_mlp.gate_up.view,
+                     ws.mlp_gate_up.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+      lora->apply_dense_gate_up(layer_idx, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p), cfg.dense_inter,
+                                /*use_aux_lora=*/false, stream);
+      swiglu_packed(static_cast<const __nv_bfloat16*>(ws.mlp_gate_up.p), T, cfg.dense_inter,
+                    static_cast<__nv_bfloat16*>(ws.mlp_act.p), stream);
+    } else {
+      linear_gate_up_swiglu(static_cast<const __nv_bfloat16*>(ws.mix.p), T, cfg.dense_inter,
+                            lw.dense_mlp.gate_up.view,
+                            static_cast<__nv_bfloat16*>(ws.mlp_gate_up.p),
+                            static_cast<__nv_bfloat16*>(ws.mlp_act.p), cublas, ws.dequant_ws.p,
+                            ws.dequant_ws.bytes, stream);
+    }
     linear_forward(static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T, lw.dense_mlp.down_proj.view,
                    ws.ffn_y.p, true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+    if (lora != nullptr) {
+      lora->apply_dense_down(layer_idx, static_cast<const __nv_bfloat16*>(ws.mlp_act.p), T,
+                             static_cast<float*>(ws.ffn_y.p), cfg.hidden,
+                             /*use_aux_lora=*/false, stream);
+    }
     gr_write_steer(X_dev, cfg.has_gr() ? static_cast<const float*>(ws.gr_inj.p) : nullptr,
                    ws.ffn_y.p, /*y_f32=*/true, steer_vec, steer_scale_dev, T, cfg.hidden,
                    cfg.streams, stream);
@@ -367,12 +397,26 @@ void run_layer_pre_qsa_kv(const Weights& w, ModelState& state, ForwardWorkspace&
         linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.gdn.ab.view, ws.gdn_ab.p,
                        true, aux->cublas, ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes,
                        aux->stream);
+        if (ws.lora != nullptr) {
+          ws.lora->apply_gdn_ab(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<float*>(ws.gdn_ab.p), cfg.gdn_v_heads, true,
+                                aux->stream);
+        }
       }
       linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.gdn.qkvz.view, ws.gdn_qkvz.p,
                      false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+      if (ws.lora != nullptr) {
+        ws.lora->apply_gdn_qkvz(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<__nv_bfloat16*>(ws.gdn_qkvz.p),
+                                cfg.gdn_conv_channels(), cfg.gdn_qkvz_rows(), false, stream);
+      }
       if (!use_aux) {
         linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.gdn.ab.view, ws.gdn_ab.p,
                        true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+        if (ws.lora != nullptr) {
+          ws.lora->apply_gdn_ab(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<float*>(ws.gdn_ab.p), cfg.gdn_v_heads, false, stream);
+        }
       }
       __nv_bfloat16* conv_out_dst =
           record_replay ? replay_conv_base : static_cast<__nv_bfloat16*>(ws.gdn_conv_out.p);
@@ -392,18 +436,32 @@ void run_layer_pre_qsa_kv(const Weights& w, ModelState& state, ForwardWorkspace&
       // Prefill path (T > 8): overlap gdn.ab + gdn_gating on aux_stream behind gdn_conv_silu (T > 64)!
       linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.gdn.qkvz.view, ws.gdn_qkvz.p,
                      false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+      if (ws.lora != nullptr) {
+        ws.lora->apply_gdn_qkvz(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<__nv_bfloat16*>(ws.gdn_qkvz.p),
+                                cfg.gdn_conv_channels(), cfg.gdn_qkvz_rows(), false, stream);
+      }
       const bool overlap_prefill_ab = use_aux && (T > 64);
       if (overlap_prefill_ab) {
         aux_fork(aux, stream);
         linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.gdn.ab.view, ws.gdn_ab.p,
                        true, aux->cublas, ws.aux_dequant_ws.p, ws.aux_dequant_ws.bytes,
                        aux->stream);
+        if (ws.lora != nullptr) {
+          ws.lora->apply_gdn_ab(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<float*>(ws.gdn_ab.p), cfg.gdn_v_heads, true,
+                                aux->stream);
+        }
         gdn_gating(static_cast<const float*>(ws.gdn_ab.p), static_cast<const float*>(lw.gdn.A_log.p),
                    static_cast<const float*>(lw.gdn.dt_bias.p), static_cast<float*>(ws.gdn_g.p),
                    static_cast<float*>(ws.gdn_beta.p), cfg.gdn_v_heads, T, aux->stream);
       } else {
         linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.gdn.ab.view, ws.gdn_ab.p,
                        true, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+        if (ws.lora != nullptr) {
+          ws.lora->apply_gdn_ab(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                static_cast<float*>(ws.gdn_ab.p), cfg.gdn_v_heads, false, stream);
+        }
         gdn_gating(static_cast<const float*>(ws.gdn_ab.p), static_cast<const float*>(lw.gdn.A_log.p),
                    static_cast<const float*>(lw.gdn.dt_bias.p), static_cast<float*>(ws.gdn_g.p),
                    static_cast<float*>(ws.gdn_beta.p), cfg.gdn_v_heads, T, stream);
@@ -425,9 +483,18 @@ void run_layer_pre_qsa_kv(const Weights& w, ModelState& state, ForwardWorkspace&
                  static_cast<__nv_bfloat16*>(ws.gdn_normed.p), gdn_g, T, cfg.rms_eps, stream);
     linear_forward(static_cast<const __nv_bfloat16*>(ws.gdn_normed.p), T, lw.gdn.out_proj.view,
                    ws.attn_y.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+    if (ws.lora != nullptr) {
+      ws.lora->apply_gdn_out(l, static_cast<const __nv_bfloat16*>(ws.gdn_normed.p), T,
+                             static_cast<__nv_bfloat16*>(ws.attn_y.p), cfg.hidden, false, stream);
+    }
   } else if (state.sidecar || state.slab) {
     linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.qkv.view, ws.qsa_qkv.p,
                    false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+    if (ws.lora != nullptr) {
+      ws.lora->apply_qsa_qkv(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                             static_cast<__nv_bfloat16*>(ws.qsa_qkv.p), cfg.qsa_q_proj_rows(),
+                             cfg.qsa_kv_dim(), cfg.qsa_qkv_rows(), false, stream);
+    }
     qsa_qk_norm_rope(static_cast<const __nv_bfloat16*>(ws.qsa_qkv.p),
                      static_cast<const float*>(lw.qsa.q_norm.p),
                      static_cast<const float*>(lw.qsa.k_norm.p),
@@ -438,6 +505,11 @@ void run_layer_pre_qsa_kv(const Weights& w, ModelState& state, ForwardWorkspace&
     if (cfg.has_qsa_indexer() && lw.qsa.idx_qk_proj.view.data != nullptr) {
       linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.idx_qk_proj.view,
                      ws.idx_qk.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+      if (ws.lora != nullptr) {
+        ws.lora->apply_qsa_idx_qk(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                  static_cast<__nv_bfloat16*>(ws.idx_qk.p), cfg.indexer_rows(),
+                                  false, stream);
+      }
     }
   }
 }
@@ -499,6 +571,10 @@ void run_qsa_post_kv(const Weights& w, ModelState& state, ForwardWorkspace& ws, 
                 ws.qsa_attn_ws.bytes, first_pos);
   linear_forward(static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T, lw.qsa.o_proj.view,
                  ws.attn_y.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+  if (ws.lora != nullptr) {
+    ws.lora->apply_qsa_o(l, static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T,
+                         static_cast<__nv_bfloat16*>(ws.attn_y.p), cfg.hidden, false, stream);
+  }
 }
 
 // FFN + optional neuron lens capture + loop routing tracker + 4-stage depth taps (CUDA-graph safe when capture_neurons==false).
@@ -550,7 +626,7 @@ void run_layer_ffn_and_taps(const Weights& w, ModelState& state, ForwardWorkspac
 
   run_ffn_layer(cfg, lw, static_cast<float*>(ws.X.p), T, ws, cublas, stream, ws.attn_y.p,
                 /*deferred_attn_f32=*/false, steer_vec_l, steer_scale_l, capture_this_neuron_layer,
-                aux);
+                aux, l);
 
   // CUDA-graph-capturable per-token orthogonal directional ablation (negative Xenobrane sculpt
   // pins): instant GPU no-op when ablate_layer_mask_dev[l] == 0.
@@ -1396,6 +1472,17 @@ class QwunnerGenerator final : public Generator {
       prefix_cache_.enable_disk_cache(opt_.kv_cache_dir, disk_budget, weights_.cfg, state_,
                                       state_.kv_format);
     }
+    if (!opt_.lora_path.empty() && opt_.lora_mode != "merge") {
+      LoraControl lc;
+      lc.path = opt_.lora_path;
+      lc.scale = opt_.lora_scale;
+      lc.mode = LoraMode::Runtime;
+      lc.storage = (opt_.lora_dtype == "fp8") ? LoraStorage::FP8
+                   : (opt_.lora_dtype == "bf16" ? LoraStorage::BF16 : LoraStorage::Auto);
+      lora_ = std::make_unique<LoraRuntime>(weights_.cfg, lc, opt_.prefill_chunk, stream_);
+      ws_.lora = lora_.get();
+    }
+    update_lora_prefix_tag();
     neuron_lens_enabled_ = opt_.neuron_lens || !opt_.rs_lens_path.empty();
     if (!opt_.rs_lens_path.empty()) {
       rs_lens_.load(opt_.rs_lens_path, weights_.cfg.layers, weights_.cfg.hidden);
@@ -2134,22 +2221,36 @@ class QwunnerGenerator final : public Generator {
     float last_eff_temp = std::max(0.0f, sampling.temperature);
     float last_rep_boost = 0.0f;
     bool last_eff_in_think = in_thinking;
+    float last_logit_stats[4] = {0.f, 0.f, 0.f, 0.f};
+    bool has_last_logit_stats = false;
+    const auto want_logit_taps = [&]() noexcept -> bool {
+      return has_ext_tap_sink_ && static_cast<bool>(ext_tap_sink_.emit_logits) && !suppress_taps_;
+    };
 
     auto sample_from_slot = [&](int slot_idx) -> std::int32_t {
       float* l_dev = static_cast<float*>(ws_.logits.p) +
                      static_cast<std::int64_t>(slot_idx) * weights_.cfg.vocab;
       if (!sampling.forced.empty()) {
+        has_last_logit_stats = false;
         const auto idx = static_cast<std::size_t>(generated.size());
         return idx < sampling.forced.size() ? sampling.forced[idx] : -1;
       }
+      const bool capture_stats = want_logit_taps();
       if (fast_greedy) {
         std::int32_t tok = 0;
         argmax_f32(l_dev, weights_.cfg.vocab, static_cast<std::int32_t*>(ws_.argmax_out.p), stream_);
+        if (capture_stats) {
+          gpu_logit_stats_f32(l_dev, 1, weights_.cfg.vocab, ws_.sampler_scratch.p,
+                              static_cast<float*>(ws_.logit_stats_out.p), stream_);
+          CUDA_CHECK(cudaMemcpyAsync(last_logit_stats, ws_.logit_stats_out.p, 16,
+                                     cudaMemcpyDeviceToHost, stream_));
+        }
         CUDA_CHECK(cudaMemcpyAsync(&tok, ws_.argmax_out.p, 4, cudaMemcpyDeviceToHost, stream_));
         CUDA_CHECK(cudaStreamSynchronize(stream_));
         last_eff_temp = 0.0f;
         last_rep_boost = 0.0f;
         last_eff_in_think = in_thinking;
+        has_last_logit_stats = capture_stats;
         return tok;
       }
       const float rb = compute_rep_boost(in_thinking, nullptr, 0);
@@ -2170,15 +2271,21 @@ class QwunnerGenerator final : public Generator {
           static_cast<std::int32_t*>(ws_.argmax_out.p),
           static_cast<std::int32_t*>(ws_.accepted_out.p),
           static_cast<float*>(ws_.eff_temp_out.p), stream_,
-          sampling.spec_relaxed_tau, sampling.spec_relaxed_entropy);
+          sampling.spec_relaxed_tau, sampling.spec_relaxed_entropy,
+          capture_stats ? static_cast<float*>(ws_.logit_stats_out.p) : nullptr);
       std::int32_t tok = 0;
       float eff_t = rs.t_base;
       CUDA_CHECK(cudaMemcpyAsync(&tok, ws_.argmax_out.p, 4, cudaMemcpyDeviceToHost, stream_));
       CUDA_CHECK(cudaMemcpyAsync(&eff_t, ws_.eff_temp_out.p, 4, cudaMemcpyDeviceToHost, stream_));
+      if (capture_stats) {
+        CUDA_CHECK(cudaMemcpyAsync(last_logit_stats, ws_.logit_stats_out.p, 16,
+                                   cudaMemcpyDeviceToHost, stream_));
+      }
       CUDA_CHECK(cudaStreamSynchronize(stream_));
       last_eff_temp = eff_t;
       last_rep_boost = rb;
       last_eff_in_think = in_thinking;
+      has_last_logit_stats = capture_stats;
       return tok;
     };
 
@@ -2221,6 +2328,11 @@ class QwunnerGenerator final : public Generator {
         emit_tap_tokens(TapPhase::Decode, state_.pos, std::span<const std::int32_t>(&tok, 1));
         emit_tap_device(TapPhase::Decode, tok, state_.pos, 0, 0,
                         pack_tap_thermal(last_eff_temp, last_eff_in_think, last_rep_boost));
+        if (has_last_logit_stats) {
+          emit_tap_logits(TapPhase::Decode, tok, state_.pos, last_logit_stats[0],
+                          last_logit_stats[1], last_logit_stats[2], last_logit_stats[3],
+                          last_eff_temp, last_eff_in_think);
+        }
         if (sampling.max_think_tokens > 0 && in_thinking &&
             think_tokens >= sampling.max_think_tokens && sampling.close_think_id >= 0) {
           forced_next_tok = sampling.close_think_id;
@@ -2361,11 +2473,21 @@ class QwunnerGenerator final : public Generator {
         std::int32_t target_toks[8] = {};
         std::int32_t acc_flags[8] = {};
         float row_eff_t[8] = {};
+        float row_stats4[8 * 4] = {};
+        const bool capture_spec_stats = want_logit_taps();
         RowThermalSpec row_specs[8];
         if (fast_greedy) {
           // Single-launch batched GPU argmax across all T_ver slots with ONE host sync!
           argmax_f32_batch(static_cast<const float*>(ws_.logits.p), T_ver, weights_.cfg.vocab,
                            static_cast<std::int32_t*>(ws_.argmax_out.p), stream_);
+          if (capture_spec_stats) {
+            gpu_logit_stats_f32(static_cast<const float*>(ws_.logits.p), T_ver, weights_.cfg.vocab,
+                                ws_.sampler_scratch.p, static_cast<float*>(ws_.logit_stats_out.p),
+                                stream_);
+            CUDA_CHECK(cudaMemcpyAsync(row_stats4, ws_.logit_stats_out.p,
+                                       static_cast<std::size_t>(T_ver) * 16,
+                                       cudaMemcpyDeviceToHost, stream_));
+          }
           for (int i = 0; i < T_ver; ++i) {
             row_specs[i] = RowThermalSpec{0.f, 0.f, 0.f, 0.f, 0.f, in_thinking ? 1 : 0};
           }
@@ -2410,7 +2532,8 @@ class QwunnerGenerator final : public Generator {
               static_cast<std::int32_t*>(ws_.argmax_out.p),
               static_cast<std::int32_t*>(ws_.accepted_out.p),
               static_cast<float*>(ws_.eff_temp_out.p), stream_,
-              sampling.spec_relaxed_tau, sampling.spec_relaxed_entropy);
+              sampling.spec_relaxed_tau, sampling.spec_relaxed_entropy,
+              capture_spec_stats ? static_cast<float*>(ws_.logit_stats_out.p) : nullptr);
           CUDA_CHECK(cudaMemcpyAsync(target_toks, ws_.argmax_out.p,
                                      static_cast<std::size_t>(T_ver) * 4,
                                      cudaMemcpyDeviceToHost, stream_));
@@ -2420,6 +2543,11 @@ class QwunnerGenerator final : public Generator {
           CUDA_CHECK(cudaMemcpyAsync(row_eff_t, ws_.eff_temp_out.p,
                                      static_cast<std::size_t>(T_ver) * 4,
                                      cudaMemcpyDeviceToHost, stream_));
+          if (capture_spec_stats) {
+            CUDA_CHECK(cudaMemcpyAsync(row_stats4, ws_.logit_stats_out.p,
+                                       static_cast<std::size_t>(T_ver) * 16,
+                                       cudaMemcpyDeviceToHost, stream_));
+          }
           CUDA_CHECK(cudaStreamSynchronize(stream_));
         }
         const double step_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - rs0).count();
@@ -2492,6 +2620,12 @@ class QwunnerGenerator final : public Generator {
         emit_tap_device(TapPhase::Decode, batch[committed - 1], state_.pos,
                         static_cast<std::uint16_t>(accepted), static_cast<std::uint16_t>(T_ver),
                         pack_tap_thermal(last_eff_temp, last_eff_in_think, last_rep_boost));
+        if (capture_spec_stats) {
+          emit_tap_logits(TapPhase::Decode, batch[committed - 1], state_.pos,
+                          row_stats4[eff_slot * 4 + 0], row_stats4[eff_slot * 4 + 1],
+                          row_stats4[eff_slot * 4 + 2], row_stats4[eff_slot * 4 + 3],
+                          last_eff_temp, last_eff_in_think);
+        }
 
         // Emit accepted draft tokens.
         bool stop_now = false;
@@ -4391,6 +4525,140 @@ class QwunnerGenerator final : public Generator {
 
   PrefixCacheStats prefix_cache_stats() const override { return prefix_cache_.stats(); }
 
+  static LoraStateInfo to_lora_state_info(const LoraInfo& src) {
+    LoraStateInfo out;
+    out.loaded = src.loaded;
+    out.active = src.active;
+    out.path = src.path;
+    out.name = src.name;
+    out.base_model = src.base_model;
+    out.mode = (src.mode == LoraMode::Merge) ? "merge" : "runtime";
+    out.dtype = (src.storage == LoraStorage::FP8)
+                    ? "fp8"
+                    : (src.storage == LoraStorage::BF16 ? "bf16" : "auto");
+    out.rank = src.rank;
+    out.alpha = src.alpha;
+    out.peft_scaling = src.peft_scaling;
+    out.scale = src.scale;
+    out.num_attn_adapters = src.num_attn_adapters;
+    out.num_moe_adapters = src.num_moe_adapters;
+    out.vram_bytes = src.vram_bytes;
+    out.load_ms = src.load_ms;
+    out.live_scale_supported = src.live_scale_supported;
+    out.error = src.error;
+    return out;
+  }
+
+  void reset_all_graphs() {
+    decode_graph_exec_.reset();
+    decode_graph_def_.reset();
+    dflash_graph_exec_.reset();
+    dflash_graph_def_.reset();
+    slab_decode_graphs_.reset();
+    for (int i = 0; i < 9; ++i) {
+      verify_graph_exec_[i].reset();
+      verify_graph_def_[i].reset();
+      slab_verify_graphs_[i].reset();
+    }
+  }
+
+  void update_lora_prefix_tag() {
+    std::string tag;
+    if (weights_.merged_lora_info.loaded && weights_.merged_lora_info.active) {
+      tag = "lora:merge:" + weights_.merged_lora_info.path + ":" +
+            std::to_string(weights_.merged_lora_info.scale);
+    } else if (lora_ && lora_->is_active()) {
+      tag = "lora:rt:" + lora_->info().path + ":" + std::to_string(lora_->scale());
+    }
+    prefix_cache_.set_variant_tag(tag);
+  }
+
+  LoraStateInfo set_lora(const LoraLoadRequest& req) override {
+    if (req.path.empty()) {
+      return clear_lora();
+    }
+    if (weights_.merged_lora_info.loaded) {
+      throw std::runtime_error(
+          "Cannot hot-swap LoRA while a merged LoRA is active; reload Qwen4 instead");
+    }
+    if (req.mode == "merge") {
+      throw std::runtime_error("Merge mode LoRA requires reloading Qwen4 with lora_mode=merge");
+    }
+
+    const LoraStorage req_storage = (req.dtype == "fp8")
+                                        ? LoraStorage::FP8
+                                        : (req.dtype == "bf16" ? LoraStorage::BF16
+                                                               : LoraStorage::Auto);
+    // Fast path: identical adapter & storage already loaded -> live 4-byte scale update (0 recapture).
+    if (lora_ && lora_->info().path == req.path.string() &&
+        lora_->info().storage == req_storage) {
+      return set_lora_scale(req.scale);
+    }
+
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+    if (aux_.stream) CUDA_CHECK(cudaStreamSynchronize(aux_.stream));
+
+    LoraControl lc;
+    lc.path = req.path;
+    lc.scale = req.scale;
+    lc.mode = LoraMode::Runtime;
+    lc.storage = req_storage;
+
+    // Build replacement adapter BEFORE dropping the old one so failed loads leave state intact.
+    auto fresh = std::make_unique<LoraRuntime>(weights_.cfg, lc, opt_.prefill_chunk, stream_);
+    reset_all_graphs();
+    lora_ = std::move(fresh);
+    ws_.lora = lora_.get();
+    opt_.lora_path = req.path;
+    opt_.lora_scale = req.scale;
+    opt_.lora_mode = "runtime";
+    opt_.lora_dtype = req.dtype.empty() ? "auto" : req.dtype;
+    state_.cached_tokens.clear();
+    update_lora_prefix_tag();
+    return to_lora_state_info(lora_->info());
+  }
+
+  LoraStateInfo set_lora_scale(float scale) override {
+    if (weights_.merged_lora_info.loaded) {
+      throw std::runtime_error(
+          "Live LoRA scale slider is unavailable in merge mode; switch to runtime mode or reload");
+    }
+    opt_.lora_scale = scale;
+    if (!lora_) return {};
+    lora_->set_scale(scale, stream_);
+    state_.cached_tokens.clear();
+    update_lora_prefix_tag();
+    return to_lora_state_info(lora_->info());
+  }
+
+  LoraStateInfo clear_lora() override {
+    if (weights_.merged_lora_info.loaded) {
+      throw std::runtime_error(
+          "Cannot unload a merged LoRA in place; reload Qwen4 without lora_path");
+    }
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+    if (aux_.stream) CUDA_CHECK(cudaStreamSynchronize(aux_.stream));
+    if (lora_) {
+      reset_all_graphs();
+      ws_.lora = nullptr;
+      lora_.reset();
+    }
+    opt_.lora_path.clear();
+    state_.cached_tokens.clear();
+    update_lora_prefix_tag();
+    return {};
+  }
+
+  LoraStateInfo get_lora() const override {
+    if (weights_.merged_lora_info.loaded) {
+      return to_lora_state_info(weights_.merged_lora_info);
+    }
+    if (lora_) {
+      return to_lora_state_info(lora_->info());
+    }
+    return {};
+  }
+
   void set_external_tap_sink(const ExternalTapSink* sink) override {
     if (sink) {
       ext_tap_sink_ = *sink;
@@ -4730,7 +4998,23 @@ class QwunnerGenerator final : public Generator {
       ext_tap_sink_.emit_device_bf16(ws_.taps_bf16.p, static_cast<void*>(stream_),
                                      static_cast<std::uint16_t>(phase), token_id, pos,
                                      spec_accepted, spec_width, thermal_packed);
+      if (ext_tap_sink_.emit_xeno_device_bf16 && ws_.xeno_taps_bf16.p && weights_.cfg.layers > 0) {
+        ext_tap_sink_.emit_xeno_device_bf16(ws_.xeno_taps_bf16.p, weights_.cfg.layers,
+                                            static_cast<void*>(stream_),
+                                            static_cast<std::uint16_t>(phase), token_id, pos,
+                                            spec_accepted, spec_width, thermal_packed);
+      }
     }
+  }
+  void emit_tap_logits(TapPhase phase, std::int32_t token_id, std::int32_t pos, float entropy_nats,
+                       float top1_prob, float top2_margin, float varentropy, float eff_temp,
+                       bool in_thinking) noexcept {
+    if (suppress_taps_ || !has_ext_tap_sink_ || !ext_tap_sink_.emit_logits) return;
+    const std::uint32_t flags = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 6) |
+                                (in_thinking ? (1u << 5) : 0u);
+    ext_tap_sink_.emit_logits(static_cast<std::uint16_t>(phase), token_id, pos, entropy_nats,
+                              top1_prob, top2_margin, varentropy, eff_temp,
+                              std::numeric_limits<float>::quiet_NaN(), flags);
   }
   void emit_tap_tokens(TapPhase phase, std::int32_t pos,
                        std::span<const std::int32_t> tokens) noexcept {
@@ -4756,6 +5040,7 @@ class QwunnerGenerator final : public Generator {
   Weights weights_;
   ModelState state_;
   ForwardWorkspace ws_;
+  std::unique_ptr<LoraRuntime> lora_;
   std::unique_ptr<TapStreamer> taps_;
   ExternalTapSink ext_tap_sink_;
   bool has_ext_tap_sink_ = false;
@@ -5165,6 +5450,67 @@ class ManageableGenerator final : public Generator {
     if (!loaded_.load(std::memory_order_acquire)) return {};
     std::shared_lock<std::shared_mutex> ilk(inner_mu_);
     return inner_ ? inner_->prefix_cache_stats() : PrefixCacheStats{};
+  }
+
+  LoraStateInfo set_lora(const LoraLoadRequest& req) override {
+    std::shared_lock<std::shared_mutex> ilk(inner_mu_);
+    LoraStateInfo st;
+    if (inner_) {
+      bind_primary_locked();
+      st = inner_->set_lora(req);
+    }
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      opt_.lora_path = req.path;
+      opt_.lora_scale = req.scale;
+      opt_.lora_mode = req.mode.empty() ? "runtime" : req.mode;
+      opt_.lora_dtype = req.dtype.empty() ? "auto" : req.dtype;
+    }
+    return inner_ ? st : get_lora();
+  }
+
+  LoraStateInfo set_lora_scale(float scale) override {
+    std::shared_lock<std::shared_mutex> ilk(inner_mu_);
+    LoraStateInfo st;
+    if (inner_) {
+      bind_primary_locked();
+      st = inner_->set_lora_scale(scale);
+    }
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      opt_.lora_scale = scale;
+    }
+    return inner_ ? st : get_lora();
+  }
+
+  LoraStateInfo clear_lora() override {
+    std::shared_lock<std::shared_mutex> ilk(inner_mu_);
+    LoraStateInfo st;
+    if (inner_) {
+      bind_primary_locked();
+      st = inner_->clear_lora();
+    }
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      opt_.lora_path.clear();
+    }
+    return st;
+  }
+
+  LoraStateInfo get_lora() const override {
+    if (loaded_.load(std::memory_order_acquire)) {
+      std::shared_lock<std::shared_mutex> ilk(inner_mu_);
+      if (inner_) return inner_->get_lora();
+    }
+    std::lock_guard<std::mutex> clk(ctrl_mu_);
+    LoraStateInfo s;
+    s.path = opt_.lora_path.string();
+    s.name = opt_.lora_path.empty() ? std::string{} : opt_.lora_path.filename().string();
+    s.mode = opt_.lora_mode.empty() ? "runtime" : opt_.lora_mode;
+    s.dtype = opt_.lora_dtype.empty() ? "auto" : opt_.lora_dtype;
+    s.scale = opt_.lora_scale;
+    s.live_scale_supported = (s.mode != "merge");
+    return s;
   }
 
   void set_external_tap_sink(const ExternalTapSink* sink) override {
@@ -6109,6 +6455,7 @@ ForwardWorkspace ForwardWorkspace::allocate(const ModelConfig& cfg, std::int32_t
   ws.argmax_out = DeviceBuffer(8 * 4);
   ws.accepted_out = DeviceBuffer(8 * 4);
   ws.eff_temp_out = DeviceBuffer(8 * 4);
+  ws.logit_stats_out = DeviceBuffer(8 * 4 * 4);
   ws.sampler_scratch = DeviceBuffer(gpu_sampler_scratch_bytes(8));
   ws.sampler_specs = DeviceBuffer(8 * sizeof(RowThermalSpec));
   ws.sampler_drafts = DeviceBuffer(8 * 4);
@@ -6313,6 +6660,10 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
         }
         linear_forward(static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T, lw.qsa.o_proj.view,
                        ws.attn_y.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+        if (ws.lora != nullptr) {
+          ws.lora->apply_qsa_o(l, static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T,
+                               static_cast<__nv_bfloat16*>(ws.attn_y.p), cfg.hidden, false, stream);
+        }
       } else if (state.slab) {
         if (can_use_slab_single_shot(cfg, state, T)) {
           run_qsa_slab_handoff(w, state, ws, l, qi, T, pos0_hint, qsa_g, stream);
@@ -6383,6 +6734,11 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
           linear_forward(static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T,
                          lw.qsa.o_proj.view, ws.attn_y.p, false, cublas, ws.dequant_ws.p,
                          ws.dequant_ws.bytes, stream);
+          if (ws.lora != nullptr) {
+            ws.lora->apply_qsa_o(l, static_cast<const __nv_bfloat16*>(ws.qsa_attn_out.p), T,
+                                 static_cast<__nv_bfloat16*>(ws.attn_y.p), cfg.hidden, false,
+                                 stream);
+          }
         }
       } else {
         auto& qst = state.qsa[static_cast<std::size_t>(qi)];
@@ -6395,6 +6751,11 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
           linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.idx_qk_proj.view,
                          ws.idx_qk.p, false, aux->cublas, ws.aux_dequant_ws.p,
                          ws.aux_dequant_ws.bytes, aux->stream);
+          if (ws.lora != nullptr) {
+            ws.lora->apply_qsa_idx_qk(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                      static_cast<__nv_bfloat16*>(ws.idx_qk.p), cfg.indexer_rows(),
+                                      true, aux->stream);
+          }
           qsa_indexer_prepare(idx_qk_ptr, static_cast<const std::int32_t*>(ws.positions_dev.p), T,
                               static_cast<const float*>(lw.qsa.idx_q_norm.p),
                               static_cast<const float*>(lw.qsa.idx_k_norm.p), qsa_g,
@@ -6410,6 +6771,11 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
                                  state.idx_opts);
           linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.qkv.view,
                          ws.qsa_qkv.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+          if (ws.lora != nullptr) {
+            ws.lora->apply_qsa_qkv(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                   static_cast<__nv_bfloat16*>(ws.qsa_qkv.p), cfg.qsa_q_proj_rows(),
+                                   cfg.qsa_kv_dim(), cfg.qsa_qkv_rows(), false, stream);
+          }
           qsa_qk_norm_rope_kv_append(qst.kv, static_cast<const __nv_bfloat16*>(ws.qsa_qkv.p),
                                      static_cast<const float*>(lw.qsa.q_norm.p),
                                      static_cast<const float*>(lw.qsa.k_norm.p),
@@ -6423,10 +6789,20 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
           // Prefill (T > 64): run QKV GEMM first (saturates TCs), then overlap indexer on aux behind fused KV append!
           linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.qkv.view,
                          ws.qsa_qkv.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+          if (ws.lora != nullptr) {
+            ws.lora->apply_qsa_qkv(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                   static_cast<__nv_bfloat16*>(ws.qsa_qkv.p), cfg.qsa_q_proj_rows(),
+                                   cfg.qsa_kv_dim(), cfg.qsa_qkv_rows(), false, stream);
+          }
           aux_fork(aux, stream);
           linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.idx_qk_proj.view,
                          ws.idx_qk.p, false, aux->cublas, ws.aux_dequant_ws.p,
                          ws.aux_dequant_ws.bytes, aux->stream);
+          if (ws.lora != nullptr) {
+            ws.lora->apply_qsa_idx_qk(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                      static_cast<__nv_bfloat16*>(ws.idx_qk.p), cfg.indexer_rows(),
+                                      true, aux->stream);
+          }
           qsa_indexer_prepare(idx_qk_ptr, static_cast<const std::int32_t*>(ws.positions_dev.p), T,
                               static_cast<const float*>(lw.qsa.idx_q_norm.p),
                               static_cast<const float*>(lw.qsa.idx_k_norm.p), qsa_g,
@@ -6452,6 +6828,11 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
         } else {
           linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.qkv.view,
                          ws.qsa_qkv.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes, stream);
+          if (ws.lora != nullptr) {
+            ws.lora->apply_qsa_qkv(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                   static_cast<__nv_bfloat16*>(ws.qsa_qkv.p), cfg.qsa_q_proj_rows(),
+                                   cfg.qsa_kv_dim(), cfg.qsa_qkv_rows(), false, stream);
+          }
           qsa_qk_norm_rope_kv_append(qst.kv, static_cast<const __nv_bfloat16*>(ws.qsa_qkv.p),
                                      static_cast<const float*>(lw.qsa.q_norm.p),
                                      static_cast<const float*>(lw.qsa.k_norm.p),
@@ -6464,6 +6845,11 @@ void forward_body(const Weights& w, ModelState& state, ForwardWorkspace& ws, std
             linear_forward(static_cast<const __nv_bfloat16*>(ws.mix.p), T, lw.qsa.idx_qk_proj.view,
                            ws.idx_qk.p, false, cublas, ws.dequant_ws.p, ws.dequant_ws.bytes,
                            stream);
+            if (ws.lora != nullptr) {
+              ws.lora->apply_qsa_idx_qk(l, static_cast<const __nv_bfloat16*>(ws.mix.p), T,
+                                        static_cast<__nv_bfloat16*>(ws.idx_qk.p),
+                                        cfg.indexer_rows(), false, stream);
+            }
             qsa_indexer_prepare(idx_qk_ptr, static_cast<const std::int32_t*>(ws.positions_dev.p), T,
                                 static_cast<const float*>(lw.qsa.idx_q_norm.p),
                                 static_cast<const float*>(lw.qsa.idx_k_norm.p), qsa_g,

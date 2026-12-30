@@ -46,7 +46,8 @@ Layer load_layer(const std::filesystem::path& model_dir, int l, bool dense_fp8, 
 Ablation load_ablation(const std::filesystem::path& path);  // empty path: Ablation.none()
 struct FieldConfig;
 State make_state(int max_ctx, bool kv_fp8, bool kv_tq4 = false, bool kv_loopdelta = false, bool kv_sidecar = false,
-                 int loop_passes = PASSES, bool kv_field = false, const FieldConfig* field_cfg = nullptr);
+                 int loop_passes = PASSES, bool kv_field = false, const FieldConfig* field_cfg = nullptr,
+                 int breath_len = 0);
 Buffers make_buffers(int m, int loop_passes = PASSES);
 
 // model.State.reset: ring_pos = -1, conv states = 0, length = 0 (caches keep their contents).
@@ -119,6 +120,11 @@ class Runtime {
   int max_loop_passes() const { return max_loop_passes_; }
   // Dynamically switches mid-stack loop passes (<= max_loop_passes_) and re-captures decode CUDA graphs (<0.4s).
   void set_loop_passes(int passes);
+  // Switches (loop_passes, breath_len) together; reallocates state/KV anchors if breath_len changes.
+  void set_loop_config(int passes, int breath_len);
+  // Hot-updates Macro-Breath bridge parameters (<0.1ms when breath_len unchanged; recaptures if breath_len changes).
+  void set_loop_breath(const LoopBreathConfig& cfg);
+  LoopBreathConfig loop_breath() const { return breath_cfg_; }
   // Loads or updates live Stranded Multi-Filament Euler Crown-Tori overlay (re-captures graphs only when passes/load changes).
   CrownToriStatus set_crown_tori(const CrownToriControl& ctrl);
   CrownToriStatus get_crown_tori() const;
@@ -201,10 +207,12 @@ class Runtime {
  private:
   void init();
   void capture(int m, bool history);
+  void upload_breath_bridge();
   StatePtrs state_ptrs() const;
 
   RuntimeOptions options_;
   int max_loop_passes_ = PASSES;
+  LoopBreathConfig breath_cfg_{};
   cudaStream_t stream_ = nullptr;
   Weights weights_;
   Ablation ablation_;

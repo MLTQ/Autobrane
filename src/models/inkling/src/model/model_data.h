@@ -35,11 +35,12 @@ inline constexpr int D_REL = 16, REL_EXTENT = 1024, WINDOW = 1024;
 inline constexpr int INTER = 1152, EXPERTS = 128, TOP_K = 8;
 inline constexpr int CONV_K = 4;
 inline constexpr int LAYERS = 24, BLOCK = 6;
-inline constexpr int LOOP_START = 6, LOOP_END = 18, PASSES = 3, MAX_PASSES = 5;
-inline constexpr int MAX_VISITS = 6 + (LOOP_END - LOOP_START) * MAX_PASSES + 6;  // 72
+inline constexpr int LOOP_START = 6, LOOP_END = 18, PASSES = 3, MAX_PASSES = 18;
+inline constexpr int MAX_VISITS = 6 + (LOOP_END - LOOP_START) * MAX_PASSES + 6;  // 228
 inline constexpr int MAX_ABLATE = 16;  // max simultaneous directional ablation directions (CUDA-graph safe)
-inline constexpr int MAX_FULL_VISITS = 1 + 2 * MAX_PASSES + 1;                    // 12
-inline constexpr int MAX_SLIDING_VISITS = MAX_VISITS - MAX_FULL_VISITS;           // 60
+inline constexpr int MAX_BREATH_RANK = 256;  // max low-rank Bures-Wasserstein / affine breath bridge rank (CUDA-graph safe)
+inline constexpr int MAX_FULL_VISITS = 1 + 2 * MAX_PASSES + 1;                    // 38
+inline constexpr int MAX_SLIDING_VISITS = MAX_VISITS - MAX_FULL_VISITS;           // 190
 inline constexpr int VOCAB = 201024, UNPADDED_VOCAB = 200058;
 inline constexpr int GATE_RANK = 64;
 inline constexpr float EPS = 1e-6f;
@@ -102,9 +103,10 @@ inline constexpr std::array<int, 4> EXTRA_TAP_VISITS = {11, 17, 29, 35};
 inline constexpr int NUM_EXTRA_TAPS = 4;
 inline constexpr int NUM_STREAM_TAPS = NUM_TAPS + NUM_EXTRA_TAPS;
 
-// Runtime visit plan parameterized by `loop_passes` in [3, MAX_PASSES].
+// Runtime visit plan parameterized by `loop_passes` in [3, MAX_PASSES] and optional `breath_len` (0 = stock, 3 = Macro-Breath).
 struct LoopPlan {
   int num_passes = PASSES;
+  int breath_len = 0;  // 0 = continuous stock loop; >0 = reset un-gated p0 + TQ4 anchors every `breath_len` passes
   int num_visits = NUM_VISITS;
   int num_full_visits = NUM_FULL_VISITS;
   int num_sliding_visits = NUM_SLIDING_VISITS;
@@ -117,19 +119,36 @@ struct LoopPlan {
   std::array<int, NUM_EXTRA_TAPS> extra_tap_visits = EXTRA_TAP_VISITS;
 };
 
-inline LoopPlan make_loop_plan(int loop_passes) {
+inline LoopPlan make_loop_plan(int loop_passes, int breath_len = 0) {
   LoopPlan plan;
   plan.num_passes = loop_passes;
+  plan.breath_len = breath_len;
   int v = 0, r = 0, f = 0;
-  auto push = [&](int l, int p, int abl_v) {
+  int anchor_l11 = -1;
+  int anchor_l17 = -1;
+  auto push = [&](int l, int p, int local_p, int abl_v) {
     plan.visits[v] = {l, p};
     plan.abl_visit[v] = abl_v;
     if (is_full_layer(l)) {
       plan.ring_index[v] = -1;
       plan.full_index[v] = f;
-      if (l == 11 && p > 0) plan.full_anchor[f] = 1;       // pass-0 L11 anchor
-      else if (l == 17 && p > 0) plan.full_anchor[f] = 2;  // pass-0 L17 anchor
-      else plan.full_anchor[f] = -1;
+      if (l == 11) {
+        if (local_p == 0) {
+          plan.full_anchor[f] = -1;
+          anchor_l11 = f;
+        } else {
+          plan.full_anchor[f] = anchor_l11;
+        }
+      } else if (l == 17) {
+        if (local_p == 0) {
+          plan.full_anchor[f] = -1;
+          anchor_l17 = f;
+        } else {
+          plan.full_anchor[f] = anchor_l17;
+        }
+      } else {
+        plan.full_anchor[f] = -1;
+      }
       ++f;
     } else {
       plan.ring_index[v] = r++;
@@ -137,12 +156,14 @@ inline LoopPlan make_loop_plan(int loop_passes) {
     }
     ++v;
   };
-  for (int l = 0; l < LOOP_START; ++l) push(l, 0, l);
+  for (int l = 0; l < LOOP_START; ++l) push(l, 0, 0, l);
   for (int p = 0; p < loop_passes; ++p) {
-    const int abl_p = p < PASSES ? p : (PASSES - 1);
-    for (int l = LOOP_START; l < LOOP_END; ++l) push(l, p, LOOP_START + abl_p * (LOOP_END - LOOP_START) + (l - LOOP_START));
+    const int local_p = (breath_len > 0) ? (p % breath_len) : p;
+    const int abl_p = local_p < PASSES ? local_p : (PASSES - 1);
+    for (int l = LOOP_START; l < LOOP_END; ++l)
+      push(l, p, local_p, LOOP_START + abl_p * (LOOP_END - LOOP_START) + (l - LOOP_START));
   }
-  for (int l = LOOP_END; l < LAYERS; ++l) push(l, 0, LOOP_START + PASSES * (LOOP_END - LOOP_START) + (l - LOOP_END));
+  for (int l = LOOP_END; l < LAYERS; ++l) push(l, 0, 0, LOOP_START + PASSES * (LOOP_END - LOOP_START) + (l - LOOP_END));
   plan.num_visits = v;
   plan.num_full_visits = f;
   plan.num_sliding_visits = r;
@@ -327,6 +348,18 @@ struct State {
   Tensor ablate_betas;        // fp32 [MAX_ABLATE] projection removal factors (>0)
   Tensor ablate_visit_mask;   // uint32 [MAX_VISITS] active direction bitmask per visit
   Tensor ablate_count;        // int32 [1] (0 = neutral fast-exit, 1..MAX_ABLATE = active)
+  // Persistent CUDA-graph-safe Macro-Breath re-entry bridge parameters (updated in-place via cudaMemcpyAsync).
+  Tensor breath_beta;         // fp32 [1] (0.0 => exact stock identity)
+  Tensor breath_rank;         // int32 [1] (0..MAX_BREATH_RANK)
+  Tensor breath_mode;         // int32 [1] (0 = Halpern anchor to B1_0, 1 = Mann chain from B1)
+  Tensor breath_has_gate;     // int32 [1] (0 or 1)
+  Tensor breath_gate_b;       // fp32 [1]
+  Tensor breath_alpha_id;     // fp32 [1] (default 1.0)
+  Tensor breath_mu_in;        // fp32 [H]
+  Tensor breath_mu_out;       // fp32 [H]
+  Tensor breath_A;            // fp32 [MAX_BREATH_RANK, H]
+  Tensor breath_B_T;          // fp32 [MAX_BREATH_RANK, H]
+  Tensor breath_gate_w;       // fp32 [H]
   // Optional Stranded Multi-Filament Euler Crown-Tori overlay (sits between final_read `xf` and frozen unembed head).
   std::shared_ptr<CrownTori> crown_tori;
   // Optional unmerged runtime PEFT LoRA adapter (CUDA-graph safe; live scale updated via 4-byte device copy).
@@ -356,7 +389,7 @@ struct Buffers {
   int m = 0;
   int num_passes = PASSES;
   Tensor token;                         // int64 [m] input token ids (read by embed)
-  Tensor B0, B1;                        // fp32 [m, H]
+  Tensor B0, B1, B1_0;                  // fp32 [m, H] (B1_0 preserves prelude L5 exit across Macro-Breaths)
   std::array<Tensor, MAX_PASSES> B2, E; // fp32 [m, H]
   Tensor hid, part, y, y2;          // fp32 [m, H]
   Tensor xin;                       // bf16 [3, m, H]

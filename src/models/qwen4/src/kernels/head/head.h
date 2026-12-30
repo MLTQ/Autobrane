@@ -52,7 +52,12 @@ void dyn_temp_stats_f32(const float* logits, std::int32_t T, std::int32_t vocab,
                         const RowThermalSpec* specs_dev, const DynTempConfig& cfg,
                         void* scratch, float* eff_temp_dev, float* out_max_dev,
                         float* out_entropy, float* out_varentropy, float* out_p_close,
-                        cudaStream_t stream);
+                        cudaStream_t stream, float* out_stats4_dev = nullptr);
+
+// Computes exact full-vocab T=1 logit uncertainty scalars [T, 4] = {H, top1_prob, top2_margin, V}
+// on GPU using the existing sampler scratch buffer (used by fast greedy tap telemetry).
+void gpu_logit_stats_f32(const float* logits, std::int32_t T, std::int32_t vocab,
+                         void* scratch, float* out_stats4_dev, cudaStream_t stream);
 
 // Fused GPU penalty + dynamic-temp + exact Top-K/Top-P sampler & lossless point-mass spec verifier.
 // - `logits` [T, vocab] is modified in-place if penalties are active (recent_count > 0).
@@ -78,7 +83,8 @@ void gpu_sample_or_verify_f32(float* logits, std::int32_t T, std::int32_t vocab,
                               float* out_eff_temp_dev,
                               cudaStream_t stream,
                               float spec_relaxed_tau = 0.0f,
-                              float spec_relaxed_entropy = 0.6f);
+                              float spec_relaxed_entropy = 0.6f,
+                              float* out_stats4_dev = nullptr);
 
 // Host-side top-k / top-p / temperature / penalty sampler (kept as reference / CPU fallback).
 std::int32_t sample_logits_host(std::span<float> logits, float temperature, float top_p,

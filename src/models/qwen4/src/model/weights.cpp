@@ -2120,6 +2120,15 @@ Weights Weights::load(const RuntimeOptions& opt, cudaStream_t stream) {
     lopt.cd_ref_first_override = opt.loop_cd_ref_first;
     w.loop_adapter = LoopAdapterWeights::load(opt.loop_dir, w.cfg, stream, lopt);
   }
+  if (!opt.lora_path.empty() && opt.lora_mode == "merge") {
+    LoraControl lc;
+    lc.path = opt.lora_path;
+    lc.scale = opt.lora_scale;
+    lc.mode = LoraMode::Merge;
+    lc.storage = (opt.lora_dtype == "fp8") ? LoraStorage::FP8
+                 : (opt.lora_dtype == "bf16" ? LoraStorage::BF16 : LoraStorage::Auto);
+    w.merged_lora_info = apply_lora_merge(w, lc, stream);
+  }
   const double total_s =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - load_t0).count();
   spdlog::info("qwunner: model weights ready in {:.2f}s", total_s);

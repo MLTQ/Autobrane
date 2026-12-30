@@ -8,6 +8,7 @@ add_library(autobrane_interp STATIC
   rs_lens_pack.cpp
   jacobian_math.cu
   space_builder.cu
+  breath_bridge.cu
 )
 autobrane_public_includes(autobrane_interp)
 autobrane_internal_includes(autobrane_interp)

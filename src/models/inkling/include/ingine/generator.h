@@ -483,6 +483,28 @@ struct TrajectoryResult {
   std::vector<float> fp32;          // [num_taps, tokens, hidden] row-major FP32 (when as_fp32 == true)
 };
 
+// Macro-Breath re-entry bridge configuration for multi-cycle looped inference (e.g. 2x3 = 6 or 3x3 = 9 passes).
+// When breath_len == 0 (default), Inkling runs stock continuous looping with zero overhead.
+// When breath_len > 0 (typically 3), every p % breath_len == 0 (p > 0) starts a fresh un-gated p0 cycle:
+//   - Fresh TQ4 KV anchors and local_p = p % breath_len ablation rows.
+//   - E[p - 1] is transported via optional rank-R Bures-Wasserstein / affine operator on the unit sphere and
+//     RMS-matched blended with B1_0 (Halpern, mode=0) or previous B1 (Mann, mode=1) at strength `beta`.
+//   - beta == 0.0 reproduces stock single-breath (P = breath_len) output bit-for-bit.
+struct LoopBreathConfig {
+  int breath_len = 0;            // 0 = disabled (stock continuous loop); 1..MAX_PASSES = cycle length (3 canonical)
+  float beta = 0.0f;             // Bridge mix weight in [0, 1]
+  int mode = 0;                  // 0 = Halpern (anchor to original B1_0); 1 = Mann (chain from previous breath's B1)
+  int rank = 0;                  // 0 = pure RMS-matched sphere blend; 1..256 = low-rank affine/OT transport
+  float alpha_id = 1.0f;         // Identity skip coefficient in u_ot = alpha_id * (u_e - mu_in) + mu_out + B_T^T (A (u_e - mu_in))
+  bool has_gate = false;         // Optional sigmoid state gate g = sigmoid(<gate_w, u_e - mu_in> + gate_b)
+  float gate_b = 0.0f;
+  std::vector<float> mu_in;      // [H] optional centering mean of unit-normalized E[p-1]
+  std::vector<float> mu_out;     // [H] optional target mean of unit-normalized B1
+  std::vector<float> A;          // [rank * H] row-major down-projection
+  std::vector<float> B_T;        // [rank * H] row-major transposed up-projection
+  std::vector<float> gate_w;     // [H] optional gate vector
+};
+
 // Patchscopes / SelfIE live residual peak concept decode result.
 struct PeakDecodeResult {
   std::vector<std::int32_t> token_ids;
@@ -490,6 +512,25 @@ struct PeakDecodeResult {
   double decode_ms = 0.0;
   int inject_block = 5;
   bool reused_prefix = false;
+};
+
+struct ExternalTapSink {
+  std::function<void(std::span<const std::uint16_t> taps_bf16, std::int32_t num_taps,
+                     std::int32_t hidden_dim, std::uint16_t phase, std::int32_t token_id,
+                     std::int32_t pos, std::uint16_t spec_accepted, std::uint16_t spec_width,
+                     std::uint32_t meta_packed)>
+      emit_host_bf16;
+  std::function<void(std::uint16_t phase, std::int32_t pos,
+                     std::span<const std::int32_t> tokens)>
+      emit_tokens;
+  std::function<void(std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                     float entropy_nats, float top1_prob, float top2_margin,
+                     float varentropy, float eff_temp, float selected_prob,
+                     std::uint32_t flags)>
+      emit_logits;
+  std::function<void(std::int32_t pos)> emit_idle;
+
+  explicit operator bool() const noexcept { return static_cast<bool>(emit_host_bf16); }
 };
 
 class Generator {
@@ -632,11 +673,17 @@ class Generator {
   virtual int hidden_dim() const { return 2304; }
   virtual int loop_passes() const { return 3; }
   virtual void set_loop_passes(int passes) { (void)passes; }
+  virtual LoopBreathConfig loop_breath() const { return {}; }
+  virtual void set_loop_breath(const LoopBreathConfig& cfg) { (void)cfg; }
   virtual int primary_device_id() const { return -1; }
   virtual int sidecar_device_id() const { return -1; }
   virtual int kv_used_tokens() const { return 0; }
   virtual void set_tap_socket(const std::string& path, bool all_visits = false) {
     (void)path;
+    (void)all_visits;
+  }
+  virtual void set_external_tap_sink(const ExternalTapSink* sink, bool all_visits = false) {
+    (void)sink;
     (void)all_visits;
   }
   virtual void set_logit_biases(std::span<const std::int32_t> token_ids, std::span<const float> biases) {

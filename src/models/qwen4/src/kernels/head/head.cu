@@ -173,10 +173,30 @@ __global__ void apply_penalties_kernel(float* __restrict__ logits, int T, int vo
 
 struct StatPart {
   double m;
+  double m2;
   double s0;
   double s1;
   double s2;
 };
+
+__device__ __forceinline__ void top2_push(float& a1, float& a2, float v) {
+  if (v > a1) {
+    a2 = a1;
+    a1 = v;
+  } else if (v > a2) {
+    a2 = v;
+  }
+}
+
+__device__ __forceinline__ void warp_top2_f(float& a1, float& a2) {
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    const float b1 = __shfl_down_sync(0xffffffffu, a1, off);
+    const float b2 = __shfl_down_sync(0xffffffffu, a2, off);
+    top2_push(a1, a2, b1);
+    top2_push(a1, a2, b2);
+  }
+}
 
 __global__ void __launch_bounds__(256)
     dyn_temp_stats_stage1_kernel(const float* __restrict__ logits, int T, int vocab,
@@ -191,20 +211,30 @@ __global__ void __launch_bounds__(256)
   const float* row = logits + static_cast<std::int64_t>(r) * vocab;
 
   float mx = -1e30f;
+  float mx2 = -1e30f;
   for (int i = lo + threadIdx.x; i < hi; i += blockDim.x) {
-    mx = fmaxf(mx, row[i]);
+    top2_push(mx, mx2, row[i]);
   }
-  mx = warp_max_f(mx);
+  warp_top2_f(mx, mx2);
   __shared__ float smx[8];
-  if ((threadIdx.x & 31) == 0) smx[threadIdx.x >> 5] = mx;
+  __shared__ float smx2[8];
+  if ((threadIdx.x & 31) == 0) {
+    smx[threadIdx.x >> 5] = mx;
+    smx2[threadIdx.x >> 5] = mx2;
+  }
   __syncthreads();
   if (threadIdx.x < 32) {
-    float v = (threadIdx.x < 8) ? smx[threadIdx.x] : -1e30f;
-    v = warp_max_f(v);
-    if (threadIdx.x == 0) smx[0] = v;
+    float v1 = (threadIdx.x < 8) ? smx[threadIdx.x] : -1e30f;
+    float v2 = (threadIdx.x < 8) ? smx2[threadIdx.x] : -1e30f;
+    warp_top2_f(v1, v2);
+    if (threadIdx.x == 0) {
+      smx[0] = v1;
+      smx2[0] = v2;
+    }
   }
   __syncthreads();
   const float mf = smx[0];
+  const float mf2 = smx2[0];
   float s0 = 0.f, s1 = 0.f, s2 = 0.f;
   for (int i = lo + threadIdx.x; i < hi; i += blockDim.x) {
     const float d = row[i] - mf;
@@ -232,7 +262,8 @@ __global__ void __launch_bounds__(256)
       t1 += ss1[w];
       t2 += ss2[w];
     }
-    parts[r * kStatParts + part] = StatPart{static_cast<double>(mf), t0, t1, t2};
+    parts[r * kStatParts + part] =
+        StatPart{static_cast<double>(mf), static_cast<double>(mf2), t0, t1, t2};
   }
 }
 
@@ -255,7 +286,8 @@ __global__ void __launch_bounds__(128)
                                  float* __restrict__ out_max,
                                  float* __restrict__ out_entropy,
                                  float* __restrict__ out_varentropy,
-                                 float* __restrict__ out_p_close) {
+                                 float* __restrict__ out_p_close,
+                                 float* __restrict__ out_stats4) {
   const int r = static_cast<int>(blockIdx.x);
   if (r >= T) return;
 
@@ -267,8 +299,18 @@ __global__ void __launch_bounds__(128)
   if (threadIdx.x != 0) return;
 
   double m = -1e30;
+  double m2 = -1e30;
   for (int i = 0; i < kStatParts; ++i) {
-    if (sp[i].s0 > 0.0 && sp[i].m > m) m = sp[i].m;
+    if (sp[i].s0 <= 0.0) continue;
+    const double a = sp[i].m;
+    const double b = sp[i].m2;
+    if (a > m) {
+      m2 = m;
+      m = a;
+    } else if (a > m2) {
+      m2 = a;
+    }
+    if (b > m2) m2 = b;
   }
   double s0 = 0.0, s1 = 0.0, s2 = 0.0;
   for (int i = 0; i < kStatParts; ++i) {
@@ -283,6 +325,11 @@ __global__ void __launch_bounds__(128)
   const double mu_d = s1 * inv_s0;
   const float H = static_cast<float>(fmax(0.0, log(fmax(s0, 1e-30)) - mu_d));
   const float V = static_cast<float>(fmax(0.0, s2 * inv_s0 - mu_d * mu_d));
+  const float p1 = static_cast<float>(fmin(1.0, fmax(0.0, inv_s0)));
+  const float p2 = (m2 > -1e29 && s0 > 0.0)
+                       ? static_cast<float>(fmin(1.0, fmax(0.0, exp(m2 - m) * inv_s0)))
+                       : 0.0f;
+  const float margin = fminf(1.0f, fmaxf(0.0f, p1 - p2));
 
   float p_close = 0.f;
   if (cfg.close_think_id >= 0 && cfg.close_think_id < vocab && s0 > 0.0) {
@@ -291,30 +338,37 @@ __global__ void __launch_bounds__(128)
     p_close = static_cast<float>(exp(lc - m) * inv_s0);
   }
 
-  const RowThermalSpec spec = specs[r];
-  float eff_t = 0.f;
-  if (spec.t_base > 0.f) {
-    float t_dyn = spec.t_base;
-    if (cfg.enabled) {
-      const float span = fmaxf(1e-4f, cfg.h_hi - cfg.h_lo);
-      const float se = fminf(fmaxf((H - cfg.h_lo) / span, 0.f), 1.f);
-      const float dv =
-          1.0f / (1.0f + fmaxf(0.f, cfg.v_damp) * fmaxf(0.f, sqrtf(fmaxf(0.f, V)) - 1.0f));
-      t_dyn = spec.t_min + (spec.t_max - spec.t_min) * se * dv;
+  if (specs && eff_temp_out) {
+    const RowThermalSpec spec = specs[r];
+    float eff_t = 0.f;
+    if (spec.t_base > 0.f) {
+      float t_dyn = spec.t_base;
+      if (cfg.enabled) {
+        const float span = fmaxf(1e-4f, cfg.h_hi - cfg.h_lo);
+        const float se = fminf(fmaxf((H - cfg.h_lo) / span, 0.f), 1.f);
+        const float dv =
+            1.0f / (1.0f + fmaxf(0.f, cfg.v_damp) * fmaxf(0.f, sqrtf(fmaxf(0.f, V)) - 1.0f));
+        t_dyn = spec.t_min + (spec.t_max - spec.t_min) * se * dv;
+      }
+      if (spec.in_thinking != 0 && cfg.think_anneal > 0.f && cfg.close_think_id >= 0) {
+        const float an = fminf(fmaxf(p_close / 0.15f, 0.f), 1.f) *
+                         fminf(fmaxf(cfg.think_anneal, 0.f), 1.f);
+        t_dyn = t_dyn + (spec.anneal_floor - t_dyn) * an;
+      }
+      eff_t = fmaxf(0.05f, t_dyn + fmaxf(0.f, spec.rep_boost));
     }
-    if (spec.in_thinking != 0 && cfg.think_anneal > 0.f && cfg.close_think_id >= 0) {
-      const float an = fminf(fmaxf(p_close / 0.15f, 0.f), 1.f) *
-                       fminf(fmaxf(cfg.think_anneal, 0.f), 1.f);
-      t_dyn = t_dyn + (spec.anneal_floor - t_dyn) * an;
-    }
-    eff_t = fmaxf(0.05f, t_dyn + fmaxf(0.f, spec.rep_boost));
+    eff_temp_out[r] = eff_t;
   }
-
-  eff_temp_out[r] = eff_t;
   if (out_max) out_max[r] = static_cast<float>(m);
   if (out_entropy) out_entropy[r] = H;
   if (out_varentropy) out_varentropy[r] = V;
   if (out_p_close) out_p_close[r] = p_close;
+  if (out_stats4) {
+    out_stats4[r * 4 + 0] = H;
+    out_stats4[r * 4 + 1] = p1;
+    out_stats4[r * 4 + 2] = margin;
+    out_stats4[r * 4 + 3] = V;
+  }
 }
 
 __device__ __forceinline__ bool cand_better(float va, int ia, float vb, int ib) {
@@ -885,15 +939,23 @@ void dyn_temp_stats_f32(const float* logits, std::int32_t T, std::int32_t vocab,
                         const RowThermalSpec* specs_dev, const DynTempConfig& cfg,
                         void* scratch, float* eff_temp_dev, float* out_max_dev,
                         float* out_entropy, float* out_varentropy, float* out_p_close,
-                        cudaStream_t stream) {
+                        cudaStream_t stream, float* out_stats4_dev) {
   if (T <= 0) return;
   auto* parts = static_cast<StatPart*>(scratch);
   const dim3 grid1(kStatParts, static_cast<unsigned int>(T));
   dyn_temp_stats_stage1_kernel<<<grid1, 256, 0, stream>>>(logits, T, vocab, parts);
   dyn_temp_stats_stage2_kernel<<<static_cast<unsigned int>(T), kStatParts, 0, stream>>>(
       logits, T, vocab, parts, specs_dev, cfg, eff_temp_dev, out_max_dev, out_entropy,
-      out_varentropy, out_p_close);
+      out_varentropy, out_p_close, out_stats4_dev);
   QWUNNER_CUDA_CHECK(cudaGetLastError());
+}
+
+void gpu_logit_stats_f32(const float* logits, std::int32_t T, std::int32_t vocab,
+                         void* scratch, float* out_stats4_dev, cudaStream_t stream) {
+  if (T <= 0 || !logits || !scratch || !out_stats4_dev) return;
+  DynTempConfig dummy{};
+  dyn_temp_stats_f32(logits, T, vocab, nullptr, dummy, scratch, nullptr, nullptr, nullptr, nullptr,
+                     nullptr, stream, out_stats4_dev);
 }
 
 void gpu_sample_or_verify_f32(float* logits, std::int32_t T, std::int32_t vocab,
@@ -911,7 +973,8 @@ void gpu_sample_or_verify_f32(float* logits, std::int32_t T, std::int32_t vocab,
                               float* out_eff_temp_dev,
                               cudaStream_t stream,
                               float spec_relaxed_tau,
-                              float spec_relaxed_entropy) {
+                              float spec_relaxed_entropy,
+                              float* out_stats4_dev) {
   if (T <= 0) return;
 
   const bool has_pen =
@@ -934,10 +997,10 @@ void gpu_sample_or_verify_f32(float* logits, std::int32_t T, std::int32_t vocab,
 
   const bool need_dyn_stats =
       dyn_cfg.enabled || (dyn_cfg.think_anneal > 0.f && dyn_cfg.close_think_id >= 0) ||
-      (spec_relaxed_tau > 0.f);
+      (spec_relaxed_tau > 0.f) || (out_stats4_dev != nullptr);
   if (need_dyn_stats) {
     dyn_temp_stats_f32(logits, T, vocab, specs_dev, dyn_cfg, parts, eff_t, nullptr, ent_buf, nullptr,
-                       nullptr, stream);
+                       nullptr, stream, out_stats4_dev);
   } else {
     fill_flat_eff_temp_kernel<<<1, 32, 0, stream>>>(specs_dev, T, eff_t, ent_buf);
   }

@@ -47,11 +47,13 @@ Tensor State::v_full_at(int full) const {
 }
 
 State make_state(int max_ctx, bool kv_fp8, bool kv_tq4, bool kv_loopdelta, bool kv_sidecar, int loop_passes,
-                 bool kv_field, const FieldConfig* field_cfg) {
+                 bool kv_field, const FieldConfig* field_cfg, int breath_len) {
   // the attention kernel keeps positions in int32 and caps full caches at 2^30 rows
   if (max_ctx < 1 || max_ctx > (1 << 30)) throw std::invalid_argument("max_ctx must be in 1..2^30");
   if (loop_passes < 1 || loop_passes > MAX_PASSES)
     throw std::invalid_argument("loop_passes must be in 1.." + std::to_string(MAX_PASSES));
+  if (breath_len < 0 || breath_len > MAX_PASSES)
+    throw std::invalid_argument("breath_len must be in 0.." + std::to_string(MAX_PASSES));
   if (int(kv_fp8) + int(kv_tq4) + int(kv_loopdelta) + int(kv_field) > 1)
     throw std::invalid_argument("kv_fp8, kv_tq4, kv_loopdelta and kv_field are mutually exclusive");
   if (kv_sidecar && kv_field)
@@ -60,7 +62,7 @@ State make_state(int max_ctx, bool kv_fp8, bool kv_tq4, bool kv_loopdelta, bool 
     throw std::invalid_argument("kv_sidecar supports TQ4 (--kv-tq4) or LoopDelta-TQ (--kv-loopdelta), not --kv-fp8");
   if (kv_sidecar && !kv_tq4 && !kv_loopdelta) kv_loopdelta = true;  // default sidecar format: LoopDelta-TQ
   State st;
-  st.plan = make_loop_plan(loop_passes);
+  st.plan = make_loop_plan(loop_passes, breath_len);
   st.max_ctx = max_ctx;
   st.kv_fp8 = kv_fp8;
   st.kv_tq4 = kv_tq4;
@@ -115,6 +117,19 @@ State make_state(int max_ctx, bool kv_fp8, bool kv_tq4, bool kv_loopdelta, bool 
   st.ablate_betas = zeros(st.storage, DType::FP32, {MAX_ABLATE});
   st.ablate_visit_mask = zeros(st.storage, DType::I32, {MAX_VISITS});
   st.ablate_count = zeros(st.storage, DType::I32, {1});
+  st.breath_beta = zeros(st.storage, DType::FP32, {1});
+  st.breath_rank = zeros(st.storage, DType::I32, {1});
+  st.breath_mode = zeros(st.storage, DType::I32, {1});
+  st.breath_has_gate = zeros(st.storage, DType::I32, {1});
+  st.breath_gate_b = zeros(st.storage, DType::FP32, {1});
+  st.breath_alpha_id = zeros(st.storage, DType::FP32, {1});
+  const float one = 1.0f;
+  CUDA_CHECK(cudaMemcpy(st.breath_alpha_id.data, &one, sizeof(float), cudaMemcpyHostToDevice));
+  st.breath_mu_in = zeros(st.storage, DType::FP32, {HIDDEN});
+  st.breath_mu_out = zeros(st.storage, DType::FP32, {HIDDEN});
+  st.breath_A = zeros(st.storage, DType::FP32, {MAX_BREATH_RANK, HIDDEN});
+  st.breath_B_T = zeros(st.storage, DType::FP32, {MAX_BREATH_RANK, HIDDEN});
+  st.breath_gate_w = zeros(st.storage, DType::FP32, {HIDDEN});
   st.length = 0;
   return st;
 }
@@ -141,6 +156,7 @@ Buffers make_buffers(int m, int loop_passes) {
   b.token = zeros(s, DType::I64, {m});
   b.B0 = zeros(s, DType::FP32, {m, H});
   b.B1 = zeros(s, DType::FP32, {m, H});
+  b.B1_0 = zeros(s, DType::FP32, {m, H});
   for (int p = 0; p < loop_passes; ++p) {
     b.B2[p] = zeros(s, DType::FP32, {m, H});
     b.E[p] = zeros(s, DType::FP32, {m, H});

@@ -15,6 +15,7 @@
 #include "kernels/qsa/qsa_slab.h"
 #include "kernels/sidecar/sidecar.h"
 #include "kernels/vision/vision.h"
+#include "model/lora.h"
 #include "model/speculation.h"
 #include "model/weights.h"
 #include "qwunner/generator.h"
@@ -308,6 +309,7 @@ struct ForwardWorkspace {
   DeviceBuffer argmax_out;         // int32 [8]
   DeviceBuffer accepted_out;       // int32 [8]
   DeviceBuffer eff_temp_out;       // float [8] live GPU effective temperature per slot
+  DeviceBuffer logit_stats_out;    // float [8, 4] {H, top1_prob, top2_margin, V} per slot
   DeviceBuffer sampler_scratch;    // GPU Entropy-Varentropy reduction partials (~32 KiB)
   DeviceBuffer sampler_specs;      // RowThermalSpec [8]
   DeviceBuffer sampler_drafts;     // int32 [8]
@@ -408,6 +410,9 @@ struct ForwardWorkspace {
   DeviceBuffer loop_gate_z;           // FP32 [max_T, loop_gate_rank]
   DeviceBuffer loop_moe_idx_p0;       // int32 [L, top_k] pass-0 expert routing snapshot
   DeviceBuffer loop_moe_idx_p1;       // int32 [L, top_k] pass-1 expert routing snapshot
+
+  // Non-owning pointer to active runtime PEFT LoRA side-branch (nullptr when unloaded or merge mode).
+  LoraRuntime* lora = nullptr;
 
   static ForwardWorkspace allocate(const ModelConfig& cfg, std::int32_t max_T, std::int32_t max_ctx,
                                    const DFlashWeights* dflash = nullptr,

@@ -14,6 +14,8 @@ int main(int argc, char** argv) {
        << "         [status|hardware|models|load <id>|swap <id>|unload|bundles|\n"
        << "          lora [model]|lora-load <model> <path> [--scale X] [--mode runtime|merge] [--dtype auto|fp8|bf16]|\n"
        << "          lora-scale <model> <scale>|lora-unload <model>|lora-download <hf_repo> [model]|\n"
+       << "          loop [model]|loop-set <model> <passes> [--breath 0|3] [--beta X] [--mode 0|1] [--alpha-id X] [--bridge <path>] [--clear-bridge] [--save]|\n"
+       << "          loop-calibrate [model] [--passes 6] [--beta 0.30] [--rank 256] [--mode 0|1] [--alpha-id 0.0] [--no-apply] [--save]|\n"
        << "          affects [model]|affects-runners [model]|\n"
        << "          affects-import <model> (--runner qwunner|lechatonfat | --dir <path> | --file <path>) [--slugs a,b] [--no-overwrite] [--apply-strengths] [--no-state]|\n"
        << "          affects-export <model> (--runner qwunner|lechatonfat | --dir <path> | --file <path>) [--slugs a,b] [--no-overwrite] [--no-state] [--single]]\n";
@@ -113,6 +115,72 @@ int main(int argc, char** argv) {
     nlohmann::json body = {{"repo_id", arg}, {"auto_select", true}};
     if (pos.size() >= 3) body["model"] = pos[2];
     return print_res(cli.Post("/v1/lora/download", dump_safe(body), "application/json"));
+  }
+  if (cmd == "loop") {
+    const std::string q = arg.empty() ? "/v1/loop" : ("/v1/loop?model=" + arg);
+    return print_res(cli.Get(q));
+  }
+  if (cmd == "loop-set" && pos.size() >= 3) {
+    int passes = 3;
+    try {
+      passes = std::stoi(pos[2]);
+    } catch (...) {
+      std::cerr << "Error: invalid passes integer\n";
+      return 1;
+    }
+    nlohmann::json body = {{"model", pos[1]}, {"loop_passes", passes}};
+    for (std::size_t i = 3; i < pos.size(); ++i) {
+      const std::string& flag = pos[i];
+      try {
+        if (flag == "--breath" && i + 1 < pos.size()) body["breath_len"] = std::stoi(pos[++i]);
+        else if (flag == "--beta" && i + 1 < pos.size()) body["breath_beta"] = std::stof(pos[++i]);
+        else if (flag == "--mode" && i + 1 < pos.size()) body["breath_mode"] = std::stoi(pos[++i]);
+        else if ((flag == "--alpha-id" || flag == "--alpha") && i + 1 < pos.size()) body["breath_alpha_id"] = std::stof(pos[++i]);
+        else if (flag == "--bridge" && i + 1 < pos.size()) body["breath_bridge_path"] = pos[++i];
+        else if (flag == "--clear-bridge") body["clear_bridge"] = true;
+        else if (flag == "--save") body["save_config"] = true;
+        else {
+          std::cerr << "Error: unknown flag '" << flag << "' for loop-set\n";
+          return 1;
+        }
+      } catch (...) {
+        std::cerr << "Error: invalid value for " << flag << "\n";
+        return 1;
+      }
+    }
+    return print_res(cli.Post("/v1/loop", dump_safe(body), "application/json"));
+  }
+  if (cmd == "loop-calibrate") {
+    nlohmann::json body = nlohmann::json::object();
+    std::size_t start_i = 1;
+    if (pos.size() >= 2 && pos[1].rfind("--", 0) != 0) {
+      body["model"] = pos[1];
+      start_i = 2;
+    } else {
+      body["model"] = "inkling";
+    }
+    for (std::size_t i = start_i; i < pos.size(); ++i) {
+      const std::string& flag = pos[i];
+      try {
+        if (flag == "--passes" && i + 1 < pos.size()) body["loop_passes"] = std::stoi(pos[++i]);
+        else if (flag == "--breath" && i + 1 < pos.size()) body["breath_len"] = std::stoi(pos[++i]);
+        else if (flag == "--beta" && i + 1 < pos.size()) body["breath_beta"] = std::stof(pos[++i]);
+        else if (flag == "--rank" && i + 1 < pos.size()) body["rank"] = std::stoi(pos[++i]);
+        else if (flag == "--mode" && i + 1 < pos.size()) body["breath_mode"] = std::stoi(pos[++i]);
+        else if ((flag == "--alpha-id" || flag == "--alpha") && i + 1 < pos.size()) body["breath_alpha_id"] = std::stof(pos[++i]);
+        else if (flag == "--out" && i + 1 < pos.size()) body["output_path"] = pos[++i];
+        else if (flag == "--no-apply") body["apply"] = false;
+        else if (flag == "--save") body["save_config"] = true;
+        else {
+          std::cerr << "Error: unknown flag '" << flag << "' for loop-calibrate\n";
+          return 1;
+        }
+      } catch (...) {
+        std::cerr << "Error: invalid value for " << flag << "\n";
+        return 1;
+      }
+    }
+    return print_res(cli.Post("/v1/loop/calibrate", dump_safe(body), "application/json"));
   }
 
   auto split_csv = [](const std::string& csv) {

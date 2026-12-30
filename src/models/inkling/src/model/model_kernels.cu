@@ -808,4 +808,156 @@ void tree_verify_publish(const std::int32_t* m, const kernels::TreeAcceptResult*
   CUDA_CHECK(cudaGetLastError());
 }
 
+namespace {
+
+__global__ void apply_breath_bridge_f32_kernel(
+    const float* __restrict__ b1_orig,
+    const float* __restrict__ b1_prev,
+    const float* __restrict__ e_prev,
+    float* __restrict__ b1_out,
+    int H,
+    const float* __restrict__ beta_dev,
+    const std::int32_t* __restrict__ rank_dev,
+    const std::int32_t* __restrict__ mode_dev,
+    const std::int32_t* __restrict__ has_gate_dev,
+    const float* __restrict__ gate_b_dev,
+    const float* __restrict__ alpha_id_dev,
+    const float* __restrict__ mu_in,
+    const float* __restrict__ mu_out,
+    const float* __restrict__ A,
+    const float* __restrict__ B_T,
+    const float* __restrict__ gate_w) {
+  if (H > HIDDEN) return;
+  const int row = static_cast<int>(blockIdx.x);
+  const int tid = static_cast<int>(threadIdx.x);
+  const std::size_t off = std::size_t(row) * static_cast<std::size_t>(H);
+  const float beta = *beta_dev;
+  const int mode = *mode_dev;
+  const float* b_src = (mode == 1) ? (b1_prev + off) : (b1_orig + off);
+  float* dst = b1_out + off;
+
+  if (beta <= 0.0f) {
+    if (b_src != dst) {
+      for (int c = tid; c < H; c += 256) dst[c] = b_src[c];
+    }
+    return;
+  }
+
+  const float* e_src = e_prev + off;
+  __shared__ float s_xc[HIDDEN];
+  __shared__ float s_u[HIDDEN];
+  __shared__ float s_z[MAX_BREATH_RANK];
+  __shared__ float s_red[8];
+
+  auto block_sum = [&](float val) -> float {
+    for (int o = 16; o > 0; o >>= 1) val += __shfl_xor_sync(0xffffffffu, val, o);
+    if ((tid & 31) == 0) s_red[tid >> 5] = val;
+    __syncthreads();
+    if (tid < 8) {
+      float v = s_red[tid];
+      for (int o = 4; o > 0; o >>= 1) v += __shfl_xor_sync(0xffu, v, o);
+      if (tid == 0) s_red[0] = v;
+    }
+    __syncthreads();
+    const float out = s_red[0];
+    __syncthreads();
+    return out;
+  };
+
+  float ss_b = 0.0f;
+  float ss_e = 0.0f;
+  for (int c = tid; c < H; c += 256) {
+    const float bv = b_src[c];
+    const float ev = e_src[c];
+    ss_b += bv * bv;
+    ss_e += ev * ev;
+  }
+  const float total_ss_b = block_sum(ss_b);
+  const float total_ss_e = block_sum(ss_e);
+  const float norm_b = sqrtf(total_ss_b + 1e-12f);
+  const float inv_b = rsqrtf(total_ss_b + 1e-12f);
+  const float inv_e = rsqrtf(total_ss_e + 1e-12f);
+
+  const int rank_raw = *rank_dev;
+  const int rank = rank_raw < 0 ? 0 : (rank_raw > MAX_BREATH_RANK ? MAX_BREATH_RANK : rank_raw);
+  const int has_gate = *has_gate_dev;
+
+  if (rank > 0 || has_gate != 0) {
+    for (int c = tid; c < H; c += 256) {
+      s_xc[c] = e_src[c] * inv_e - (mu_in ? mu_in[c] : 0.0f);
+    }
+    __syncthreads();
+  }
+
+  float g = 1.0f;
+  if (has_gate != 0 && gate_w != nullptr) {
+    float gdot = 0.0f;
+    for (int c = tid; c < H; c += 256) gdot += gate_w[c] * s_xc[c];
+    const float total_g = block_sum(gdot);
+    g = 1.0f / (1.0f + expf(-(total_g + *gate_b_dev)));
+  }
+  const float eff_beta = fminf(1.0f, fmaxf(0.0f, beta * g));
+
+  if (rank > 0 && A != nullptr && B_T != nullptr) {
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    for (int r = warp; r < rank; r += 8) {
+      const float* a_row = A + std::size_t(r) * static_cast<std::size_t>(H);
+      float dot = 0.0f;
+      for (int c = lane; c < H; c += 32) dot += a_row[c] * s_xc[c];
+      for (int o = 16; o > 0; o >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, o);
+      if (lane == 0) s_z[r] = dot;
+    }
+    __syncthreads();
+
+    const float alpha_id = *alpha_id_dev;
+    float ss_ot = 0.0f;
+    for (int c = tid; c < H; c += 256) {
+      float acc = alpha_id * s_xc[c] + (mu_out ? mu_out[c] : 0.0f);
+      for (int r = 0; r < rank; ++r) {
+        acc += s_z[r] * B_T[std::size_t(r) * static_cast<std::size_t>(H) + c];
+      }
+      s_u[c] = acc;
+      ss_ot += acc * acc;
+    }
+    const float inv_ot = rsqrtf(block_sum(ss_ot) + 1e-12f);
+    for (int c = tid; c < H; c += 256) s_u[c] *= inv_ot;
+    __syncthreads();
+  } else {
+    for (int c = tid; c < H; c += 256) s_u[c] = e_src[c] * inv_e;
+    __syncthreads();
+  }
+
+  const float keep = 1.0f - eff_beta;
+  float ss_m = 0.0f;
+  for (int c = tid; c < H; c += 256) {
+    const float mv = keep * (b_src[c] * inv_b) + eff_beta * s_u[c];
+    s_u[c] = mv;
+    ss_m += mv * mv;
+  }
+  const float scale_out = norm_b * rsqrtf(block_sum(ss_m) + 1e-12f);
+  for (int c = tid; c < H; c += 256) {
+    dst[c] = s_u[c] * scale_out;
+  }
+}
+
+}  // namespace
+
+void apply_breath_bridge_f32(const float* b1_orig, const float* b1_prev, const float* e_prev, float* b1_out,
+                             int rows, int cols, const float* beta_dev, const std::int32_t* rank_dev,
+                             const std::int32_t* mode_dev, const std::int32_t* has_gate_dev,
+                             const float* gate_b_dev, const float* alpha_id_dev,
+                             const float* mu_in, const float* mu_out,
+                             const float* A, const float* B_T, const float* gate_w,
+                             cudaStream_t stream) {
+  if (!b1_orig || !b1_prev || !e_prev || !b1_out || !beta_dev || !rank_dev || !mode_dev || !has_gate_dev ||
+      !gate_b_dev || !alpha_id_dev || rows <= 0 || cols <= 0) {
+    return;
+  }
+  apply_breath_bridge_f32_kernel<<<static_cast<unsigned>(rows), 256, 0, stream>>>(
+      b1_orig, b1_prev, e_prev, b1_out, cols, beta_dev, rank_dev, mode_dev, has_gate_dev, gate_b_dev, alpha_id_dev,
+      mu_in, mu_out, A, B_T, gate_w);
+  CUDA_CHECK(cudaGetLastError());
+}
+
 }  // namespace ingine::model

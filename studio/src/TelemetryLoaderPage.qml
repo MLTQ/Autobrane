@@ -104,7 +104,9 @@ Item {
     }
 
     function loopPresets() {
-        if (root.modelId === "inkling") return [3, 4, 5]
+        if (root.modelId === "inkling") {
+            return Number(root.info.breath_len || 0) > 0 ? [3, 6, 9, 12, 15] : [3, 4, 5, 6, 9, 12, 15]
+        }
         if (root.modelId === "choir")   return [1, 2, 3, 4, 6, 8]
         return []
     }
@@ -923,8 +925,164 @@ Item {
                                     label: modelData + "×"
                                     activeColor: root.secondaryCol
                                     active: Number(root.info.loop_passes || 0) === modelData
-                                    onClicked: engine.setLoopPasses(root.modelId, modelData)
+                                    onClicked: {
+                                        if (Boolean(root.info.supports_loop_breath) && modelData === 3 &&
+                                            Number(root.info.breath_len || 0) > 0) {
+                                            engine.setLoopConfig(root.modelId, { loop_passes: 3, breath_len: 0, breath_beta: 0.0 })
+                                        } else {
+                                            engine.setLoopPasses(root.modelId, modelData)
+                                        }
+                                    }
                                 }
+                            }
+                        }
+
+                        // Macro-Breath Procrustes Re-Entry Controls (Inkling-2-Mini)
+                        Row {
+                            visible: Boolean(root.info.supports_loop_breath)
+                            spacing: 4
+                            readonly property bool breathOn: Number(root.info.breath_len || 0) > 0
+                            readonly property int bMode: Number(root.info.breath_mode || 0)
+                            readonly property double bBeta: Number(root.info.breath_beta || 0)
+                            readonly property double bAlpha: Number(root.info.breath_alpha_id || 0)
+                            readonly property int bRank: Number(root.info.breath_rank || 0)
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "MACRO-BREATH"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                            }
+                            OptionChip {
+                                label: parent.breathOn ? "×3 ON" : "×3 OFF"
+                                activeColor: root.accentCol
+                                active: parent.breathOn
+                                onClicked: {
+                                    if (parent.breathOn) {
+                                        engine.setLoopConfig(root.modelId, { breath_len: 0, breath_beta: 0.0 })
+                                    } else {
+                                        var curP = Number(root.info.loop_passes || 3)
+                                        var nextP = (curP >= 6 && curP % 3 === 0) ? curP : 6
+                                        var nextBeta = parent.bBeta > 0.01 ? parent.bBeta : 0.30
+                                        engine.setLoopConfig(root.modelId, {
+                                            loop_passes: nextP,
+                                            breath_len: 3,
+                                            breath_beta: nextBeta,
+                                            breath_mode: 0,
+                                            breath_alpha_id: 0.0
+                                        })
+                                    }
+                                }
+                            }
+                            OptionChip {
+                                visible: parent.breathOn
+                                label: parent.bMode === 0 ? "HALPERN" : "MANN"
+                                activeColor: root.secondaryCol
+                                active: parent.bMode === 0
+                                onClicked: engine.setLoopConfig(root.modelId, { breath_mode: parent.bMode === 0 ? 1 : 0 })
+                            }
+                            Text {
+                                visible: parent.breathOn
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "β"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: parent.breathOn ? [0.0, 0.25, 0.30, 0.50] : []
+                                delegate: OptionChip {
+                                    required property double modelData
+                                    label: modelData.toFixed(2)
+                                    activeColor: root.accentCol
+                                    active: Math.abs(Number(root.info.breath_beta || 0) - modelData) < 0.015
+                                    onClicked: engine.setLoopConfig(root.modelId, { breath_beta: modelData })
+                                }
+                            }
+                            Text {
+                                visible: parent.breathOn && parent.bRank > 0
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "α"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                            }
+                            Repeater {
+                                model: (parent.breathOn && parent.bRank > 0) ? [0.0, 0.25, 1.0] : []
+                                delegate: OptionChip {
+                                    required property double modelData
+                                    label: modelData.toFixed(2)
+                                    activeColor: modelData >= 0.9 ? "#E11D48" : root.secondaryCol
+                                    active: Math.abs(Number(root.info.breath_alpha_id || 0) - modelData) < 0.02
+                                    onClicked: engine.setLoopConfig(root.modelId, { breath_alpha_id: modelData })
+                                }
+                            }
+                        }
+
+                        // Breath Bridge Calibration & Selection Row
+                        Row {
+                            visible: Boolean(root.info.supports_loop_breath)
+                            spacing: 6
+                            readonly property int bRank: Number(root.info.breath_rank || 0)
+                            readonly property string bPath: String(root.info.breath_bridge_path || "")
+                            readonly property string bName: bPath.length > 0 ? bPath.split("/").pop() : ""
+                            readonly property bool loraMismatch: Boolean(root.info.breath_lora_mismatch)
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "BRIDGE"
+                                font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
+                            }
+                            OptionChip {
+                                label: engine.loopBreathBusy
+                                       ? "CALIBRATING…"
+                                       : (parent.loraMismatch ? "RECALIBRATE (LoRA)" : "CALIBRATE (~10s)")
+                                activeColor: parent.loraMismatch ? "#D97706" : root.accentCol
+                                active: engine.loopBreathBusy || parent.loraMismatch
+                                onClicked: {
+                                    if (engine.loopBreathBusy) return
+                                    var curP = Number(root.info.loop_passes || 3)
+                                    var targetP = (curP >= 6 && curP % 3 === 0) ? curP : 6
+                                    var curB = Number(root.info.breath_beta || 0)
+                                    var targetB = curB > 0.01 ? curB : 0.30
+                                    engine.calibrateLoopBreath(root.modelId, targetP, targetB, 256, false)
+                                }
+                            }
+                            Repeater {
+                                model: (root.info.available_breath_bridges && root.info.available_breath_bridges.length > 0)
+                                       ? root.info.available_breath_bridges.slice(0, 4) : []
+                                delegate: OptionChip {
+                                    required property var modelData
+                                    label: String(modelData.name || "").replace(".npz", "")
+                                    activeColor: root.secondaryCol
+                                    active: String(root.info.breath_bridge_path || "") === String(modelData.path || "")
+                                    onClicked: {
+                                        var curP = Number(root.info.loop_passes || 3)
+                                        var nextP = (curP >= 6 && curP % 3 === 0) ? curP : 6
+                                        var curB = Number(root.info.breath_beta || 0)
+                                        var nextB = curB > 0.01 ? curB : 0.30
+                                        engine.setLoopConfig(root.modelId, {
+                                            loop_passes: nextP,
+                                            breath_len: 3,
+                                            breath_beta: nextB,
+                                            breath_alpha_id: 0.0,
+                                            breath_bridge_path: String(modelData.path || "")
+                                        })
+                                    }
+                                }
+                            }
+                            OptionChip {
+                                visible: parent.bRank > 0
+                                label: "CLEAR"
+                                activeColor: "#E11D48"
+                                active: false
+                                onClicked: engine.setLoopConfig(root.modelId, { clear_bridge: true })
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: parent.loraMismatch
+                                      ? ("⚠ Bridge built for " + String(root.info.breath_bridge_lora_tag || "other") +
+                                         ", active is " + String(root.info.breath_current_lora_tag || ""))
+                                      : (parent.bRank > 0
+                                         ? ("r=" + parent.bRank + (parent.bName.length > 0 ? (" · " + parent.bName) : " · inline"))
+                                         : "No bridge (identity sphere blend)")
+                                font.family: "monospace"; font.pixelSize: 10
+                                color: parent.loraMismatch ? "#F59E0B" : theme.textMuted
                             }
                         }
 

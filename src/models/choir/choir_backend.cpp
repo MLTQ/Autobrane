@@ -586,6 +586,11 @@ class ChoirBackend final : public ModelBackend, public ChoirExtension, public Lo
 
       if (step + 1 >= max_new && !want_taps) break;
 
+      const TapLogitStats lstats =
+          want_taps ? compute_logit_stats_host(out.logitsLast.data(), mcfg.vocabSize, sr.tokenId,
+                                               params.sampling.temperature, false)
+                    : TapLogitStats{};
+
       std::vector<int32_t> step_ids(B_in, sr.tokenId);
       choir::ForwardOptions step_opts;
       step_opts.useStrands = fronted;
@@ -604,7 +609,7 @@ class ChoirBackend final : public ModelBackend, public ChoirExtension, public Lo
         const int32_t tid_arr[1] = {sr.tokenId};
         tap_streamer_->emit_tokens(TapPhase::Decode, pos, tid_arr);
         emit_captured_taps_locked(out, tap_layers, use_strand_sheets, 1, D, TapPhase::Decode,
-                                  {sr.tokenId}, pos, params.sampling.temperature);
+                                  {sr.tokenId}, pos, params.sampling.temperature, &lstats);
       }
       pos++;
       if (step + 1 >= max_new) break;
@@ -1766,7 +1771,8 @@ class ChoirBackend final : public ModelBackend, public ChoirExtension, public Lo
   void emit_captured_taps_locked(const choir::ForwardOutput& out,
                                  const std::vector<int>& tap_layers, bool use_strand_sheets,
                                  int S, int D, TapPhase phase, const std::vector<int32_t>& token_ids,
-                                 int pos_offset, float eff_temp) {
+                                 int pos_offset, float eff_temp,
+                                 const TapLogitStats* logit_stats = nullptr) {
     if (!tap_streamer_ || tap_layers.empty() || S <= 0) return;
     std::vector<std::vector<float>> pooled;
     if (use_strand_sheets) {
@@ -1793,7 +1799,8 @@ class ChoirBackend final : public ModelBackend, public ChoirExtension, public Lo
                     pooled[li].data() + size_t(t) * D, size_t(D) * sizeof(float));
       }
       const int32_t tid = (t < int(token_ids.size())) ? token_ids[t] : -1;
-      tap_streamer_->emit_host_f32(packet, phase, tid, pos_offset + t, 0, 0, meta);
+      const TapLogitStats* ls = (t + 1 == S) ? logit_stats : nullptr;
+      tap_streamer_->emit_host_f32(packet, phase, tid, pos_offset + t, 0, 0, meta, ls);
     }
   }
 

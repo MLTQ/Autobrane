@@ -136,6 +136,11 @@ struct ExternalTapSink {
       emit_device;
   std::function<void(TapPhase phase, std::int32_t pos, std::span<const std::int32_t> tokens)>
       emit_tokens;
+  std::function<void(TapPhase phase, std::int32_t token_id, std::int32_t pos,
+                     float entropy_nats, float top1_prob, float top2_margin,
+                     float varentropy, float eff_temp, float selected_prob,
+                     std::uint32_t flags)>
+      emit_logits;
   std::function<void(std::int32_t pos)> emit_idle;
 
   explicit operator bool() const noexcept { return static_cast<bool>(emit_device); }
@@ -517,6 +522,9 @@ class NemoChonkRuntime {
                         std::uint16_t spec_width, std::uint32_t meta_packed) noexcept;
   void taps_emit_tokens(TapPhase phase, std::int32_t pos,
                         std::span<const std::int32_t> tokens) noexcept;
+  void taps_emit_logits_from_host(TapPhase phase, std::int32_t token_id, std::int32_t pos,
+                                  const float* logits, int vocab_size, float eff_temp,
+                                  bool in_thinking) noexcept;
   void taps_emit_idle(std::int32_t pos) noexcept;
   void apply_lexotomy_host(float* logits_row, int vocab_size) const noexcept;
 };

@@ -91,6 +91,8 @@ class EngineClient : public QObject {
     Q_PROPERTY(bool thoughtChainBusy READ thoughtChainBusy NOTIFY lensBusyChanged)
     Q_PROPERTY(bool affectBusy READ affectBusy NOTIFY affectChanged)
     Q_PROPERTY(QVariantMap affectTriplet READ affectTriplet NOTIFY affectChanged)
+    Q_PROPERTY(bool loopBreathBusy READ loopBreathBusy NOTIFY loopBreathChanged)
+    Q_PROPERTY(QVariantMap lastBreathCalib READ lastBreathCalib NOTIFY loopBreathChanged)
 
     // First-class Per-Model Affect Lab Steering Bank & 3-Way Comparison Probe
     Q_PROPERTY(QVariantMap steeringByModel READ steeringByModel NOTIFY steeringChanged)
@@ -224,6 +226,8 @@ public:
     bool thoughtChainBusy() const { return m_thoughtChainBusy; }
     bool affectBusy() const { return m_affectBusy; }
     QVariantMap affectTriplet() const { return m_affectTriplet; }
+    bool loopBreathBusy() const { return m_loopBreathBusy; }
+    QVariantMap lastBreathCalib() const { return m_lastBreathCalib; }
 
     QVariantMap steeringByModel() const { return m_steeringByModel; }
     QVariantMap steeringRunnersByModel() const { return m_steeringRunnersByModel; }
@@ -361,6 +365,10 @@ public:
     Q_INVOKABLE void updateModelConfig(const QString &modelId, const QVariantMap &patch,
                                        bool reload = false);
     Q_INVOKABLE void setLoopPasses(const QString &modelId, int passes);
+    Q_INVOKABLE void setLoopConfig(const QString &modelId, const QVariantMap &patch);
+    Q_INVOKABLE void calibrateLoopBreath(const QString &modelId, int targetPasses = 6,
+                                         double beta = 0.30, int rank = 256,
+                                         bool saveConfig = false);
     Q_INVOKABLE QVariantMap loraStateFor(const QString &modelId) const;
     Q_INVOKABLE void fetchLora(const QString &modelId);
     Q_INVOKABLE void loadLora(const QString &modelId, const QString &path, double scale = 1.0,
@@ -582,6 +590,7 @@ signals:
     void loomAutobraneFlightReady(const QString &modelId, const QVariantMap &meta,
                                   const QByteArray &bf16Taps);
     void rawProbeFinished(int statusCode, const QString &responseText);
+    void loopBreathChanged();
     void toast(const QString &message, bool isError = false);
 
 private:
@@ -727,6 +736,8 @@ private:
     bool m_choirStateInFlight = false;
     QVariantMap m_loraByModel;
     bool m_loraBusy = false;
+    bool m_loopBreathBusy = false;
+    QVariantMap m_lastBreathCalib;
     QVariantMap m_controlBraneByModel;
     bool m_controlBraneBusy = false;
 

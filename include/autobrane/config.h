@@ -44,6 +44,11 @@ struct ProfileConfig {
   double l2_ram_gb = 0.0;           // 0 = auto from host RAM - OS guard
   int max_pinned_experts = 0;
   int loop_passes = 0;              // 0 = checkpoint default
+  int breath_len = 0;               // 0 = stock continuous loop; 3 = Macro-Breath 3-pass cycles
+  float breath_beta = 0.0f;         // Macro-Breath Halpern/Mann bridge weight in [0, 1]
+  int breath_mode = 0;              // 0 = Halpern (anchor B1_0), 1 = Mann (chain previous B1)
+  float breath_alpha_id = 0.0f;     // Orthogonal complement passthrough (0.0 recommended)
+  std::filesystem::path breath_bridge_path; // Optional saved .npz Procrustes bridge
   std::string kv_format = "auto";   // "auto", "bf16", "fp8", "k8v4", "q4", "tq4", "loopdelta", "selective", "selective_host"
   std::string experts_quant = "auto"; // "auto", "nvfp4", "mxfp4", "bf16", "oq3", "rtr"
   bool spine_fp8 = false;
@@ -86,6 +91,7 @@ struct AutobraneConfig {
   std::filesystem::path xenobrane_dir; // Saved XBRN v2 bundles & trajectory caches
   std::filesystem::path lora_dir;      // Saved PEFT LoRA adapters (defaults to ~/.local/share/autobrane/loras)
   std::string tap_socket = "/tmp/autobrane-taps.sock";
+  std::string tap_pub_socket = "/tmp/autobrane-taps-pub.sock";
 
   HermesWatchConfig hermes;
   std::vector<ProfileConfig> models;

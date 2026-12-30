@@ -185,6 +185,11 @@ struct ExternalTapSink {
   std::function<void(std::uint16_t phase, std::int32_t pos,
                      std::span<const std::int32_t> tokens)>
       emit_tokens;
+  std::function<void(std::uint16_t phase, std::int32_t token_id, std::int32_t pos,
+                     float entropy_nats, float top1_prob, float top2_margin,
+                     float varentropy, float eff_temp, float selected_prob,
+                     std::uint32_t flags)>
+      emit_logits;
   std::function<void(std::int32_t pos)> emit_idle;
 };
 
@@ -586,6 +591,9 @@ class DeepSeekV41Runtime {
   void emit_tap_device_internal(
       TapPhase phase, int token_id, int pos, std::uint16_t spec_accepted,
       std::uint16_t spec_width, std::uint32_t meta_packed) noexcept;
+  void emit_tap_logits_from_host(
+      TapPhase phase, int token_id, int pos, const std::vector<float>& logits,
+      float eff_temp, bool in_thinking) noexcept;
   void emit_tap_tokens_internal(TapPhase phase, int pos, std::span<const std::int32_t> tokens) noexcept;
   void emit_tap_idle_internal(int pos) noexcept;
   bool any_tap_enabled() const noexcept {

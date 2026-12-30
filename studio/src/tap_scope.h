@@ -34,6 +34,9 @@ class TapScopeItem : public QQuickPaintedItem {
     Q_PROPERTY(double depthDrift READ depthDrift NOTIFY telemetryChanged)
     Q_PROPERTY(double latentVelocity READ latentVelocity NOTIFY telemetryChanged)
     Q_PROPERTY(double entropyD3 READ entropyD3 NOTIFY telemetryChanged)
+    Q_PROPERTY(double top1Prob READ top1Prob NOTIFY telemetryChanged)
+    Q_PROPERTY(double top2Margin READ top2Margin NOTIFY telemetryChanged)
+    Q_PROPERTY(QString streamModelId READ streamModelId NOTIFY telemetryChanged)
     Q_PROPERTY(double klD0D3 READ klD0D3 NOTIFY telemetryChanged)
     Q_PROPERTY(int position READ position NOTIFY telemetryChanged)
     Q_PROPERTY(int specAccepted READ specAccepted NOTIFY telemetryChanged)
@@ -183,6 +186,9 @@ public:
     double depthDrift() const { return m_depthDrift; }
     double latentVelocity() const { return m_latentVelocity; }
     double entropyD3() const { return m_entropyD3; }
+    double top1Prob() const { return m_top1Prob; }
+    double top2Margin() const { return m_top2Margin; }
+    QString streamModelId() const { return m_streamModelId; }
     double klD0D3() const { return m_klD0D3; }
     int position() const { return m_pos; }
     int specAccepted() const { return m_specAccepted; }
@@ -265,6 +271,8 @@ private:
     void handleItap(const std::uint8_t *data, std::size_t len);
     void handleIxen(const std::uint8_t *data, std::size_t len);
     void handleItok(const std::uint8_t *data, std::size_t len);
+    void handleImet(const std::uint8_t *data, std::size_t len);
+    void handleIlog(const std::uint8_t *data, std::size_t len);
     void decodeTapLensAsync(const std::uint16_t *raw, int H, int pos, int tokId, bool inThinking);
     void appendLiveToken(int tokenId, int pos, bool inThinking);
     void rebuildWordAnchors();
@@ -308,6 +316,10 @@ private:
     double m_depthDrift = 0.0;
     double m_latentVelocity = 0.0;
     double m_entropyD3 = 0.0;
+    double m_top1Prob = 0.0;
+    double m_top2Margin = 0.0;
+    QString m_streamModelId;
+    std::vector<int> m_streamTapLayers;
     double m_klD0D3 = 0.0;
     int m_pos = 0;
     int m_specAccepted = 0;

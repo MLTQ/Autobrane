@@ -893,15 +893,13 @@ class NemotronCascadeBackend : public ModelBackend {
     for (int step = 0; step < params.max_new_tokens; ++step) {
       if (cancel.load()) { st.finish_reason = "cancelled"; break; }
       const int32_t tok_id = sample_token_cpu(logits, params.sampling, rng);
-      // Exact token log-probability for live per-token perplexity telemetry
+      // Exact T=1 logit uncertainty scalars (H, top1_prob, top2_margin, varentropy, selected_prob)
+      const TapLogitStats lstats = compute_logit_stats_host(
+          logits.data(), static_cast<int>(logits.size()), tok_id, params.sampling.temperature,
+          in_thinking);
       float tok_logprob = 0.0f;
-      if (tok_id >= 0 && tok_id < static_cast<int32_t>(logits.size())) {
-        float mx = -1e30f;
-        for (float v : logits) if (std::isfinite(v) && v > mx) mx = v;
-        double sum_e = 0.0;
-        for (float v : logits) if (std::isfinite(v)) sum_e += std::exp(static_cast<double>(v - mx));
-        tok_logprob = static_cast<float>(static_cast<double>(logits[tok_id] - mx) -
-                                         std::log(std::max(sum_e, 1e-30)));
+      if ((lstats.flags & kTapLogitValidSelectedProb) != 0u) {
+        tok_logprob = std::log(std::max(lstats.selected_prob, 1e-12f));
       }
       const int32_t eos_id = tok_.loaded() ? tok_.eos_id() : mcfg_.eos_token_id;
       if ((eos_id >= 0 && tok_id == eos_id) ||
@@ -940,7 +938,8 @@ class NemotronCascadeBackend : public ModelBackend {
       if (seq_len_ >= max_ctx_ - 1) { st.finish_reason = "length"; break; }
       const uint32_t dec_meta = pack_tap_meta(params.sampling.temperature, in_thinking, 0.0f);
       forward_tokens({tok_id}, seq_len_, logits.data(), nullptr, nullptr, -1, nullptr, nullptr,
-                     params.stream_taps, TapPhase::Decode, dec_meta);
+                     params.stream_taps, TapPhase::Decode, dec_meta,
+                     lstats.valid() ? &lstats : nullptr);
     }
     st.decode_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();
@@ -1948,7 +1947,8 @@ class NemotronCascadeBackend : public ModelBackend {
                       const std::vector<int>* capture_layers, std::vector<float>* captured_out,
                       int stop_after_layer, const PatchSpec* patch,
                       const std::vector<float>* /*unused*/, bool emit_taps,
-                      TapPhase tap_phase = TapPhase::Prefill, uint32_t tap_meta = 0) {
+                      TapPhase tap_phase = TapPhase::Prefill, uint32_t tap_meta = 0,
+                      const TapLogitStats* tap_logits = nullptr) {
     sync_controls_if_dirty();
     if (tokens.empty()) return;
     const int max_allowed = std::max(0, max_ctx_ - pos0);
@@ -2229,7 +2229,7 @@ class NemotronCascadeBackend : public ModelBackend {
 
     if (emit_taps && tap_streamer_) {
       tap_streamer_->emit_host_f32(live_taps_buf, tap_phase, tokens[T - 1], pos0 + T - 1,
-                                   0, 0, tap_meta);
+                                   0, 0, tap_meta, tap_logits);
       tap_streamer_->emit_tokens(tap_phase, pos0, std::span<const int32_t>(tokens.data(), T));
     }
 

@@ -77,6 +77,7 @@ add_library(autobrane_qwen4_runtime STATIC
   # Model runtime
   src/model/config.cpp
   src/model/weights.cpp
+  src/model/lora.cu
   src/model/loop_weights.cpp
   src/model/vision_encoder.cpp
   src/model/tap_stream.cpp

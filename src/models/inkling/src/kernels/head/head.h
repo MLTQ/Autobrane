@@ -100,4 +100,9 @@ void apply_penalties(float* logits, int V, const std::int32_t* history, int hist
 // In-place additive sparse logit biases: logits[ids[i]] += vals[i] for i in [0, count) (distinct ids).
 void apply_logit_bias(float* logits, int V, const std::int32_t* ids, const float* vals, int count, cudaStream_t stream);
 
+// Computes exact full-vocab T=1 logit stats for a single row on GPU:
+// out_stats5[0..4] = {entropy_nats, top1_prob, top2_margin, varentropy, selected_prob}.
+void logit_stats_row(const float* logits, int V, std::int32_t selected_token, float* out_stats5_dev,
+                     cudaStream_t stream);
+
 }  // namespace ingine::kernels::head

@@ -15,7 +15,8 @@
   <a href="#build--test">Build &amp; Test</a> ·
   <a href="#hardware-baseline--optionality">Hardware</a> ·
   <a href="docs/high_d_branes_and_living_concept_library.md">Design Notes</a> ·
-  <a href="docs/control_branes.md">Control-Branes</a>
+  <a href="docs/control_branes.md">Control-Branes</a> ·
+  <a href="docs/unified_tap_protocol.md">Unified Tap</a>
 </p>
 
 ---
@@ -37,7 +38,8 @@
   - **Thought Chain** — Nominates persistent verbal thoughts, verified `ξ` atoms, and 256D Brane probes; runs multi-layer stream knockouts with analytical same-position geometry subtraction and `2×` matched-norm random controls; overlays verified causal arcs directly onto the **3D Autobrane** terrain.
   - **Logit Lens & 3D J-Volume + GPU-JVP Jacobian Lens** — Click-to-pin token rank heatmaps, interactive orbitable 3D `pos × layer × rank` voxel volume with golden probability spine, and singular-value / Lyapunov contraction spectra.
 - **Vocabulary Space & View C (`ξ` Elevation)** — Interactive 262K-token 3D UMAP vocabulary explorer (`A3` / `A3L` / `A2`) with live generation traces plus **View C (`ξ ELEV`)**, lifting non-verbal `ξ` atoms vertically above the 2D verbal floor by their exact cosine distance ($1 - \max_w \cos(\xi, w)$) to the nearest word.
-- **Runtime LoRA, Control-Branes & Affect Lab** — Live steering vector banks, hot-swappable runtime LoRA adapter scaling, and training-free **Bures-Wasserstein Optimal-Transport Control-Branes** (`GET/POST /v1/control_brane`, fused CUDA kernel + calibrated drift gate + Studio `CB` drawer & live 3D flow-field quiver overlay; see [Control-Branes report](docs/control_branes.md)).
+- **Runtime LoRA, Control-Branes & Affect Lab** — Live steering vector banks, hot-swappable runtime LoRA adapter scaling (Qwen 4, Meta Muse Glimmer 1.5, Inkling-2), and training-free **Bures-Wasserstein Optimal-Transport Control-Branes** (`GET/POST /v1/control_brane`, fused CUDA kernel + calibrated drift gate + Studio `CB` drawer & live 3D flow-field quiver overlay; see [Control-Branes report](docs/control_branes.md)).
+- **Unified Binary Telemetry Tap (v1)** — Self-describing, versioned read-only `AF_UNIX SOCK_SEQPACKET` multi-subscriber stream (`/tmp/autobrane-taps-pub.sock`, plus legacy Studio `SOCK_DGRAM`) carrying `IMET` stream-start metadata (`model_id`, `num_layers`, `hidden_dim`, `tap_layers[]`), `ITAP`/`IXEN` BF16 residuals, `ITOK` token IDs, per-token `ILOG` logit uncertainty scalars (`H`, `top1_prob`, `top2_margin`, `varentropy`, `eff_temp`), optional 256D `IXPK` (`W_PK`) projections, and reserved optional `IATN` attention-band masses across all 8 backends (see [Unified Tap Protocol](docs/unified_tap_protocol.md) and [`scripts/tap_subscribe.py`](scripts/tap_subscribe.py)).
 
 ---
 
@@ -107,7 +109,7 @@
 | 2 | **Mistral NemoChonk** | `nemochonk` | 3-stream Wide Residual, GDP, DSA Sparse MQA + VMM KV, Shortcut Latent MXFP4 MoE (`dp4a` + INT8 TC + AVX2 + optional L1B peer), Fast Partial-MTP |
 | 3 | **DeepSeek-V4.1** | `deepseek_v4` | 4-stream Sinkhorn-20 HC, Compressed Latent MLA + 2-level indexer, RHT + RTR + Hot-MXFP4 3-tier cache, NVMe Engram, LM6 head, DSpark |
 | 4 | **Meta Muse Glimmer 1.5** | `muse_glimmer` | W4A8 MMA, DFlash2 block-16 drafter, Q4/FP8/BF16 KV rings, 50-layer ViT-G/14 vision encoder |
-| 5 | **Inkling-2** | `inkling` | 3–5× mid-stack looped decoder (`LoopExtension`), TQ4/LoopDelta-TQ/BMS KV, DSpark, ViT-20 vision, ModalityBus, runtime MoE/dense LoRA |
+| 5 | **Inkling-2** | `inkling` | 3–18× Macro-Breath looped decoder (`LoopExtension`, rank-256 GPU Procrustes + Halpern bridge), TQ4/LoopDelta-TQ/BMS KV, DSpark, ViT-20 vision, ModalityBus, runtime MoE/dense LoRA |
 | 6 | **Choir Toroid** | `choir` | Pure C++20/CUDA, 40L Block AttnRes 2-step Simplex Energy Routing, `StrandDelta`, `StrandLink`, `StrandMerge`, Selves & Links |
 | 7 | **NVIDIA Nemotron Cascade 3** | `nemotron_cascade` | Hybrid Mamba-2 (`M`) + NoPE GQA (`*`) + ReLU² 128-expert top-6 MoE (`E`) with built-in native HTTPS downloader & GPU BF16 → NVFP4 first-time packer |
 
@@ -141,7 +143,7 @@ ctest --preset release --output-on-failure -V
 
 Produces:
 - `build/apps/serve/autobrane-serve` — Unified daemon (`:8010` master + optional legacy compatibility ports `:8011`, `:8013`–`:8015`, `:8017`–`:8019`, `0 B` VRAM swap mutex)
-- `build/apps/ctl/autobrane-ctl` — CLI (`status`, `swap`, `load`, `unload`, `models`, `hardware`, `bundles`, `lora`, `lora-load`, `lora-scale`, `lora-unload`, `lora-download`)
+- `build/apps/ctl/autobrane-ctl` — CLI (`status`, `swap`, `load`, `unload`, `models`, `hardware`, `bundles`, `lora*`, `loop`, `loop-set`, `loop-calibrate`, `affects*`)
 - `build/apps/pack/autobrane-pack` — Native HTTPS HuggingFace downloader + GPU BF16 → NVFP4 expert packer + SSPC v1 Space builder (zero Python)
 - `build/apps/inspect/autobrane-inspect` — Hardware probe + checkpoint family auto-detector
 - `build/apps/bench/autobrane-bench` — Throughput benchmark CLI

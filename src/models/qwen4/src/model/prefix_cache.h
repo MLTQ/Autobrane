@@ -90,6 +90,10 @@ class PrefixRingCache {
 
   void record_miss() noexcept { ++misses_; }
 
+  // Mixes an active model variant tag (e.g. LoRA adapter path + scale) into the BLAKE3 domain seed
+  // so KV prefix caches from different LoRA states never collide in RAM or on disk.
+  void set_variant_tag(std::string_view tag);
+
  private:
   struct KvSlotMeta {
     bool valid = false;
@@ -139,7 +143,9 @@ class PrefixRingCache {
 
   bool layout_ready_ = false;
   bool enabled_ = false;
+  Blake3Digest base_domain_seed_{};
   Blake3Digest domain_seed_{};
+  std::string variant_tag_;
   HostRegion arena_;
 
   std::size_t kv_slot_bytes_ = 0;

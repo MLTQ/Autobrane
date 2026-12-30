@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <random>
@@ -21,6 +22,7 @@
 #include "kernels/quant/quant.h"
 #include "kernels/quant/w4a8_mma.h"
 #include "mask/config.h"
+#include "model/lora.h"
 #include "model/tap_stream.h"
 #include "model/weights.h"
 #include "text/image_processor.h"
@@ -62,6 +64,11 @@ struct ExternalTapSink {
       emit_device;
   std::function<void(TapPhase phase, std::int32_t pos, std::span<const std::int32_t> tokens)>
       emit_tokens;
+  std::function<void(TapPhase phase, std::int32_t token_id, std::int32_t pos,
+                     float entropy_nats, float top1_prob, float top2_margin,
+                     float varentropy, float eff_temp, float selected_prob,
+                     std::uint32_t flags)>
+      emit_logits;
   std::function<void(std::int32_t pos)> emit_idle;
 
   explicit operator bool() const noexcept { return static_cast<bool>(emit_device); }
@@ -250,6 +257,12 @@ class MaskRuntime {
 
   // Lexotomy per-token logit biases (zero overhead when empty).
   void set_lexotomy(const std::vector<std::int32_t>& token_ids, const std::vector<float>& biases);
+
+  // Runtime PEFT LoRA controls (CUDA-graph safe scale updates; zero overhead when unloaded).
+  LoraInfo set_lora(const std::filesystem::path& path, float scale);
+  LoraInfo set_lora_scale(float scale);
+  LoraInfo clear_lora();
+  LoraInfo lora_info() const;
 
   // Per-request speculative decoding toggle.
   void set_use_dflash2(bool enabled) noexcept { opts_.use_dflash2 = enabled; }
@@ -517,6 +530,9 @@ class MaskRuntime {
   bool suspend_steering_ = false;         // Suppress steering/ablation during internal SelfIE probes
   bool selfie_prefix_cached_ = false;     // True when cached_tokens_ holds a clean un-steered SelfIE prefix
 
+  // Active runtime PEFT LoRA side-branch (nullptr when unloaded)
+  std::unique_ptr<MaskLoraRuntime> lora_;
+
   // External Autobrane tap sink & sparse Lexotomy logit biases
   ExternalTapSink ext_tap_sink_;
   std::vector<std::pair<std::int32_t, float>> lexotomy_biases_;
@@ -529,6 +545,9 @@ class MaskRuntime {
                         std::uint16_t spec_width, std::uint32_t meta_packed) noexcept;
   void taps_emit_tokens(TapPhase phase, std::int32_t pos,
                         std::span<const std::int32_t> tokens) noexcept;
+  void taps_emit_logits_from_host(TapPhase phase, std::int32_t token_id, std::int32_t pos,
+                                  const float* logits, int vocab_size, float eff_temp,
+                                  bool in_thinking) noexcept;
   void taps_emit_idle(std::int32_t pos) noexcept;
   void apply_lexotomy_host(float* logits_row, int vocab_size) const noexcept;
 };

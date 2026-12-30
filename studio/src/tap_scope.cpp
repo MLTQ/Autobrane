@@ -27,9 +27,11 @@
 
 namespace {
 
-constexpr std::uint32_t kTapMagic = 0x50415449u;   // "ITAP"
-constexpr std::uint32_t kTokMagic = 0x4B4F5449u;   // "ITOK"
-constexpr std::uint32_t kXenoMagic = 0x4E455849u;  // "IXEN" (full-model cortical stack)
+constexpr std::uint32_t kTapMagic = 0x50415449u;    // "ITAP"
+constexpr std::uint32_t kTokMagic = 0x4B4F5449u;    // "ITOK"
+constexpr std::uint32_t kXenoMagic = 0x4E455849u;   // "IXEN" (full-model cortical stack)
+constexpr std::uint32_t kMetaMagic = 0x54454D49u;   // "IMET" (stream-start metadata)
+constexpr std::uint32_t kLogitMagic = 0x474F4C49u;  // "ILOG" (per-token logit scalars)
 
 struct TapHeaderV1 {
     std::uint32_t magic;
@@ -57,6 +59,42 @@ struct TapTokenHeaderV1 {
     std::uint64_t timestamp_us;
 };
 static_assert(sizeof(TapTokenHeaderV1) == 24);
+
+struct TapMetaHeaderV1 {
+    std::uint32_t magic;
+    std::uint16_t version;
+    std::uint16_t flags;
+    std::uint32_t stream_epoch;
+    std::uint32_t num_layers;
+    std::uint32_t hidden_dim;
+    std::uint32_t vocab_size;
+    std::uint16_t num_taps;
+    std::uint16_t model_id_len;
+    std::uint16_t family_len;
+    std::uint16_t labels_len;
+    std::uint32_t wpk_dim;
+    std::uint32_t wpk_tap_index;
+    std::uint64_t timestamp_us;
+};
+static_assert(sizeof(TapMetaHeaderV1) == 48);
+
+struct TapLogitHeaderV1 {
+    std::uint32_t magic;
+    std::uint16_t version;
+    std::uint16_t phase;
+    std::uint32_t seq;
+    std::int32_t token_id;
+    std::int32_t pos;
+    std::uint32_t flags;
+    float entropy_nats;
+    float top1_prob;
+    float top2_margin;
+    float varentropy;
+    float eff_temp;
+    float selected_prob;
+    std::uint64_t timestamp_us;
+};
+static_assert(sizeof(TapLogitHeaderV1) == 56);
 
 inline float bf16_to_f32(std::uint16_t b) {
     std::uint32_t u = static_cast<std::uint32_t>(b) << 16;
@@ -701,6 +739,10 @@ void TapScopeItem::onSocketReadable() {
             handleIxen(m_recvBuf.data(), static_cast<std::size_t>(n));
         } else if (magic == kTokMagic) {
             handleItok(m_recvBuf.data(), static_cast<std::size_t>(n));
+        } else if (magic == kMetaMagic) {
+            handleImet(m_recvBuf.data(), static_cast<std::size_t>(n));
+        } else if (magic == kLogitMagic) {
+            handleIlog(m_recvBuf.data(), static_cast<std::size_t>(n));
         }
     }
     m_inBurst = false;
@@ -1245,6 +1287,67 @@ void TapScopeItem::handleIxen(const std::uint8_t *data, std::size_t len) {
     m_lastIxenSeq = hdr.seq;
     m_lastIxenTimer.restart();
     emit xenobraneTapReady(tapsNxH, ntAll, H, hdr.token_id, tokText, hdr.pos, inThinking, hdr.phase == 0);
+}
+
+void TapScopeItem::handleImet(const std::uint8_t *data, std::size_t len) {
+    if (len < sizeof(TapMetaHeaderV1)) return;
+    TapMetaHeaderV1 hdr{};
+    std::memcpy(&hdr, data, sizeof(hdr));
+    const std::size_t layersBytes = static_cast<std::size_t>(hdr.num_taps) * sizeof(std::int32_t);
+    const std::size_t need = sizeof(TapMetaHeaderV1) + layersBytes + hdr.model_id_len;
+    if (len < need) return;
+
+    m_streamTapLayers.resize(hdr.num_taps);
+    for (std::uint16_t i = 0; i < hdr.num_taps; ++i) {
+        std::int32_t layer = 0;
+        std::memcpy(&layer, data + sizeof(TapMetaHeaderV1) + static_cast<std::size_t>(i) * sizeof(std::int32_t),
+                    sizeof(layer));
+        m_streamTapLayers[i] = layer;
+    }
+    const char *midPtr = reinterpret_cast<const char *>(data + sizeof(TapMetaHeaderV1) + layersBytes);
+    const QString newModelId = QString::fromUtf8(midPtr, static_cast<int>(hdr.model_id_len));
+    if (m_streamModelId != newModelId) {
+        m_streamModelId = newModelId;
+        if (m_inBurst) {
+            m_telemetryDirty = true;
+        } else {
+            emit telemetryChanged();
+        }
+    }
+}
+
+void TapScopeItem::handleIlog(const std::uint8_t *data, std::size_t len) {
+    if (len < sizeof(TapLogitHeaderV1)) return;
+    TapLogitHeaderV1 hdr{};
+    std::memcpy(&hdr, data, sizeof(hdr));
+
+    bool changed = false;
+    if ((hdr.flags & 1u) != 0u && std::isfinite(hdr.entropy_nats)) {
+        m_entropyD3 = static_cast<double>(hdr.entropy_nats);
+        if (!m_samples.empty() && m_samples.back().pos == hdr.pos) {
+            m_samples.back().entropy = hdr.entropy_nats;
+        }
+        if (!m_thermalHistory.empty() && m_thermalHistory.back().pos == hdr.pos) {
+            m_thermalHistory.back().entropy = hdr.entropy_nats;
+        }
+        changed = true;
+    }
+    if ((hdr.flags & 2u) != 0u && std::isfinite(hdr.top1_prob)) {
+        m_top1Prob = static_cast<double>(hdr.top1_prob);
+        changed = true;
+    }
+    if ((hdr.flags & 4u) != 0u && std::isfinite(hdr.top2_margin)) {
+        m_top2Margin = static_cast<double>(hdr.top2_margin);
+        changed = true;
+    }
+    if (changed) {
+        m_dirty = true;
+        if (m_inBurst) {
+            m_telemetryDirty = true;
+        } else {
+            emit telemetryChanged();
+        }
+    }
 }
 
 static std::vector<TapScopeItem::LensToken> parseLensTokens(const QJsonArray &arr) {

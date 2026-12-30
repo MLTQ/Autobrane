@@ -123,7 +123,7 @@ class Prefiller {
   std::map<std::vector<const float*>, DeviceBuffer> tables_;
 
   // activations (rows = max_chunk), see prefill.cpp
-  float *B0_, *B1_, *B2_[MAX_PASSES], *E_[MAX_PASSES], *hid_, *part_, *y_, *y2_;
+  float *B0_, *B1_, *B1_0_, *B2_[MAX_PASSES], *E_[MAX_PASSES], *hid_, *part_, *y_, *y2_;
   __nv_bfloat16 *xin_, *xm_, *xf_;
   float *mixf_, *msgs_, *mixm_;
   __nv_bfloat16 *proj_, *q_, *rel16_, *rel_, *krows_, *vrows_, *attn_out_, *wo_out_;

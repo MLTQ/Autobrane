@@ -3956,6 +3956,60 @@ void DeepSeekV41Runtime::emit_tap_device_internal(
   }
 }
 
+void DeepSeekV41Runtime::emit_tap_logits_from_host(
+    TapPhase phase, int token_id, int pos, const std::vector<float>& logits,
+    float eff_temp, bool in_thinking) noexcept {
+  if (suppress_taps_ || !has_ext_tap_sink_ || !ext_tap_sink_.emit_logits || logits.empty()) return;
+  const int V = static_cast<int>(logits.size());
+  double m1 = -std::numeric_limits<double>::infinity();
+  double m2 = -std::numeric_limits<double>::infinity();
+  for (int i = 0; i < V; ++i) {
+    const double v = static_cast<double>(logits[static_cast<std::size_t>(i)]);
+    if (!std::isfinite(v)) continue;
+    if (v > m1) {
+      m2 = m1;
+      m1 = v;
+    } else if (v > m2) {
+      m2 = v;
+    }
+  }
+  if (!std::isfinite(m1)) return;
+  double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+  for (int i = 0; i < V; ++i) {
+    const double v = static_cast<double>(logits[static_cast<std::size_t>(i)]);
+    if (!std::isfinite(v)) continue;
+    const double d = v - m1;
+    if (d < -40.0) continue;
+    const double e = std::exp(d);
+    s0 += e;
+    s1 += e * d;
+    s2 += e * d * d;
+  }
+  if (!(s0 > 0.0)) return;
+  const double inv_s0 = 1.0 / s0;
+  const double mu_d = s1 * inv_s0;
+  const float H = static_cast<float>(std::max(0.0, std::log(s0) - mu_d));
+  const float Vent = static_cast<float>(std::max(0.0, s2 * inv_s0 - mu_d * mu_d));
+  const float p1 = static_cast<float>(std::clamp(inv_s0, 0.0, 1.0));
+  const float p2 = std::isfinite(m2)
+                       ? static_cast<float>(std::clamp(std::exp(m2 - m1) * inv_s0, 0.0, 1.0))
+                       : 0.0f;
+  const float margin = std::clamp(p1 - p2, 0.0f, 1.0f);
+  std::uint32_t flags = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 6) |
+                        (in_thinking ? (1u << 5) : 0u);
+  float sel_p = std::numeric_limits<float>::quiet_NaN();
+  if (token_id >= 0 && token_id < V) {
+    const double vs = static_cast<double>(logits[static_cast<std::size_t>(token_id)]);
+    if (std::isfinite(vs)) {
+      const double ds = vs - m1;
+      sel_p = static_cast<float>((ds < -60.0) ? 0.0 : std::clamp(std::exp(ds) * inv_s0, 0.0, 1.0));
+      flags |= (1u << 4);
+    }
+  }
+  ext_tap_sink_.emit_logits(static_cast<std::uint16_t>(phase), token_id, pos, H, p1, margin, Vent,
+                            eff_temp, sel_p, flags);
+}
+
 void DeepSeekV41Runtime::emit_tap_tokens_internal(
     TapPhase phase, int pos, std::span<const std::int32_t> tokens) noexcept {
   if (suppress_taps_) return;
@@ -4162,6 +4216,7 @@ int DeepSeekV41Runtime::prefill_prompt_ex(
   if (any_tap_enabled() && !suppress_taps_) {
     const std::uint32_t therm = pack_tap_thermal(eff_t, in_thinking, rep_b);
     emit_tap_device_internal(TapPhase::Decode, next_tok, N, 0, 0, therm);
+    emit_tap_logits_from_host(TapPhase::Decode, next_tok, N, h_logits, eff_t, in_thinking);
     const std::int32_t tid32 = next_tok;
     emit_tap_tokens_internal(TapPhase::Decode, N, std::span<const std::int32_t>(&tid32, 1));
   }
@@ -4235,6 +4290,7 @@ int DeepSeekV41Runtime::prefill_prompt_branch_ex(
   if (any_tap_enabled() && !suppress_taps_) {
     const std::uint32_t therm = pack_tap_thermal(eff_t, in_thinking, rep_b);
     emit_tap_device_internal(TapPhase::Decode, next_tok, N, 0, 0, therm);
+    emit_tap_logits_from_host(TapPhase::Decode, next_tok, N, h_logits, eff_t, in_thinking);
     const std::int32_t tid32 = next_tok;
     emit_tap_tokens_internal(TapPhase::Decode, N, std::span<const std::int32_t>(&tid32, 1));
   }
@@ -5237,6 +5293,7 @@ int DeepSeekV41Runtime::prefill_prompt_cached_ex(
   if (any_tap_enabled() && !suppress_taps_) {
     const std::uint32_t therm = pack_tap_thermal(eff_t, in_thinking, rep_b);
     emit_tap_device_internal(TapPhase::Decode, next_tok, N, 0, 0, therm);
+    emit_tap_logits_from_host(TapPhase::Decode, next_tok, N, h_logits, eff_t, in_thinking);
     const std::int32_t tid32 = next_tok;
     emit_tap_tokens_internal(TapPhase::Decode, N, std::span<const std::int32_t>(&tid32, 1));
   }
@@ -5282,6 +5339,7 @@ int DeepSeekV41Runtime::decode_step_ex(
   if (any_tap_enabled() && !suppress_taps_) {
     const std::uint32_t therm = pack_tap_thermal(eff_t, in_thinking, rep_b);
     emit_tap_device_internal(TapPhase::Decode, next_tok, pos + 1, 0, 0, therm);
+    emit_tap_logits_from_host(TapPhase::Decode, next_tok, pos + 1, h_logits, eff_t, in_thinking);
     const std::int32_t tid32 = next_tok;
     emit_tap_tokens_internal(TapPhase::Decode, pos + 1, std::span<const std::int32_t>(&tid32, 1));
   }
