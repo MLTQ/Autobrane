@@ -201,21 +201,28 @@
     {
       src: 'assets/screenshots/autobrane_causal_arcs.png',
       cat: 'core',
-      tag: 'Causal Arcs',
+      tag: 'Causal Arcs · Light',
       title: '3D Autobrane + Thought Chain Causal Arcs',
-      desc: 'Loom lineage flight overlaid with glowing verified Thought Chain causal arcs and locked Sculpt pins (captured prior to the wireframe theme refresh).'
+      desc: 'Loom lineage flight overlaid with verified Thought Chain causal arcs and locked Sculpt pins in Daylight Matte Stone wireframe UI.'
     },
     {
       src: 'assets/screenshots/xenobrane_observatory.png',
       cat: 'core',
-      tag: 'Xenobrane',
-      title: 'Xenobrane Cross-Model Observatory',
+      tag: 'Xenobrane · Light',
+      title: 'Xenobrane Cross-Model Observatory — Daylight Stone',
       desc: 'Multi-model Procrustes alignment flight comparing architectures side by side with concept pin porting across models.'
+    },
+    {
+      src: 'assets/screenshots/xenobrane_observatory_dark.png',
+      cat: 'core',
+      tag: 'Xenobrane · Dark',
+      title: 'Xenobrane Cross-Model Observatory — Obsidian Dark',
+      desc: 'Obsidian Dark view with pinned cross-model concepts and live QWN4 / DSK4 pin porting controls.'
     },
     {
       src: 'assets/screenshots/activation_loom.png',
       cat: 'core',
-      tag: 'Loom',
+      tag: 'Loom · Light',
       title: 'Activation-Guided Loom & 5-Lane Ribbon',
       desc: 'Branching counterfactual DAG, clickable transcript navigation, and Sparse Stratified Activation Ribbon (L0 Emitted → L4 Epistemic OOB Split).'
     },

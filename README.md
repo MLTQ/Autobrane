@@ -127,7 +127,7 @@
 </table>
 
 <details>
-<summary><strong>More Screenshots — Core Observatory Suite (10 captures)</strong></summary>
+<summary><strong>More Screenshots — Core Observatory Suite (10 captures, Daylight Stone / Obsidian Dark)</strong></summary>
 <br/>
 <table>
   <tr>
@@ -136,8 +136,12 @@
       <br/><sub><strong>Autobrane 3D Cortical Stack</strong> — Loom lineage flight + verified Thought Chain causal arcs &amp; Sculpt pins</sub>
     </td>
     <td width="50%">
-      <img src="docs/assets/screenshots/xenobrane_observatory.png" alt="Xenobrane Multi-Model Observatory"/>
-      <br/><sub><strong>Xenobrane Observatory</strong> — Cross-model Procrustes flight and concept pin porting</sub>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/xenobrane_observatory_dark.png"/>
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/xenobrane_observatory.png"/>
+        <img src="docs/assets/screenshots/xenobrane_observatory.png" alt="Xenobrane Multi-Model Observatory"/>
+      </picture>
+      <br/><sub><strong>Xenobrane Observatory (Auto Light/Dark)</strong> — Cross-model Procrustes flight and concept pin porting</sub>
     </td>
   </tr>
   <tr>
@@ -181,7 +185,6 @@
     </td>
   </tr>
 </table>
-<sub><em>Note: Core Observatory captures above were recorded prior to the Daylight Stone / Obsidian wireframe UI redesign.</em></sub>
 </details>
 
 ---
