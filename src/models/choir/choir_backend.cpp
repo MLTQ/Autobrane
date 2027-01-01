@@ -1005,9 +1005,13 @@ class ChoirBackend final : public ModelBackend, public ChoirExtension, public Lo
                                  : std::clamp(mcfg.numLayers / 5, 0, std::max(0, mcfg.numLayers - 1));
 
     // SelfIE / Patchscopes template with explicit placeholder token position
-    const auto prefix_ids = tok.encode("The concept of ");
-    const auto ph_ids = tok.encode("_");
-    const auto suffix_ids = tok.encode(" is described as:");
+    const std::string p_txt =
+        !req.prefix_override.empty() ? req.prefix_override : std::string("The concept of ");
+    const std::string s_txt =
+        !req.suffix_override.empty() ? req.suffix_override : std::string(" is described as:");
+    const auto prefix_ids = tok.encode(p_txt);
+    const auto ph_ids = tok.encode(!req.prefix_override.empty() ? "X" : "_");
+    const auto suffix_ids = tok.encode(s_txt);
     std::vector<int32_t> prompt_ids = prefix_ids;
     const int ph_pos = int(prompt_ids.size());
     prompt_ids.insert(prompt_ids.end(), ph_ids.begin(), ph_ids.end());

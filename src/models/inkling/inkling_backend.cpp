@@ -756,13 +756,18 @@ class InklingBackend final : public ModelBackend, public LoopExtension, public L
     std::vector<int32_t> prefix_ids;
     if (auto bos = tok.token_id("<|begin_of_text|>"); bos.has_value()) prefix_ids.push_back(*bos);
     const std::string p_txt =
-        "cat -> Domestic feline\n"
-        "photosynthesis -> Plant light energy conversion\n"
-        "Westphalia -> Early modern European sovereignty\n"
-        "qualia -> Subjective conscious experience\n";
+        !req.prefix_override.empty()
+            ? req.prefix_override
+            : std::string(
+                  "cat -> Domestic feline\n"
+                  "photosynthesis -> Plant light energy conversion\n"
+                  "Westphalia -> Early modern European sovereignty\n"
+                  "qualia -> Subjective conscious experience\n");
+    const std::string s_txt =
+        !req.suffix_override.empty() ? req.suffix_override : std::string(" ->");
     auto p = tok.encode(p_txt, false);
     prefix_ids.insert(prefix_ids.end(), p.begin(), p.end());
-    auto suffix_ids = tok.encode(" ->", false);
+    auto suffix_ids = tok.encode(s_txt, false);
 
     const auto ph_toks = tok.encode("X", false);
     const int32_t placeholder_id = ph_toks.empty() ? 1 : ph_toks[0];

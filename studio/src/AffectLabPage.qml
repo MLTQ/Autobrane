@@ -12,6 +12,8 @@ Item {
     id: root
     property string modelId: "qwen4"
     property string displayName: "Qwen 4"
+    property var tapSource: null
+    property bool pageActive: false
     property color groundCol: "#090512"
     property color panelCol: "#110B1E"
     property color cellCol: "#150E25"
@@ -20,6 +22,7 @@ Item {
     property color secondaryCol: "#C084FC"
     property color accentFgCol: "white"
 
+    property string viewMode: "split"   // "split" | "starchart" | "steering"
     property string selectedSlug: ""
     property string activeDragSlug: ""
     property string confirmDeleteSlug: ""
@@ -48,7 +51,7 @@ Item {
     readonly property bool hasFieldFocus:
         discoverLabelInput.activeFocus || discoverCueInput.activeFocus ||
         filterInput.activeFocus || probePromptInput.activeFocus ||
-        transferPathInput.activeFocus
+        transferPathInput.activeFocus || emotionPanel.hasFieldFocus
 
     Component.onCompleted: {
         syncAffectModel()
@@ -208,10 +211,40 @@ Item {
                 color: root.activeCount > 0 ? theme.emerald : theme.textMuted
             }
             Text {
-                text: qsTr("Steering") + "  ·  " + root.modelLayers + "L"
-                      + (root.modelStreams > 1 ? qsTr("  ·  %1 streams").arg(root.modelStreams) : "")
-                      + qsTr("  ·  %1 vectors").arg(root.allVectors.length)
-                font.pixelSize: 15; font.weight: Font.DemiBold; color: theme.textPrimary
+                text: qsTr("Affect") + "  ·  " + root.modelLayers + "L"
+                      + (root.modelStreams > 1 ? qsTr("  ·  %1S").arg(root.modelStreams) : "")
+                      + qsTr("  ·  %1 vec").arg(root.allVectors.length)
+                font.pixelSize: 14; font.weight: Font.DemiBold; color: theme.textPrimary
+                Layout.minimumWidth: 0
+                elide: Text.ElideRight
+            }
+
+            // Layout mode pills: Split (Starchart + Steering) | Starchart | Steering
+            Row {
+                spacing: 3
+                Repeater {
+                    model: [
+                        { id: "split",     tag: qsTr("Split") },
+                        { id: "starchart", tag: qsTr("Starchart") },
+                        { id: "steering",  tag: qsTr("Steering") }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool on: root.viewMode === modelData.id
+                        implicitHeight: 22; implicitWidth: vmTxt.implicitWidth + 12; radius: 0
+                        color: on ? Qt.rgba(root.accentCol.r, root.accentCol.g, root.accentCol.b, 0.22) : root.cellCol
+                        border.width: 1; border.color: on ? root.accentCol : root.borderCol
+                        Text {
+                            id: vmTxt; anchors.centerIn: parent; text: modelData.tag
+                            font.family: "monospace"; font.pixelSize: 10; font.bold: on
+                            color: on ? theme.textPrimary : theme.textMuted
+                        }
+                        MouseArea {
+                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: root.viewMode = modelData.id
+                        }
+                    }
+                }
             }
 
             StudioButton {
@@ -400,6 +433,7 @@ Item {
                         color: root.cellCol
                         border.width: 1
                         border.color: transferPathInput.activeFocus ? root.accentCol : root.borderCol
+                        clip: true
                         TextInput {
                             id: transferPathInput
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
@@ -407,6 +441,7 @@ Item {
                             enabled: engine.connected && !engine.steeringBusy
                             font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary
                             selectByMouse: true
+                            clip: true
                         }
                         Text {
                             anchors.fill: parent; anchors.leftMargin: 7
@@ -433,11 +468,46 @@ Item {
             }
         }
 
+        // ── MAIN SPLIT WORKSPACE: EMOTION STARCHART (LEFT) + STEERING BANK (RIGHT) ───────────────
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 8
+
+            EmotionStarchartPanel {
+                id: emotionPanel
+                visible: root.viewMode !== "steering"
+                Layout.fillHeight: true
+                Layout.fillWidth: root.viewMode === "starchart"
+                Layout.preferredWidth: root.viewMode === "starchart"
+                                       ? root.width
+                                       : Math.max(400, Math.min(540, root.width * 0.44))
+                modelId: root.modelId
+                displayName: root.displayName
+                tapSource: root.tapSource
+                pageActive: root.pageActive
+                groundCol: root.groundCol
+                panelCol: root.panelCol
+                cellCol: root.cellCol
+                borderCol: root.borderCol
+                accentCol: root.accentCol
+                secondaryCol: root.secondaryCol
+                accentFgCol: root.accentFgCol
+            }
+
+            ColumnLayout {
+                visible: root.viewMode !== "starchart"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.fillHeight: true
+                spacing: 8
+
         // ── ONE-CLICK DISCOVER CONCEPT + FILTER BAR ──────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: engine.steeringStatus.length > 0 ? 64 : 40
             radius: 0
+            clip: true
             color: root.panelCol
             border.width: 1
             border.color: engine.steeringBusy ? root.accentCol : root.borderCol
@@ -453,12 +523,14 @@ Item {
 
                     // Label / Opposite input
                     Rectangle {
-                        Layout.preferredWidth: 210
+                        Layout.preferredWidth: 165
+                        Layout.minimumWidth: 100
                         Layout.preferredHeight: 28
                         radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: discoverLabelInput.activeFocus ? root.accentCol : root.borderCol
+                        clip: true
                         TextInput {
                             id: discoverLabelInput
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
@@ -466,10 +538,11 @@ Item {
                             enabled: engine.connected && !engine.steeringBusy
                             font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
+                            clip: true
                             onAccepted: if (text.trim().length > 0) engine.discoverAffect(root.modelId, text, discoverCueInput.text)
                         }
                         Text {
-                            anchors.fill: parent; anchors.leftMargin: 7
+                            anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
                             verticalAlignment: Text.AlignVCenter
                             visible: discoverLabelInput.text.length === 0
                             text: "New affect (e.g. Nostalgia / Modern)..."
@@ -481,11 +554,13 @@ Item {
                     // Cue input
                     Rectangle {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 70
                         Layout.preferredHeight: 28
                         radius: 0
                         color: root.cellCol
                         border.width: 1
                         border.color: discoverCueInput.activeFocus ? root.accentCol : root.borderCol
+                        clip: true
                         TextInput {
                             id: discoverCueInput
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
@@ -493,10 +568,11 @@ Item {
                             enabled: engine.connected && !engine.steeringBusy
                             font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
+                            clip: true
                             onAccepted: if (discoverLabelInput.text.trim().length > 0) engine.discoverAffect(root.modelId, discoverLabelInput.text, text)
                         }
                         Text {
-                            anchors.fill: parent; anchors.leftMargin: 7
+                            anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
                             verticalAlignment: Text.AlignVCenter
                             visible: discoverCueInput.text.length === 0
                             text: "Behavioral cue (optional, e.g. 'wistful memory vs sharp present')"
@@ -536,12 +612,14 @@ Item {
                         color: root.cellCol
                         border.width: 1
                         border.color: filterInput.activeFocus ? root.secondaryCol : root.borderCol
+                        clip: true
                         TextInput {
                             id: filterInput
                             anchors.fill: parent; anchors.leftMargin: 7; anchors.rightMargin: 7
                             verticalAlignment: Text.AlignVCenter
                             font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
+                            clip: true
                             onTextChanged: root.filterText = text
                         }
                         Text {
@@ -1063,7 +1141,7 @@ Item {
 
                     Rectangle {
                         Layout.fillWidth: true; Layout.preferredHeight: 28; radius: 0
-                        color: root.cellCol; border.width: 1
+                        color: root.cellCol; border.width: 1; clip: true
                         border.color: probePromptInput.activeFocus ? root.accentCol : root.borderCol
                         TextInput {
                             id: probePromptInput
@@ -1071,6 +1149,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             font.family: "monospace"; font.pixelSize: 12; color: theme.textPrimary
                             selectByMouse: true
+                            clip: true
                             text: "Your tea spilled right before a video call. Two sentences."
                         }
                     }
@@ -1142,6 +1221,8 @@ Item {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

@@ -934,11 +934,15 @@ class Qwen4Backend final : public ModelBackend, public LoopExtension, public Lor
 
     const auto& tok = chat_->tokenizer();
     const std::string prefix_txt =
-        "cat -> Domestic feline\n"
-        "photosynthesis -> Plant light energy conversion\n"
-        "Westphalia -> Early modern European sovereignty\n"
-        "qualia -> Subjective conscious experience\n";
-    const std::string suffix_txt = " ->";
+        !req.prefix_override.empty()
+            ? req.prefix_override
+            : std::string(
+                  "cat -> Domestic feline\n"
+                  "photosynthesis -> Plant light energy conversion\n"
+                  "Westphalia -> Early modern European sovereignty\n"
+                  "qualia -> Subjective conscious experience\n");
+    const std::string suffix_txt =
+        !req.suffix_override.empty() ? req.suffix_override : std::string(" ->");
     const auto prefix_ids = tok.encode(prefix_txt, /*allow_special=*/false);
     const auto suffix_ids = tok.encode(suffix_txt, /*allow_special=*/false);
     const auto ph_toks = tok.encode("X", /*allow_special=*/false);

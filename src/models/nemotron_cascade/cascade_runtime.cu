@@ -1237,14 +1237,19 @@ class NemotronCascadeBackend : public ModelBackend {
 
     // Exact Patchscopes / SelfIE template with guaranteed placeholder slot index
     const std::string prefix_txt =
-        "cat -> Domestic feline\n"
-        "photosynthesis -> Plant light energy conversion\n"
-        "qualia -> Subjective conscious experience\n";
+        !req.prefix_override.empty()
+            ? req.prefix_override
+            : std::string(
+                  "cat -> Domestic feline\n"
+                  "photosynthesis -> Plant light energy conversion\n"
+                  "qualia -> Subjective conscious experience\n");
+    const std::string suffix_txt =
+        !req.suffix_override.empty() ? req.suffix_override : std::string(" ->");
     std::vector<int32_t> prefix_ids =
         tok_.loaded() ? tok_.encode(prefix_txt, true) : std::vector<int32_t>{1, 2, 3};
     std::vector<int32_t> ph_ids = tok_.loaded() ? tok_.encode("X", false) : std::vector<int32_t>{4};
     std::vector<int32_t> suffix_ids =
-        tok_.loaded() ? tok_.encode(" ->", false) : std::vector<int32_t>{5};
+        tok_.loaded() ? tok_.encode(suffix_txt, false) : std::vector<int32_t>{5};
 
     std::vector<int32_t> ids = prefix_ids;
     const int inject_tok = static_cast<int>(ids.size());

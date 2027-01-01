@@ -242,12 +242,13 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
   load_dyn_temp_state();
   coord_.set_tap_streamer(&tap_streamer_);
 
-  // Pre-scan saved Affect/steering directories for every configured model (non-loading)
+  // Pre-scan saved Affect/steering directories and Emotion Starchart banks (non-loading)
   for (const auto& mc : cfg_.models) {
     if (!mc.steering_dir.empty()) {
       steering_store_.load_model_dir(mc.id, mc.steering_dir, 0);
     }
   }
+  emotion_service_.load_dir(cfg_.data_dir / "emotions");
 
   // Auto-apply active Affect steering & Lexotomy biases whenever a model loads onto GPU
   coord_.set_post_load_hook([this](const std::string& model_key, ModelBackend& backend) {
@@ -592,7 +593,9 @@ nlohmann::json AutobraneServer::server_config_json() const {
                     "/v1/models", "/v1/models/<id>/config", "/v1/load", "/v1/unload", "/unload-all",
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
                     "/v1/steering", "/v1/steering/extract", "/v1/steering/runners",
-                    "/v1/steering/import", "/v1/steering/export", "/v1/lexotomy", "/v1/loop",
+                    "/v1/steering/import", "/v1/steering/export", "/v1/emotions",
+                    "/v1/emotions/calibrate", "/v1/emotions/probe", "/v1/emotions/selfie",
+                    "/v1/emotions/to_steering", "/v1/lexotomy", "/v1/loop",
                     "/v1/loop/calibrate",
                     "/v1/lora", "/v1/lora/load", "/v1/lora/scale", "/v1/lora/unload", "/v1/lora/download",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
@@ -759,6 +762,8 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           {"armed_sculpt_locks", coord_.armed_sculpt_locks(mc.id).size()},
           {"steering_count", steering_store_.count(mc.id)},
           {"active_steering_count", steering_store_.active_count(mc.id)},
+          {"emotions_calibrated", emotion_service_.has_bank(mc.id)},
+          {"emotion_selfie_applicable", EmotionService::is_selfie_applicable(mi)},
           {"model_streams", (mc.id == "nemochonk") ? 3 : 1},
           {"max_ctx", mc.max_ctx},
           {"prefill_chunk", mc.prefill_chunk},
@@ -3161,6 +3166,8 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       sr.inject_layer = body.value("inject_block", body.value("inject_layer", -1));
       sr.max_tokens = std::clamp(body.value("max_tokens", 8), 2, 24);
       sr.wait_lock = body.value("wait", false);
+      sr.prefix_override = body.value("prefix_override", "");
+      sr.suffix_override = body.value("suffix_override", "");
       if (body.contains("residual_b64") && body["residual_b64"].is_string()) {
         const auto bytes = b64_decode(body["residual_b64"].get<std::string>());
         sr.residual.resize(bytes.size() / sizeof(float));
@@ -4552,6 +4559,286 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"skipped_count", exp.skipped_slugs.size()},
                             {"exported_slugs", exp.exported_slugs},
                             {"skipped_slugs", exp.skipped_slugs}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  // ── Emotion Starchart & SelfIE Emotion Self-Identification (/v1/emotions*) ───────────────────
+  svr.Get("/v1/emotions", [this, pinned_model_key](const httplib::Request& req,
+                                                   httplib::Response& res) {
+    try {
+      const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+      const bool include_vectors =
+          req.has_param("include_vectors") &&
+          (req.get_param_value("include_vectors") == "1" ||
+           req.get_param_value("include_vectors") == "true");
+      const auto* b = coord_.find_backend(target);
+      ModelInfo mi;
+      const ModelInfo* mi_ptr = nullptr;
+      if (b) {
+        mi = b->info();
+        mi_ptr = &mi;
+      }
+      const json j = emotion_service_.bank_to_json(target, mi_ptr, include_vectors);
+      res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/emotions/calibrate", [this, pinned_model_key](const httplib::Request& req,
+                                                              httplib::Response& res) {
+    try {
+      const json body = req.body.empty() ? json::object() : json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const int layer_override = body.value("layer", -1);
+      const bool denoise = body.value("denoise_neutral_pca", true);
+      const bool include_vectors = body.value("include_vectors", true);
+      const auto save_dir = cfg_.data_dir / "emotions";
+
+      EmotionBank bank;
+      ModelInfo mi;
+      coord_.with_model(target, "emotion_calibrate", [&](ModelBackend& b, std::atomic<bool>&) {
+        mi = b.info();
+        bank = emotion_service_.calibrate(b, target, save_dir, layer_override, denoise);
+        return 0;
+      });
+
+      push_log("Calibrated 12-emotion starchart for " + target + " at L" +
+               std::to_string(bank.layer) + " (tap " + std::to_string(bank.tap_index) +
+               ", denoised " + std::to_string(bank.neutral_pcs_removed) + " neutral PCs) in " +
+               std::to_string(static_cast<int>(std::llround(bank.calibrate_ms))) + "ms");
+      const json j = emotion_service_.bank_to_json(target, &mi, include_vectors);
+      res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/emotions/probe", [this, pinned_model_key](const httplib::Request& req,
+                                                          httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      std::string text = body.value("text", "");
+      if (text.empty()) text = build_prompt_text_from_messages(body);
+      if (text.empty()) {
+        throw std::invalid_argument("Provide 'text' or 'messages' to probe");
+      }
+      const bool include_tokens = body.value("include_tokens", true);
+      const bool include_last_residual = body.value("include_last_residual", false);
+
+      EmotionProbeResult pr;
+      coord_.with_model(target, "emotion_probe", [&](ModelBackend& b, std::atomic<bool>&) {
+        if (!emotion_service_.has_bank(target)) {
+          emotion_service_.calibrate(b, target, cfg_.data_dir / "emotions", -1, true);
+        }
+        pr = emotion_service_.probe_text(b, target, text, /*cache_tokens=*/true);
+        return 0;
+      });
+
+      json out = {
+          {"ok", true},
+          {"model", target},
+          {"layer", pr.layer},
+          {"tap_index", pr.tap_index},
+          {"num_tokens", pr.num_tokens},
+          {"last_cos", pr.last_cos},
+          {"mean_cos", pr.mean_cos},
+          {"peak_cos", pr.peak_cos},
+          {"last_z", pr.last_z},
+          {"mean_z", pr.mean_z},
+          {"valence", pr.valence},
+          {"arousal", pr.arousal},
+          {"dominant_idx", pr.dominant_idx},
+          {"dominant_slug", pr.dominant_slug},
+          {"dominant_label", pr.dominant_label},
+          {"elapsed_ms", pr.elapsed_ms},
+      };
+      if (include_tokens) {
+        out["token_texts"] = pr.token_texts;
+        json tok_cos = json::array();
+        json tok_z = json::array();
+        for (int t = 0; t < pr.num_tokens; ++t) {
+          std::array<float, kNumCoreEmotions> row_c{}, row_z{};
+          for (int e = 0; e < kNumCoreEmotions; ++e) {
+            row_c[e] = pr.per_token_cos[static_cast<std::size_t>(t) * kNumCoreEmotions + e];
+            row_z[e] = pr.per_token_z[static_cast<std::size_t>(t) * kNumCoreEmotions + e];
+          }
+          tok_cos.push_back(row_c);
+          tok_z.push_back(row_z);
+        }
+        out["per_token_cos"] = std::move(tok_cos);
+        out["per_token_z"] = std::move(tok_z);
+      }
+      if (include_last_residual && !pr.last_residual.empty()) {
+        out["last_residual_b64"] = EmotionService::encode_f32_b64(pr.last_residual);
+      }
+      res.set_content(out.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/emotions/selfie", [this, pinned_model_key](const httplib::Request& req,
+                                                           httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+
+      EmotionSelfIEReq sr;
+      sr.prompt_style = body.value("prompt_style", "affect_fewshot");
+      sr.source_mode = body.value("source_mode", "full");
+      sr.inject_layer = body.value("inject_layer", body.value("inject_block", -1));
+      sr.max_tokens = std::clamp(body.value("max_tokens", 14), 3, 24);
+      sr.token_index = body.value("token_index", -1);
+      sr.emotion_slug = body.value("emotion", body.value("emotion_slug", ""));
+      sr.force = body.value("force", false);
+      sr.wait_lock = body.value("wait", true);
+      if (body.contains("weights") && body["weights"].is_array()) {
+        sr.weights = body["weights"].get<std::vector<float>>();
+      }
+      if (body.contains("residual_b64") && body["residual_b64"].is_string()) {
+        sr.residual = EmotionService::decode_f32_b64(body["residual_b64"].get<std::string>());
+      } else if (body.contains("residual") && body["residual"].is_array()) {
+        sr.residual = body["residual"].get<std::vector<float>>();
+      }
+
+      // Fast non-loading applicability check before acquiring/swapping VRAM
+      if (const auto* b = coord_.find_backend(target); b != nullptr && !sr.force) {
+        std::string reason;
+        if (!EmotionService::is_selfie_applicable(b->info(), &reason)) {
+          res.set_content(json({{"ok", true},
+                                {"model", target},
+                                {"applicable", false},
+                                {"inapplicable_reason", reason}})
+                              .dump(-1, ' ', false, json::error_handler_t::replace),
+                          "application/json");
+          return;
+        }
+      }
+
+      EmotionSelfIEResult out;
+      const bool allow_load = is_auto_load_allowed(body);
+      if (allow_load) {
+        coord_.with_model(target, "emotion_selfie", [&](ModelBackend& b, std::atomic<bool>&) {
+          out = emotion_service_.run_selfie(b, target, sr);
+          return 0;
+        });
+      } else {
+        const auto st = coord_.try_with_loaded_model(
+            target, sr.wait_lock, [&](ModelBackend& b) { out = emotion_service_.run_selfie(b, target, sr); });
+        if (st == VRAMCoordinator::TryLoadedStatus::NotLoaded) {
+          res.set_content(json({{"ok", false},
+                                {"unloaded", true},
+                                {"model", target},
+                                {"error", "Model not loaded in VRAM"}})
+                              .dump(-1, ' ', false, json::error_handler_t::replace),
+                          "application/json");
+          return;
+        }
+        if (st == VRAMCoordinator::TryLoadedStatus::Busy) {
+          res.set_content(json({{"ok", false},
+                                {"busy", true},
+                                {"model", target},
+                                {"error", "GPU busy"}})
+                              .dump(-1, ' ', false, json::error_handler_t::replace),
+                          "application/json");
+          return;
+        }
+      }
+
+      json j = {
+          {"ok", true},
+          {"model", target},
+          {"applicable", out.applicable},
+          {"inapplicable_reason", out.inapplicable_reason},
+          {"prompt_style", out.prompt_style},
+          {"source_mode", out.source_mode},
+          {"source_label", out.source_label},
+          {"verbalization", out.verbalization},
+          {"subspace_verbalization", out.subspace_verbalization},
+          {"starchart_cos", out.starchart_cos},
+          {"starchart_z", out.starchart_z},
+          {"valence", out.valence},
+          {"arousal", out.arousal},
+          {"dominant_idx", out.dominant_idx},
+          {"dominant_slug", out.dominant_slug},
+          {"dominant_label", out.dominant_label},
+          {"probe_agreement", out.probe_agreement},
+          {"matched_emotions", out.matched_emotions},
+          {"logit_lens_top", out.logit_lens_top},
+          {"latency_ms", out.latency_ms},
+      };
+      res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    } catch (const std::exception& ex) {
+      res.status = 400;
+      res.set_content(json({{"ok", false}, {"error", ex.what()}})
+                          .dump(-1, ' ', false, json::error_handler_t::replace),
+                      "application/json");
+    }
+  });
+
+  svr.Post("/v1/emotions/to_steering", [this, pinned_model_key](const httplib::Request& req,
+                                                                httplib::Response& res) {
+    try {
+      const json body = json::parse(req.body);
+      const std::string target = resolve_target_model(req, body, pinned_model_key);
+      const std::string slug = body.value("emotion", body.value("slug", ""));
+      if (slug.empty()) throw std::invalid_argument("Provide 'emotion' slug");
+
+      std::vector<float> dir;
+      EmotionVectorRecord meta;
+      int emo_layer = -1, num_layers = 0;
+      if (!emotion_service_.get_emotion_direction(target, slug, dir, &meta, &emo_layer, &num_layers)) {
+        throw std::runtime_error("Emotion '" + slug + "' not found in calibrated bank for " + target);
+      }
+
+      SteeringRecord rec;
+      rec.slug = "emo_" + meta.slug;
+      rec.label = "Emotion: " + meta.label;
+      rec.opposite = "Anti-" + meta.label;
+      rec.description = meta.cluster + " (Anthropic 2026 emotion vector, L" + std::to_string(emo_layer) + ")";
+      rec.snr = meta.snr;
+      rec.strength = body.value("strength", 0.0f);
+      rec.rms_distributed = body.value("rms_distributed", true);
+      rec.stream_mask = body.value("stream_mask", (target == "nemochonk") ? 7u : 1u);
+      const int nl = std::max(1, num_layers);
+      rec.layer_start = body.value("layer_start", std::max(0, (nl * 35) / 100));
+      rec.layer_end = body.value("layer_end", std::min(nl - 1, std::max(rec.layer_start, (nl * 75) / 100)));
+      rec.direction = std::move(dir);
+      SteeringStore::normalize_unit_rms(rec.direction);
+
+      const auto prof = coord_.model_profile(target);
+      const auto steer_dir =
+          (prof && !prof->steering_dir.empty()) ? prof->steering_dir : (cfg_.data_dir / "steering" / target);
+      steering_store_.upsert_and_save(target, steer_dir, rec);
+      const double apply_ms = apply_steering_if_loaded(target);
+
+      push_log("Promoted emotion vector '" + meta.label + "' to steering bank as '" + rec.slug +
+               "' on " + target + " (strength=" + std::to_string(rec.strength) + ")");
+      res.set_content(json({{"ok", true},
+                            {"model", target},
+                            {"slug", rec.slug},
+                            {"label", rec.label},
+                            {"strength", rec.strength},
+                            {"apply_ms", apply_ms},
+                            {"vectors", steering_store_.list_json(target, false)}})
                           .dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {

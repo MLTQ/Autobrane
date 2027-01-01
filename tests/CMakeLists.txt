@@ -85,6 +85,16 @@ target_link_libraries(test_causal_lens PRIVATE
 add_test(NAME test_causal_lens COMMAND test_causal_lens)
 set_tests_properties(test_causal_lens PROPERTIES LABELS "interp;serve")
 
+add_executable(test_emotion_service test_emotion_service.cpp)
+autobrane_internal_includes(test_emotion_service)
+target_link_libraries(test_emotion_service PRIVATE
+  autobrane_core
+  autobrane_interp
+  autobrane_serve
+)
+add_test(NAME test_emotion_service COMMAND test_emotion_service)
+set_tests_properties(test_emotion_service PROPERTIES LABELS "interp;serve;emotions")
+
 if(ENABLE_CASCADE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/nemotron_cascade/CMakeLists.txt)
   add_executable(test_cascade_oracle test_cascade_oracle.cu)
   autobrane_internal_includes(test_cascade_oracle)

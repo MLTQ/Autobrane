@@ -94,8 +94,8 @@ Item {
               tip: qsTr("VRAM usage, throughput, perplexity histogram, runtime configuration, and model setup.") },
             { id: "autobrane", label: qsTr("Autobrane"), head: qsTr("256D CORTICAL STACK"),
               tip: qsTr("Real-time 2.5D concept manifold, live sculpt pins, SelfIE probes, and living ξ atoms.") },
-            { id: "affect",    label: qsTr("Affect"),    head: qsTr("AFFECT & STEERING"),
-              tip: qsTr("Steering vector banks, live layer blending, and runtime LoRA adapter scaling.") },
+            { id: "affect",    label: qsTr("Affect"),    head: qsTr("EMOTION STARCHART & STEERING"),
+              tip: qsTr("Live 12-emotion circumplex starchart, SelfIE emotion self-identification, steering vector banks, and 3-way probes.") },
             { id: "lens",      label: qsTr("Lens"),      head: qsTr("CAUSAL LENS SUITE"),
               tip: qsTr("Logit lens, Jacobian GPU-JVP spectra, Swap activation patching, Logit Race, and Thought Chain.") },
             { id: "space",     label: qsTr("Space"),     head: qsTr("VOCABULARY SPACE"),
@@ -280,6 +280,8 @@ Item {
             AffectLabPage {
                 modelId: ws.modelId
                 displayName: ws.displayName
+                tapSource: ws.tapSource
+                pageActive: ws.isActive && ws.currentSubPage === 2
                 groundCol: ws.groundCol
                 panelCol: ws.panelCol
                 cellCol: ws.cellCol

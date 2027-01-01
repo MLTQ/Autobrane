@@ -881,11 +881,15 @@ class DeepSeekV4Backend final : public ModelBackend {
     }
 
     const std::string prefix_txt =
-        "cat -> Domestic feline\n"
-        "photosynthesis -> Plant light energy conversion\n"
-        "Westphalia -> Early modern European sovereignty\n"
-        "qualia -> Subjective conscious experience\n";
-    const std::string suffix_txt = " ->";
+        !req.prefix_override.empty()
+            ? req.prefix_override
+            : std::string(
+                  "cat -> Domestic feline\n"
+                  "photosynthesis -> Plant light energy conversion\n"
+                  "Westphalia -> Early modern European sovereignty\n"
+                  "qualia -> Subjective conscious experience\n");
+    const std::string suffix_txt =
+        !req.suffix_override.empty() ? req.suffix_override : std::string(" ->");
     std::vector<int> prefix_ids;
     prefix_ids.push_back(facade_.bos_id());
     const auto pf_body = facade_.encode_plain(prefix_txt);

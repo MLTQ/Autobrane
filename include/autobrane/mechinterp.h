@@ -114,6 +114,8 @@ struct SelfIEReq {
   int inject_layer = -1;          // -1 = backend default (~20% depth)
   int max_tokens = 8;
   bool wait_lock = false;
+  std::string prefix_override;    // Optional custom SelfIE/Patchscopes prefix before placeholder
+  std::string suffix_override;    // Optional custom SelfIE/Patchscopes suffix after placeholder
 };
 
 struct SelfIEResult {

@@ -832,14 +832,19 @@ class NemoChonkBackend final : public ModelBackend {
     }
 
     const std::string prefix_txt =
-        "cat -> Domestic feline\n"
-        "photosynthesis -> Plant light energy conversion\n"
-        "Westphalia -> Early modern European sovereignty\n"
-        "qualia -> Subjective conscious experience\n";
+        !req.prefix_override.empty()
+            ? req.prefix_override
+            : std::string(
+                  "cat -> Domestic feline\n"
+                  "photosynthesis -> Plant light energy conversion\n"
+                  "Westphalia -> Early modern European sovereignty\n"
+                  "qualia -> Subjective conscious experience\n");
+    const std::string suffix_txt =
+        !req.suffix_override.empty() ? req.suffix_override : std::string(" ->");
     const auto prefix_ids =
         tokenizer_->encode(prefix_txt, /*add_bos=*/true, /*add_eos=*/false, /*allow_special=*/false);
     const auto suffix_ids =
-        tokenizer_->encode(" ->", /*add_bos=*/false, /*add_eos=*/false, /*allow_special=*/false);
+        tokenizer_->encode(suffix_txt, /*add_bos=*/false, /*add_eos=*/false, /*allow_special=*/false);
     const auto ph_toks = tokenizer_->encode("X", false, false, false);
     const int32_t placeholder_id = ph_toks.empty() ? 1 : ph_toks[0];
     const auto nl_toks = tokenizer_->encode("\n", false, false, false);

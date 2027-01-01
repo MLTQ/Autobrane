@@ -16,6 +16,7 @@
 #include "thick_brane.h"
 #include "attractor_poincare.h"
 #include "strand_tile.h"
+#include "emotion_starchart.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
 #include "lens_widget.h"
@@ -101,6 +102,7 @@ int main(int argc, char *argv[]) {
     qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
     qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
     qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
+    qmlRegisterType<EmotionStarchartItem>("Autobrane", 1, 0, "EmotionStarchartItem");
 
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("mono"), new SvgIconProvider());

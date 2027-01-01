@@ -4275,3 +4275,192 @@ void EngineClient::clearControlBrane(const QString &modelId) {
         emit toast(tr("Unmounted Control-Brane on %1").arg(modelId), false);
     });
 }
+
+// ── Emotion Starchart & SelfIE Emotion Self-Identification (/v1/emotions*) ───────────────────────
+
+QVariantMap EngineClient::emotionBankFor(const QString &modelId) const {
+    return m_emotionsByModel.value(modelId).toMap();
+}
+
+void EngineClient::fetchEmotionBank(const QString &modelId, bool includeVectors) {
+    if (modelId.isEmpty()) return;
+    const QString url = QStringLiteral("/v1/emotions?model=%1&include_vectors=%2")
+                            .arg(QString::fromUtf8(QUrl::toPercentEncoding(modelId)))
+                            .arg(includeVectors ? 1 : 0);
+    QNetworkRequest req = makeJsonRequest(url);
+    req.setTransferTimeout(10000);
+    QNetworkReply *reply = m_net.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) return;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject() || !doc.object().value(QStringLiteral("ok")).toBool(false)) return;
+        const QVariantMap m = doc.object().toVariantMap();
+        m_emotionsByModel.insert(modelId, m);
+        emit emotionsChanged();
+        emit emotionBankReady(modelId, m);
+    });
+}
+
+void EngineClient::calibrateEmotionBank(const QString &modelId, int layerOverride,
+                                        bool denoiseNeutralPca) {
+    if (modelId.isEmpty() || m_emotionBusy) return;
+    m_emotionBusy = true;
+    m_emotionStatus = tr("Calibrating 12 emotion probes + neutral PCA on %1…").arg(modelId);
+    emit emotionsChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    if (layerOverride >= 0) body.insert(QStringLiteral("layer"), layerOverride);
+    body.insert(QStringLiteral("denoise_neutral_pca"), denoiseNeutralPca);
+    body.insert(QStringLiteral("include_vectors"), true);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/emotions/calibrate"));
+    req.setTransferTimeout(300000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_emotionBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_emotionStatus = tr("Emotion calibration failed: %1").arg(err);
+            emit emotionsChanged();
+            emit toast(m_emotionStatus, true);
+            return;
+        }
+        const QVariantMap m = obj.toVariantMap();
+        m_emotionsByModel.insert(modelId, m);
+        m_emotionStatus = tr("Calibrated 12 emotions at L%1 (denoised %2 PCs · %3 ms)")
+                              .arg(m.value(QStringLiteral("layer")).toInt())
+                              .arg(m.value(QStringLiteral("neutral_pcs_removed")).toInt())
+                              .arg(int(std::llround(m.value(QStringLiteral("calibrate_ms")).toDouble())));
+        emit emotionsChanged();
+        emit emotionBankReady(modelId, m);
+        emit toast(m_emotionStatus, false);
+        pollStatus();
+    });
+}
+
+void EngineClient::probeEmotions(const QString &modelId, const QString &text) {
+    if (modelId.isEmpty() || text.trimmed().isEmpty() || m_emotionBusy) return;
+    m_emotionBusy = true;
+    m_emotionStatus = tr("Probing emotion trajectory on %1…").arg(modelId);
+    emit emotionsChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("text"), text);
+    body.insert(QStringLiteral("include_tokens"), true);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/emotions/probe"));
+    req.setTransferTimeout(180000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_emotionBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_emotionStatus = tr("Emotion probe failed: %1").arg(err);
+            emit emotionsChanged();
+            emit toast(m_emotionStatus, true);
+            return;
+        }
+        const QVariantMap m = obj.toVariantMap();
+        m_emotionStatus = tr("Probed %1 tokens · dominant %2 · %3 ms")
+                              .arg(m.value(QStringLiteral("num_tokens")).toInt())
+                              .arg(m.value(QStringLiteral("dominant_label")).toString())
+                              .arg(int(std::llround(m.value(QStringLiteral("elapsed_ms")).toDouble())));
+        emit emotionsChanged();
+        emit emotionProbeReady(modelId, m);
+        // Ensure calibrated bank vectors are fetched if probe auto-calibrated on the server
+        if (!m_emotionsByModel.value(modelId).toMap().value(QStringLiteral("calibrated")).toBool()) {
+            fetchEmotionBank(modelId, true);
+        }
+    });
+}
+
+void EngineClient::runEmotionSelfie(const QString &modelId, const QString &promptStyle,
+                                    const QString &sourceMode, const QString &residualB64,
+                                    int tokenIndex, const QString &emotionSlug,
+                                    const QVariantList &weights) {
+    if (modelId.isEmpty() || m_emotionSelfieBusy) return;
+    m_emotionSelfieBusy = true;
+    m_emotionStatus = tr("Running SelfIE emotion self-identification on %1…").arg(modelId);
+    emit emotionsChanged();
+
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("prompt_style"), promptStyle);
+    body.insert(QStringLiteral("source_mode"), sourceMode);
+    if (!residualB64.isEmpty()) body.insert(QStringLiteral("residual_b64"), residualB64);
+    if (tokenIndex >= 0) body.insert(QStringLiteral("token_index"), tokenIndex);
+    if (!emotionSlug.isEmpty()) body.insert(QStringLiteral("emotion"), emotionSlug);
+    if (!weights.isEmpty()) {
+        QJsonArray arr;
+        for (const QVariant &v : weights) arr.append(v.toDouble());
+        body.insert(QStringLiteral("weights"), arr);
+    }
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/emotions/selfie"));
+    req.setTransferTimeout(120000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId] {
+        reply->deleteLater();
+        m_emotionSelfieBusy = false;
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            const QString err = obj.value(QStringLiteral("error")).toString(reply->errorString());
+            m_emotionStatus = tr("Emotion SelfIE failed: %1").arg(err);
+            emit emotionsChanged();
+            emit toast(m_emotionStatus, true);
+            return;
+        }
+        const QVariantMap m = obj.toVariantMap();
+        if (!m.value(QStringLiteral("applicable"), true).toBool()) {
+            m_emotionStatus = m.value(QStringLiteral("inapplicable_reason")).toString();
+        } else {
+            m_emotionStatus = tr("SelfIE (%1): \"%2\" · %3 ms")
+                                  .arg(m.value(QStringLiteral("source_label")).toString())
+                                  .arg(m.value(QStringLiteral("verbalization")).toString())
+                                  .arg(int(std::llround(m.value(QStringLiteral("latency_ms")).toDouble())));
+        }
+        emit emotionsChanged();
+        emit emotionSelfieReady(modelId, m);
+    });
+}
+
+void EngineClient::promoteEmotionToSteering(const QString &modelId, const QString &emotionSlug,
+                                            double strength) {
+    if (modelId.isEmpty() || emotionSlug.isEmpty()) return;
+    QJsonObject body;
+    body.insert(QStringLiteral("model"), modelId);
+    body.insert(QStringLiteral("emotion"), emotionSlug);
+    body.insert(QStringLiteral("strength"), strength);
+
+    QNetworkRequest req = makeJsonRequest(QStringLiteral("/v1/emotions/to_steering"));
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, modelId, emotionSlug, strength] {
+        reply->deleteLater();
+        const auto doc = QJsonDocument::fromJson(reply->readAll());
+        const QJsonObject obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError || !obj.value(QStringLiteral("ok")).toBool(false)) {
+            emit toast(tr("Promote emotion failed: %1")
+                           .arg(obj.value(QStringLiteral("error")).toString(reply->errorString())),
+                       true);
+            return;
+        }
+        ingestSteeringJson(modelId, obj);
+        emit toast(tr("Promoted '%1' to steering bank (%2%3)")
+                       .arg(emotionSlug)
+                       .arg(strength >= 0.0 ? QStringLiteral("+") : QString())
+                       .arg(strength, 0, 'f', 2),
+                   false);
+        pollStatus();
+    });
+}

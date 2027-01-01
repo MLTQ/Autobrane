@@ -6,6 +6,7 @@
 #include "interp/space_builder.h"
 #include "serve/causal_lens_service.h"
 #include "serve/concept_library_service.h"
+#include "serve/emotion_service.h"
 #include "serve/hermes_watcher.h"
 #include "serve/live_hub.h"
 #include "serve/loom_service.h"
@@ -39,6 +40,7 @@ class AutobraneServer {
   ConceptLibraryService& concept_library() noexcept { return concepts_; }
   CausalLensService& causal_lens() noexcept { return causal_lens_; }
   LoomService& loom() noexcept { return loom_; }
+  EmotionService& emotions() noexcept { return emotion_service_; }
   SetupManager& setup_manager() noexcept { return setup_; }
 
   // Starts master listener (:8010), optional legacy per-model port listeners, and Hermes watcher.
@@ -87,6 +89,7 @@ class AutobraneServer {
   SetupManager setup_;
   LiveOutputHub live_hub_;
   SteeringStore steering_store_;
+  EmotionService emotion_service_;
 
   mutable std::mutex srv_cfg_mu_;
   std::atomic<bool> start_unloaded_{true};

@@ -31,6 +31,7 @@
 #include "mapper_reeb.h"
 #include "thick_brane.h"
 #include "attractor_poincare.h"
+#include "emotion_starchart.h"
 #include "engine_client.h"
 #include "jacobian_lens_canvas.h"
 #include "lens_widget.h"
@@ -1169,6 +1170,7 @@ private slots:
         qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
         qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
         qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
+        qmlRegisterType<EmotionStarchartItem>("Autobrane", 1, 0, "EmotionStarchartItem");
 
         g_qmlWarnings.clear();
         g_prevHandler = qInstallMessageHandler(captureQmlMessages);
@@ -3179,6 +3181,7 @@ private slots:
         qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
         qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
         qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
+        qmlRegisterType<EmotionStarchartItem>("Autobrane", 1, 0, "EmotionStarchartItem");
 
         g_qmlWarnings.clear();
         g_prevHandler = qInstallMessageHandler(captureQmlMessages);
@@ -3463,6 +3466,7 @@ Window {
         qmlRegisterType<ThickBraneItem>("Autobrane", 1, 0, "ThickBraneItem");
         qmlRegisterType<ThickBraneSliceItem>("Autobrane", 1, 0, "ThickBraneSliceItem");
         qmlRegisterType<AttractorPoincareItem>("Autobrane", 1, 0, "AttractorPoincareItem");
+        qmlRegisterType<EmotionStarchartItem>("Autobrane", 1, 0, "EmotionStarchartItem");
 
         g_qmlWarnings.clear();
         g_prevHandler = qInstallMessageHandler(captureQmlMessages);
@@ -4257,6 +4261,107 @@ Window {
                 QTRY_VERIFY_WITH_TIMEOUT(!saeFlight.isMembraneMorphing(), 700);
             }
         }
+    }
+
+    void emotionStarchartLiveAndProbe() {
+        EmotionStarchartItem chart;
+        chart.setSize(QSizeF(480, 340));
+        chart.setModelId(QStringLiteral("qwen4"));
+        chart.setActiveModel(QStringLiteral("qwen4"));
+
+        // 1. Uncalibrated render must paint cleanly with 12 default circumplex axes
+        QCOMPARE(chart.calibrated(), false);
+        QCOMPARE(chart.emotions().size(), 12);
+        {
+            QImage img(480, 340, QImage::Format_ARGB32);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            chart.paint(&p);
+        }
+
+        // 2. Ingest a synthetic calibrated 12-emotion bank (H = 16, orthonormal basis)
+        const int H = 16;
+        QVariantList emoArr;
+        static const char *kSlugs[12] = {"happy", "inspired", "proud", "loving", "calm", "surprised",
+                                         "sad", "guilty", "nervous", "afraid", "desperate", "angry"};
+        for (int e = 0; e < 12; ++e) {
+            std::vector<float> u(H, 0.0f);
+            u[e] = 1.0f;
+            QByteArray raw(reinterpret_cast<const char *>(u.data()), int(u.size() * sizeof(float)));
+            QVariantMap ej;
+            ej.insert(QStringLiteral("slug"), QString::fromLatin1(kSlugs[e]));
+            ej.insert(QStringLiteral("label"), QString::fromLatin1(kSlugs[e]));
+            ej.insert(QStringLiteral("neutral_cos_mean"), 0.0);
+            ej.insert(QStringLiteral("neutral_cos_std"), 0.05);
+            ej.insert(QStringLiteral("snr"), 4.2);
+            ej.insert(QStringLiteral("top_tokens"), QVariantList{QString::fromLatin1(kSlugs[e])});
+            ej.insert(QStringLiteral("vector_b64"), QString::fromLatin1(raw.toBase64()));
+            emoArr.append(ej);
+        }
+        QVariantMap bank;
+        bank.insert(QStringLiteral("ok"), true);
+        bank.insert(QStringLiteral("calibrated"), true);
+        bank.insert(QStringLiteral("layer"), 27);
+        bank.insert(QStringLiteral("tap_index"), 2);
+        bank.insert(QStringLiteral("hidden_dim"), H);
+        bank.insert(QStringLiteral("neutral_pcs_removed"), 3);
+        bank.insert(QStringLiteral("emotions"), emoArr);
+        chart.ingestBankJson(bank);
+
+        QVERIFY(chart.calibrated());
+        QCOMPARE(chart.modelLayer(), 27);
+        QCOMPARE(chart.tapIndex(), 2);
+
+        // 3. Stream a live tap at tap_index=2 aligned with "desperate" (index 10)
+        std::vector<float> taps(4 * H, 0.0f);
+        taps[2 * H + 10] = 1.0f;
+        chart.ingestLiveTap(taps, 4, H, 42, QStringLiteral("urgent"), 5, true, false);
+        QCOMPARE(chart.liveSampleCount(), 1);
+        QCOMPARE(chart.dominantIndex(), 10);
+        QCOMPARE(chart.dominantSlug(), QStringLiteral("desperate"));
+        QVERIFY(chart.valence() < 0.0);
+        QVERIFY(chart.arousal() > 0.0);
+        QVERIFY(chart.hasLiveResidual());
+        QVERIFY(!chart.latestLiveResidualB64().isEmpty());
+
+        // Taps belonging to another active model must be ignored
+        chart.setActiveModel(QStringLiteral("nemochonk"));
+        std::vector<float> otherTaps(4 * H, 0.0f);
+        otherTaps[2 * H + 0] = 1.0f;
+        chart.ingestLiveTap(otherTaps, 4, H, 43, QStringLiteral("other"), 6, false, false);
+        QCOMPARE(chart.liveSampleCount(), 1);
+        QCOMPARE(chart.dominantSlug(), QStringLiteral("desperate"));
+
+        // 4. Probe mode switches chart to probed scores and setLiveMode() restores live state
+        QVariantList cosL, zL;
+        for (int e = 0; e < 12; ++e) {
+            cosL.append(e == 0 ? 0.32 : 0.0);
+            zL.append(e == 0 ? 3.1 : 0.0);
+        }
+        chart.ingestProbeScores(cosL, zL, {}, {}, 0.85, 0.45, QStringLiteral("TOK #0: celebrate"));
+        QCOMPARE(chart.displayMode(), QStringLiteral("probe"));
+        QCOMPARE(chart.dominantSlug(), QStringLiteral("happy"));
+        QVERIFY(chart.valence() > 0.5);
+
+        // Paint calibrated chart in both light and dark modes
+        {
+            QImage img(480, 340, QImage::Format_ARGB32);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            chart.paint(&p);
+        }
+        chart.setLightMode(false);
+        chart.setScaleMode(QStringLiteral("cosine"));
+        {
+            QImage img(480, 340, QImage::Format_ARGB32);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            chart.paint(&p);
+        }
+
+        chart.setLiveMode();
+        QCOMPARE(chart.displayMode(), QStringLiteral("live"));
+        QCOMPARE(chart.dominantSlug(), QStringLiteral("desperate"));
     }
 
 private:

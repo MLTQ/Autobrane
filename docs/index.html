@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autobrane — Unified Inference &amp; Mechanistic Interpretability Observatory</title>
+  <meta name="description" content="Zero-Python C++20/CUDA/cuSOLVER + Qt6 Quick observatory uniting 8 model backends, 256D Autobranes, Xenobrane Procrustes alignment, Thick Branes, Control-Branes, Emotion Starchart, Causal Lens Suite, and Unified Binary Telemetry Tap v1." />
+  <meta property="og:title" content="Autobrane — Unified Inference &amp; Mechanistic Interpretability Observatory" />
+  <meta property="og:description" content="Zero-Python C++20/CUDA/cuSOLVER + Qt6 Quick observatory with 8 backends, Thick Branes, Control-Branes, Activation Loom, Causal Lens Suite, and Unified Tap v1." />
+  <meta property="og:image" content="https://mltq.github.io/Autobrane/assets/social_preview.png" />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Fixed Studio Topbar -->
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <a class="brand" href="#top" aria-label="Autobrane Home">
+        <img class="brand-mark" src="assets/logo.svg" alt="" />
+        <span class="brand-name">AUTOBRANE</span>
+        <span class="brand-ver">v0.3.0</span>
+      </a>
+      <nav class="topnav" aria-label="Primary navigation">
+        <a href="#models">Models</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#research">Research</a>
+        <a href="#gallery">Gallery</a>
+        <a href="#tap">Tap v1</a>
+        <a href="#build">Build</a>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <button type="button" id="themeToggle" class="ctrl-btn" aria-label="Toggle Daylight Stone and Obsidian Dark theme">
+        <span class="swatch-dot" aria-hidden="true"></span>
+        <span id="themeLabel">Obsidian</span>
+      </button>
+      <a class="ctrl-btn solid" href="https://github.com/MLTQ/Autobrane" target="_blank" rel="noreferrer">GitHub ↗</a>
+    </div>
+  </header>
+
+  <main id="main" class="shell">
+    <!-- Hero Section -->
+    <section id="top" class="hero">
+      <div class="hero-copy">
+        <div>
+          <div class="hero-kicker">
+            <img class="hero-logo" src="assets/logo.svg" alt="Autobrane Singularity Grid Logo" />
+            <span>Zero-Python Core · C++20 / CUDA / cuSOLVER · Qt6 Quick</span>
+          </div>
+          <h1 class="hero-title">AUTOBRANE</h1>
+          <div class="hero-rule"></div>
+          <p class="hero-sub">Unified Inference &amp; Mechanistic Interpretability Observatory.</p>
+          <p class="hero-desc">
+            Eight custom native LLM, VLM, hybrid Mamba-2, looped-decoder, toroidal, and FP64 runtimes behind a <strong>0 B VRAM swap coordinator</strong> — paired with <strong>Thick Branes</strong>, closed-form <strong>Bures-Wasserstein Control-Branes</strong>, GPU <strong>Xenobrane</strong> Procrustes alignment, an <strong>Activation-Guided Loom</strong>, a full <strong>Causal Lens Suite</strong>, <strong>Emotion Starchart</strong>, and a multi-subscriber <strong>Unified Binary Telemetry Tap v1</strong>.
+          </p>
+          <div class="hero-actions">
+            <a class="btn primary" href="#build">Build from Source</a>
+            <a class="btn" href="#research">Read Research Reports</a>
+            <a class="btn" href="https://github.com/MLTQ/Autobrane/releases/tag/v0.1.0" target="_blank" rel="noreferrer">Prebaked 10K · 256D</a>
+          </div>
+        </div>
+
+        <div class="kpi-strip">
+          <div class="kpi-cell" style="--kpi-color: var(--amber);">
+            <div class="kpi-val">8 + 1</div>
+            <div class="kpi-lbl">Backends + XBRN</div>
+          </div>
+          <div class="kpi-cell" style="--kpi-color: var(--emerald);">
+            <div class="kpi-val">10K · 256D</div>
+            <div class="kpi-lbl">Default Atlas</div>
+          </div>
+          <div class="kpi-cell" style="--kpi-color: var(--cyan);">
+            <div class="kpi-val">0 B</div>
+            <div class="kpi-lbl">VRAM Swap Mutex</div>
+          </div>
+          <div class="kpi-cell" style="--kpi-color: var(--violet);">
+            <div class="kpi-val">12 Axes</div>
+            <div class="kpi-lbl">Emotion Starchart</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Live 3D Thick-Brane Viewport -->
+      <div class="hero-viewport" aria-label="Interactive Thick Brane wireframe preview">
+        <div class="vp-toolbar">
+          <div class="vp-group">
+            <button type="button" class="chip-btn active" data-vp-mode="slab">Flat Slab</button>
+            <button type="button" class="chip-btn" data-vp-mode="planet">3D Planet</button>
+          </div>
+          <div class="vp-group">
+            <button type="button" class="chip-btn active" data-vp-toggle="showXeno"><span class="chip-dot" style="background: var(--emerald);"></span>+y Xeno</button>
+            <button type="button" class="chip-btn active" data-vp-toggle="showCrust"><span class="chip-dot" style="background: var(--violet);"></span>0 Crust</button>
+            <button type="button" class="chip-btn active" data-vp-toggle="showMach"><span class="chip-dot" style="background: var(--indigo);"></span>−y Mach</button>
+            <button type="button" class="chip-btn active" data-vp-toggle="showFlow"><span class="chip-dot" style="background: var(--amber);"></span>OT Flow</button>
+            <button type="button" class="chip-btn active" data-vp-toggle="spin">Spin</button>
+          </div>
+        </div>
+        <div class="vp-canvas-wrap">
+          <canvas id="braneCanvas"></canvas>
+          <div class="vp-corner-tl"></div>
+          <div class="vp-corner-tr"></div>
+          <div class="vp-corner-bl"></div>
+          <div class="vp-corner-br"></div>
+          <div class="vp-legend">
+            <div class="vp-legend-row"><span class="vp-bar" style="background: var(--emerald);"></span>+y Xeno ξ · Op Lift · Dense Bulk</div>
+            <div class="vp-legend-row"><span class="vp-bar" style="background: var(--violet);"></span>0 256D W_PK Verbal Crust</div>
+            <div class="vp-legend-row"><span class="vp-bar" style="background: var(--indigo);"></span>−y Syntax · Machinery · Sinks</div>
+          </div>
+          <div class="vp-readout" id="vpCoords">SLAB · YAW -33° · PITCH 25°</div>
+        </div>
+        <div class="vp-statusbar">
+          <span>FIG.01 — Drag to orbit · Toggle bipolar layers &amp; OT flow vectors</span>
+          <span>OOB 86.2% → 7 orthogonal buckets</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 01: Model Families -->
+    <section id="models" class="section">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <span class="sec-idx">01</span>
+          <span class="sec-title">Cross-Model Xenobrane + 8 Native Runtimes</span>
+        </div>
+        <span class="sec-meta">CLICK ANY TAB TO INSPECT KERNEL STACK · ALL SHARE UNIFIED TAP v1</span>
+      </div>
+
+      <div id="modelTabs" class="model-tabs" role="tablist" aria-label="Model families"></div>
+      <div id="modelDetail" class="model-detail" role="tabpanel"></div>
+    </section>
+
+    <!-- Section 02: Observatory Capabilities -->
+    <section id="capabilities" class="section">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <span class="sec-idx">02</span>
+          <span class="sec-title">Observatory Capabilities</span>
+        </div>
+        <span class="sec-meta">DAYLIGHT MATTE STONE &amp; OBSIDIAN DARK · 0PX WIREFRAME UI</span>
+      </div>
+
+      <div class="cap-tabs" role="tablist" aria-label="Capability categories">
+        <button type="button" class="cap-tab active" data-cap-tab="geometry" role="tab" aria-selected="true">Geometry &amp; Branes</button>
+        <button type="button" class="cap-tab" data-cap-tab="causal" role="tab" aria-selected="false">Causal &amp; Affect</button>
+        <button type="button" class="cap-tab" data-cap-tab="control" role="tab" aria-selected="false">Control &amp; Loops</button>
+        <button type="button" class="cap-tab" data-cap-tab="telemetry" role="tab" aria-selected="false">Telemetry &amp; Serving</button>
+      </div>
+
+      <div class="section-body">
+        <!-- Panel 1: Geometry & Branes -->
+        <div class="cap-panel" data-cap-panel="geometry">
+          <div class="cap-grid">
+            <article class="cap-card" style="--card-accent: var(--emerald);">
+              <div class="cap-head">
+                <h3 class="cap-title">Thick Branes (+y / 0 / −y)</h3>
+                <span class="cap-badge">NEW · v0.2+</span>
+              </div>
+              <p class="cap-body">Replaces a single opaque <code>OOB%</code> readout with exact 7-bucket Pythagorean variance conservation in native <code>R^H</code>: <strong>+y</strong> (Causal Xeno ξ, Op/Lookahead Lift, Dense Uncharted Bulk with live Jacobi <code>eRank⊥</code>), <strong>0</strong> (256D <code>W_PK</code> Verbal Crust at full 120 × 60 resolution), and <strong>−y</strong> (Syntax/Damped, Always-On Machinery Bus, Privileged Sinks).</p>
+              <div class="cap-foot">Flat Slab · 3D Planet Cutaway · Crust Co-Fire · Bulk PCA · Vertical Cross-Section Slice</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--violet);">
+              <div class="cap-head">
+                <h3 class="cap-title">256D Autobrane Terrain &amp; Sculpting</h3>
+                <span class="cap-badge">CORE</span>
+              </div>
+              <p class="cap-body">Projects live hidden states via depth-indexed ridge maps (<code>W_PK</code>) onto a 10,000-concept 256D manifold with depth ghost layers and exact Out-of-Brane readout. Drop and lock <strong>Sculpt Pins</strong> lifted via <code>W_PK+</code> to steer or ablate concepts live, or <code>Alt+Click</code> any 3D/2D coordinate for <strong>SelfIE</strong>.</p>
+              <div class="cap-foot">15-NN / 150-NN Layout Fidelity overlay · Continuous temporal smoothing · 10K FHK bundled</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--amber);">
+              <div class="cap-head">
+                <h3 class="cap-title">Xenobrane Observatory (XBRN v2)</h3>
+                <span class="cap-badge">CUDA / cuSOLVER</span>
+              </div>
+              <p class="cap-body">Aligns all architectures into one shared <strong>10,000-concept · 256D</strong> manifold natively via 2-pass Leave-One-Family-Out (LOFO) + Generalized Procrustes. Compare CKA / MNN@25, run the same prompt across models, trigger <strong>Group SelfIE</strong>, and port pinned concepts back into any target model.</p>
+              <div class="cap-foot">Prebaked 353 MB 5-model bundle + companion packs via scripts/fetch-prebaked-branes.sh</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--cyan);">
+              <div class="cap-head">
+                <h3 class="cap-title">Living Representations (ξ Atoms)</h3>
+                <span class="cap-badge">3-STAGE FILTER</span>
+              </div>
+              <p class="cap-body">Discovers non-verbal / xeno directions outside the lexical concept bank in native <code>R^H</code> and filters them through: (1) ≤12-word self-description, (2) held-out Decision API AUROC vs. shuffled control, and (3) live causal knockout KL ≥ <strong>2×</strong> matched-norm random orthogonal control.</p>
+              <div class="cap-foot">Synced Space Representations drawer (+y / 0 / −y) · Persistent /v1/concepts/* library</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--indigo);">
+              <div class="cap-head">
+                <h3 class="cap-title">Mapper / Reeb, Concept Viewer &amp; Attractor</h3>
+                <span class="cap-badge">TOPOLOGY</span>
+              </div>
+              <p class="cap-body">Inspect manifold skeletons and dynamics beyond flat sheets: live <strong>Mapper / Reeb graphs</strong> (single 3D and quad views at &lt;50 µs/token), interactive <strong>Concept Viewer</strong> overlays, and coupled <strong>Attractor Phase Portraits + Flux-Weighted Poincaré Disk</strong> views.</p>
+              <div class="cap-foot">mapper_reeb.cpp · concept_brane.cpp · attractor_poincare.cpp</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--crimson);">
+              <div class="cap-head">
+                <h3 class="cap-title">Super-SelfIE, Weight Miner &amp; SAE Builder</h3>
+                <span class="cap-badge">NATIVE CUDA</span>
+              </div>
+              <p class="cap-body">GPU basin-deduped contrastive <strong>Super-SelfIE</strong> (<code>/v1/autobrane/super_selfie</code>), native 8K-concept <strong>Weight Concept Miner</strong> (dense MLP, MoE routers, BF16/NVFP4 specialist experts), and <strong>SAE Pack Builder</strong> (<code>/v1/autobrane/build_sae_pack</code>) compiling raw FP32 <code>W_dec</code> dictionaries into XBRN v1 packs.</p>
+              <div class="cap-foot">super_selfie.cu · weight_concept_miner.cu · sae_pack_builder.cu</div>
+            </article>
+          </div>
+        </div>
+
+        <!-- Panel 2: Causal & Affect -->
+        <div class="cap-panel" data-cap-panel="causal" hidden>
+          <div class="cap-grid">
+            <article class="cap-card" style="--card-accent: var(--amber);">
+              <div class="cap-head">
+                <h3 class="cap-title">Unified Causal Lens Suite</h3>
+                <span class="cap-badge">5 LENSES</span>
+              </div>
+              <p class="cap-body">Run one shared prompt across all single-prompt lenses: <strong>Swap</strong> (<code>FULL Δh</code> | <code>256D BRANE</code> | <code>OOB h⊥</code> recovery + Arm Diff as Sculpt Pin), <strong>Logit Race</strong> (exact linear residual-ledger 2D margin walk), <strong>Thought Chain</strong> (multi-layer knockouts + 2× random controls + 3D arcs), <strong>Logit Lens &amp; 3D J-Volume</strong>, and GPU-JVP <strong>Jacobian Lens</strong>.</p>
+              <div class="cap-foot">/v1/lens/jacobian · Interactive orbitable pos × layer × rank voxel volume</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--violet);">
+              <div class="cap-head">
+                <h3 class="cap-title">Activation-Guided Loom</h3>
+                <span class="cap-badge">DAG + RIBBON</span>
+              </div>
+              <p class="cap-body">Branching counterfactual DAG with multi-turn follow-ups, multi-sample temperature rollouts, non-destructive text injection/rewriting, and a 5-lane <strong>Sparse Stratified Activation Ribbon</strong> (<code>L0 Emitted</code> → <code>L4 Epistemic OOB Split</code>). Export any lineage chain straight into 3D Autobrane flight.</p>
+              <div class="cap-foot">Click any transcript word to jump · Fork knockouts/rescues with matched-norm controls</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--emerald);">
+              <div class="cap-head">
+                <h3 class="cap-title">Emotion Starchart &amp; Affect Lab</h3>
+                <span class="cap-badge">NEW · 12 AXES</span>
+              </div>
+              <p class="cap-body">Native C++20 <strong>12-emotion circumplex</strong> (<code>emotion_service.cpp</code>) calibrated at ~67% depth with story-mean centering and neutral-transcript PCA denoising. Probe arbitrary text/tokens live, click any spoke or point for <strong>SelfIE emotion verification</strong>, and promote vectors to the Steering Bank in one click.</p>
+              <div class="cap-foot">/v1/emotions · /calibrate · /probe · /selfie · /to_steering · 0 B VRAM persistence</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--cyan);">
+              <div class="cap-head">
+                <h3 class="cap-title">Decision Lab &amp; Auto-Think Router</h3>
+                <span class="cap-badge">0 TOKENS OUT</span>
+              </div>
+              <p class="cap-body">Calibrated batch rubric/classifier engine (<code>POST /v1/decisions</code>, <code>output_tokens = 0</code>, KV-prefix reuse) using surface-variant LogSumExp pooling, cached null-context <strong>PMI debiasing</strong>, full-vocab <code>valid_mass</code> guardrails, 60fps temperature scrubbing, and a continuous 5-tier <strong>Auto-Think Router</strong>.</p>
+              <div class="cap-foot">GET/POST /v1/auto_think · /v1/auto_think/probe · Side-by-side Raw vs. PMI</div>
+            </article>
+          </div>
+
+          <!-- Exact 12 circumplex axes from src/serve/emotion_service.cpp -->
+          <div class="emotion-grid" aria-label="12 core emotion circumplex axes">
+            <div class="emo-cell" style="--emo-col: #10B981;"><div class="emo-name">Happy</div><div class="emo-meta">V+0.90 · A+0.55</div></div>
+            <div class="emo-cell" style="--emo-col: #06B6D4;"><div class="emo-name">Inspired</div><div class="emo-meta">V+0.80 · A+0.65</div></div>
+            <div class="emo-cell" style="--emo-col: #3B82F6;"><div class="emo-name">Proud</div><div class="emo-meta">V+0.65 · A+0.45</div></div>
+            <div class="emo-cell" style="--emo-col: #EC4899;"><div class="emo-name">Loving</div><div class="emo-meta">V+0.95 · A+0.15</div></div>
+            <div class="emo-cell" style="--emo-col: #14B8A6;"><div class="emo-name">Calm</div><div class="emo-meta">V+0.60 · A−0.75</div></div>
+            <div class="emo-cell" style="--emo-col: #A855F7;"><div class="emo-name">Surprised</div><div class="emo-meta">V+0.10 · A+0.80</div></div>
+            <div class="emo-cell" style="--emo-col: #6366F1;"><div class="emo-name">Sad</div><div class="emo-meta">V−0.80 · A−0.60</div></div>
+            <div class="emo-cell" style="--emo-col: #8B5CF6;"><div class="emo-name">Guilty</div><div class="emo-meta">V−0.70 · A−0.25</div></div>
+            <div class="emo-cell" style="--emo-col: #F59E0B;"><div class="emo-name">Nervous</div><div class="emo-meta">V−0.55 · A+0.50</div></div>
+            <div class="emo-cell" style="--emo-col: #F97316;"><div class="emo-name">Afraid</div><div class="emo-meta">V−0.85 · A+0.75</div></div>
+            <div class="emo-cell" style="--emo-col: #EF4444;"><div class="emo-name">Desperate</div><div class="emo-meta">V−0.90 · A+0.90</div></div>
+            <div class="emo-cell" style="--emo-col: #DC2626;"><div class="emo-name">Angry</div><div class="emo-meta">V−0.85 · A+0.95</div></div>
+          </div>
+        </div>
+
+        <!-- Panel 3: Control & Loops -->
+        <div class="cap-panel" data-cap-panel="control" hidden>
+          <div class="cap-grid">
+            <article class="cap-card" style="--card-accent: var(--amber);">
+              <div class="cap-head">
+                <h3 class="cap-title">Control-Branes (Optimal Transport)</h3>
+                <span class="cap-badge">FUSED CUDA</span>
+              </div>
+              <p class="cap-body">Training-free closed-form <strong>Bures-Wasserstein OT</strong> residual operators factored as rank-R Brane-LoRA + calibrated drift gate <code>g(ĥ)</code>. Fit in ~3s on CPU; <code>256D</code>, <code>Hybrid-512D</code>, and <code>Full-H 2048D</code> all execute at identical <code>O(R·H)</code> cost in <code>control_brane_apply_bf16</code> with live 3D flow-field quiver overlay.</p>
+              <div class="cap-foot">GET/POST /v1/control_brane · Studio CB drawer · α = 0.00..1.00 live slider</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--crimson);">
+              <div class="cap-head">
+                <h3 class="cap-title">Macro-Breath Loops</h3>
+                <span class="cap-badge">PROCRUSTES</span>
+              </div>
+              <p class="cap-body">3–18× looped decoding on Inkling-2 powered by a rank-256 GPU Procrustes + Halpern/Mann bridge (<code>breath_bridge.cu</code>), live <code>alpha_id</code> / <code>beta</code> tuning, and automatic LoRA-tagged bridge rebinding across restarts.</p>
+              <div class="cap-foot">autobrane-ctl loop / loop-set / loop-calibrate</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--cyan);">
+              <div class="cap-head">
+                <h3 class="cap-title">Runtime PEFT LoRA Scaling</h3>
+                <span class="cap-badge">HOT-SWAP</span>
+              </div>
+              <p class="cap-body">Load, scale, merge or run dynamically, download from HuggingFace, and unload LoRA adapters without restarting the daemon across <strong>Qwen 4</strong>, <strong>Meta Muse Glimmer 1.5</strong>, and <strong>Inkling-2</strong> — with automatic LoRA-tagged breath bridge rebinding.</p>
+              <div class="cap-foot">autobrane-ctl lora-load / lora-scale / lora-download / lora-unload</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--indigo);">
+              <div class="cap-head">
+                <h3 class="cap-title">Choir Selves, Links &amp; Xeno-Grafting</h3>
+                <span class="cap-badge">TOROIDAL</span>
+              </div>
+              <p class="cap-body">Dedicated Studio <strong>Selves</strong> and <strong>Links</strong> tabs for Choir's 40L Block AttnRes 2-step Simplex Energy Routing, exposing per-stream <code>StrandDelta</code>, <code>StrandLink</code>, and <code>StrandMerge</code> controls. Compatible with legacy <code>/v1/braid/*</code> routes.</p>
+              <div class="cap-foot">Validated Xenobrane geometric anti-forgetting anchor on 9,165 zero-shot items</div>
+            </article>
+          </div>
+        </div>
+
+        <!-- Panel 4: Telemetry & Serving -->
+        <div class="cap-panel" data-cap-panel="telemetry" hidden>
+          <div class="cap-grid">
+            <article class="cap-card" style="--card-accent: var(--violet);">
+              <div class="cap-head">
+                <h3 class="cap-title">Unified Binary Telemetry Tap v1</h3>
+                <span class="cap-badge">SOCK_SEQPACKET</span>
+              </div>
+              <p class="cap-body">Self-describing, versioned, read-only multi-subscriber pub-sub stream across all 8 backends on <code>/tmp/autobrane-taps-pub.sock</code> (plus legacy Studio <code>SOCK_DGRAM</code>). Non-blocking <code>MSG_DONTWAIT</code> delivery guarantees slow subscribers never stall inference.</p>
+              <div class="cap-foot">IMET · ITAP · IXEN · ITOK · ILOG · IXPK · IATN · scripts/tap_subscribe.py</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--emerald);">
+              <div class="cap-head">
+                <h3 class="cap-title">0 B VRAM Swap Coordinator</h3>
+                <span class="cap-badge">DROP-IN PROXY</span>
+              </div>
+              <p class="cap-body">Replaces <code>vram-swap-proxy</code> with a single unified daemon on <code>:8010</code> plus optional legacy compatibility ports (<code>:8011</code>, <code>:8013–8015</code>, <code>:8017–8020</code>). Dynamically discovers CUDA GPUs and host RAM at startup with configurable display VRAM and OS RAM guards.</p>
+              <div class="cap-foot">Optional secondary-GPU sidecar KV/L1B + striped O_DIRECT / io_uring NVMe</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--cyan);">
+              <div class="cap-head">
+                <h3 class="cap-title">Vocabulary Space &amp; View C (ξ Elevation)</h3>
+                <span class="cap-badge">262K TOKENS</span>
+              </div>
+              <p class="cap-body">Interactive 262K-token 3D UMAP vocabulary geometry explorer (<code>A3</code> / <code>A3L</code> / <code>A2</code>) with live generation traces plus <strong>View C (ξ ELEV)</strong>, elevating non-verbal ξ atoms vertically above the 2D verbal floor by exact cosine distance <code>1 − max cos(ξ, w)</code>.</p>
+              <div class="cap-foot">Native C++/CUDA SSPC v1 Space builder in autobrane-pack</div>
+            </article>
+
+            <article class="cap-card" style="--card-accent: var(--amber);">
+              <div class="cap-head">
+                <h3 class="cap-title">Affect Interop &amp; Zero-Python Packing</h3>
+                <span class="cap-badge">CLI + DAEMON</span>
+              </div>
+              <p class="cap-body">Import/export steering vectors and affect banks directly with compatible runners (<code>autobrane-ctl affects-import/export</code>), and download/convert HuggingFace checkpoints (BF16 → NVFP4) natively in C++20/CUDA via <code>autobrane-pack</code> with zero Python required.</p>
+              <div class="cap-foot">autobrane-serve · autobrane-ctl · autobrane-pack · autobrane-inspect · autobrane-bench</div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 03: Empirical Research Reports -->
+    <section id="research" class="section">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <span class="sec-idx">03</span>
+          <span class="sec-title">Research Reports &amp; Empirical Findings</span>
+        </div>
+        <span class="sec-meta">POSITIVE &amp; NEGATIVE RESULTS · ALL DATA &amp; FIGURES IN /DOCS</span>
+      </div>
+
+      <div class="section-body">
+        <div class="research-grid">
+          <article class="report-card" style="--rep-accent: var(--emerald);">
+            <div class="report-card-top">
+              <div class="report-kicker">Report 01 · Thick Branes &amp; Xeno Discovery</div>
+              <h3 class="report-title">Finding What Language Models Compute That They Cannot Name</h3>
+              <p class="report-desc">Signed bipolar decomposition of Qwen 4 (L29, R^2048) and Ternary-Bonsai-2-27B SAEs. Every xeno atom failed self-description yet shattered orthogonal knockout controls — and knocking out <code>xi_0007</code> literally flipped Euclid's proof from <code>− 1</code> to <code>+ 3</code>.</p>
+            </div>
+            <div class="report-metrics">
+              <div class="rep-m"><div class="rep-mv">190.23×</div><div class="rep-mk">xi_0014 Knockout</div></div>
+              <div class="rep-m"><div class="rep-mv">0.375</div><div class="rep-mk">Self-Desc AUROC</div></div>
+              <div class="rep-m"><div class="rep-mv">97.5%</div><div class="rep-mk">xi_0001 Mach Firing</div></div>
+            </div>
+            <div class="report-foot">
+              <span class="muted">docs/xenorepresentations_and_thick_branes.md</span>
+              <a class="report-link" href="https://github.com/MLTQ/Autobrane/blob/main/docs/xenorepresentations_and_thick_branes.md" target="_blank" rel="noreferrer">Read Report →</a>
+            </div>
+          </article>
+
+          <article class="report-card" style="--rep-accent: var(--amber);">
+            <div class="report-card-top">
+              <div class="report-kicker">Report 02 · Control-Branes &amp; Xeno-Grafting</div>
+              <h3 class="report-title">Optimal-Transport Operators, Scaling &amp; Honest Dissociation</h3>
+              <p class="report-desc">Evaluates Bures-Wasserstein OT across 3-split validation, random Haar nulls, IID DeepMath, cross-architecture transfer (Qwen 4 → Cascade-3-30B), and 5-Frontier Xenobrane anti-forgetting anchors on Choir-1.15B (9,165 zero-shot items).</p>
+            </div>
+            <div class="report-metrics">
+              <div class="rep-m"><div class="rep-mv">−0.0129</div><div class="rep-mk">Hybrid-512D ΔNLL</div></div>
+              <div class="rep-m"><div class="rep-mv">−0.0124</div><div class="rep-mk">Qwen4 → Cascade OT</div></div>
+              <div class="rep-m"><div class="rep-mv">47.52%</div><div class="rep-mk">Choir-1.15B #1 Acc</div></div>
+            </div>
+            <div class="report-foot">
+              <span class="muted">docs/control_branes.md</span>
+              <a class="report-link" href="https://github.com/MLTQ/Autobrane/blob/main/docs/control_branes.md" target="_blank" rel="noreferrer">Read Report →</a>
+            </div>
+          </article>
+
+          <article class="report-card" style="--rep-accent: var(--violet);">
+            <div class="report-card-top">
+              <div class="report-kicker">Report 03 · High-D Branes &amp; Honesty Metrics</div>
+              <h3 class="report-title">Beyond 64D Static Atlases &amp; Living Concept Libraries</h3>
+              <p class="report-desc">Spectral audits across 5 frontier families showing why 64D discarded 37–51% of 10K manifold variance, while 256D captures ~95–99% of achievable MNN@25 gain with negligible O(k) overfitting — plus OOB% and 15-NN fidelity diagnostics.</p>
+            </div>
+            <div class="report-metrics">
+              <div class="rep-m"><div class="rep-mv">256D</div><div class="rep-mk">Procrustes Optimum</div></div>
+              <div class="rep-m"><div class="rep-mv">0.734</div><div class="rep-mk">MNN@25 Peak</div></div>
+              <div class="rep-m"><div class="rep-mv">5–8%</div><div class="rep-mk">2D 15-NN Ceiling</div></div>
+            </div>
+            <div class="report-foot">
+              <span class="muted">docs/high_d_branes_and_living_concept_library.md</span>
+              <a class="report-link" href="https://github.com/MLTQ/Autobrane/blob/main/docs/high_d_branes_and_living_concept_library.md" target="_blank" rel="noreferrer">Read Report →</a>
+            </div>
+          </article>
+
+          <article class="report-card" style="--rep-accent: var(--cyan);">
+            <div class="report-card-top">
+              <div class="report-kicker">Spec 04 · Binary Wire Protocol</div>
+              <h3 class="report-title">Unified Binary Telemetry Tap Protocol (v1)</h3>
+              <p class="report-desc">Complete little-endian packet specification for <code>AF_UNIX SOCK_SEQPACKET</code> multi-subscriber pub-sub streaming across all 8 backends, including exact byte offsets, early-depth layer contracts, and quiet-NaN uncertainty handling.</p>
+            </div>
+            <div class="report-metrics">
+              <div class="rep-m"><div class="rep-mv">7 Frames</div><div class="rep-mk">IMET → IATN</div></div>
+              <div class="rep-m"><div class="rep-mv">BF16 / F32</div><div class="rep-mk">Zero-Copy Aligned</div></div>
+              <div class="rep-m"><div class="rep-mv">Non-Block</div><div class="rep-mk">Zero Decode Stall</div></div>
+            </div>
+            <div class="report-foot">
+              <span class="muted">docs/unified_tap_protocol.md</span>
+              <a class="report-link" href="https://github.com/MLTQ/Autobrane/blob/main/docs/unified_tap_protocol.md" target="_blank" rel="noreferrer">Read Spec →</a>
+            </div>
+          </article>
+        </div>
+
+        <!-- Live Video + Theme-Synced Control-Brane Flow -->
+        <div class="media-feature">
+          <div class="media-frame">
+            <div class="media-frame-head">
+              <span>LIVE CAPTURE · THICK BRANE FLIGHT (13S, 30FPS)</span>
+              <span>QWEN 4 · L29 · R^2048</span>
+            </div>
+            <video controls preload="metadata" poster="assets/thick_brane/01_thick_brane_hero_slab.png">
+              <source src="assets/thick_brane/thick_brane_qwen4_flight.mp4" type="video/mp4" />
+            </video>
+            <div class="media-frame-cap">
+              <strong>Live Qwen 4 Thick Brane flight:</strong> opens the Space Representations drawer, sweeps the vertical cross-section slice, morphs Flat Slab → 3D Planet Cutaway, and unfolds the orthogonal complement in Bulk PCA.
+            </div>
+          </div>
+
+          <div class="media-frame">
+            <div class="media-frame-head">
+              <span>LIVE THEME PAIR · CONTROL-BRANE QUIVER</span>
+              <span id="cbFlowMode">DAYLIGHT STONE</span>
+            </div>
+            <img id="cbFlowImg" src="assets/control_branes/cb_flow_daylight.png" alt="Autobrane Studio Control-Brane 3D flow-field quiver" />
+            <div class="media-frame-cap">
+              <strong>Synced to page theme:</strong> flip Daylight Stone ↔ Obsidian Dark in the top bar to preview Studio's exact live theme switch. Amber arrows mark active drift-gate regions (<code>g &gt; 0.52</code>).
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 04: Gallery -->
+    <section id="gallery" class="section">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <span class="sec-idx">04</span>
+          <span class="sec-title">Observatory Gallery</span>
+        </div>
+        <span class="sec-meta">CLICK ANY CAPTURE FOR FULL-RES LIGHTBOX · ARROW KEYS / ESC</span>
+      </div>
+
+      <div class="section-body">
+        <div class="filter-bar">
+          <div class="vp-group">
+            <button type="button" class="chip-btn active" data-gallery-filter="all">All (18)</button>
+            <button type="button" class="chip-btn" data-gallery-filter="new">Thick Brane &amp; Control-Branes (8)</button>
+            <button type="button" class="chip-btn" data-gallery-filter="core">Core Observatory (10)</button>
+          </div>
+          <span class="mono" style="font-size: 10.5px; color: var(--muted);">LIVE CAPTURES FROM NATIVE QT6 QUICK STUDIO</span>
+        </div>
+
+        <div id="galleryGrid" class="gallery-grid"></div>
+      </div>
+    </section>
+
+    <!-- Section 05: Unified Binary Telemetry Tap v1 -->
+    <section id="tap" class="section">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <span class="sec-idx">05</span>
+          <span class="sec-title">Unified Binary Telemetry Tap v1</span>
+        </div>
+        <span class="sec-meta">/tmp/autobrane-taps-pub.sock · AF_UNIX SOCK_SEQPACKET</span>
+      </div>
+
+      <div class="section-body">
+        <div class="table-wrap" style="border: 1px solid var(--border); margin-bottom: 16px;">
+          <table class="wire-table">
+            <thead>
+              <tr>
+                <th>Magic</th>
+                <th>Hex (uint32 LE)</th>
+                <th>Header</th>
+                <th>Payload &amp; Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="accent-cell" style="--row-accent: var(--amber);"><code>IMET</code></td><td><code>0x54454D49</code></td><td>48 B</td><td>Stream-start, on-connect, and model-swap metadata: <code>model_id</code>, <code>family</code>, <code>num_layers</code>, <code>hidden_dim</code>, <code>tap_layers[]</code>, <code>W_PK</code> info.</td></tr>
+              <tr><td class="accent-cell" style="--row-accent: var(--violet);"><code>ITAP</code></td><td><code>0x50415449</code></td><td>40 B</td><td>Multi-depth BF16 residual taps <code>[num_taps, hidden_dim]</code> (plus <code>Idle</code> heartbeat with <code>num_taps=0</code>).</td></tr>
+              <tr><td class="accent-cell" style="--row-accent: var(--emerald);"><code>IXEN</code></td><td><code>0x4E455849</code></td><td>40 B</td><td>Optional full-model BF16 residual stack <code>[num_layers, hidden_dim]</code>.</td></tr>
+              <tr><td class="accent-cell" style="--row-accent: var(--cyan);"><code>ITOK</code></td><td><code>0x4B4F5449</code></td><td>24 B</td><td>Exact <code>int32[num_tokens]</code> token IDs for prefill tail or decode emissions.</td></tr>
+              <tr><td class="accent-cell" style="--row-accent: var(--crimson);"><code>ILOG</code></td><td><code>0x474F4C49</code></td><td>56 B</td><td>Per-token pre-temperature uncertainty scalars: <code>entropy_nats</code>, <code>top1_prob</code>, <code>top2_margin</code>, <code>varentropy</code>, <code>eff_temp</code>, <code>selected_prob</code>.</td></tr>
+              <tr><td class="accent-cell" style="--row-accent: var(--indigo);"><code>IXPK</code></td><td><code>0x4B505849</code></td><td>48 B</td><td>Optional projected 256D Plato's Key (<code>W_PK</code>) unit coordinates + explained variance / OOB ratio.</td></tr>
+              <tr><td class="accent-cell" style="--row-accent: var(--muted);"><code>IATN</code></td><td><code>0x4E544149</code></td><td>32 B</td><td>Reserved optional attention-band masses (only emitted when already materialized; never disables FlashAttention).</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="code-panel">
+          <div class="code-head">
+            <span>Reference Subscriber · Zero Dependencies</span>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+          <pre class="code-body">python3 scripts/tap_subscribe.py --socket /tmp/autobrane-taps-pub.sock</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 06: Build & Quickstart -->
+    <section id="build" class="section">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <span class="sec-idx">06</span>
+          <span class="sec-title">Build, Prebaked Branes &amp; Quickstart</span>
+        </div>
+        <span class="sec-meta">LINUX x86_64 / aarch64 · CMAKE ≥ 3.28 · CUDA 12.8 · QT 6</span>
+      </div>
+
+      <div class="section-body">
+        <p class="section-lead">
+          Hardware is discovered dynamically at startup via <code>cudaGetDeviceProperties</code>, <code>cudaMemGetInfo</code>, and <code>/proc/meminfo</code>. Target baseline: <strong>24 GB+ primary CUDA GPU</strong> (<code>sm_89</code> or <code>sm_120a</code>) and <strong>48–64 GB host RAM</strong>. Secondary sidecar GPU and striped <code>O_DIRECT</code> / <code>io_uring</code> NVMe dirs are strictly optional.
+        </p>
+
+        <div class="build-grid">
+          <div class="code-panel">
+            <div class="code-head">
+              <span>1. Native Engine, Daemon &amp; CLI (C++20 / CUDA)</span>
+              <button type="button" class="copy-btn">Copy</button>
+            </div>
+            <pre class="code-body">cmake --preset release
+cmake --build --preset release -j$(nproc)
+ctest --preset release --output-on-failure -V</pre>
+            <div class="code-note">Produces <code>autobrane-serve</code>, <code>autobrane-ctl</code>, <code>autobrane-pack</code>, <code>autobrane-inspect</code>, and <code>autobrane-bench</code>. Toggle families via <code>-DENABLE_&lt;FAMILY&gt;=ON/OFF</code>.</div>
+          </div>
+
+          <div class="code-panel">
+            <div class="code-head">
+              <span>2. Prebaked 10K · 256D Xenobrane &amp; Packs</span>
+              <button type="button" class="copy-btn">Copy</button>
+            </div>
+            <pre class="code-body">./scripts/fetch-prebaked-branes.sh --all
+# Or fetch selectively:
+./scripts/fetch-prebaked-branes.sh --xenobrane-only
+./scripts/fetch-prebaked-branes.sh --models qwen4,cascade</pre>
+            <div class="code-note">Downloads SHA-256 verified <code>v0.1.0</code> assets (353 MB 5-model <code>.xbrn2</code> + 6.4–63 MB per-model packs) into <code>~/.local/share/autobrane</code>.</div>
+          </div>
+
+          <div class="code-panel">
+            <div class="code-head">
+              <span>3. Native Qt6 Quick Desktop Studio</span>
+              <button type="button" class="copy-btn">Copy</button>
+            </div>
+            <pre class="code-body">cd studio
+./bin/build
+./bin/test
+./bin/install   # Arch package + launcher + systemd unit</pre>
+            <div class="code-note">Requires <code>qt6-base</code>, <code>qt6-declarative</code>, <code>qt6-svg</code>, <code>qt6-wayland</code> / <code>qmake6</code>.</div>
+          </div>
+
+          <div class="code-panel">
+            <div class="code-head">
+              <span>4. Drop-In Daemon &amp; Cascade 3 Packer</span>
+              <button type="button" class="copy-btn">Copy</button>
+            </div>
+            <pre class="code-body">./build/apps/pack/autobrane-pack \
+  --repo nvidia/Nemotron-Labs-Cascade-3-30B-A3B \
+  --dir ~/.local/share/autobrane/models/Nemotron-Labs-Cascade-3-30B-A3B
+
+./build/apps/serve/autobrane-serve \
+  --config ~/.config/autobrane/config.yaml</pre>
+            <div class="code-note">Also ships <code>systemd/autobrane-serve.service</code> and <code>config/autobrane.example.yaml</code>.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <div>
+        <strong style="color: var(--text);">AUTOBRANE</strong> · MIT License · Native C++20 / CUDA / cuSOLVER + Qt6 Quick
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/MLTQ/Autobrane" target="_blank" rel="noreferrer">Repository</a>
+        <a href="https://github.com/MLTQ/Autobrane/releases" target="_blank" rel="noreferrer">Releases</a>
+        <a href="https://github.com/MLTQ/Autobrane/blob/main/README.md" target="_blank" rel="noreferrer">README</a>
+        <a href="https://github.com/MLTQ/Autobrane/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a>
+      </div>
+    </footer>
+  </main>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot viewer">
+    <div class="lb-inner">
+      <div class="lb-bar">
+        <span id="lbTitle">Screenshot</span>
+        <div class="lb-controls">
+          <button type="button" id="lbPrev" class="lb-btn">← Prev</button>
+          <button type="button" id="lbNext" class="lb-btn">Next →</button>
+          <button type="button" id="lbClose" class="lb-btn">Close [Esc]</button>
+        </div>
+      </div>
+      <img id="lbImg" class="lb-img" src="" alt="" />
+      <div id="lbCap" class="lb-cap"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

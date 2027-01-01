@@ -19,5 +19,3 @@ studio/.qmake.stash
 __pycache__/
 *.pyc
 compile_commands.json
-
-docs/assets/*

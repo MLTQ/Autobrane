@@ -22,6 +22,7 @@
         <file alias="TelemetryLoaderPage.qml">TelemetryLoaderPage.qml</file>
         <file alias="AutobranePage.qml">AutobranePage.qml</file>
         <file alias="AffectLabPage.qml">AffectLabPage.qml</file>
+        <file alias="EmotionStarchartPanel.qml">EmotionStarchartPanel.qml</file>
         <file alias="LensLabPage.qml">LensLabPage.qml</file>
         <file alias="SpacePage.qml">SpacePage.qml</file>
         <file alias="ConsolePage.qml">ConsolePage.qml</file>

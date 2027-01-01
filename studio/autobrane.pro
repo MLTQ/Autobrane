@@ -18,6 +18,7 @@ HEADERS += \
     src/attractor_poincare.h \
     src/strand_tile.h \
     src/autobrane_flight.h \
+    src/emotion_starchart.h \
     src/engine_client.h \
     src/filepicker.h \
     src/jacobian_lens_canvas.h \
@@ -44,6 +45,7 @@ SOURCES += \
     src/attractor_poincare.cpp \
     src/strand_tile.cpp \
     src/autobrane_flight.cpp \
+    src/emotion_starchart.cpp \
     src/engine_client.cpp \
     src/jacobian_lens_canvas.cpp \
     src/lens_widget.cpp \

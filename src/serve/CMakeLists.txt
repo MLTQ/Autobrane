@@ -2,6 +2,7 @@ add_library(autobrane_serve STATIC
   vram_coordinator.cpp
   hermes_watcher.cpp
   steering_store.cpp
+  emotion_service.cpp
   xenobrane_service.cpp
   concept_library_service.cpp
   causal_lens_service.cpp

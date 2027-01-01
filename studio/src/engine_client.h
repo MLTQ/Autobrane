@@ -143,6 +143,12 @@ class EngineClient : public QObject {
     Q_PROPERTY(QVariantMap controlBraneByModel READ controlBraneByModel NOTIFY controlBraneChanged)
     Q_PROPERTY(bool controlBraneBusy READ controlBraneBusy NOTIFY controlBraneChanged)
 
+    // Emotion Starchart & SelfIE Emotion Self-Identification (/v1/emotions*)
+    Q_PROPERTY(QVariantMap emotionsByModel READ emotionsByModel NOTIFY emotionsChanged)
+    Q_PROPERTY(bool emotionBusy READ emotionBusy NOTIFY emotionsChanged)
+    Q_PROPERTY(bool emotionSelfieBusy READ emotionSelfieBusy NOTIFY emotionsChanged)
+    Q_PROPERTY(QString emotionStatus READ emotionStatus NOTIFY emotionsChanged)
+
 public:
     explicit EngineClient(QObject *parent = nullptr);
     ~EngineClient() override;
@@ -263,6 +269,10 @@ public:
     bool loraBusy() const { return m_loraBusy; }
     QVariantMap controlBraneByModel() const { return m_controlBraneByModel; }
     bool controlBraneBusy() const { return m_controlBraneBusy; }
+    QVariantMap emotionsByModel() const { return m_emotionsByModel; }
+    bool emotionBusy() const { return m_emotionBusy; }
+    bool emotionSelfieBusy() const { return m_emotionSelfieBusy; }
+    QString emotionStatus() const { return m_emotionStatus; }
 
     // Polling & Lifecycle
     Q_INVOKABLE void startPolling(int intervalMs = 1800);
@@ -353,6 +363,22 @@ public:
     Q_INVOKABLE void clearSteeringStatus();
     Q_INVOKABLE void runThreeWayProbe(const QString &modelId, const QString &slug,
                                       const QString &prompt, int maxTokens = 96);
+
+    // Emotion Starchart & SelfIE Self-Identification (/v1/emotions*)
+    Q_INVOKABLE QVariantMap emotionBankFor(const QString &modelId) const;
+    Q_INVOKABLE void fetchEmotionBank(const QString &modelId, bool includeVectors = true);
+    Q_INVOKABLE void calibrateEmotionBank(const QString &modelId, int layerOverride = -1,
+                                          bool denoiseNeutralPca = true);
+    Q_INVOKABLE void probeEmotions(const QString &modelId, const QString &text);
+    Q_INVOKABLE void runEmotionSelfie(const QString &modelId,
+                                      const QString &promptStyle = QStringLiteral("affect_fewshot"),
+                                      const QString &sourceMode = QStringLiteral("full"),
+                                      const QString &residualB64 = {},
+                                      int tokenIndex = -1,
+                                      const QString &emotionSlug = {},
+                                      const QVariantList &weights = {});
+    Q_INVOKABLE void promoteEmotionToSteering(const QString &modelId, const QString &emotionSlug,
+                                              double strength = 0.05);
 
     Q_INVOKABLE void applySteering(const QString &modelId, const QVariantList &vectors);
     Q_INVOKABLE void discoverAffectVector(const QString &modelId, const QString &label,
@@ -556,6 +582,10 @@ signals:
     void choirChanged();
     void loraChanged();
     void controlBraneChanged();
+    void emotionsChanged();
+    void emotionBankReady(const QString &modelId, const QVariantMap &bank);
+    void emotionProbeReady(const QString &modelId, const QVariantMap &probe);
+    void emotionSelfieReady(const QString &modelId, const QVariantMap &result);
 
     void logitLensReady(const QString &modelId, const QVariantMap &result);
     void jacobianLensReady(const QString &modelId, const QVariantMap &result);
@@ -740,6 +770,10 @@ private:
     QVariantMap m_lastBreathCalib;
     QVariantMap m_controlBraneByModel;
     bool m_controlBraneBusy = false;
+    QVariantMap m_emotionsByModel;
+    bool m_emotionBusy = false;
+    bool m_emotionSelfieBusy = false;
+    QString m_emotionStatus;
 
     bool m_statusInFlight = false;
     bool m_hwInFlight = false;
